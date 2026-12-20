@@ -595,11 +595,7 @@ pub fn groups(out: &mut String, list: &Groups<'_>, selected: &SelectionSummary<'
             weight(selected.unit, row.total),
             share(row.total, selected.weight),
             row.functions.to_string(),
-            if row.name.is_empty() {
-                "(unknown)".to_owned()
-            } else {
-                sanitize(row.name)
-            },
+            group_label(row.name),
         ]);
     }
     table.render(out);
@@ -808,8 +804,30 @@ pub fn points(grew: bool, size: u128, whole: u128) -> String {
 }
 
 /// what a reader of a table of totals has to know.
-pub const TOTALS_OVERLAP: &str =
-    "Total cost includes callees: one change shows in every function above it; rows do not add up.";
+pub fn totals_overlap(by: Option<GroupBy>) -> &'static str {
+    match by {
+        None => {
+            "Total cost includes callees: one change shows in every function above it; rows do not add up."
+        }
+        Some(_) => "Total cost counts a stack once per group it visits. Rows can overlap.",
+    }
+}
+
+pub fn grouping(by: Option<GroupBy>) -> &'static str {
+    match by {
+        None => "",
+        Some(GroupBy::Module) => " per module",
+        Some(GroupBy::File) => " per file",
+    }
+}
+
+fn group_label(name: &str) -> String {
+    match name {
+        "" => "(unknown)".to_owned(),
+        _ if name == "(unknown)" || name.starts_with('"') => format!("{:?}", sanitize(name)),
+        _ => sanitize(name),
+    }
+}
 
 /// Whether a comparison has to warn that share and weight tell
 /// different things: the two selections differ in weight by more than
@@ -860,12 +878,13 @@ pub fn diff(
         let _ = writeln!(out, "\n{note}");
     }
     if diff.cost == DiffCost::Total {
-        let _ = writeln!(out, "\n{TOTALS_OVERLAP}");
+        let _ = writeln!(out, "\n{}", totals_overlap(diff.by));
     }
     let _ = writeln!(
         out,
-        "\nChange in {} cost, by {measure} ({} of {} changed; {} unchanged)",
+        "\nChange in {} cost{}, by {measure} ({} of {} changed; {} unchanged)",
         diff.cost.name(),
+        grouping(diff.by),
         diff.rows.len(),
         diff.changed,
         diff.unchanged
@@ -875,7 +894,17 @@ pub fn diff(
     }
     let mut table = Table::new(
         &[true; 4],
-        &["before", "after", "change", "share", "function"],
+        &[
+            "before",
+            "after",
+            "change",
+            "share",
+            match diff.by {
+                None => "function",
+                Some(GroupBy::Module) => "module",
+                Some(GroupBy::File) => "file",
+            },
+        ],
     );
     for row in &diff.rows {
         let (b, a) = (diff.cost.of(row.before), diff.cost.of(row.after));
@@ -890,7 +919,9 @@ pub fn diff(
             let ShareChange { grew, size } = share_change(b, whole_b, a, whole_a);
             points(grew, size, u128::from(whole_b) * u128::from(whole_a))
         };
-        let mut name = if row.module.is_empty() {
+        let mut name = if diff.by.is_some() {
+            group_label(row.name)
+        } else if row.module.is_empty() {
             sanitize(row.name)
         } else {
             format!("{}  {}", sanitize(row.name), sanitize(row.module))

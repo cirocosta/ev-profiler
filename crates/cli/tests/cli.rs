@@ -173,6 +173,76 @@ fn the_heaviest_stacks() {
 }
 
 #[test]
+fn grouped_comparisons_use_the_same_costs_as_top() {
+    fn json(args: &[&str]) -> serde_json::Value {
+        let result = run(args);
+        assert_eq!(result.status, 0, "{}", result.err);
+        serde_json::from_str(&result.out).unwrap()
+    }
+    for by in ["module", "file"] {
+        let comparison = json(&[
+            "diff",
+            "mutex.pprof",
+            "block.pprof",
+            "--by",
+            by,
+            "--cost",
+            "total",
+            "--sort",
+            "weight",
+            "--json",
+            "--limit",
+            "0",
+        ]);
+        let diff = &comparison["diff"];
+        assert_eq!(diff["by"], by);
+        assert!(diff.get("raw_addresses").is_none());
+        let rows = diff["rows"].as_array().unwrap();
+        assert!(rows.iter().any(|row| row["before"] != row["after"]));
+        for (side, file) in [("before", "mutex.pprof"), ("after", "block.pprof")] {
+            let top = json(&["top", file, "--by", by, "--limit", "0", "--json"]);
+            let groups = top["groups"]["rows"].as_array().unwrap();
+            for row in rows {
+                let group = groups.iter().find(|group| group["name"] == row["name"]);
+                assert_eq!(row["module"], "");
+                for cost in ["own", "total"] {
+                    assert_eq!(
+                        row[side][cost],
+                        group.map_or(0, |g| g[cost].as_u64().unwrap())
+                    );
+                }
+            }
+        }
+        let text = run(&[
+            "diff",
+            "mutex.pprof",
+            "block.pprof",
+            "--by",
+            by,
+            "--sort",
+            "weight",
+        ]);
+        assert_eq!(text.status, 0, "{}", text.err);
+        assert!(text.out.contains(&format!("per {by}")));
+        let report = run(&[
+            "report",
+            "mutex.pprof",
+            "block.pprof",
+            "--by",
+            by,
+            "--sort",
+            "weight",
+            "--cost",
+            "total",
+        ]);
+        assert_eq!(report.status, 0, "{}", report.err);
+        assert!(report.out.contains(&format!("per {by}")));
+        assert!(report.out.contains("once per group"));
+        assert!(!report.out.contains("| Function | Module | Before"));
+    }
+}
+
+#[test]
 fn diff_two_recordings_side_by_side() {
     let args = ["diff", "mutex.pprof", "block.pprof", "--limit", "4"];
     golden("diff-mutex-block.txt", &args, b"");
@@ -218,6 +288,30 @@ fn diff_marks_absolute_addresses_even_when_rows_are_limited() {
     assert_eq!(diff["raw_addresses"], 1);
     assert_eq!(diff["rows"][0]["address"], "absolute");
     assert_eq!(diff["rows"][0]["after"]["own"], 1);
+    let ran = run_with(
+        &[
+            "diff",
+            "cpu.pprof",
+            "-",
+            "--by",
+            "module",
+            "--sort",
+            "weight",
+            "--json",
+        ],
+        input,
+    );
+    assert_eq!(ran.status, 0, "{}", ran.err);
+    let value: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+    let diff = &value["diff"];
+    assert!(diff.get("raw_addresses").is_none());
+    assert!(
+        diff["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r.get("address").is_none())
+    );
 }
 
 #[test]

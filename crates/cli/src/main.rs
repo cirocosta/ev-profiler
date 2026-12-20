@@ -460,13 +460,14 @@ fn compare(args: &Args, before: &Loaded, after: &Loaded) -> Result<String, Failu
         None,
     )?;
     let after = Question::new(after, args, &args.track, args.range, None)?;
-    let diff = query::diff(
+    let diff = query::diff_by(
         before.side(),
         after.side(),
         &args.aliases,
         args.diff_sort,
         args.diff_cost,
         args.row_limit(),
+        args.by,
     )
     .map_err(|error| Failure(error.to_string()))?;
     if args.command == Command::Report {

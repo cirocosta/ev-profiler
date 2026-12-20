@@ -48,9 +48,9 @@ Output:
                          spans 40; stacks, report 10)
   --sort KEY             top: own, total, name (own).
                          diff, report of two files: share, weight (share)
-  --cost KEY             diff, report of two files: compare the own cost of
-                         each function, or its total with what it calls (own)
-  --by KEY               top: add up by function, module or file (function)
+  --cost KEY             diff, report of two files: own or total cost (own)
+  --by KEY               top, diff, report of two files: group by function,
+                         module or file (function)
   --min PERCENT          tree, callers: leave out rows below this share (1)
   --depth N              tree, callers, stacks: at most N levels (64, 8, 12)
   --function TEXT        callers: start at functions whose name contains TEXT
@@ -59,7 +59,8 @@ Comparing:
   --before-track LIST    tracks of BEFORE, where they differ from --track
   --before-run N         the run of BEFORE, where it differs from --run
   --before-range A..B    range of BEFORE, where it differs from --range
-  --alias OLD=NEW        read module OLD of BEFORE as NEW; may be repeated
+  --alias OLD=NEW        read module OLD of BEFORE as NEW. repeatable.
+                         unavailable with --by file
 
   -h, --help             this text
   --version              the version

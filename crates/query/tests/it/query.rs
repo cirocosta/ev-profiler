@@ -611,6 +611,67 @@ fn side<'a>(picked: &'a Picked<'a>, costs: &'a Costs) -> Side<'a> {
 }
 
 #[test]
+fn a_module_total_counts_a_stack_once_after_aliases_merge_frames() {
+    use evp_query::{GroupBy, diff_by};
+
+    let before = stacks(&[
+        ("a@old;b@other;a@old;c@lib", 7),
+        ("d@old", 3),
+        ("unknown", 4),
+    ]);
+    let after = stacks(&[("a@app;b@app", 12), ("unknown", 4)]);
+    let pb = pick(&before, &Pick::default()).unwrap();
+    let pa = pick(&after, &Pick::default()).unwrap();
+    let (cb, ca) = (Costs::of(&pb.selection), Costs::of(&pa.selection));
+    let aliases = [("old".into(), "app".into()), ("other".into(), "app".into())];
+    let compare = |by, limit| {
+        diff_by(
+            side(&pb, &cb),
+            side(&pa, &ca),
+            &aliases,
+            DiffSort::Weight,
+            DiffCost::Total,
+            RowLimit::new(limit),
+            Some(by),
+        )
+    };
+    let d = compare(GroupBy::Module, 0).unwrap();
+    assert_eq!((d.changed, d.unchanged), (2, 1));
+    assert_eq!(d.rows[0].name, "lib");
+    assert_eq!(d.rows[0].status, Status::Gone);
+    assert_eq!(d.rows[1].name, "app");
+    assert_eq!(d.rows[1].before, Cost { own: 3, total: 10 });
+    assert_eq!(d.rows[1].after, Cost { own: 12, total: 12 });
+    let limited = compare(GroupBy::Module, 1).unwrap();
+    assert_eq!(limited.rows, d.rows[..1]);
+    assert_eq!((limited.changed, limited.unchanged), (2, 1));
+    assert_eq!(compare(GroupBy::File, 0).unwrap_err(), DiffError::FileAlias);
+}
+
+#[test]
+fn grouped_comparisons_distinguish_missing_and_literal_unknown_modules() {
+    use evp_query::{GroupBy, diff_by};
+
+    let before = stacks(&[("a", 2), ("b@(unknown)", 1)]);
+    let after = stacks(&[("a", 1), ("b@(unknown)", 2)]);
+    let pb = pick(&before, &Pick::default()).unwrap();
+    let pa = pick(&after, &Pick::default()).unwrap();
+    let (cb, ca) = (Costs::of(&pb.selection), Costs::of(&pa.selection));
+    let d = diff_by(
+        side(&pb, &cb),
+        side(&pa, &ca),
+        &[],
+        DiffSort::Share,
+        DiffCost::Own,
+        RowLimit::new(0),
+        Some(GroupBy::Module),
+    )
+    .unwrap();
+    assert_eq!(d.changed, 2);
+    assert_eq!([d.rows[0].name, d.rows[1].name], ["", "(unknown)"]);
+}
+
+#[test]
 fn diff_functions_match_by_name_and_module_and_order_by_change() {
     let before = stacks(&[
         ("main@app;parse@app", 20),
