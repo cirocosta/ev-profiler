@@ -1,0 +1,17 @@
+[package]
+name = "evp-import-chrome"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "decoders of Chrome traces and of the V8 CPU profiles they can hold"
+
+[lib]
+doctest = false
+
+[dependencies]
+evp-model.workspace = true
+evp-import-base.workspace = true
+evp-import-json.workspace = true
+
+[lints]
+workspace = true

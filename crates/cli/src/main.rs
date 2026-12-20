@@ -6,8 +6,8 @@ mod markdown;
 mod text;
 
 use args::{Args, Command, Parsed, UsageError};
-use ev_profile_import::{Format, MAX_BYTES, Options};
 use evp_analysis::{Costs, Sort};
+use evp_import::{Format, MAX_BYTES, Options};
 use evp_model::Profile;
 use evp_query as query;
 use evp_query::{
@@ -48,7 +48,7 @@ fn load(path: &Path, format: Option<Format>, run: Option<u32>) -> Result<Profile
             .take(MAX_BYTES + 1)
             .read_to_end(&mut bytes)
             .map_err(|error| at(path, error))?;
-        ev_profile_import::decode("", &bytes, &options)
+        evp_import::decode("", &bytes, &options)
     } else if path.is_dir() {
         // BUNDLE-1: a directory is a bundle or nothing. xcode turns it
         // into the export that the decoder reads.
@@ -64,14 +64,14 @@ fn load(path: &Path, format: Option<Format>, run: Option<u32>) -> Result<Profile
         }
         // the export is the content itself, and each half of it was
         // bounded when it was captured.
-        ev_profile_import::decode_as(Format::Instruments, &exported.xml, options.limits)
+        evp_import::decode_as(Format::Instruments, &exported.xml, options.limits)
     } else if let Some(run) = run {
         return Err(at(
             path,
             format!("run {run} was asked for, but only a .trace bundle has runs"),
         ));
     } else {
-        ev_profile_import::open(path, &options)
+        evp_import::open(path, &options)
     }
     .map_err(|error| at(path, error))
 }

@@ -1,0 +1,16 @@
+[package]
+name = "evp-import-stacks"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "decoders of the line formats: folded stacks, macOS sample, perf script"
+
+[lib]
+doctest = false
+
+[dependencies]
+evp-model.workspace = true
+evp-import-base.workspace = true
+
+[lints]
+workspace = true

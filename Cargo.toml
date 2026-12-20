@@ -14,7 +14,15 @@ evp-model = { path = "crates/model" }
 evp-analysis = { path = "crates/analysis" }
 evp-chart = { path = "crates/chart" }
 evp-query = { path = "crates/query" }
-ev-profile-import = { path = "crates/ev-profile-import" }
+evp-import-base = { path = "crates/import-base" }
+evp-import-json = { path = "crates/import-json" }
+evp-import-stacks = { path = "crates/import-stacks" }
+evp-import-pprof = { path = "crates/import-pprof" }
+evp-import-instruments = { path = "crates/import-instruments" }
+evp-import-chrome = { path = "crates/import-chrome" }
+evp-import-firefox = { path = "crates/import-firefox" }
+evp-import-speedscope = { path = "crates/import-speedscope" }
+evp-import = { path = "crates/import" }
 evp-record = { path = "crates/record" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

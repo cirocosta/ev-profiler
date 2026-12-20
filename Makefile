@@ -11,4 +11,4 @@ test:
 
 # how long large recordings take. budgets are in docs/scale.md.
 scale:
-	cargo test --locked --release -p ev-profile-import --test scale -- --ignored --nocapture
+	cargo test --locked --release -p evp-import --test scale -- --ignored --nocapture

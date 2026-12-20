@@ -20,8 +20,7 @@ struct Ran {
 /// Run in the directory of the Go profiles, so that paths in the output
 /// are short and the same on every machine.
 fn run_with(args: &[&str], stdin: &[u8]) -> Ran {
-    let fixtures =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ev-profile-import/tests/fixtures/pprof");
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../import/tests/fixtures/pprof");
     let mut child = Command::new(env!("CARGO_BIN_EXE_ev-profiler"))
         .args(args)
         .current_dir(fixtures)
