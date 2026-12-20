@@ -55,16 +55,6 @@ pub(crate) fn micros_to_nanos(text: &str) -> Option<u64> {
     }
 }
 
-/// JSON-6: a member that is `null` is absent. Any other value is set
-/// aside to be read later (JSON-17).
-pub(crate) fn aside<'a>(json: &mut Json<'a>) -> Result<Option<Json<'a>>, Flaw> {
-    Ok(if json.null()? {
-        None
-    } else {
-        Some(json.raw()?)
-    })
-}
-
 /// A node id: an integer from 0 to 4,294,967,295 (CPUPROFILE-4).
 fn node_id(json: &mut Json<'_>) -> Result<u32, Flaw> {
     json.peek()?;
@@ -123,7 +113,7 @@ impl<'a> Members<'a> {
             "endTime" => &mut self.end,
             _ => return json.skip(),
         };
-        *slot = aside(json)?;
+        *slot = json.nullable_raw()?;
         Ok(())
     }
 
@@ -243,9 +233,9 @@ impl CpuProfile {
             match &*key {
                 // required: null is not absent here.
                 "functionName" => name = Some(json.raw()?),
-                "url" => url = aside(json)?,
-                "lineNumber" => line = aside(json)?,
-                "scriptId" => script = aside(json)?,
+                "url" => url = json.nullable_raw()?,
+                "lineNumber" => line = json.nullable_raw()?,
+                "scriptId" => script = json.nullable_raw()?,
                 _ => json.skip()?,
             }
         }
@@ -308,9 +298,9 @@ impl CpuProfile {
                     // required: null is not absent here.
                     "id" => node = Some(json.raw()?),
                     "callFrame" => frame = Some(json.raw()?),
-                    "children" => children = aside(&mut json)?,
-                    "parent" => parent = aside(&mut json)?,
-                    "hitCount" => hits = aside(&mut json)?,
+                    "children" => children = json.nullable_raw()?,
+                    "parent" => parent = json.nullable_raw()?,
+                    "hitCount" => hits = json.nullable_raw()?,
                     _ => json.skip()?,
                 }
             }
@@ -431,7 +421,7 @@ impl CpuProfile {
         args.object()?;
         while let Some(key) = args.key()? {
             if key == "data" {
-                data = aside(&mut args)?;
+                data = args.nullable_raw()?;
             } else {
                 args.skip()?;
             }
@@ -443,8 +433,8 @@ impl CpuProfile {
         data.object()?;
         while let Some(key) = data.key()? {
             match &*key {
-                "cpuProfile" => profile = aside(&mut data)?,
-                "timeDeltas" => beside = aside(&mut data)?,
+                "cpuProfile" => profile = data.nullable_raw()?,
+                "timeDeltas" => beside = data.nullable_raw()?,
                 _ => data.skip()?,
             }
         }

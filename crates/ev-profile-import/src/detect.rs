@@ -88,10 +88,7 @@ fn json(text: &str) -> Result<Format, Flaw> {
     json.object()?;
     while let Some(key) = json.key()? {
         // JSON-6: a member that is null is absent.
-        let present = !json.null()?;
-        if present {
-            json.skip()?;
-        }
+        let present = json.nullable(Json::skip)?.is_some();
         if let Some(i) = NAMES.iter().position(|&name| name == key) {
             seen[i] = present;
         }

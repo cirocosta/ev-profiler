@@ -66,18 +66,6 @@ fn over(max: usize, what: &str) -> Flaw {
     format!("more than {max} {what}").into()
 }
 
-/// JSON-6: an optional member that is `null` is absent.
-fn optional<'a, T>(
-    json: &mut Json<'a>,
-    read: impl FnOnce(&mut Json<'a>) -> Result<T, Flaw>,
-) -> Result<Option<T>, Flaw> {
-    if json.null()? {
-        Ok(None)
-    } else {
-        read(json).map(Some)
-    }
-}
-
 /// A JSON integer from 0 to `max`. Anything else is a positional error.
 fn integer_up_to(json: &mut Json<'_>, max: u64) -> Result<u64, Flaw> {
     json.peek()?;
@@ -161,7 +149,7 @@ impl<'a, const N: usize> Table<'a, N> {
             if key == "length" {
                 length = Some(json.unsigned()?);
             } else if let Some(i) = names.iter().position(|&name| name == key) {
-                members[i] = optional(json, Json::raw)?;
+                members[i] = json.nullable_raw()?;
             } else {
                 json.skip()?;
             }
@@ -240,7 +228,7 @@ impl<'a> Document<'a> {
         json.object()?;
         while let Some(key) = json.key()? {
             // JSON-37: of a member that is written twice, the last counts.
-            let value = optional(&mut json, Json::raw)?;
+            let value = json.nullable_raw()?;
             match &*key {
                 "meta" => meta = value,
                 "threads" => threads = value,
@@ -291,8 +279,8 @@ fn sample_units<'a>(json: &mut Json<'a>) -> Result<Units<'a>, Flaw> {
     json.object()?;
     while let Some(key) = json.key()? {
         match &*key {
-            "time" => time = optional(json, Json::string)?,
-            "threadCPUDelta" => cpu = optional(json, Json::string)?,
+            "time" => time = json.nullable(Json::string)?,
+            "threadCPUDelta" => cpu = json.nullable(Json::string)?,
             _ => json.skip()?,
         }
     }
@@ -309,7 +297,9 @@ fn idle_category(json: &mut Json<'_>) -> Result<Option<u32>, Flaw> {
         json.object()?;
         while let Some(key) = json.key()? {
             if key == "name" {
-                found = optional(json, Json::string)?.is_some_and(|name| name == "Idle");
+                found = json
+                    .nullable(Json::string)?
+                    .is_some_and(|name| name == "Idle");
             } else {
                 json.skip()?;
             }
@@ -343,14 +333,14 @@ impl Meta {
             let json = &mut json;
             match &*key {
                 "preprocessedProfileVersion" => {
-                    version = optional(json, |json| integer_up_to(json, u64::from(u32::MAX)))?;
+                    version = json.nullable(|json| integer_up_to(json, u64::from(u32::MAX)))?;
                 }
-                "version" => gecko = optional(json, Json::skip)?.is_some(),
-                "symbolicated" => symbolicated = optional(json, Json::boolean)?,
-                "sampleUnits" => units = optional(json, sample_units)?,
-                "categories" => idle = optional(json, idle_category)?.flatten(),
+                "version" => gecko = json.nullable(Json::skip)?.is_some(),
+                "symbolicated" => symbolicated = json.nullable(Json::boolean)?,
+                "sampleUnits" => units = json.nullable(sample_units)?,
+                "categories" => idle = json.nullable(idle_category)?.flatten(),
                 "initialSelectedThreads" => {
-                    preferred = optional(json, first_selected)?.flatten();
+                    preferred = json.nullable(first_selected)?.flatten();
                 }
                 _ => json.skip()?,
             }
@@ -415,7 +405,7 @@ fn read_libraries(json: Json<'_>) -> Result<Vec<Cow<'_, str>>, Flaw> {
         json.object()?;
         while let Some(key) = json.key()? {
             if key == "name" {
-                name = optional(&mut json, Json::string)?;
+                name = json.nullable(Json::string)?;
             } else {
                 json.skip()?;
             }
@@ -976,26 +966,26 @@ impl<'a> Thread<'a> {
         while let Some(key) = json.key()? {
             match &*key {
                 "name" => thread.name = Some(json.string()?),
-                "processName" => thread.process = optional(json, Json::string)?,
+                "processName" => thread.process = json.nullable(Json::string)?,
                 "pid" => thread.pid = Id::read(json)?,
                 "tid" => thread.tid = Id::read(json)?,
                 "samples" => {
                     let read = |json: &mut _| Table::read(json, SAMPLES, MAX_ROWS, rows);
-                    thread.samples = optional(json, read)?;
+                    thread.samples = json.nullable(read)?;
                 }
                 "markers" => {
                     let read = |json: &mut _| Table::read(json, MARKERS, MAX_ROWS, rows);
-                    thread.markers = optional(json, read)?;
+                    thread.markers = json.nullable(read)?;
                 }
-                "stringArray" => thread.strings = optional(json, Json::raw)?,
-                "sources" => thread.sources = optional(json, Json::raw)?,
-                "stackTable" => thread.stack = optional(json, Json::raw)?,
-                "frameTable" => thread.frame = optional(json, Json::raw)?,
-                "funcTable" => thread.function = optional(json, Json::raw)?,
-                "resourceTable" => thread.resource = optional(json, Json::raw)?,
-                "libs" => thread.libraries = optional(json, Json::raw)?,
+                "stringArray" => thread.strings = json.nullable_raw()?,
+                "sources" => thread.sources = json.nullable_raw()?,
+                "stackTable" => thread.stack = json.nullable_raw()?,
+                "frameTable" => thread.frame = json.nullable_raw()?,
+                "funcTable" => thread.function = json.nullable_raw()?,
+                "resourceTable" => thread.resource = json.nullable_raw()?,
+                "libs" => thread.libraries = json.nullable_raw()?,
                 "jsAllocations" | "nativeAllocations" => {
-                    thread.allocations |= optional(json, Json::skip)?.is_some();
+                    thread.allocations |= json.nullable(Json::skip)?.is_some();
                 }
                 _ => json.skip()?,
             }
@@ -1124,7 +1114,7 @@ impl<'a> SharedTables<'a> {
             let mut json = shared.clone().named(what);
             json.object()?;
             while let Some(key) = json.key()? {
-                let value = optional(&mut json, Json::raw)?;
+                let value = json.nullable_raw()?;
                 match &*key {
                     "stringArray" => array = value,
                     "sources" => sources = value,

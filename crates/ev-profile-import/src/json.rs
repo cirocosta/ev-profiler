@@ -141,6 +141,25 @@ impl<'a> Json<'a> {
         Ok(true)
     }
 
+    /// JSON-6: a member that is `null` is absent. Any other value is
+    /// read by `read`.
+    pub fn nullable<T>(
+        &mut self,
+        read: impl FnOnce(&mut Self) -> Result<T, Flaw>,
+    ) -> Result<Option<T>, Flaw> {
+        if self.null()? {
+            Ok(None)
+        } else {
+            read(self).map(Some)
+        }
+    }
+
+    /// JSON-6, JSON-17: set a value aside to be read later, unless it
+    /// is `null`.
+    pub fn nullable_raw(&mut self) -> Result<Option<Json<'a>>, Flaw> {
+        self.nullable(Self::raw)
+    }
+
     pub fn boolean(&mut self) -> Result<bool, Flaw> {
         self.space();
         let value = self.byte() == Some(b't');
@@ -751,6 +770,27 @@ mod tests {
         json.end().unwrap();
         assert_eq!((n, list, none), (7, vec![true, false], true));
         assert_eq!(json.offset(), doc.len());
+    }
+
+    #[test]
+    fn json_6_17_a_null_is_absent_and_another_value_is_read_or_set_aside() {
+        let mut json = Json::new("[null, \"a\", null, [7]]", "test");
+        json.array().unwrap();
+        assert!(json.element().unwrap());
+        assert_eq!(json.nullable(Json::string).unwrap(), None);
+        assert!(json.element().unwrap());
+        assert_eq!(json.nullable(Json::string).unwrap().as_deref(), Some("a"));
+        assert!(json.element().unwrap());
+        assert!(json.nullable_raw().unwrap().is_none());
+        assert!(json.element().unwrap());
+        let mut aside = json.nullable_raw().unwrap().unwrap();
+        assert!(!json.element().unwrap());
+        json.end().unwrap();
+        aside.array().unwrap();
+        assert!(aside.element().unwrap());
+        assert_eq!(aside.unsigned().unwrap(), 7);
+        // the value is still held to its kind.
+        assert!(Json::new("7", "test").nullable(Json::string).is_err());
     }
 
     #[test]

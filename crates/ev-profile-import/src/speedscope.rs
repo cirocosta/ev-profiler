@@ -156,21 +156,10 @@ struct OpenFrame {
     span: usize,
 }
 
-/// JSON-6: a member that is null is absent.
-fn optional<'a, T>(
-    json: &mut Json<'a>,
-    read: impl FnOnce(&mut Json<'a>) -> Result<T, Flaw>,
-) -> Result<Option<T>, Flaw> {
-    if json.null()? {
-        Ok(None)
-    } else {
-        read(json).map(Some)
-    }
-}
-
-/// JSON-17: a value set aside, to be read when its turn comes.
+/// JSON-6, JSON-17: a value that is not `null`, set aside to be read
+/// when its turn comes.
 fn member<'a>(json: &mut Json<'a>, what: &'static str) -> Result<Option<Json<'a>>, Flaw> {
-    Ok(optional(json, Json::raw)?.map(|value| value.named(what)))
+    Ok(json.nullable_raw()?.map(|value| value.named(what)))
 }
 
 /// SPEEDSCOPE-43: an index that names a profile. Anything else is a
@@ -254,10 +243,10 @@ impl Reader {
         while let Some(key) = json.key()? {
             match &*key {
                 "name" => name = Some(json.string()?),
-                "file" => file = optional(json, Json::string)?,
-                "line" => line = optional(json, Json::integer)?,
+                "file" => file = json.nullable(Json::string)?,
+                "line" => line = json.nullable(Json::integer)?,
                 // the type is checked and the value dropped.
-                "col" => drop(optional(json, Json::integer)?),
+                "col" => drop(json.nullable(Json::integer)?),
                 _ => json.skip()?,
             }
         }

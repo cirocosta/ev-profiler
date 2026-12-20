@@ -6,7 +6,7 @@
 //! ends: metadata names a thread wherever it stands, begin and end
 //! events pair up by time, and the chunks of a profile apply by time.
 
-use crate::cpuprofile::{CpuProfile, Stats, aside, micros_to_nanos};
+use crate::cpuprofile::{CpuProfile, Stats, micros_to_nanos};
 use crate::demangle::demangle;
 use crate::error::Flaw;
 use crate::json::{Json, ValueKind, scaled_sum};
@@ -180,7 +180,7 @@ impl<'a> Event<'a> {
                 "ts" => event.ts = number(json)?,
                 "dur" => event.dur = number(json)?,
                 "id" => event.id = raw_id(json, text)?,
-                "args" => event.args = aside(json)?,
+                "args" => event.args = json.nullable_raw()?,
                 _ => json.skip()?,
             }
         }
