@@ -660,21 +660,19 @@ fn pick_13_spans_of_another_recording_line_up_by_one_instant() {
 #[test]
 fn cover_3_a_mark_after_the_last_sample_is_not_recorded_time() {
     let mut b = Builder::new("test");
-    let f = b.symbol(SymbolRef::new("f")).unwrap();
-    let path = b.path(&[f]).unwrap();
-    let spec = TrackSpec::new("t", Kind::Points, Unit::Time);
-    let t = b.track(spec).unwrap();
-    b.point(t, 0, 1, path).unwrap();
-    b.point(t, 10, 1, path).unwrap();
+    let work = b.symbol(SymbolRef::new("work")).unwrap();
+    let path = b.path(&[work]).unwrap();
+    let spec = TrackSpec::new("samples", Kind::Points, Unit::Time);
+    let track = b.track(spec).unwrap();
+    b.point(track, 0, 1, path).unwrap();
+    b.point(track, 10, 1, path).unwrap();
     // an event of the application, long after the sampler stopped.
-    b.mark(t, 1000, f).unwrap();
-    let p = b.finish().unwrap();
+    b.mark(track, 1000, work).unwrap();
+    let profile = b.finish().unwrap();
     let coverage = |window: Range<u64>| {
-        let c = Selection::track(&p, t)
-            .within(&[window])
-            .unwrap()
-            .coverage();
-        (c.sampled, c.empty, c.unrecorded)
+        let selection = Selection::track(&profile, track).within(&[window]).unwrap();
+        let coverage = selection.coverage();
+        (coverage.sampled, coverage.empty, coverage.unrecorded)
     };
     assert_eq!(coverage(500..600), (0, 0, 1));
     assert_eq!(coverage(3..8), (0, 1, 0));
@@ -685,14 +683,14 @@ fn cover_3_a_mark_after_the_last_sample_is_not_recorded_time() {
 #[test]
 fn cover_4_sel_13_an_interval_in_two_windows_is_one_sample_held() {
     let mut b = Builder::new("test");
-    let f = b.symbol(SymbolRef::new("f")).unwrap();
-    let path = b.path(&[f]).unwrap();
-    let spec = TrackSpec::new("t", Kind::Intervals, Unit::Time);
-    let t = b.track(spec).unwrap();
-    b.span(t, 0..10, path).unwrap();
-    b.span(t, 10..12, path).unwrap();
-    let p = b.finish().unwrap();
-    let selection = Selection::track(&p, t)
+    let work = b.symbol(SymbolRef::new("work")).unwrap();
+    let path = b.path(&[work]).unwrap();
+    let spec = TrackSpec::new("spans", Kind::Intervals, Unit::Time);
+    let track = b.track(spec).unwrap();
+    b.span(track, 0..10, path).unwrap();
+    b.span(track, 10..12, path).unwrap();
+    let profile = b.finish().unwrap();
+    let selection = Selection::track(&profile, track)
         .within(&[0..3, 5..8, 9..11])
         .unwrap();
     // the first interval reaches into all three windows, and the
