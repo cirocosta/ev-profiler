@@ -2,7 +2,7 @@
 //! same files. See tests/fixtures/pprof/README.md.
 
 use evp_analysis::{Costs, Selection};
-use evp_import::{Options, open};
+use evp_import::{Options, decode, open};
 use evp_model::{Kind, Unit};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -125,4 +125,19 @@ fn contention_profiles_agree_with_go_tool_pprof() {
     check("mutex.pprof", "delay", Unit::Time, "ns");
     check("mutex.pprof", "contentions", Unit::Count, "");
     check("block.pprof", "delay", Unit::Time, "ns");
+}
+
+#[test]
+fn a_profile_is_found_by_its_content_whatever_its_name() {
+    // what a pipe gives: the bytes and no name to go by. a real profile
+    // has samples, mappings, locations and functions between its sample
+    // types and its strings.
+    for fixture_name in ["cpu.pprof", "allocs.pprof", "mutex.pprof", "block.pprof"] {
+        let bytes = std::fs::read(fixture(fixture_name)).unwrap();
+        for name in ["", "stdin", "profile", "cpu.out"] {
+            let profile = decode(name, &bytes, &Options::default())
+                .unwrap_or_else(|error| panic!("{fixture_name} as {name:?}: {error}"));
+            assert_eq!(profile.format(), "pprof");
+        }
+    }
 }

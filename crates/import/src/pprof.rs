@@ -216,7 +216,10 @@ pub(crate) fn looks_like(bytes: &[u8]) -> bool {
         match fields.next() {
             Ok(Some((1, Value::Bytes(_)))) => types = true,
             Ok(Some((6, Value::Bytes(_)))) => strings = true,
-            // these fields have one wire type. anything else is not pprof.
+            // samples, mappings, locations and functions.
+            Ok(Some((2..=5, Value::Bytes(_)))) => {}
+            // the first six fields are messages or strings. one of them
+            // with another wire type is not pprof.
             Ok(Some((1..=6, _))) | Err(_) => return false,
             Ok(Some(_)) => {}
             Ok(None) => return types && strings,
