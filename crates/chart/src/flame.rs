@@ -45,14 +45,20 @@ pub struct Drawn {
 // when even the widest row is small.
 const BLOCK: usize = 8;
 const LONG_ROW: usize = 8192;
+// below this density a direct search was faster when zooming.
+const BARS_PER_PIXEL: usize = 48;
+
+#[derive(Debug)]
+struct Row {
+    bars: Range<usize>,
+    block: usize,
+}
 
 #[derive(Debug, Default)]
 pub struct Flame {
-    // the rows one after the other: row r is bars[starts[r]..starts[r + 1]].
     bars: Vec<Bar>,
-    starts: Vec<usize>,
-    // last end of each complete block of bars. only blocks wholly
-    // inside one visible row are searched together.
+    rows: Vec<Row>,
+    // last end of each complete block in a long row.
     ends: Vec<u64>,
     total: u64,
 }
@@ -69,37 +75,33 @@ impl Flame {
     pub fn rebuild(&mut self, costs: &Costs) {
         self.total = costs.total();
         self.bars.clear();
-        self.starts.clear();
-        self.starts.push(0);
+        self.rows.clear();
+        self.ends.clear();
         // the root spans everything and is in no row.
         self.place(costs, PathId::ROOT, 0);
-        let mut row = 0;
+        let mut first = 0;
         // the children of one row, in its order, are the next.
-        while self.starts[row] < self.bars.len() {
-            self.starts.push(self.bars.len());
-            for i in self.starts[row]..self.starts[row + 1] {
+        while first < self.bars.len() {
+            let last = self.bars.len();
+            self.finish_row(first);
+            for i in first..last {
                 let Bar { path, offset, .. } = self.bars[i];
                 self.place(costs, path, offset);
             }
-            row += 1;
+            first = last;
         }
-        self.index_rows();
     }
 
-    fn index_rows(&mut self) {
-        self.ends.clear();
-        if self
-            .starts
-            .windows(2)
-            .any(|pair| pair[1] - pair[0] >= LONG_ROW)
-        {
-            self.ends.extend(
-                self.bars
-                    .as_chunks::<BLOCK>()
-                    .0
-                    .iter()
-                    .map(|bars| bars[BLOCK - 1].end()),
-            );
+    fn finish_row(&mut self, first: usize) {
+        let bars = &self.bars[first..];
+        self.rows.push(Row {
+            bars: first..self.bars.len(),
+            block: self.ends.len(),
+        });
+        if bars.len() >= LONG_ROW {
+            let (blocks, _) = bars.as_chunks::<BLOCK>();
+            self.ends
+                .extend(blocks.iter().map(|block| block[BLOCK - 1].end()));
         }
     }
 
@@ -126,18 +128,15 @@ impl Flame {
     /// how many rows there are. Row 0 holds the
     /// outermost callers.
     pub fn rows(&self) -> usize {
-        // a layout that was never built has no rows either.
-        self.starts.len().saturating_sub(1)
+        self.rows.len()
     }
 
     /// The bars of a row from left to right. A row that does not exist
     /// is empty.
     pub fn row(&self, row: usize) -> &[Bar] {
-        if row < self.rows() {
-            &self.bars[self.starts[row]..self.starts[row + 1]]
-        } else {
-            &[]
-        }
+        self.rows
+            .get(row)
+            .map_or(&[], |r| &self.bars[r.bars.clone()])
     }
 
     /// the bars of a row that reach into a range of weight.
@@ -199,12 +198,11 @@ impl Flame {
             return 0;
         }
         let (first, bars) = self.visible(row, shown);
-        // zoomed rows usually skip just a few bars. only consult the
-        // index at a density of at least one block per pixel.
-        if bars.len() >= LONG_ROW && width > 0 && bars.len() / BLOCK >= width as usize {
-            let base = self.starts[row] + first;
+        // zoomed rows usually skip just a few bars.
+        if bars.len() >= LONG_ROW && width > 0 && bars.len() / BARS_PER_PIXEL >= width as usize {
+            let ends = &self.ends[self.rows[row].block..];
             draw(bars, shown, width, out, |i, reach| {
-                skip_blocks(&bars[i..], base + i, &self.ends, reach)
+                skip_blocks(&bars[i..], first + i, ends, reach)
             })
         } else {
             draw(bars, shown, width, out, |i, reach| {
@@ -437,18 +435,20 @@ mod tests {
     fn dense_rows_ignore_cross_row_blocks_and_drop_stale_ends() {
         let mut flame = Flame::default();
         for count in [LONG_ROW + 31, 4, LONG_ROW, 0] {
-            flame.bars.clear();
+            flame.rebuild(&Costs::default());
+            assert_eq!(flame.ends, []);
             // high ends to the left and low ends to the right break
             // the ordering outside the middle row.
             flame.bars.extend([bar(0, 100_000); 5]);
+            flame.finish_row(0);
             let n = u64::try_from(count).unwrap();
             flame.bars.extend((0..n).map(|i| bar(i * 3, i * 3 + 1)));
+            flame.finish_row(5);
             flame.bars.extend([bar(0, 1); 7]);
-            flame.starts = vec![0, 5, 5 + count, flame.bars.len()];
-            flame.index_rows();
+            flame.finish_row(5 + count);
             assert_eq!(flame.ends.is_empty(), count < LONG_ROW);
 
-            for width in [0, 1, 73, 1024, 1025, u32::MAX] {
+            for width in [0, 1, 73, 170, 171, 172, u32::MAX] {
                 for first in 0..BLOCK as u64 {
                     let shown = first..(3 * n).saturating_sub(first).max(first);
                     let mut out = Vec::new();
@@ -461,6 +461,46 @@ mod tests {
                     assert_eq!((actual, tail), (expected, after));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_dense_second_row_uses_its_own_ends_across_the_density_threshold() {
+        let mut flame = Flame::default();
+        let mut random = Random(0x2545_F491_4F6C_DD1D);
+        for first in [0, LONG_ROW + 3] {
+            let mut offset = 0;
+            for _ in 0..LONG_ROW + 3 {
+                let total = if random.below(100) == 0 { 3000 } else { 1 };
+                flame.bars.push(bar(offset, offset + total));
+                offset += total + random.below(7);
+            }
+            flame.finish_row(first);
+        }
+        let bars = flame.row(1);
+        let threshold = u32::try_from(bars.len() / BARS_PER_PIXEL).unwrap();
+        for width in [1, threshold - 1, threshold, threshold + 1] {
+            let shown = 0..bars.last().unwrap().end();
+            let mut out = Vec::new();
+            let after = flame.draw(1, &shown, width, &mut out);
+            let mut expected = Vec::new();
+            let mut hidden = 0;
+            for &bar in bars {
+                let left = edge(&shown, width, bar.offset);
+                let right = edge(&shown, width, bar.end());
+                if left == right {
+                    hidden += 1;
+                } else {
+                    expected.push(Drawn {
+                        bar,
+                        left,
+                        right,
+                        hidden,
+                    });
+                    hidden = 0;
+                }
+            }
+            assert_eq!((out, after), (expected, hidden));
         }
     }
 
