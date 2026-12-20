@@ -149,6 +149,12 @@ A frame without a name is shown by its address (`0x7ff0`).
   `[no stack]`. A note counts distinct locations that use an address
   for a missing name in at least one frame. Only locations in samples
   with positive weight count, once across all tracks.
+- **Addresses.** A nonzero address in the mapping's half-open range
+  `[memory_start, memory_limit)` becomes `+0x197be1 (build abc123)`
+  when the mapping records a build ID of 1 to 256 visible ASCII bytes.
+  The offset is `address - memory_start + file_offset`. On overflow, an
+  invalid or missing ID, or an unusable range, the name stays absolute.
+  The reader uses the recorded ID verbatim without opening the binary.
 - **Not read.** Labels (a note counts the samples that carry them),
   `time_nanos`, comments. `duration_nanos` and the period appear only
   in notes.

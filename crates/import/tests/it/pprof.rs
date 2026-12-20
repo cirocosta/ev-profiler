@@ -330,6 +330,51 @@ fn unsymbolized_and_empty_stacks_still_have_a_name() {
 }
 
 #[test]
+fn mapped_addresses_use_exact_build_ids_and_checked_file_offsets() {
+    let mapped = |start, limit, offset, addr, build: &[u8]| {
+        let mapping = Message::default()
+            .number(1, 1)
+            .number(2, start)
+            .number(3, limit)
+            .number(4, offset)
+            .number(5, 9)
+            .number(6, 12);
+        let m = Message::default()
+            .message(1, &value_type(1, 2))
+            .message(2, &sample(&[1, 2, 3], &[5]))
+            .message(3, &mapping)
+            .message(4, &location(1, 1, addr, &[]))
+            .message(4, &location(2, 1, addr, &[1]))
+            .message(4, &location(3, 1, addr, &[2]))
+            .message(5, &function(1, 0, 0, 0))
+            .message(5, &function(2, 5, 8, 10));
+        let p = read(&strings(m).bytes(6, build)).unwrap();
+        let path = p.tracks()[0].samples()[0].path;
+        let frames = p.frames(path);
+        assert_eq!(frames[1], frames[2]);
+        assert_eq!(names(&p, path)[0], "main.main");
+        let symbol = p.symbol(frames[2]);
+        assert_eq!(&*symbol.module, "app");
+        symbol.name.to_string()
+    };
+    assert_eq!(mapped(10, 20, 16, 10, b"abc/123"), "+0x10 (build abc/123)");
+    assert_eq!(mapped(0, 20, 16, 19, b"ABC"), "+0x23 (build ABC)");
+    assert_eq!(mapped(10, 20, 0, 9, b"abc"), "0x9");
+    assert_eq!(mapped(10, 20, 0, 20, b"abc"), "0x14");
+    assert_eq!(mapped(10, 0, 0, 12, b"abc"), "0xc");
+    assert_eq!(mapped(10, 20, u64::MAX, 11, b"abc"), "0xb");
+    for bad in [
+        b"".as_slice(),
+        b"abc def",
+        b"abc\n",
+        b"abc\xff",
+        &[b'x'; 257],
+    ] {
+        assert_eq!(mapped(10, 20, 16, 10, bad), "0xa");
+    }
+}
+
+#[test]
 fn a_literal_hex_name_does_not_intern_as_an_address() {
     let m = Message::default()
         .message(1, &value_type(1, 2))

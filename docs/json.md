@@ -262,7 +262,9 @@ address groups across the two selections, including unchanged and omitted
 groups. It is absent when zero. Rows for these groups have
 `"address": "absolute"`. A function literally named `0x42` has no such
 field. Two recordings can load the same code at different addresses, or
-different code at the same address.
+different code at the same address. A row identified by a file offset
+and a build ID has `"address": "build_offset"`. The name includes both
+values. These rows do not contribute to `raw_addresses`.
 
 In `diff` the two wholes are `before.selection.weight` (`B`) and
 `after.selection.weight` (`A`). For a row with costs `b` and `a`, the

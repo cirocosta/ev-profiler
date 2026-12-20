@@ -221,6 +221,62 @@ fn diff_marks_absolute_addresses_even_when_rows_are_limited() {
 }
 
 #[test]
+fn diff_matches_a_relocated_address_only_in_the_same_build() {
+    // one location in lib at start + 2, mapped at file offset 16.
+    // all the variable fields fit in one protobuf byte.
+    let profile = |start: u8, build: u8, weight: u8| {
+        let mut bytes = b"\x0a\x04\x08\x01\x10\x02\x12\x04\x08\x01\x10".to_vec();
+        bytes.extend([
+            weight,
+            0x1a,
+            12,
+            8,
+            1,
+            16,
+            start,
+            24,
+            start + 10,
+            32,
+            16,
+            40,
+            3,
+            48,
+            build,
+        ]);
+        bytes.extend([0x22, 6, 8, 1, 16, 1, 24, start + 2]);
+        bytes.extend(b"\x32\x00\x32\x03cpu\x32\x0bnanoseconds\x32\x03lib\x32\x03abc\x32\x03def");
+        bytes
+    };
+    let path = std::env::temp_dir().join(format!("ev-relocation-{}.pprof", std::process::id()));
+    let mut before = std::fs::File::create_new(&path).unwrap();
+    before.write_all(&profile(32, 4, 7)).unwrap();
+    drop(before);
+    let file = path.to_str().unwrap();
+    for (build, changes) in [(4, 1), (5, 2), (0, 2)] {
+        let after = profile(88, build, 3);
+        let args = ["diff", file, "-", "--sort", "weight"];
+        let ran = run_with(&[&args[..], &["--json"]].concat(), &after);
+        assert_eq!(ran.status, 0, "{}", ran.err);
+        let value: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+        let diff = &value["diff"];
+        assert_eq!(diff["changed"], changes);
+        assert_eq!(diff["rows"][0]["address"], "build_offset");
+        assert_eq!(diff["rows"][0]["name"], "+0x12 (build abc)");
+        assert_eq!(diff["rows"][0]["before"]["own"], 7);
+        assert_eq!(diff["rows"][changes - 1]["after"]["own"], 3);
+        assert_eq!(diff.get("raw_addresses").is_some(), build == 0);
+        for command in ["diff", "report"] {
+            let ran = run_with(&[command, file, "-", "--sort", "weight"], &after);
+            assert_eq!(ran.status, 0, "{}", ran.err);
+            assert!(ran.out.contains("+0x12 (build abc)"));
+            assert_eq!(ran.out.contains("absolute address"), build == 0);
+            assert_eq!(ran.out.contains("+0x12 (build def)"), build == 5);
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn diff_total_cost_is_asked_for_and_says_that_rows_overlap() {
     let args = [
         "diff",

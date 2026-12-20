@@ -21,6 +21,8 @@ pub enum SymbolOrigin {
     #[default]
     Named,
     Absolute,
+    /// File offset with the complete build ID recorded by pprof.
+    BuildOffset,
 }
 
 /// A function or a named event. An empty `module` or `file`, or a zero

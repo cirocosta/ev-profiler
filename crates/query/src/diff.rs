@@ -155,6 +155,7 @@ fn address<S: serde::Serializer>(origin: &SymbolOrigin, to: S) -> Result<S::Ok, 
     match origin {
         SymbolOrigin::Named => to.serialize_none(),
         SymbolOrigin::Absolute => to.serialize_str("absolute"),
+        SymbolOrigin::BuildOffset => to.serialize_str("build_offset"),
     }
 }
 
