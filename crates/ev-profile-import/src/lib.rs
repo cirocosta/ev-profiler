@@ -15,6 +15,7 @@ mod index;
 mod instruments;
 mod json;
 mod perf;
+mod position;
 mod pprof;
 mod proto;
 mod sample;

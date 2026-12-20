@@ -67,6 +67,7 @@ const UNRESOLVED: &str = "a ref to an id that is not defined, or that another el
 /// held (XML-10).
 mod xml {
     use crate::error::Flaw;
+    use crate::position::Position;
 
     /// XML-10: how many elements may be open at once.
     pub(super) const MAX_DEPTH: usize = 32;
@@ -138,35 +139,20 @@ mod xml {
             self.open.len()
         }
 
-        /// XML-41: the line of a byte offset and the column in it, both
-        /// from 1. A column is a character, not a byte.
-        pub fn position(&self, at: usize) -> (usize, usize) {
-            let before = &self.doc.as_bytes()[..at.min(self.doc.len())];
-            // only on the way out with an error: speed does not matter.
-            #[allow(clippy::naive_bytecount)]
-            let line = before.iter().filter(|&&b| b == b'\n').count() + 1;
-            let start = before
-                .iter()
-                .rposition(|&b| b == b'\n')
-                .map_or(0, |i| i + 1);
-            let column = before[start..]
-                .iter()
-                .filter(|&&b| b & 0xC0 != 0x80)
-                .count()
-                + 1;
-            (line, column)
+        /// XML-41: the position of a byte offset.
+        pub fn position(&self, at: usize) -> Position {
+            Position::of(self.doc, at)
         }
 
         /// XML-40, XML-41: a message that holds a position and nothing
         /// of the document.
         pub fn flaw(&self, what: &str, at: usize) -> Flaw {
-            let (line, column) = self.position(at);
-            format!("{what} at line {line}, column {column}").into()
+            format!("{what} at {}", self.position(at)).into()
         }
 
         /// XML-41: the model refused what the element at `at` holds.
         pub fn refused(&self, error: ev_profile::BuildError, at: usize) -> Flaw {
-            Flaw::Build(error, Some(self.position(at).0))
+            Flaw::Build(error, Some(self.position(at).line))
         }
 
         /// XML-12

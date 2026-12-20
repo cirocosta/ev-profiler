@@ -809,11 +809,6 @@ impl<'a> Trace<'a> {
 
     /// TRACE-38, TRACE-48: what the reader should know, in a fixed order.
     fn notes(&self, json: &Json<'_>) -> Vec<String> {
-        // JSON-34: a place in the whole document.
-        let place = |at| match json.invalid_at(at) {
-            Flaw::Malformed(what) => what.rsplit_once(" at ").map(|(_, place)| place.to_owned()),
-            Flaw::Build(..) => None,
-        };
         let mut notes = Vec::new();
         if self.cut {
             notes.push("The event array has no closing bracket: the trace may be cut short".into());
@@ -833,7 +828,8 @@ impl<'a> Trace<'a> {
             ),
         ] {
             if skipped.count > 0 {
-                let first = place(skipped.first).unwrap_or_default();
+                // JSON-34: a place in the whole document.
+                let first = json.position(skipped.first);
                 let count = skipped.count;
                 notes.push(format!(
                     "Skipped events {what} ({count}), the first at {first}"

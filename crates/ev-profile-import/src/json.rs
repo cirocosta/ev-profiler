@@ -7,6 +7,7 @@
 //! read later; positions in errors stay positions in the whole document.
 
 use crate::error::Flaw;
+use crate::position::Position;
 use std::borrow::Cow;
 
 /// JSON-33: how deep arrays and objects may nest.
@@ -61,23 +62,16 @@ impl<'a> Json<'a> {
         self.at
     }
 
-    /// JSON-27, JSON-34: the position is counted in the whole document.
+    /// JSON-34: the position of a byte offset, counted in the whole
+    /// document.
+    pub fn position(&self, at: usize) -> Position {
+        Position::of(self.doc, at)
+    }
+
+    /// JSON-27: a message that holds a position and nothing of the
+    /// document.
     pub fn invalid_at(&self, at: usize) -> Flaw {
-        let before = &self.doc.as_bytes()[..at.min(self.doc.len())];
-        // only on the way out with an error: speed does not matter.
-        #[allow(clippy::naive_bytecount)]
-        let line = before.iter().filter(|&&b| b == b'\n').count() + 1;
-        let start = before
-            .iter()
-            .rposition(|&b| b == b'\n')
-            .map_or(0, |i| i + 1);
-        // a column is a character, not a byte.
-        let column = before[start..]
-            .iter()
-            .filter(|&&b| b & 0xC0 != 0x80)
-            .count()
-            + 1;
-        format!("invalid {} at line {line}, column {column}", self.what).into()
+        format!("invalid {} at {}", self.what, self.position(at)).into()
     }
 
     pub fn invalid(&self) -> Flaw {
