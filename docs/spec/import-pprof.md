@@ -120,6 +120,11 @@ Only these fields are read. Numbers are protobuf field numbers.
   duration in seconds with three decimals.
 - **PPROF-25** When samples carry labels, a note says how many samples
   had labels and that labels are not used.
+- **PPROF-28** When an address stands in for a missing function name,
+  a note counts the distinct location ids that needed this fallback.
+  Count a location once across inline frames, samples and tracks. Exclude
+  unused locations, samples without positive weights and `[no stack]`.
+  An available system name counts as a name.
 
 ## Limits
 

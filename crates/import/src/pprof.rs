@@ -248,6 +248,7 @@ struct Reader<'a> {
     resolved: Vec<Option<Range<usize>>>,
     frames: Vec<SymbolId>,
     no_stack: Option<SymbolId>,
+    unnamed_locations: usize,
 }
 
 impl Reader<'_> {
@@ -270,7 +271,10 @@ impl Reader<'_> {
             None => "".into(),
         };
         let module = module.rsplit(['/', '\\']).next().unwrap_or_default();
-        let address = format!("0x{:x}", location.address);
+        // Most locations have names. Only format the address on fallback,
+        // sharing it between unnamed inline frames at the same location.
+        let address = std::cell::OnceCell::new();
+        let fallback = || address.get_or_init(|| format!("0x{:x}", location.address));
         let start = self.frames.len();
         for &function in tables.lines[location.lines.clone()].iter().rev() {
             let row = tables
@@ -283,7 +287,7 @@ impl Reader<'_> {
                 name = tables.string(function.system_name)?;
             }
             let name = if name.is_empty() {
-                address.as_str().into()
+                fallback().as_str().into()
             } else {
                 demangle(&name)
             };
@@ -293,8 +297,11 @@ impl Reader<'_> {
             self.frames.push(self.builder.symbol(symbol)?);
         }
         if location.lines.is_empty() {
-            let symbol = SymbolRef::new(&address).module(module);
+            let symbol = SymbolRef::new(fallback()).module(module);
             self.frames.push(self.builder.symbol(symbol)?);
+        }
+        if address.get().is_some() {
+            self.unnamed_locations += 1;
         }
         let range = start..self.frames.len();
         self.resolved[at] = Some(range.clone());
@@ -364,6 +371,7 @@ fn notes(
     builder: &mut Builder,
     negative: u64,
     labelled: u64,
+    unnamed_locations: usize,
 ) -> Result<(), Flaw> {
     if let (Some((kind, unit)), true) = (tables.period_type, tables.period > 0) {
         let (kind, unit) = (tables.string(kind)?, tables.string(unit)?);
@@ -385,6 +393,11 @@ fn notes(
             "{labelled} samples carry labels. Labels are not used."
         ));
     }
+    if unnamed_locations > 0 {
+        builder.note(format!(
+            "Locations using addresses for missing function names: {unnamed_locations}."
+        ));
+    }
     Ok(())
 }
 
@@ -402,6 +415,7 @@ pub(crate) fn read(bytes: &[u8], limits: Limits) -> Result<Profile, Flaw> {
         builder: Builder::with_limits(FORMAT, limits),
         frames: Vec::new(),
         no_stack: None,
+        unnamed_locations: 0,
     };
     let tracks = reader.tracks()?;
 
@@ -451,8 +465,9 @@ pub(crate) fn read(bytes: &[u8], limits: Limits) -> Result<Profile, Flaw> {
     let Reader {
         tables,
         mut builder,
+        unnamed_locations,
         ..
     } = reader;
-    notes(&tables, &mut builder, negative, labelled)?;
+    notes(&tables, &mut builder, negative, labelled, unnamed_locations)?;
     Ok(builder.finish()?)
 }
