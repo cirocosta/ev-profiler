@@ -119,7 +119,7 @@ pub fn open(path: &Path, options: &Options) -> Result<Profile, ImportError> {
 /// Read a recording that is already in memory. `name` is the file name
 /// it came from, or an empty string; only its extension is used.
 pub fn decode(name: &str, bytes: &[u8], options: &Options) -> Result<Profile, ImportError> {
-    let bytes = source::read(bytes, options.max_bytes)?;
+    let bytes = source::from_slice(bytes, options.max_bytes)?;
     payload(name, &bytes, options)
 }
 

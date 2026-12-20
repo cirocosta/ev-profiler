@@ -4,6 +4,7 @@
 
 use crate::ImportError;
 use flate2::read::MultiGzDecoder;
+use std::borrow::Cow;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
@@ -20,9 +21,27 @@ pub(crate) fn read_path(path: &Path, limit: u64) -> Result<Vec<u8>, ImportError>
     read(BufReader::new(std::fs::File::open(path)?), limit)
 }
 
+/// Borrow input already in memory unless one layer of gzip must be removed.
+pub(crate) fn from_slice(bytes: &[u8], limit: u64) -> Result<Cow<'_, [u8]>, ImportError> {
+    if is_gzip(bytes)? {
+        inflate(bytes, limit).map(Cow::Owned)
+    } else if bytes.len() as u64 > limit {
+        Err(ImportError::TooLarge { limit })
+    } else {
+        Ok(Cow::Borrowed(bytes))
+    }
+}
+
 /// DETECT-9 to DETECT-14: the content, with one layer of gzip removed.
 pub(crate) fn read(mut source: impl BufRead, limit: u64) -> Result<Vec<u8>, ImportError> {
-    let head = source.fill_buf()?;
+    if is_gzip(source.fill_buf()?)? {
+        inflate(source, limit)
+    } else {
+        bounded(source, limit)?.ok_or(ImportError::TooLarge { limit })
+    }
+}
+
+fn is_gzip(head: &[u8]) -> Result<bool, ImportError> {
     // DETECT-37
     if head.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
         return Err(ImportError::Compressed("zstd"));
@@ -30,19 +49,19 @@ pub(crate) fn read(mut source: impl BufRead, limit: u64) -> Result<Vec<u8>, Impo
     if head.starts_with(&[0xfd, b'7', b'z', b'X', b'Z', 0]) {
         return Err(ImportError::Compressed("xz"));
     }
-    if head.starts_with(&[0x1f, 0x8b]) {
-        // the compressed side is bounded too: a pipe has no size to check
-        // first, and a file can grow while it is read.
-        let mut compressed = source.take(limit.saturating_add(1));
-        let bytes = bounded(MultiGzDecoder::new(&mut compressed), limit);
-        if compressed.limit() == 0 {
-            return Err(ImportError::TooLarge { limit });
-        }
-        return bytes
-            .map_err(ImportError::Gzip)?
-            .ok_or(ImportError::ExpandsTooLarge { limit });
+    Ok(head.starts_with(&[0x1f, 0x8b]))
+}
+
+fn inflate(source: impl Read, limit: u64) -> Result<Vec<u8>, ImportError> {
+    // A pipe has no size to check first, and a file can grow while it is read.
+    let mut compressed = source.take(limit.saturating_add(1));
+    let bytes = bounded(MultiGzDecoder::new(&mut compressed), limit);
+    if compressed.limit() == 0 {
+        return Err(ImportError::TooLarge { limit });
     }
-    bounded(source, limit)?.ok_or(ImportError::TooLarge { limit })
+    bytes
+        .map_err(ImportError::Gzip)?
+        .ok_or(ImportError::ExpandsTooLarge { limit })
 }
 
 /// At most `limit` bytes, or `None` when there are more.
@@ -63,6 +82,28 @@ mod tests {
         let mut writer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         writer.write_all(content).unwrap();
         writer.finish().unwrap()
+    }
+
+    #[test]
+    fn in_memory_plain_borrows_and_only_gzip_owns() {
+        let plain = b"profile";
+        assert!(matches!(from_slice(plain, 7), Ok(Cow::Borrowed(bytes)) if bytes == plain));
+        assert!(matches!(
+            from_slice(plain, 6),
+            Err(ImportError::TooLarge { limit: 6 })
+        ));
+
+        let two = [gzip(b"pro"), gzip(b"file")].concat();
+        assert!(matches!(from_slice(&two, 64), Ok(Cow::Owned(bytes)) if bytes == plain));
+        assert!(matches!(
+            from_slice(&two, two.len() as u64 - 1),
+            Err(ImportError::TooLarge { .. })
+        ));
+        let compressed = gzip(&[0; 256]);
+        assert!(matches!(
+            from_slice(&compressed, 64),
+            Err(ImportError::ExpandsTooLarge { limit: 64 })
+        ));
     }
 
     #[test]
