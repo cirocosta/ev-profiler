@@ -6,9 +6,9 @@ use evp_analysis::{Cost, Costs, SelectError, Sort};
 use evp_model::{Builder, Kind, Profile, SymbolRef, TrackSpec, Unit};
 use evp_query::RowLimit;
 use evp_query::{
-    AskedRange, ClockFor, Cut, DiffCost, DiffError, DiffSort, Omitted, Pick, PickError, Picked,
-    Recording, SelectionSummary, Side, Status, Tracks, callers, default_track, diff, folded,
-    functions, pick, share_change, tree,
+    AskedRange, ClockFor, Cut, DiffCost, DiffError, DiffSort, EmptySide, Omitted, Pick, PickError,
+    Picked, Recording, SelectionSummary, Side, Status, Tracks, callers, default_track, diff,
+    folded, functions, pick, share_change, tree,
 };
 
 fn track(name: &str, kind: Kind, unit: Unit) -> TrackSpec<'_> {
@@ -101,7 +101,10 @@ fn tracks_by_default_by_number_and_all() {
     for number in [0, 5] {
         let error = pick(&p, &with(Tracks::Numbers(vec![1, number]))).unwrap_err();
         assert_eq!(error, PickError::Track { number, count: 4 });
-        assert_eq!(error.to_string(), format!("track {number} is not in 1..=4"));
+        assert_eq!(
+            error.to_string(),
+            format!("there is no track {number}: the recording has tracks 1 to 4")
+        );
     }
     // the model refuses tracks that do not add up.
     let error = pick(&p, &with(Tracks::Numbers(vec![1, 3]))).unwrap_err();
@@ -926,7 +929,13 @@ fn diff_what_cannot_be_compared() {
             RowLimit::new(0),
         )
     };
-    assert_eq!(run(DiffSort::Share).unwrap_err(), DiffError::Empty);
+    let error = run(DiffSort::Share).unwrap_err();
+    assert_eq!(error, DiffError::Empty(EmptySide::Before));
+    assert_eq!(
+        error.to_string(),
+        "the selection of BEFORE holds no samples: there is no share to compare. \
+         --sort weight compares the weights"
+    );
     assert_eq!(run(DiffSort::Weight).unwrap().changed, 2);
 }
 

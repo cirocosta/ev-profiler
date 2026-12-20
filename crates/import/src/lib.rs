@@ -139,7 +139,11 @@ fn payload(name: &str, bytes: &[u8], options: &Options) -> Result<Profile, Impor
 /// content itself: not compressed, and without a byte order mark.
 pub fn decode_as(format: Format, bytes: &[u8], limits: Limits) -> Result<Profile, ImportError> {
     // every format but pprof is text.
-    let text = || std::str::from_utf8(bytes).map_err(|_| ImportError::NotText);
+    let text = || {
+        std::str::from_utf8(bytes).map_err(|_| ImportError::NotText {
+            format: Some(format.name()),
+        })
+    };
     match format {
         Format::Pprof => pprof::read(bytes, limits),
         Format::Folded => folded::read(text()?, limits),

@@ -1196,7 +1196,7 @@ fn xml_what_the_document_may_hold() {
             b"<trace-query-result>\xff",
             Limits::default()
         ),
-        Err(ImportError::NotText)
+        Err(ImportError::NotText { .. })
     ));
     // comments and processing instructions anywhere, and an
     // empty-element tag for an element with an end tag.

@@ -195,8 +195,8 @@ pub fn recording(out: &mut String, recording: &Recording<'_>, selected: &[usize]
         ]);
     }
     table.render(out);
-    if !listed {
-        let hidden = recording.tracks.len() - selected.len();
+    let hidden = recording.tracks.len() - selected.len();
+    if !listed && hidden != 0 {
         let _ = writeln!(
             out,
             "  ({}; ev-profiler summary lists them)",
@@ -259,16 +259,17 @@ pub fn narrowed(
         // the spans are of another recording: say which.
         let file = during
             .file
-            .map_or(String::new(), |file| format!(" of {}", quote(file)));
+            .map(|file| if file == "-" { "stdin" } else { file });
+        let of_file = file.map_or(String::new(), |file| format!(" of {}", quote(file)));
         let text = format!(
-            "{} of {} of {} on {}{file}{choice}",
+            "{} of {} of {} on {}{of_file}{choice}",
             during.chosen,
             count(during.occurrences, "occurrence"),
             quote(during.name),
             numbers(&during.tracks),
         );
         line("During", text);
-        if let (Some(file), Some([there, here])) = (during.file, during.anchor_ns) {
+        if let (Some(file), Some([there, here])) = (file, during.anchor_ns) {
             let text = format!(
                 "{there} ns on the clock of {} is {here} ns on the clock of this recording",
                 quote(file)
@@ -278,23 +279,38 @@ pub fn narrowed(
     }
     if let Some(windows) = &selected.windows {
         let noun = held_noun(selected.kind);
+        // the verb follows the number that the sentence is about.
+        let verb =
+            |n: usize, one: &'static str, many: &'static str| if n == 1 { one } else { many };
         let mut text = format!(
-            "{} of {} hold {noun}",
+            "{} of {} {} {noun}",
             windows.sampled,
             count(windows.count, "window"),
+            verb(windows.sampled, "holds", "hold"),
         );
         if windows.empty != 0 {
-            let _ = write!(text, ", {} hold none", windows.empty);
+            let _ = write!(
+                text,
+                ", {} {} none",
+                windows.empty,
+                verb(windows.empty, "holds", "hold")
+            );
         }
         if windows.unrecorded != 0 {
             let _ = write!(
                 text,
-                ", {} lie before the first or after the last of the {noun}",
-                windows.unrecorded
+                ", {} {} before the first or after the last of the {noun}",
+                windows.unrecorded,
+                verb(windows.unrecorded, "lies", "lie")
             );
         }
         if windows.outside != 0 {
-            let _ = write!(text, ", {} more lie outside the range", windows.outside);
+            let _ = write!(
+                text,
+                ", {} more {} outside the range",
+                windows.outside,
+                verb(windows.outside, "lies", "lie")
+            );
         }
         // only a weight in time compares with the clock.
         if selected.kind == Kind::Points && selected.unit == Unit::Time {
@@ -446,21 +462,28 @@ pub fn selection(out: &mut String, selected: &SelectionSummary<'_>) {
             share(selected.weight, filter.weight)
         );
     }
+    for line in caveats(selected) {
+        let _ = writeln!(out, "{line}");
+    }
+}
+
+/// What a reader has to know before the numbers of a selection, one
+/// sentence each. Every form that a person reads prints them.
+pub fn caveats(selected: &SelectionSummary<'_>) -> Vec<String> {
+    let mut lines = Vec::new();
     if selected.default && !selected.compatible.is_empty() {
-        let _ = writeln!(
-            out,
+        let more = selected.compatible.len();
+        lines.push(format!(
             "{} measure{} the same: --track all",
-            count(selected.compatible.len(), "more track"),
-            if selected.compatible.len() == 1 {
-                "s"
-            } else {
-                ""
-            }
-        );
+            count(more, "more track"),
+            if more == 1 { "s" } else { "" }
+        ));
     }
     if selected.kind == Kind::Points && selected.unit == Unit::Time {
-        out.push_str("Time is the statistical weight of samples, not a measured duration.\n");
+        lines
+            .push("Time is the statistical weight of samples, not a measured duration.".to_owned());
     }
+    lines
 }
 
 /// The function table of `summary` and `top`. The heading names the
@@ -741,6 +764,14 @@ pub fn points(grew: bool, size: u128, whole: u128) -> String {
 pub const TOTALS_OVERLAP: &str =
     "Total cost includes callees: one change shows in every function above it; rows do not add up.";
 
+/// Whether a comparison has to warn that share and weight tell
+/// different things: the two selections differ in weight by more than
+/// a tenth of the larger. A selection that holds nothing has no shares
+/// to warn about.
+pub fn differ_in_weight(before: u64, after: u64) -> bool {
+    before != 0 && after != 0 && before.abs_diff(after) > before.max(after) / 10
+}
+
 /// The table of what changed between two selections, in own or in
 /// total cost. A line before it warns when the selections differ in
 /// weight by more than a tenth of the larger: share and weight then
@@ -753,7 +784,7 @@ pub fn diff(
 ) {
     let unit = after.unit;
     let (whole_b, whole_a) = (before.weight, after.weight);
-    if whole_b.abs_diff(whole_a) > whole_b.max(whole_a) / 10 {
+    if differ_in_weight(whole_b, whole_a) {
         let _ = writeln!(
             out,
             "\nThe selections differ in weight ({}, {}): share shows the mix, change shows the cost.",

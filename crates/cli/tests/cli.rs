@@ -353,6 +353,22 @@ fn spans_of_another_file_lined_up_by_an_anchor() {
         functions(&run(&anchored).out),
         functions(&run(&with(&[])).out)
     );
+    // spans that come through a pipe are named as every other pipe is.
+    let piped = with(&["--spans", "-", "--anchor", ANCHOR]);
+    let spans = std::fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../import/tests/fixtures/instruments/frames.spans.json"),
+    )
+    .unwrap();
+    let ran = run_with(&piped, &spans);
+    assert_eq!(ran.status, 0, "{}", ran.err);
+    assert!(
+        ran.out
+            .contains("on track 1 of \"stdin\": at least 4.00 ms\n")
+            && ran.out.contains("on the clock of \"stdin\" is"),
+        "{}",
+        ran.out
+    );
     // an anchor that is 2 ms off shows in the coverage.
     let off = with(&["--spans", SPANS, "--anchor", "94977036182750ns=704864000ns"]);
     let ran = run(&off);
@@ -433,6 +449,77 @@ fn tracks_that_are_not_listed_are_counted_with_the_right_noun() {
     assert!(
         ran.out
             .contains("\n  (12 more tracks; ev-profiler summary lists them)\n"),
+        "{}",
+        ran.out
+    );
+    // every track is selected and listed: there is no other to count.
+    let ran = run(&["top", path, "--track", "all"]);
+    assert_eq!(ran.status, 0, "{}", ran.err);
+    assert!(!ran.out.contains("more track"), "{}", ran.out);
+}
+
+#[test]
+fn a_comparison_with_nothing_on_one_side_says_which_and_what_to_do() {
+    let empty = [
+        "diff",
+        "cpu.pprof",
+        "cpu.pprof",
+        "--focus",
+        "no such function",
+    ];
+    let ran = run(&empty);
+    assert_eq!(
+        (ran.status, ran.out.as_str(), ran.err.as_str()),
+        (
+            1,
+            "",
+            "ev-profiler: neither selection holds samples: there is no share to compare. \
+             --sort weight compares the weights\n"
+        )
+    );
+    // by weight there is an answer, and it says nothing of shares.
+    let mut by_weight = empty.to_vec();
+    by_weight.extend(["--sort", "weight"]);
+    let ran = run(&by_weight);
+    assert_eq!(ran.status, 0, "{}", ran.err);
+    assert!(!ran.out.contains("share shows the mix"), "{}", ran.out);
+    // one side holds nothing: the lead sentence has no share to add.
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let (before, after) = (dir.join("side-a.folded"), dir.join("side-b.folded"));
+    std::fs::write(&before, "main;a 5\n").unwrap();
+    std::fs::write(&after, "main;b 5\n").unwrap();
+    let (before, after) = (before.to_str().unwrap(), after.to_str().unwrap());
+    let ran = run(&["diff", before, after, "--focus", "b"]);
+    assert_eq!(
+        (ran.status, ran.err.as_str()),
+        (
+            1,
+            "ev-profiler: the selection of BEFORE holds no samples: there is no share to \
+             compare. --sort weight compares the weights\n"
+        )
+    );
+    let ran = run(&["report", before, after, "--focus", "b", "--sort", "weight"]);
+    assert_eq!(ran.status, 0, "{}", ran.err);
+    assert!(
+        ran.out
+            .contains("\nThe largest change in own cost, by weight, is `b`: +5.\n"),
+        "{}",
+        ran.out
+    );
+    assert!(!ran.out.contains("share shows the mix"), "{}", ran.out);
+}
+
+#[test]
+fn the_verb_of_the_coverage_follows_the_count() {
+    let ran = run(&["top", FRAMES, "--during", "paint", "--nth", "1"]);
+    assert!(
+        ran.out.contains("\nCoverage: 1 of 1 window holds samples;"),
+        "{}",
+        ran.out
+    );
+    let ran = run(&["top", FRAMES, "--during", "paint", "--nth", "1,2"]);
+    assert!(
+        ran.out.contains("\nCoverage: 2 of 2 windows hold samples;"),
         "{}",
         ran.out
     );
@@ -603,7 +690,7 @@ fn failures_say_one_line_and_print_nothing() {
         (
             &["cpu.pprof", "--track", "3"],
             1,
-            "ev-profiler: cpu.pprof: track 3 is not in 1..=2\n",
+            "ev-profiler: cpu.pprof: there is no track 3: the recording has tracks 1 to 2\n",
         ),
         (
             &["cpu.pprof", "--track", "1,2"],
@@ -618,7 +705,12 @@ fn failures_say_one_line_and_print_nothing() {
         (
             &["cpu.pprof", "--format", "folded"],
             1,
-            "ev-profiler: cpu.pprof: expected a UTF-8 text recording or a gzip of one\n",
+            "ev-profiler: cpu.pprof: folded is a text format, and the recording is not text in UTF-8\n",
+        ),
+        (
+            &["top", ".", "--format", "pprof"],
+            1,
+            "ev-profiler: .: a directory is read as an Instruments .trace bundle, not as pprof\n",
         ),
         (
             &["diff", "cpu.pprof", "block.pprof"],
@@ -643,7 +735,7 @@ fn failures_say_one_line_and_print_nothing() {
         (ran.status, ran.err.as_str()),
         (
             1,
-            "ev-profiler: stdin: the range is outside the recording (0..3000001 ns)\n"
+            "ev-profiler: stdin: the range is outside the recording, which is 3000001 ns long\n"
         )
     );
     let ran = run_with(&["-"], b"not a profile");

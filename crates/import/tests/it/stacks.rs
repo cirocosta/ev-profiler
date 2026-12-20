@@ -539,7 +539,7 @@ fn perf_the_three_formats_are_told_apart() {
     // a forced text decoder still needs text.
     assert!(matches!(
         decode("x.folded", b"\xff\xfe", &Options::default()),
-        Err(ImportError::NotText)
+        Err(ImportError::NotText { .. })
     ));
     // a named format skips sniffing altogether.
     let options = Options {

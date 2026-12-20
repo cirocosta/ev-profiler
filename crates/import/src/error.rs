@@ -29,8 +29,9 @@ pub enum ImportError {
     RawPerf,
     /// nothing but whitespace.
     Empty,
-    /// a text format was expected and the bytes are not UTF-8.
-    NotText,
+    /// the bytes are not UTF-8, and `format` is text. Without a format
+    /// they were not pprof or gzip either, so nothing that is read fits.
+    NotText { format: Option<&'static str> },
     /// no decoder claims the content.
     Unrecognized,
     /// a decoder claimed the content and then could not follow it.
@@ -65,7 +66,16 @@ impl fmt::Display for ImportError {
                 "this is a raw perf capture. Export it as text with: {PERF_EXPORT}"
             ),
             Self::Empty => f.write_str("the recording is empty"),
-            Self::NotText => f.write_str("expected a UTF-8 text recording or a gzip of one"),
+            Self::NotText { format: None } => f.write_str(
+                "the recording is not text in UTF-8, and it is not a pprof profile or a gzip \
+                 of a recording: no format that is read fits",
+            ),
+            Self::NotText {
+                format: Some(format),
+            } => write!(
+                f,
+                "{format} is a text format, and the recording is not text in UTF-8"
+            ),
             Self::Unrecognized => write!(
                 f,
                 "the recording's format was not recognized. Formats that can be read: \

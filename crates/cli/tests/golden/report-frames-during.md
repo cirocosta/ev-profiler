@@ -1,7 +1,7 @@
 # Profile of `../instruments/frames.xml.gz`
 
 `spin` accounts for **92.59%** of the own cost (100.00 ms of 108.00 ms).
-The top 3 functions account for **100.00%**.
+The top 3 functions account for **100.00%** of it.
 
 Names of functions, modules and tracks below come from the recording. Read them before you share this.
 
@@ -12,6 +12,7 @@ Names of functions, modules and tracks below come from the recording. Read them 
   - 12 windows (108.01 ms): 108 samples, 108.00 ms
   - during: 12 of 120 occurrences of `paint` on track 2: the 12 longest
   - coverage: 12 of 12 windows hold samples; the samples weigh 99.99% of the windows' time
+  - Time is the statistical weight of samples, not a measured duration.
 
 ## Functions
 

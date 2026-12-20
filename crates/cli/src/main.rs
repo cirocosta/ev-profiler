@@ -52,6 +52,17 @@ fn load(path: &Path, format: Option<Format>, run: Option<u32>) -> Result<Profile
             .map_err(|error| at(path, error))?;
         evp_import::decode("", &bytes, &options)
     } else if path.is_dir() {
+        // what xcode exports has one format, and a name for another
+        // would be passed over without a word.
+        if let Some(format) = format.filter(|&format| format != Format::Instruments) {
+            return Err(at(
+                path,
+                format!(
+                    "a directory is read as an Instruments .trace bundle, not as {}",
+                    format.name()
+                ),
+            ));
+        }
         // a directory is a bundle or nothing. xcode turns it
         // into the export that the decoder reads.
         let exported = xctrace::export(path, run).map_err(|error| at(path, error))?;
