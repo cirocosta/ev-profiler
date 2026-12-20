@@ -1581,10 +1581,14 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     // FIREFOX-77: the builder counts ticks from zero up, and a file may
     // hold times below its own zero. such a file is read once to find
     // its earliest time and once more from there.
-    let (mut import, mut meta) = Import::run(&document, limits, 0)?;
-    if import.lowest < import.base {
-        (import, meta) = Import::run(&document, limits, import.lowest)?;
+    let (import, meta) = Import::run(&document, limits, 0)?;
+    if import.lowest >= import.base {
+        return import.finish(&meta);
     }
+    let lowest = import.lowest;
+    // Do not hold the first pass's builder while rebuilding.
+    drop(import);
+    let (import, meta) = Import::run(&document, limits, lowest)?;
     import.finish(&meta)
 }
 
