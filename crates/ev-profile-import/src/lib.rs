@@ -148,5 +148,5 @@ pub fn decode_as(format: Format, bytes: &[u8], limits: Limits) -> Result<Profile
         Format::Speedscope => speedscope::read(text()?, limits),
         Format::Instruments => instruments::read(text()?, limits),
     }
-    .map_err(|flaw| flaw.tag(format.name()))
+    .map_err(|flaw| flaw.in_format(format.name()))
 }

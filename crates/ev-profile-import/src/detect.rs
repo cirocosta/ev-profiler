@@ -58,7 +58,7 @@ pub(crate) fn detect<'a>(name: &str, bytes: &'a [u8]) -> Result<(Format, &'a [u8
         b'<' => return Ok((Format::Instruments, payload)),
         // DETECT-26
         b'{' | b'[' => {
-            let format = json(text).map_err(|flaw| flaw.tag("json"))?;
+            let format = json(text).map_err(|flaw| flaw.in_format("json"))?;
             return Ok((format, payload));
         }
         _ => {}

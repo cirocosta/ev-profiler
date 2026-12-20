@@ -112,7 +112,7 @@ pub(crate) enum Flaw {
 }
 
 impl Flaw {
-    pub fn tag(self, format: &'static str) -> ImportError {
+    pub fn in_format(self, format: &'static str) -> ImportError {
         match self {
             Self::Malformed(what) => ImportError::Malformed { format, what },
             Self::Build(error, line) => ImportError::Build {

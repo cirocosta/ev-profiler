@@ -2084,7 +2084,7 @@ mod tests {
     use std::fmt::Write;
 
     fn message(flaw: Flaw) -> String {
-        flaw.tag(FORMAT).to_string()
+        flaw.in_format(FORMAT).to_string()
     }
 
     /// Every event of a document, one string each: `<name a=1`, `/`,
