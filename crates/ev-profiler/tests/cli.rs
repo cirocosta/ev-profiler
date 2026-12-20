@@ -173,6 +173,38 @@ fn diff_8_9_two_recordings_side_by_side() {
 }
 
 #[test]
+fn md_1_to_7_reports_in_markdown() {
+    golden(
+        "report-cpu.md",
+        &["report", "cpu.pprof", "--limit", "6"],
+        b"",
+    );
+    golden(
+        "report-mutex-block.md",
+        &[
+            "report",
+            "mutex.pprof",
+            "block.pprof",
+            "--limit",
+            "4",
+            "--sort",
+            "weight",
+        ],
+        b"",
+    );
+    golden(
+        "report-perf.md",
+        &["report", "-", "--range", "1ms..", "--focus", "main"],
+        PERF.as_bytes(),
+    );
+    golden(
+        "report-empty.md",
+        &["report", "-", "--focus", "nothing"],
+        PERF.as_bytes(),
+    );
+}
+
+#[test]
 fn text_14_folded_stacks_go_out_and_come_back_in() {
     golden("folded-mutex.txt", &["folded", "mutex.pprof"], b"");
     let folded = run(&["folded", "cpu.pprof"]).out;

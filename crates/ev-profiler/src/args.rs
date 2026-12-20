@@ -15,19 +15,21 @@ pub enum Command {
     Callers,
     Stacks,
     Diff,
+    Report,
     Folded,
     Formats,
     Help,
 }
 
 impl Command {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Summary,
         Self::Top,
         Self::Tree,
         Self::Callers,
         Self::Stacks,
         Self::Diff,
+        Self::Report,
         Self::Folded,
         Self::Formats,
         Self::Help,
@@ -41,6 +43,7 @@ impl Command {
             Self::Callers => "callers",
             Self::Stacks => "stacks",
             Self::Diff => "diff",
+            Self::Report => "report",
             Self::Folded => "folded",
             Self::Formats => "formats",
             Self::Help => "help",
@@ -51,6 +54,7 @@ impl Command {
     fn files(self) -> (usize, usize) {
         match self {
             Self::Diff => (2, 2),
+            Self::Report => (1, 2),
             Self::Formats => (0, 0),
             Self::Help => (0, 1),
             _ => (1, 1),
@@ -62,13 +66,13 @@ impl Command {
         let reads = !matches!(self, Self::Formats | Self::Help);
         match option {
             "format" | "track" | "range" | "focus" | "ignore" => reads,
-            "json" => !matches!(self, Self::Folded | Self::Help),
+            "json" => !matches!(self, Self::Folded | Self::Report | Self::Help),
             "limit" => reads && self != Self::Folded,
-            "sort" => matches!(self, Self::Top | Self::Diff),
+            "sort" => matches!(self, Self::Top | Self::Diff | Self::Report),
             "min" => matches!(self, Self::Tree | Self::Callers),
             "depth" => matches!(self, Self::Tree | Self::Callers | Self::Stacks),
             "function" => self == Self::Callers,
-            "before-track" | "before-range" | "alias" => self == Self::Diff,
+            "before-track" | "before-range" | "alias" => matches!(self, Self::Diff | Self::Report),
             _ => false,
         }
     }
@@ -128,6 +132,8 @@ Commands:
   callers FILE        hot functions and the chains of callers that lead to them
   stacks FILE         the call stacks with the largest own cost
   diff BEFORE AFTER   what changed between two recordings
+  report FILE         a Markdown document about one recording,
+  report BEFORE AFTER   or about what changed between two
   folded FILE         the selection as folded stacks
   formats             the names of the input formats
   help                this text
@@ -147,7 +153,7 @@ Selecting:
 Output:
   --json                 exact integers and raw names, for programs
   --limit N              at most N rows; 0 is no limit
-  --sort KEY             top: own, total, name. diff: share, weight
+  --sort KEY             top: own, total, name. diff, report: share, weight
   --min PERCENT          tree, callers: leave out rows below this share (1)
   --depth N              tree, callers, stacks: at most N levels
   --function TEXT        callers: start at functions whose name contains TEXT
@@ -369,12 +375,17 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, Usage> 
                 (Command::Top, "own") => out.sort = Sort::Own,
                 (Command::Top, "total") => out.sort = Sort::Total,
                 (Command::Top, "name") => out.sort = Sort::Name,
-                (Command::Diff, "share") => out.diff_sort = DiffSort::Share,
-                (Command::Diff, "weight") => out.diff_sort = DiffSort::Weight,
+                (Command::Diff | Command::Report, "share") => out.diff_sort = DiffSort::Share,
+                (Command::Diff | Command::Report, "weight") => out.diff_sort = DiffSort::Weight,
                 (Command::Top, _) => {
                     return usage(format!("top sorts by own, total or name: {value}"));
                 }
-                (_, _) => return usage(format!("diff sorts by share or weight: {value}")),
+                (_, _) => {
+                    return usage(format!(
+                        "{} sorts by share or weight: {value}",
+                        command.name()
+                    ));
+                }
             },
             "alias" => {
                 let (old, new) = alias(&value)?;
@@ -390,6 +401,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, Usage> 
     if !(least..=most).contains(&out.files.len()) {
         return usage(match (command, out.files.len()) {
             (Command::Diff, _) => "diff takes two files: BEFORE AFTER".to_owned(),
+            (Command::Report, _) => "report takes one file, or two: BEFORE AFTER".to_owned(),
             (Command::Formats, _) => "formats takes no file".to_owned(),
             (Command::Help, _) => "help takes at most a command name".to_owned(),
             (_, 0) => format!("{} needs a file", command.name()),
@@ -483,6 +495,8 @@ mod tests {
             ("top a b", "top takes one file"),
             ("", "summary needs a file"),
             ("diff a", "diff takes two files: BEFORE AFTER"),
+            ("report", "report takes one file, or two: BEFORE AFTER"),
+            ("report a --json", "report does not take --json"),
             ("formats x", "formats takes no file"),
             ("diff - -", "only one file can be standard input"),
             ("top x --json=yes", "--json takes no value"),

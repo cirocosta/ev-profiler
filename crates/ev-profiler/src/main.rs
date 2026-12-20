@@ -2,6 +2,7 @@
 //! and prints the answer as text or JSON. Rules are in docs/spec/cli.md.
 
 mod args;
+mod markdown;
 mod text;
 
 use args::{Args, Bounds, Command, Parsed, Usage};
@@ -98,6 +99,18 @@ impl<'a> Asked<'a> {
             profile: &self.loaded.profile,
             selection: &self.picked.selection,
             costs: &self.costs,
+        }
+    }
+
+    /// MD-5, MD-6: what a report says of one recording.
+    fn part(&'a self, args: &Args) -> markdown::Part<'a> {
+        let profile = &self.loaded.profile;
+        let limit = args.limit.unwrap_or(10);
+        markdown::Part {
+            recording: self.recording(),
+            selected: self.selected(),
+            functions: query::functions(profile, &self.costs, ev_profile::Sort::Own, true, limit),
+            stacks: query::stacks(profile, &self.costs, 5, 6),
         }
     }
 
@@ -213,8 +226,15 @@ fn run(args: &Args) -> Result<Vec<u8>, Failure> {
             profile: load(path, args.format)?,
         });
     }
-    if args.command == Command::Diff {
-        return diff(args, &loaded[0], &loaded[1]).map(String::into_bytes);
+    match (args.command, &loaded[..]) {
+        (Command::Diff | Command::Report, [before, after]) => {
+            return diff(args, before, after).map(String::into_bytes);
+        }
+        (Command::Report, [one]) => {
+            let asked = Asked::new(one, args, &args.track, args.range)?;
+            return Ok(markdown::report(&asked.part(args)).into_bytes());
+        }
+        _ => {}
     }
     let asked = Asked::new(&loaded[0], args, &args.track, args.range)?;
     let profile = &asked.loaded.profile;
@@ -274,7 +294,9 @@ fn run(args: &Args) -> Result<Vec<u8>, Failure> {
             query::folded(profile, &asked.costs, &mut bytes).expect("writing to memory");
             return Ok(bytes);
         }
-        Command::Diff | Command::Formats | Command::Help => unreachable!("handled above"),
+        Command::Diff | Command::Report | Command::Formats | Command::Help => {
+            unreachable!("handled above")
+        }
     }
     Ok(out.into_bytes())
 }
@@ -293,9 +315,20 @@ fn diff(args: &Args, before: &Loaded, after: &Loaded) -> Result<String, Failure>
         after.side(),
         &args.aliases,
         args.diff_sort,
-        args.limit.unwrap_or(20),
+        args.limit.unwrap_or(if args.command == Command::Report {
+            10
+        } else {
+            20
+        }),
     )
     .map_err(|error| Failure(error.to_string()))?;
+    if args.command == Command::Report {
+        return Ok(markdown::comparison(
+            &before.part(args),
+            &after.part(args),
+            &diff,
+        ));
+    }
     if args.json {
         fn side<'a>(asked: &Asked<'a>) -> SideOut<'a> {
             SideOut {

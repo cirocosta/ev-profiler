@@ -71,7 +71,7 @@ pub fn share(part: u64, whole: u64) -> String {
 }
 
 /// TEXT-3
-fn count(n: usize, noun: &str) -> String {
+pub fn count(n: usize, noun: &str) -> String {
     format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
 }
 
@@ -451,7 +451,7 @@ pub fn stacks(out: &mut String, list: &Stacks<'_>, selected: &Selected<'_>) {
 
 /// DIFF-8: a share change in percentage points, from its numerator
 /// over the product of the two selection weights.
-fn points(grew: bool, size: u128, whole: u128) -> String {
+pub fn points(grew: bool, size: u128, whole: u128) -> String {
     let sign = if grew { '+' } else { '-' };
     // weights near the 64-bit limit: give up digits, never the sign.
     let (size, whole) = if size.leading_zeros() < 14 {

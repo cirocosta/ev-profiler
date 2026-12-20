@@ -36,6 +36,7 @@ later milestones and are not in this spec.
 | `callers` | 1 | hot functions with the chains of callers that lead to them |
 | `stacks` | 1 | the call stacks with the largest own cost |
 | `diff` | 2: before, after | what changed between two selections |
+| `report` | 1, or 2: before, after | a Markdown document about one selection, or about what changed between two |
 | `folded` | 1 | the selection as folded stacks |
 | `formats` | 0 | the names of the input formats |
 | `help` | 0 | usage |
@@ -83,10 +84,10 @@ with the path as given and `: `. A usage error adds the line
 
 | Option | Commands | Meaning | Default |
 | --- | --- | --- | --- |
-| `--json` | all but `folded`, `help` | print the machine form | text |
-| `--limit N` | `summary`, `top`, `tree`, `callers`, `stacks`, `diff` | at most N rows; `0` is no limit | 20; `tree` and `callers` 60; `stacks` 10 |
+| `--json` | all but `folded`, `report`, `help` | print the machine form | text |
+| `--limit N` | `summary`, `top`, `tree`, `callers`, `stacks`, `diff`, `report` | at most N rows; `0` is no limit | 20; `tree` and `callers` 60; `stacks` and `report` 10 |
 | `--sort KEY` | `top` | `own`, `total` or `name` | `own` |
-| `--sort KEY` | `diff` | `share` or `weight` | `share` |
+| `--sort KEY` | `diff`, `report` with two files | `share` or `weight` | `share` |
 | `--min PERCENT` | `tree`, `callers` | leave out rows below this share of the selection | `1` |
 | `--depth N` | `tree`, `callers`, `stacks` | at most N levels | 64; `callers` 8; `stacks` 12 |
 
@@ -96,7 +97,7 @@ digits. It is converted without floating point.
 **CMD-10.** `callers` takes `--function TEXT`: only functions whose name
 contains TEXT start a chain. Without it the hottest functions do.
 
-**CMD-11.** `diff` takes `--before-track LIST` and `--before-range
+**CMD-11.** `diff`, and `report` with two files, take `--before-track LIST` and `--before-range
 START..END` for the first file where it differs from the second, and
 `--alias OLD=NEW`, which may be repeated (DIFF-4).
 
@@ -386,6 +387,65 @@ number of frames further out.
 **JSON-OUT-10.** `formats --json` prints `{"schema", "command",
 "formats": [NAME...]}`.
 
+## The report
+
+A report is a Markdown document for a pull request or an issue: what a
+person would otherwise assemble from `summary`, `stacks` and `diff`.
+It replaces the report directory of `output-report.md`; screenshots
+come back with the viewer.
+
+**MD-1.** `report` writes the document to standard output. The same
+input gives the same bytes. Under the lead sentences stands the line
+`Names of functions, modules and tracks below come from the recording.
+Read them before you share this.` (answers report weakness 21).
+
+**MD-2.** Every piece of text from a recording (path, track name,
+function, module, note, filter text) is written as one inline code
+span, by these rules per character, so that it can never start a
+heading, a link or a table cell, break a line or reorder one:
+
+| Input | Output |
+| --- | --- |
+| the empty string | `(empty)`, without backticks |
+| backtick | `\x60` |
+| vertical bar | `\|` |
+| backslash | `\\` |
+| line feed, carriage return, tab | `\n`, `\r`, `\t` |
+| another control character, U+061C, U+200E, U+200F, U+2028, U+2029, U+202A to U+202E, U+2066 to U+2069 | `\u{hex}`, lowercase, not padded |
+| anything else | unchanged |
+
+**MD-3.** The title is `# Profile of PATH`. Two sentences follow: the
+function with the largest own cost, with its share (TEXT-5) and its
+cost in the selection's weight (TEXT-4); and, when there are at least
+two, the share of the top five together. An empty selection has the
+one sentence `The selection holds no samples.`
+
+**MD-4.** `## Selection` is a list: the recording (path, format,
+tracks, functions, length of the clock when there is one), and under
+it each selected track with its kind and unit, the range with samples
+and weight as in TEXT-7, and the filter as in TEXT-7.
+
+**MD-5.** `## Functions` is a table of the functions with the largest
+own cost, `--limit` rows: rank, function, module, own cost, own share,
+total cost, total share. A line under it says how many of how many are
+shown and that total shares overlap.
+
+**MD-6.** `## Heaviest stacks` lists the five call paths with the
+largest own cost (TEXT-15), each as its cost, its share and at most six
+frames from the leaf outward, joined by ` <- `, with
+`(N more frames)` when frames are left out. `## Notes` lists the notes
+of the recording. Both sections are left out when they would be empty.
+
+**MD-7.** With two files the title is
+`# Profile of AFTER against BEFORE`. The lead sentence names the
+largest change of DIFF-6 with its change in weight and in share.
+`## Selection` lists both sides, labelled `before:` and `after:`.
+`## Change in own cost, by MEASURE` holds the warning of DIFF-8 when it
+applies, the table of DIFF-8 with a rank and a last column that says
+`new` or `gone`, and a line `N of M changed; K unchanged.` Then come
+`## After: functions` and `## Before: functions` as in MD-5, and the
+notes of both recordings.
+
 ## Comparing two recordings
 
 **DIFF-1.** Each side is selected on its own by the PICK rules.
@@ -477,7 +537,7 @@ The selection weights are in `before.selection.weight` and
 | compare 18: no comparison in text | `diff` |
 | compare 19: one alias | DIFF-4 |
 
-Open: a Markdown report (`output-report.md`), the presentation section
+Open: the presentation section
 (`presentation.md`, with the frame recording milestone), heaviest path
 per function in `summary`, grouping by module or file, and a share
 normalized by a unit of work in `diff`.

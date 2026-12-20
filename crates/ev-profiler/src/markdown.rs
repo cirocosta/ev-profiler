@@ -1,0 +1,364 @@
+//! The report: a Markdown document to paste into a pull request or an
+//! issue. Rules are MD-n in docs/spec/cli.md. Like the text form it
+//! renders values of `ev_profile::query` and computes nothing itself.
+
+use crate::text::{count, points, share, time, weight};
+use ev_profile::query::{
+    Diff, DiffSort, Functions, Recording, Selected, Stacks, Status, share_change,
+};
+use ev_profile::{Kind, Unit};
+use std::fmt::Write as _;
+
+/// MD-2: text from a recording as one code span that cannot start a
+/// heading, a link or a table cell, break the line or reorder it.
+pub fn code(text: &str) -> String {
+    if text.is_empty() {
+        return "(empty)".to_owned();
+    }
+    let mut out = String::from("`");
+    for c in text.chars() {
+        match c {
+            '`' => out.push_str("\\x60"),
+            '|' => out.push_str("\\|"),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{061C}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}' => {
+                let _ = write!(out, "\\u{{{:x}}}", u32::from(c));
+            }
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{{{:x}}}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('`');
+    out
+}
+
+fn path(recording: &Recording<'_>) -> String {
+    code(if recording.path == "-" {
+        "stdin"
+    } else {
+        recording.path
+    })
+}
+
+/// One side of a report: a recording, its selection and its answers.
+pub struct Part<'a> {
+    pub recording: Recording<'a>,
+    pub selected: Selected<'a>,
+    pub functions: Functions<'a>,
+    pub stacks: Stacks<'a>,
+}
+
+/// MD-4: what was looked at, as list items.
+fn selection(out: &mut String, label: &str, part: &Part<'_>) {
+    let (recording, selected) = (&part.recording, &part.selected);
+    let _ = write!(
+        out,
+        "- {label}{}, {}, {}, {}",
+        path(recording),
+        recording.format,
+        count(recording.tracks.len(), "track"),
+        count(recording.functions, "function")
+    );
+    if recording.duration_ns != 0 {
+        let _ = write!(out, ", {} recorded", time(recording.duration_ns));
+    }
+    out.push('\n');
+    for &number in &selected.tracks {
+        let track = &recording.tracks[number - 1];
+        let _ = writeln!(
+            out,
+            "  - track {number} {} ({}, {})",
+            code(track.name),
+            track.kind,
+            track.unit
+        );
+    }
+    let noun = match selected.kind {
+        Kind::Points => "sample",
+        Kind::Intervals => "interval",
+        Kind::Aggregate => "stack",
+    };
+    let range = if selected.explicit {
+        let [start, end] = selected.range;
+        format!("from {} to {}", time(start), time(end))
+    } else {
+        "all of it".to_owned()
+    };
+    let total = weight(selected.unit, selected.weight);
+    let total = match selected.unit {
+        Unit::Time | Unit::Bytes => total,
+        Unit::Samples | Unit::Count => format!("weight {total}"),
+    };
+    let _ = writeln!(
+        out,
+        "  - {range}: {}, {total}",
+        count(selected.samples, noun)
+    );
+    if let Some(filter) = &selected.filter {
+        let mut parts = Vec::new();
+        if let Some(text) = filter.focus {
+            parts.push(format!("focus {}", code(text)));
+        }
+        if let Some(text) = filter.ignore {
+            parts.push(format!("ignore {}", code(text)));
+        }
+        let _ = writeln!(
+            out,
+            "  - filter: {}: {} of {}, {} of the weight",
+            parts.join(", "),
+            selected.samples,
+            count(filter.samples, noun),
+            share(selected.weight, filter.weight)
+        );
+    }
+}
+
+/// MD-5
+fn functions(out: &mut String, part: &Part<'_>) {
+    let (list, selected) = (&part.functions, &part.selected);
+    if list.rows.is_empty() {
+        out.push_str("No function has a cost of its own in this selection.\n");
+        return;
+    }
+    out.push_str(
+        "| # | Function | Module | Own | Own share | Total | Total share |\n\
+         | ---: | --- | --- | ---: | ---: | ---: | ---: |\n",
+    );
+    for (i, row) in list.rows.iter().enumerate() {
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} | {} | {} | {} |",
+            i + 1,
+            code(row.function.name),
+            if row.function.module.is_empty() {
+                String::new()
+            } else {
+                code(row.function.module)
+            },
+            weight(selected.unit, row.own),
+            share(row.own, selected.weight),
+            weight(selected.unit, row.total),
+            share(row.total, selected.weight)
+        );
+    }
+    let _ = writeln!(
+        out,
+        "\n{} of {} with a cost of their own. Total includes callees, so total shares overlap.",
+        list.rows.len(),
+        count(list.count, "function")
+    );
+}
+
+/// MD-6
+fn stacks(out: &mut String, part: &Part<'_>) {
+    let (list, selected) = (&part.stacks, &part.selected);
+    for (i, row) in list.rows.iter().enumerate() {
+        let frames: Vec<String> = row.frames.iter().map(|frame| code(frame.name)).collect();
+        let _ = write!(
+            out,
+            "{}. **{}** ({}) {}",
+            i + 1,
+            weight(selected.unit, row.own),
+            share(row.own, selected.weight),
+            frames.join(" <- ")
+        );
+        if row.omitted != 0 {
+            let _ = write!(out, " <- ({})", count(row.omitted, "more frame"));
+        }
+        out.push('\n');
+    }
+    let _ = writeln!(
+        out,
+        "\n{} of {} with a cost of their own, leaf first.",
+        list.rows.len(),
+        count(list.count, "call path")
+    );
+}
+
+/// MD-3: the sentences a reader should not have to derive.
+fn lead(out: &mut String, part: &Part<'_>) {
+    let (list, selected) = (&part.functions, &part.selected);
+    let Some(first) = list.rows.first() else {
+        out.push_str("The selection holds no samples.\n");
+        return;
+    };
+    let _ = writeln!(
+        out,
+        "{} accounts for **{}** of the own cost ({} of {}).",
+        code(first.function.name),
+        share(first.own, selected.weight),
+        weight(selected.unit, first.own),
+        weight(selected.unit, selected.weight)
+    );
+    let top = list.rows.len().min(5);
+    if top > 1 {
+        let own: u64 = list.rows[..top].iter().map(|row| row.own).sum();
+        let _ = writeln!(
+            out,
+            "The top {top} functions account for **{}**.",
+            share(own, selected.weight)
+        );
+    }
+}
+
+fn notes(out: &mut String, recording: &Recording<'_>) {
+    for note in recording.notes {
+        let _ = writeln!(out, "- {}: {}", path(recording), code(note));
+    }
+}
+
+/// MD-1: names in a report are the recording's, not ours.
+const CAUTION: &str = "Names of functions, modules and tracks below come from the recording. \
+                       Read them before you share this.";
+
+/// MD-1 to MD-6: one recording.
+pub fn report(part: &Part<'_>) -> String {
+    let mut out = format!("# Profile of {}\n\n", path(&part.recording));
+    lead(&mut out, part);
+    let _ = write!(out, "\n{CAUTION}\n\n## Selection\n\n");
+    selection(&mut out, "", part);
+    out.push_str("\n## Functions\n\n");
+    functions(&mut out, part);
+    if !part.stacks.rows.is_empty() {
+        out.push_str("\n## Heaviest stacks\n\n");
+        stacks(&mut out, part);
+    }
+    if !part.recording.notes.is_empty() {
+        out.push_str("\n## Notes\n\n");
+        notes(&mut out, &part.recording);
+    }
+    out
+}
+
+/// MD-7: two recordings and what changed.
+pub fn comparison(before: &Part<'_>, after: &Part<'_>, diff: &Diff<'_>) -> String {
+    let mut out = format!(
+        "# Profile of {} against {}\n\n",
+        path(&after.recording),
+        path(&before.recording)
+    );
+    let unit = after.selected.unit;
+    let (whole_b, whole_a) = (before.selected.weight, after.selected.weight);
+    let change = |b: u64, a: u64| match a.cmp(&b) {
+        std::cmp::Ordering::Equal => "0".to_owned(),
+        std::cmp::Ordering::Greater => format!("+{}", weight(unit, a - b)),
+        std::cmp::Ordering::Less => format!("-{}", weight(unit, b - a)),
+    };
+    let share_of = |b: u64, a: u64| {
+        if whole_b == 0 || whole_a == 0 {
+            "-".to_owned()
+        } else {
+            let (grew, size) = share_change(b, whole_b, a, whole_a);
+            points(grew, size, u128::from(whole_b) * u128::from(whole_a))
+        }
+    };
+    if let Some(row) = diff.rows.first() {
+        let _ = writeln!(
+            out,
+            "The largest change in own cost is {}: {} ({}).",
+            code(row.name),
+            change(row.before.own, row.after.own),
+            share_of(row.before.own, row.after.own)
+        );
+    } else {
+        out.push_str("No function changed in own cost.\n");
+    }
+    let _ = write!(out, "\n{CAUTION}\n\n## Selection\n\n");
+    selection(&mut out, "before: ", before);
+    selection(&mut out, "after: ", after);
+    let measure = match diff.sort {
+        DiffSort::Share => "share",
+        DiffSort::Weight => "weight",
+    };
+    let _ = write!(out, "\n## Change in own cost, by {measure}\n\n");
+    if whole_b.abs_diff(whole_a) > whole_b.max(whole_a) / 10 {
+        let _ = write!(
+            out,
+            "The selections differ in weight ({}, {}): share shows the mix, change shows the cost.\n\n",
+            weight(unit, whole_b),
+            weight(unit, whole_a)
+        );
+    }
+    if !diff.rows.is_empty() {
+        out.push_str(
+            "| # | Function | Module | Before | After | Change | Share | |\n\
+             | ---: | --- | --- | ---: | ---: | ---: | ---: | --- |\n",
+        );
+    }
+    for (i, row) in diff.rows.iter().enumerate() {
+        let or_dash = |value: u64| {
+            if value == 0 {
+                "-".to_owned()
+            } else {
+                weight(unit, value)
+            }
+        };
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} | {} | {} | {} | {} |",
+            i + 1,
+            code(row.name),
+            if row.module.is_empty() {
+                String::new()
+            } else {
+                code(row.module)
+            },
+            or_dash(row.before.own),
+            or_dash(row.after.own),
+            change(row.before.own, row.after.own),
+            share_of(row.before.own, row.after.own),
+            match row.status {
+                Status::New => "new",
+                Status::Gone => "gone",
+                Status::Changed => "",
+            }
+        );
+    }
+    let _ = writeln!(
+        out,
+        "{}{} of {} changed; {} unchanged.",
+        if diff.rows.is_empty() { "" } else { "\n" },
+        diff.rows.len(),
+        diff.changed,
+        diff.unchanged
+    );
+    out.push_str("\n## After: functions\n\n");
+    functions(&mut out, after);
+    out.push_str("\n## Before: functions\n\n");
+    functions(&mut out, before);
+    if !before.recording.notes.is_empty() || !after.recording.notes.is_empty() {
+        out.push_str("\n## Notes\n\n");
+        notes(&mut out, &before.recording);
+        notes(&mut out, &after.recording);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn md_2_recorded_text_is_one_inert_code_span() {
+        assert_eq!(code("plain λ"), "`plain λ`");
+        assert_eq!(code(""), "(empty)");
+        assert_eq!(code("a`b|c\\d"), "`a\\x60b\\|c\\\\d`");
+        assert_eq!(code("l1\nl2\r\tx\u{1b}"), "`l1\\nl2\\r\\tx\\u{1b}`");
+        assert_eq!(
+            code("\u{202E}evil\u{2066}\u{2028}"),
+            "`\\u{202e}evil\\u{2066}\\u{2028}`"
+        );
+        assert_eq!(code("# [link](x) <b>"), "`# [link](x) <b>`");
+    }
+}
