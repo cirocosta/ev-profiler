@@ -71,6 +71,7 @@ pub struct Filter<'a> {
 }
 
 impl<'a> SelectionSummary<'a> {
+    /// `costs` must have been computed from `picked.selection`.
     pub fn of(picked: &Picked<'a>, pick: &Pick<'a>, costs: &Costs) -> Self {
         let selection = &picked.selection;
         let numbers = |ids: &[TrackId]| ids.iter().map(|id| id.number()).collect();
