@@ -74,6 +74,53 @@ is the outermost one that ends in its function is a fact of the
 recording, so it is now found once when the recording is finished
 (41 ms at the limits) and the fold is part of a linear pass.
 
+## A selection of every width
+
+Warm costs and flame graph of a random range of each width, on three
+recordings at the limits (3.9 million samples on 16 tracks, 1.9 million
+call paths): the one `make scale` builds (deepest path 31), a deep one
+(chains down to depth 1,000) and a broad one (depth 6). Each cell is
+p50 / p95 over 200 selections, 60 for a tenth and 15 for everything.
+The machine carried other load, so the widest rows are above the single
+runs in the table at the top.
+
+| Recording | Selection | Samples | Active paths | Costs | Flame graph |
+| --- | --- | --- | --- | --- | --- |
+| mixed | 0.01% of the clock | 390 | 3,358 | 0.18 / 0.26 ms | 0.01 / 0.02 ms |
+| | 1% | 39,000 | 153,429 | 4.9 / 6.4 ms | 1.3 / 2.2 ms |
+| | 10% | 390,000 | 727,990 | 24 / 28 ms | 11 / 13 ms |
+| | everything | 3,900,000 | 1,772,266 | 85 / 97 ms | 35 / 40 ms |
+| | 0.01%, the first after everything | 390 | 3,219 | 0.73 / 0.84 ms | 0.02 / 0.02 ms |
+| | everything, a focus on one function | 585 | 997 | 5.4 / 5.6 ms | 0.00 / 0.01 ms |
+| deep | 0.01% of the clock | 390 | 61,043 | 1.6 / 2.1 ms | 0.16 / 0.28 ms |
+| | 1% | 39,000 | 648,663 | 11 / 13 ms | 3.0 / 6.0 ms |
+| | 10% | 390,000 | 1,124,978 | 18 / 20 ms | 5.8 / 9.0 ms |
+| | everything | 3,900,000 | 1,818,688 | 42 / 46 ms | 12 / 13 ms |
+| | 0.01%, the first after everything | 390 | 63,247 | 1.8 / 2.2 ms | 0.13 / 0.22 ms |
+| | everything, a focus on one function | 35,763 | 34,223 | 7.0 / 7.3 ms | 0.17 / 0.19 ms |
+| broad | 0.01% of the clock | 390 | 1,553 | 0.13 / 0.15 ms | 0.00 / 0.00 ms |
+| | 1% | 39,000 | 85,835 | 4.0 / 4.2 ms | 0.7 / 0.8 ms |
+| | 10% | 390,000 | 499,932 | 19 / 21 ms | 5.9 / 6.7 ms |
+| | everything | 3,900,000 | 1,690,256 | 76 / 82 ms | 23 / 25 ms |
+| | 0.01%, the first after everything | 390 | 1,549 | 0.69 / 0.76 ms | 0.01 / 0.01 ms |
+| | everything, a focus on one function | 211 | 311 | 4.7 / 5.5 ms | 0.00 / 0.00 ms |
+
+- The costs follow the active paths, not the width alone. On the deep
+  recording 390 samples are on 61,000 paths, and take 1.6 ms.
+- The first narrow selection after a wide one also forgets the wide
+  one: 0.7 ms in place of 0.2 ms. It is paid once.
+- A focus on one function across the whole clock takes 5 to 7 ms: every
+  sample is still read and asked of the filter, and the paths of the
+  few that pass are all that is added up. The choice between the two
+  passes goes by the samples that were kept. Making the filter's mask
+  is 1.4 to 2.4 ms more, once per filter.
+- Memory is the same for the three: 314 MiB resident when the recording
+  is built, a peak of 354 to 359 MiB. The costs of everything fit in
+  what the builder gave back; the flame graph of everything adds 18 to
+  35 MiB.
+
+A tenth of the clock is the first width that does not fit in a frame.
+
 ## Budgets
 
 Checked by `make scale`, an order of magnitude under what was measured,
