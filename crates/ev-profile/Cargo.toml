@@ -8,5 +8,11 @@ description = "profile model: tracks, call paths, selections, aggregates"
 [lib]
 doctest = false
 
+[dependencies]
+serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
 [lints]
 workspace = true

@@ -7,7 +7,7 @@ use std::cmp::Reverse;
 
 /// `own` is what profilers call self cost: weight observed with this
 /// path, or this function, as the leaf. `total` includes callees.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Cost {
     pub own: u64,
     pub total: u64,
@@ -32,7 +32,8 @@ pub struct Costs {
 }
 
 /// An order for the function list.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Sort {
     /// COST-7: own cost, then total, then id.
     #[default]
@@ -195,6 +196,36 @@ impl Costs {
     /// The functions with a cost of their own, in the same order.
     pub fn hot(&self) -> &[SymbolId] {
         &self.functions[..self.hot]
+    }
+
+    /// COST-10: costs per group of functions, where `group_of` gives a
+    /// group below `groups` for every function that has a cost. A
+    /// group's total counts a stack once, however many of its functions
+    /// the stack holds. With one function per group this is
+    /// [`Costs::function`].
+    pub fn by_group(&self, profile: &Profile, group_of: &[u32], groups: usize) -> Vec<Cost> {
+        let mut costs = vec![Cost::default(); groups];
+        let mut active = vec![0u32; groups];
+        let mut walk = vec![(PathId::ROOT, 0)];
+        while let Some((path, next)) = walk.pop() {
+            let group = |path| {
+                let symbol: SymbolId = profile.leaf(path).expect("not the root");
+                group_of[symbol.index()] as usize
+            };
+            if let Some(&child) = self.children(path).get(next) {
+                walk.push((path, next + 1));
+                let (group, cost) = (group(child), self.paths[child.index()]);
+                if active[group] == 0 {
+                    costs[group].total += cost.total;
+                }
+                costs[group].own += cost.own;
+                active[group] += 1;
+                walk.push((child, 0));
+            } else if path != PathId::ROOT {
+                active[group(path)] -= 1;
+            }
+        }
+        costs
     }
 
     /// COST-5, COST-6: walk the costed tree depth first, counting how

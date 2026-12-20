@@ -13,6 +13,7 @@ mod hash;
 mod limits;
 mod path;
 mod profile;
+pub mod query;
 mod select;
 mod symbol;
 mod track;
