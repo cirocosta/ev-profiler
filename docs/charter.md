@@ -61,24 +61,34 @@ follows the spec.
 
 ```mermaid
 flowchart TD
-    cli["ev-profiler (binary)"] --> import["ev-profile-import"]
-    cli --> view["ev-profile-view"]
-    cli --> record["ev-profile-record"]
-    import --> core["ev-profile"]
-    view --> core
-    view --> ui["ev-ui"]
-    frames["ev-profile-frames"] --> core
-    cli --> frames
+    cli["evp-cli (the ev-profiler binary)"] --> query["evp-query"]
+    cli --> import["evp-import"]
+    cli --> record["evp-record"]
+    cli -.-> view["evp-view (M4)"]
+    cli -.-> frames["evp-frames (M3)"]
+    query --> analysis["evp-analysis"]
+    chart["evp-chart"] --> analysis
+    analysis --> model["evp-model"]
+    import --> model
+    view -.-> chart
+    view -.-> ui["ev-ui"]
+    frames -.-> model
 ```
 
 | Crate | Holds | Depends on |
 | --- | --- | --- |
-| `ev-profile` | The model, its builder and limits, selections, aggregates (flame layout, call trees, function table, timeline buckets), comparison, and the query results that text and JSON render. | Nothing outside the standard library, plus `serde` for output. |
-| `ev-profile-import` | One decoder per format, format detection, gzip. | `ev-profile` and the parsers each format needs. |
-| `ev-profile-frames` | The frame recording format: writer, reader, validation, presentation verdicts. | `ev-profile`. No toolkit types, so any application can link it. |
-| `ev-profile-view` | Flame graph, timeline, tables as ev-ui components. | `ev-profile`, `ev-ui`. |
-| `ev-profile-record` | The system recorders as bounded subprocesses: `xctrace` (export of a `.trace` bundle today, recording next), then `perf`. It decodes nothing. | The standard library. |
-| `ev-profiler` | The binary: argument parsing and output. | All of the above. |
+| `evp-model` | The recording in memory, its builder and limits. | Nothing. |
+| `evp-analysis` | Selections, costs, callers, occurrences of spans. | `evp-model`. |
+| `evp-chart` | Flame graph layout and the axis: what a viewer draws from. | `evp-model`, `evp-analysis`. |
+| `evp-query` | The answers of the commands as values that text and JSON render, comparison. | `evp-model`, `evp-analysis`, `serde`. |
+| `evp-import` | One decoder per format, format detection, gzip. | `evp-model` and the parsers each format needs. |
+| `evp-record` | The system recorders as bounded subprocesses: `xctrace` (export of a `.trace` bundle today, recording next), then `perf`. It decodes nothing. | The standard library. |
+| `evp-cli` | The binary `ev-profiler`: argument parsing and output. | All of the above. |
+| `evp-frames` (M3) | The frame recording format: writer, reader, validation, presentation verdicts. | `evp-model`. No toolkit types, so any application can link it. |
+| `evp-view` (M4) | Flame graph, timeline, tables as ev-ui components. | `evp-model`, `evp-analysis`, `evp-chart`, `ev-ui`. |
+
+Why the workspace is cut this way, the rules between crates and what
+the cut costs to build: [architecture.md](architecture.md).
 
 The toolkit crates are pinned by git revision, all at the same revision,
 as the other ev applications pin them.

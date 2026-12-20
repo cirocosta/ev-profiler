@@ -1,7 +1,7 @@
 # pprof fixtures
 
 Profiles written by Go's `runtime/pprof`, and what `go tool pprof` says
-about them. The test `tests/pprof_fixtures.rs` reads each profile and
+about them. The test `tests/it/pprof_fixtures.rs` reads each profile and
 compares every function's flat and cumulative value with the tool's.
 
 | File | What |

@@ -356,7 +356,7 @@ shown. `summary` always orders by own cost and lists functions with own
 cost only; `top` lists every function with a cost, in the order asked
 for. An empty selection prints `The selection holds no samples.` in
 place of the table, here and in `tree` and `callers`. The examples in
-this spec are taken from the files in `crates/ev-profiler/tests/golden`,
+this spec are taken from the files in `crates/cli/tests/golden`,
 which pin the exact text.
 
 **TEXT-11.** `summary` ends with the notes of the recording, each as a

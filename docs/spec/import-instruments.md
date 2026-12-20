@@ -884,7 +884,7 @@ New:
 
 ### The bundle rules in the rewrite
 
-`ev-profile-record` runs the export (`xctrace::time_profile`) and
+`evp-record` runs the export (`xctrace::time_profile`) and
 `ev-profiler` hands the result to the decoder. BUNDLE-1 to BUNDLE-4,
 BUNDLE-7 (but see BUNDLE-17), BUNDLE-9, BUNDLE-10, BUNDLE-12 and
 BUNDLE-14 hold as written. Checked on real bundles of one run with

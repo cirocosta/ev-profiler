@@ -3,7 +3,7 @@
 //!
 //! A bundle is a directory in a format that only Xcode reads. Nothing
 //! in it is opened here: the path goes to `xctrace`, and what comes
-//! back is the XML that `ev-profile-import` decodes.
+//! back is the XML that `evp-import` decodes.
 
 use crate::run::{Bounds, RunError, capture};
 use std::fmt;

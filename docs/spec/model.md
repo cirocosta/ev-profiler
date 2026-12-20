@@ -1,7 +1,8 @@
 # The profile model
 
 What a recording becomes once it is read, and what can be asked of it.
-Rules carry ids so tests can cite them. `ev-profile` implements this file.
+Rules carry ids so tests can cite them. `evp-model` implements the
+model and `evp-analysis` what is asked of it.
 
 ## Vocabulary
 

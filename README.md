@@ -58,13 +58,10 @@ Call tree (60 of 91 paths, down to 1% of the selection)
      1.71 s   97.71%          -    runtime.main  workload
      1.71 s   97.71%          -      main.main  workload
      1.01 s   57.71%   30.00 ms        main.hash  workload
-  980.00 ms   56.00%          -          crypto/sha256.Sum256  workload
-  770.00 ms   44.00%   50.00 ms            crypto/internal/fips140/sha256.(*Digest).Sum  workload
 ```
 
 Every answer starts with what was read and what was selected, so a
-number is never without its denominator. The outputs below are cut
-short.
+number is never without its denominator. Outputs here are cut short.
 
 ## What ran during the slow frames
 
@@ -96,19 +93,17 @@ Coverage: 12 of 12 windows hold samples; the samples weigh 99.99% of the windows
 Functions by own cost (6 of 6)
         own    own%      total   total%  function
   100.00 ms  92.59%  108.00 ms  100.00%  spin  frames
-    7.00 ms   6.48%    7.00 ms    6.48%  mach_absolute_time  libsystem_kernel.dylib
 ```
 
 Choose the occurrences with `--longer 4ms`, `--slowest 20`,
 `--nth 50,80` or `--labelled serial=412`, and list them one per row
-(start, length, samples) with `spans FILE --during paint`.
+with `spans FILE --during paint`. `Coverage` says how many windows
+hold a sample and how many lie where nothing was recorded.
 
 Spans come from the recording itself: `os_signpost` intervals in an
-Instruments trace (same clock, process and thread as the samples),
-events in a Chrome trace, timed frames in a speedscope file. Spans in
-another file are lined up with `--spans FILE --anchor THERE=HERE`, one
-instant that both recorded. The `Coverage` line says how many windows
-hold a sample and how many lie where nothing was recorded.
+Instruments trace, events in a Chrome trace, timed frames in a
+speedscope file. Spans in another file are lined up with
+`--spans FILE --anchor THERE=HERE`, one instant that both recorded.
 
 ## What changed
 
@@ -119,7 +114,6 @@ Change in own cost, by share (4 of 5 changed; 25 unchanged)
   38.32 ms         -  -38.32 ms  -99.96pp  sync.(*Mutex).Unlock  workload  (gone)
          -  88.11 ms  +88.11 ms  +59.47pp  runtime.chanrecv1  workload  (new)
          -  38.25 ms  +38.25 ms  +25.82pp  sync.(*Mutex).Lock  workload  (new)
-         -  21.79 ms  +21.79 ms  +14.71pp  sync.(*WaitGroup).Wait  workload  (new)
 ```
 
 Each side takes its own selection (`--before-track`, `--before-range`,
@@ -154,9 +148,7 @@ standard input, and `--format NAME` overrides detection.
   "command": "top",
   "recording": { "path": "cpu.pprof", "format": "pprof", "functions": 47, "tracks": [] },
   "selection": { "tracks": [2], "kind": "aggregate", "unit": "time", "samples": 108 },
-  "functions": { "sort": "own", "rows": [
-    { "name": "main.fib", "module": "workload", "own": 100000000, "total": 100000000 }
-  ] }
+  "functions": { "sort": "own", "rows": [ { "name": "main.fib", "own": 100000000, "total": 100000000 } ] }
 }
 ```
 
@@ -172,10 +164,9 @@ selection cannot be made, 2 for a usage error
 - **Checked against real recordings.** Fixtures were written by the
   real tools (Instruments, Go, `sample`, Node) and each is compared
   with a count made by a script that shares no code with the decoder.
-- **Bounded.** Input size, samples, call paths, functions and spans
-  have limits. Malformed or truncated input is an error that names the
-  place, never a panic. No unsafe code; the dependencies are `serde`,
-  `flate2` and `rustc-demangle`.
+- **Bounded.** Input size, samples, call paths and spans have limits.
+  Malformed input is an error that names the place, never a panic. No
+  unsafe code; it depends on `serde`, `flate2` and `rustc-demangle`.
 - **Fast.** `make scale` gates it ([docs/scale.md](docs/scale.md)):
 
 | What | Measured |
@@ -197,16 +188,13 @@ Goal, decisions and milestones: the [charter](docs/charter.md).
 ## Build
 
 ```sh
-cargo install --path crates/ev-profiler   # the ev-profiler binary
-make check                                # format, lints, rustdoc, tests
-make scale                                # large recordings against their budgets
+cargo install --path crates/cli   # the ev-profiler binary
+make check                        # format, lints, rustdoc, tests
+make scale                        # large recordings against their budgets
 ```
 
-| Crate | Holds |
-| --- | --- |
-| `ev-profile` | the model, selections, costs, flame layout, and the answers that are printed |
-| `ev-profile-import` | one decoder per format, detection, gzip |
-| `ev-profile-record` | the system recorders as bounded subprocesses: `xctrace` today |
-| `ev-profiler` | the command line |
+Seven crates: `evp-model`, `evp-analysis`, `evp-chart`, `evp-query`,
+`evp-import`, `evp-record` and `evp-cli`. What each holds, and what the
+cut costs to build: [docs/architecture.md](docs/architecture.md).
 
 [ev-ui]: https://github.com/cirocosta/ev-ui

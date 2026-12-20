@@ -2,8 +2,8 @@
 
 This spec describes the computations behind the charts of the old stack
 viewer: the flame graph layout, the time view ("stack chart"), the
-overview histogram, and the integer axes they share. The new core
-library (`ev-profile`) owns these computations. Every rule here can be
+overview histogram, and the integer axes they share. The crate
+`evp-chart` owns these computations. Every rule here can be
 tested without a window.
 
 What the viewer does with the results (panes, input, colors) is in
@@ -964,10 +964,10 @@ Open questions:
 
 ## Changes in the rewrite
 
-The rules above record the old behavior. `ev-profile` keeps them except
+The rules above record the old behavior. `evp-chart` keeps them except
 where a rule below says otherwise. These rules win. The rewrite is done
-in parts: this section covers the axis (`ev_profile::axis`) and the
-flame layout (`ev_profile::flame`). The time view and the overview
+in parts: this section covers the axis (`evp_chart::axis`) and the
+flame layout (`evp_chart::flame`). The time view and the overview
 follow.
 
 What each module keeps as written: AXIS-1 and AXIS-3 to AXIS-9, AXIS-11,
