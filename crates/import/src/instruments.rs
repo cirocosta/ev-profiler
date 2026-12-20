@@ -1494,11 +1494,13 @@ impl<'a> Decoder<'a> {
             }
             // the message as the export formats it.
             ElementKind::Message => {
+                // as a name: the space of the document goes first, and
+                // the bound is on what is left.
+                let text = text.trim_matches([' ', '\t', '\n', '\r']);
                 if text.len() > MAX_LABEL {
                     let what = format!("a signpost message of more than {MAX_LABEL} bytes");
                     return Err(flaw(&what));
                 }
-                let text = text.trim();
                 ElementValue::Message(if text.is_empty() {
                     None
                 } else {
@@ -1953,6 +1955,7 @@ impl<'a> Decoder<'a> {
             ..
         } = self.pair(&signposts)?;
         drop(signposts);
+        let instants: usize = events.iter().map(Vec::len).sum();
         let (mut crossing, mut dropped) = (0u64, 0u64);
         for (thread, (mut intervals, events)) in intervals.into_iter().zip(events).enumerate() {
             if intervals.is_empty() && events.is_empty() {
@@ -1980,10 +1983,15 @@ impl<'a> Decoder<'a> {
             self.builder.prefer(track);
         }
         // what became of the signposts, in notes.
-        self.builder.note(format!(
-            "Signposts appear as spans on the tracks named signposts ({} intervals).",
-            count - dropped
-        ));
+        // a run of events alone has marks and no span to promise.
+        self.builder.note(if count == dropped {
+            format!("Signposts appear as marks on the tracks named signposts ({instants} events).")
+        } else {
+            format!(
+                "Signposts appear as spans on the tracks named signposts ({} intervals).",
+                count - dropped
+            )
+        });
         for (n, what) in [
             (
                 unmatched,

@@ -1848,6 +1848,21 @@ fn signpost_intervals_become_spans_that_nest() {
 }
 
 #[test]
+fn signposts_that_are_all_events_are_noted_as_marks() {
+    let rows = [
+        post(5, MAIN, "Event", 0, "tick", ""),
+        post(9, MAIN, "Event", 0, "tick", ""),
+    ];
+    let p = read(&signposts(&rows)).unwrap();
+    assert_eq!(marks(&p, &p.tracks()[0]), [(0, "tick"), (4, "tick")]);
+    // no interval was read, so no span is promised.
+    assert_eq!(
+        p.notes(),
+        ["Signposts appear as marks on the tracks named signposts (2 events)."]
+    );
+}
+
+#[test]
 fn signpost_two_exports_of_one_run_in_one_file() {
     // the second table of an export has no schema, and here it repeats
     // the first by reference, as the export of a real run does.
