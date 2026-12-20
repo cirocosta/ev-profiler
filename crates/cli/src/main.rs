@@ -528,8 +528,9 @@ fn record(
         .map(|t| t.samples().len())
         .sum::<usize>();
     std::fs::File::create_new(&export)
-        .and_then(|mut file| file.write_all(&bytes))
-        .map_err(|e| at(&export, format!("cannot write the export ({e})")))?;
+        .map_err(|e| at(&export, format!("cannot create the export ({e})")))?
+        .write_all(&bytes)
+        .map_err(|e| at(&export, format!("incomplete export ({e})")))?;
 
     // stdout belongs to the program. Recordings include every thread.
     eprintln!(

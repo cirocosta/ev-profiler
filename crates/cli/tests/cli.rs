@@ -687,6 +687,7 @@ if [ "$1" = record ]; then
     printf '%s\n' "$@"
     /bin/cat
     case "$MODE" in
+        occupied) printf existing > occupied/samples.perf ;;
         denied) echo 'permission denied' >&2; exit 1 ;;
         signal) kill -TERM $$ ;;
     esac
@@ -718,6 +719,14 @@ esac
     assert_eq!(again.status.code(), Some(1));
     assert_eq!(again.stdout, b"");
     assert!(!folder.join("perf.data.old").exists());
+    let occupied = launch("occupied", "occupied");
+    assert_eq!(occupied.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&occupied.stderr).contains("cannot create the export"));
+    assert_eq!(
+        fs::read(dir.join("occupied/samples.perf")).unwrap(),
+        b"existing"
+    );
+    assert_eq!(fs::read(dir.join("occupied/perf.data")).unwrap(), b"raw");
     for (mode, reason) in [
         ("denied", "permission denied"),
         ("signal", "perf record or its command failed"),

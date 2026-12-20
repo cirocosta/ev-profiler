@@ -44,9 +44,9 @@ impl std::error::Error for RecordError {
     }
 }
 
-/// Record one command into a new private directory. Leave `perf.data`
-/// there on every outcome, including failure to export. The returned
-/// bytes still need to be decoded as perf-script.
+/// Record one command into a new private directory. Keep any `perf.data`
+/// that perf creates, including on export failure. The returned bytes
+/// still need to be decoded as perf-script.
 pub fn record(
     dir: &Path,
     program: &OsStr,
