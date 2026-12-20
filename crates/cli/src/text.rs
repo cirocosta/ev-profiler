@@ -4,7 +4,7 @@
 
 use crate::Answer;
 use evp_analysis::Sort;
-use evp_model::{Kind, Unit};
+use evp_model::{Kind, SymbolOrigin, Unit};
 use evp_query::{
     CallerRows, Diff, DiffCost, DiffSort, Function, Functions, GroupBy, Groups, Omitted,
     REPLACEMENT, Recording, SelectionSummary, ShareChange, SpanNames, SpanRows, Stacks, Status,
@@ -819,6 +819,19 @@ pub fn differ_in_weight(before: u64, after: u64) -> bool {
     before != 0 && after != 0 && before.abs_diff(after) > before.max(after) / 10
 }
 
+pub fn address_note(diff: &Diff<'_>) -> Option<String> {
+    let n = diff.raw_addresses?.get();
+    let groups = if n == 1 {
+        "1 group uses an absolute address".to_owned()
+    } else {
+        format!("{n} groups use absolute addresses")
+    };
+    Some(format!(
+        "{groups}. Relocation can split one location into new and gone rows. \
+         Reusing an address can hide a change."
+    ))
+}
+
 /// The table of what changed between two selections, in own or in
 /// total cost. A line before it warns when the selections differ in
 /// weight by more than a tenth of the larger: share and weight then
@@ -843,6 +856,9 @@ pub fn diff(
         DiffSort::Share => "share",
         DiffSort::Weight => "weight",
     };
+    if let Some(note) = address_note(diff) {
+        let _ = writeln!(out, "\n{note}");
+    }
     if diff.cost == DiffCost::Total {
         let _ = writeln!(out, "\n{TOTALS_OVERLAP}");
     }
@@ -879,6 +895,9 @@ pub fn diff(
         } else {
             format!("{}  {}", sanitize(row.name), sanitize(row.module))
         };
+        if row.origin == SymbolOrigin::Absolute {
+            name.push_str("  (absolute)");
+        }
         match row.status {
             Status::New => name.push_str("  (new)"),
             Status::Gone => name.push_str("  (gone)"),

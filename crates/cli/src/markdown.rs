@@ -3,10 +3,10 @@
 //! computes nothing itself.
 
 use crate::text::{
-    TOTALS_OVERLAP, caveats, count, differ_in_weight, narrowed, places, points, record_noun, share,
-    time, weight,
+    TOTALS_OVERLAP, address_note, caveats, count, differ_in_weight, narrowed, places, points,
+    record_noun, share, time, weight,
 };
-use evp_model::Unit;
+use evp_model::{SymbolOrigin, Unit};
 use evp_query::{
     Diff, DiffCost, DiffSort, Functions, Recording, SelectionSummary, ShareChange, Stacks, Status,
     share_change, unsafe_to_print,
@@ -295,7 +295,7 @@ fn changes(out: &mut String, diff: &Diff<'_>, change: &Change) {
         DiffSort::Weight => "weight",
     };
     let _ = write!(out, "\n## Change in {} cost, by {measure}\n\n", cost.name());
-    // the two notes come in the order of the text form.
+    // the notes come in the order of the text form.
     let (whole_b, whole_a) = (change.whole_before, change.whole_after);
     if differ_in_weight(whole_b, whole_a) {
         let _ = write!(
@@ -304,6 +304,9 @@ fn changes(out: &mut String, diff: &Diff<'_>, change: &Change) {
             weight(change.unit, whole_b),
             weight(change.unit, whole_a)
         );
+    }
+    if let Some(note) = address_note(diff) {
+        let _ = write!(out, "{note}\n\n");
     }
     if cost == DiffCost::Total {
         let _ = write!(out, "{TOTALS_OVERLAP}\n\n");
@@ -320,7 +323,11 @@ fn changes(out: &mut String, diff: &Diff<'_>, change: &Change) {
             out,
             "| {} | {} | {} | {} | {} | {} | {} | {} |",
             i + 1,
-            code(row.name),
+            if row.origin == SymbolOrigin::Absolute {
+                format!("{} (absolute)", code(row.name))
+            } else {
+                code(row.name)
+            },
             if row.module.is_empty() {
                 String::new()
             } else {
@@ -374,12 +381,23 @@ pub fn comparison(before: &Part<'_>, after: &Part<'_>, diff: &Diff<'_>) -> Strin
         } else {
             format!(" ({second})")
         };
-        let _ = writeln!(
-            out,
-            "The largest change in {} cost, by {measure}, is {}: {first}{second}.",
-            cost.name(),
-            code(row.name),
-        );
+        if row.origin == SymbolOrigin::Absolute {
+            let _ = writeln!(
+                out,
+                "The largest change in {} cost by {measure} is at absolute address {} with {first}{second}. The code at that address may differ between runs.",
+                cost.name(),
+                code(row.name),
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "The largest change in {} cost, by {measure}, is {}: {first}{second}.",
+                cost.name(),
+                code(row.name),
+            );
+        }
+    } else if diff.raw_addresses.is_some() {
+        let _ = writeln!(out, "No recorded group changed in {} cost.", cost.name());
     } else {
         let _ = writeln!(out, "No function changed in {} cost.", cost.name());
     }

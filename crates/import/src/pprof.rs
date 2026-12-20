@@ -9,8 +9,8 @@ use crate::demangle::demangle;
 use crate::error::Flaw;
 use crate::proto::{Fields, Value};
 use evp_model::{
-    BuildError, Builder, Kind, Limit, Limits, PathId, Profile, SymbolId, SymbolRef, TrackId,
-    TrackSpec, Unit,
+    BuildError, Builder, Kind, Limit, Limits, PathId, Profile, SymbolId, SymbolOrigin, SymbolRef,
+    TrackId, TrackSpec, Unit,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -369,18 +369,24 @@ impl Reader<'_> {
             if name.is_empty() {
                 name = tables.string(function.system_name)?;
             }
-            let name = if name.is_empty() {
-                fallback().as_str().into()
+            let (name, origin) = if name.is_empty() {
+                (fallback().as_str().into(), SymbolOrigin::Absolute)
             } else {
-                demangle(&name)
+                (demangle(&name), SymbolOrigin::Named)
             };
             let file = tables.string(function.filename)?;
             let line = u32::try_from(function.start_line).unwrap_or(0);
-            let symbol = SymbolRef::new(&name).module(module).file(&file, line);
+            let symbol = SymbolRef {
+                origin,
+                ..SymbolRef::new(&name).module(module).file(&file, line)
+            };
             self.frames.push(self.builder.symbol(symbol)?);
         }
         if location.lines.is_empty() {
-            let symbol = SymbolRef::new(fallback()).module(module);
+            let symbol = SymbolRef {
+                origin: SymbolOrigin::Absolute,
+                ..SymbolRef::new(fallback()).module(module)
+            };
             self.frames.push(self.builder.symbol(symbol)?);
         }
         if address.get().is_some() {

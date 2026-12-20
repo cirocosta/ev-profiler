@@ -788,6 +788,54 @@ fn diff_total_cost_shows_a_function_that_has_no_own_cost() {
 }
 
 #[test]
+fn diff_counts_address_groups_before_limits_and_keeps_literal_names_apart() {
+    let mut b = Builder::new("test");
+    let t = b.track(track("t", Kind::Aggregate, Unit::Samples)).unwrap();
+    for name in ["0x1", "0x2"] {
+        let symbol = b
+            .symbol(SymbolRef {
+                origin: evp_model::SymbolOrigin::Absolute,
+                ..SymbolRef::new(name).module("app")
+            })
+            .unwrap();
+        let path = b.path(&[symbol]).unwrap();
+        b.add(t, 1, path).unwrap();
+    }
+    let before = b.finish().unwrap();
+    let after = stacks(&[("0x1@renamed", 2)]);
+    let pb = pick(&before, &Pick::default()).unwrap();
+    let pa = pick(&after, &Pick::default()).unwrap();
+    let (cb, ca) = (Costs::of(&pb.selection), Costs::of(&pa.selection));
+    let aliases = [("app".into(), "renamed".into())];
+    let out = diff(
+        side(&pb, &cb),
+        side(&pa, &ca),
+        &aliases,
+        DiffSort::Share,
+        DiffCost::Own,
+        RowLimit::new(1),
+    )
+    .unwrap();
+    assert_eq!(out.raw_addresses.unwrap().get(), 2);
+    assert_eq!(out.changed, 3);
+    assert_eq!(out.rows.len(), 1);
+    assert_eq!(out.rows[0].status, Status::New);
+
+    let same = diff(
+        side(&pb, &cb),
+        side(&pb, &cb),
+        &[],
+        DiffSort::Share,
+        DiffCost::Own,
+        RowLimit::new(0),
+    )
+    .unwrap();
+    assert_eq!(same.raw_addresses.unwrap().get(), 2);
+    assert_eq!(same.unchanged, 2);
+    assert_eq!(same.rows, []);
+}
+
+#[test]
 fn diff_lines_do_not_split_a_function_and_an_alias_joins_modules() {
     // one function seen at two lines, and once under itself.
     let mut b = Builder::new("test");

@@ -330,6 +330,26 @@ fn unsymbolized_and_empty_stacks_still_have_a_name() {
 }
 
 #[test]
+fn a_literal_hex_name_does_not_intern_as_an_address() {
+    let m = Message::default()
+        .message(1, &value_type(1, 2))
+        .message(2, &sample(&[1], &[1]))
+        .message(2, &sample(&[2], &[2]))
+        .message(2, &sample(&[3], &[4]))
+        .message(4, &location(1, 0, 0x42, &[]))
+        .message(4, &location(2, 0, 0x42, &[2]))
+        .message(4, &location(3, 0, 0x42, &[3]))
+        .message(5, &function(2, 12, 0, 0))
+        .message(5, &function(3, 0, 0, 0));
+    let p = read(&strings(m).bytes(6, b"0x42")).unwrap();
+    let [raw, named, unnamed] = p.tracks()[0].samples() else {
+        panic!()
+    };
+    assert_eq!(raw.path, unnamed.path);
+    assert_ne!(raw.path, named.path);
+}
+
+#[test]
 fn address_fallback_counts_each_used_location_once() {
     let m = Message::default()
         .message(1, &value_type(1, 2))

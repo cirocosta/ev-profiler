@@ -197,6 +197,30 @@ fn diff_two_recordings_side_by_side() {
 }
 
 #[test]
+fn diff_marks_absolute_addresses_even_when_rows_are_limited() {
+    // pprof with one 1 ns sample at an unnamed location, address 0x42.
+    let input = b"\x0a\x04\x08\x01\x10\x02\x12\x04\x08\x01\x10\x01\
+                  \x22\x04\x08\x01\x18\x42\x32\x00\x32\x03cpu\x32\x0bnanoseconds";
+    for command in ["diff", "report"] {
+        let ran = run_with(&[command, "cpu.pprof", "-", "--limit", "1"], input);
+        assert_eq!(ran.status, 0, "{}", ran.err);
+        assert!(
+            ran.out.contains("1 group uses an absolute address"),
+            "{}",
+            ran.out
+        );
+        assert!(ran.out.contains("0x42"));
+        assert!(ran.out.contains("(absolute)"));
+    }
+    let ran = run_with(&["diff", "cpu.pprof", "-", "--json", "--limit", "1"], input);
+    let value: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+    let diff = &value["diff"];
+    assert_eq!(diff["raw_addresses"], 1);
+    assert_eq!(diff["rows"][0]["address"], "absolute");
+    assert_eq!(diff["rows"][0]["after"]["own"], 1);
+}
+
+#[test]
 fn diff_total_cost_is_asked_for_and_says_that_rows_overlap() {
     let args = [
         "diff",

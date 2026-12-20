@@ -312,6 +312,13 @@ matches itself. `--alias OLD=NEW` reads module OLD of BEFORE as NEW, for
 a module whose name changed. It may be repeated, and an OLD that no
 function of the BEFORE selection is in fails.
 
+An unnamed pprof frame can appear as an absolute address. These labels
+match only other address labels in the same module. A library that
+loads at a different address can produce a pair of `new` and `gone`
+rows. The same address can also refer to different code. Both `diff` and
+`report` count these groups across the two selections before the row
+limit, even when their weights are unchanged.
+
 ```
 $ ev-profiler diff mutex.pprof block.pprof --limit 3
 ...
