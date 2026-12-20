@@ -16,6 +16,21 @@ pub(crate) fn looks_like(text: &str) -> bool {
         .is_some_and(|line| line.contains(';'))
 }
 
+/// Whether the first line of `text` is a line of this format and
+/// nothing else: frames with a `;` between them, then whitespace and a
+/// weight in digits. It tells a stack whose outermost frame is
+/// `[kernel]` or `<main>` from the array or the document that such a
+/// line starts like.
+pub(crate) fn starts_with_a_stack(text: &str) -> bool {
+    let line = text.lines().next().unwrap_or_default().trim_end();
+    line.rsplit_once(char::is_whitespace)
+        .is_some_and(|(stack, weight)| {
+            stack.contains(';')
+                && !weight.is_empty()
+                && weight.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
 pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     let mut builder = Builder::with_limits(FORMAT, limits);
     // the format does not say what the weight measures.
