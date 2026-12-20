@@ -5,10 +5,12 @@
 //! asked of a [`Selection`]: some tracks and a range. [`Costs`] answers
 //! it. The rules are in `docs/spec/model.md`; tests cite them by id.
 
+pub mod axis;
 mod builder;
 mod callers;
 mod cost;
 mod error;
+pub mod flame;
 mod hash;
 mod limits;
 mod path;

@@ -961,3 +961,91 @@ Open questions:
   unit that adapts to the span?
 - Can costs be computed incrementally, for example from prefix sums per
   path, so that a range can be previewed while it is dragged?
+
+## Changes in the rewrite
+
+The rules above record the old behavior. `ev-profile` keeps them except
+where a rule below says otherwise. These rules win. The rewrite is done
+in parts: this section covers the axis (`ev_profile::axis`) and the
+flame layout (`ev_profile::flame`). The time view and the overview
+follow.
+
+What each module keeps as written: AXIS-1 and AXIS-3 to AXIS-9, AXIS-11,
+FLAME-1 to FLAME-14, FLAME-16, FLAME-17, FLAME-23 to FLAME-25. AXIS-2,
+AXIS-10, AXIS-12 and the camera rules belong to the viewer and are not
+in the library.
+
+- **AXIS-18** Replaces the floating point of FLAME-18. The pixel edge of
+  a unit `u`, where the shown range `[start, end)` fills `W` columns, is
+  `floor(((u - start) * 2W + S) / 2S)` with `S = end - start`, in wide
+  integers: the position times the width, rounded half up. A unit left
+  of the range has edge 0 and one right of it has edge `W`. Two bars
+  that meet at a unit share the edge, at any distance from zero and for
+  any width of the range (answers weakness 20 for the edges).
+- **AXIS-19** The inverse: the first unit whose edge is at or right of
+  edge `e` is `start + min(ceil((2eS - S) / 2W), S)`, and `start` when
+  `W` is 0. Culling uses it to find the next bar worth drawing.
+- **AXIS-20** Replaces AXIS-13 and AXIS-15 (weakness 17). A ruler takes
+  the shown ticks and the largest number of divisions that fit, which
+  the viewer derives from the width of a label.
+  - The step is the smallest of 1, 2 or 5 times a power of ten
+    nanoseconds for which `floor(S / step)` is below that number. So
+    there are never more divisions than asked for.
+  - The divisions are the multiples of the step in the shown range, on
+    the recording clock. They do not move when the view pans: a
+    division is at a time, not at a fraction of the window.
+  - All labels of a ruler share one unit: the largest of `s`, `ms`,
+    `us`, `ns` that the last shown tick reaches. They share the number
+    of decimals too: as many as the step needs in that unit, and no
+    more. A label is the tick in that unit, cut (not rounded: a
+    division is a multiple of the step, so nothing is lost) to those
+    decimals, a space and the unit.
+
+  | Shown | At most | Step | Labels |
+  | --- | --- | --- | --- |
+  | `[0, 10 ms)` | 9 | 2 ms | `0 ms`, `2 ms`, `4 ms`, `6 ms`, `8 ms` |
+  | `[30.0717 s, 30.0724 s)` | 5 | 200 us | `30.0718 s`, `30.0720 s`, `30.0722 s` |
+  | `[0, 750 ns)` | 4 | 200 ns | `0 ns`, `200 ns`, `400 ns`, `600 ns` |
+  | `[500 ns, 2500 ns)` | 3 | 1 us | `1 us`, `2 us` |
+
+  AXIS-14 (which labels are drawn) and AXIS-16, AXIS-17 (amounts and
+  shares) are not in the library yet. The viewer will print amounts and
+  shares as the command line does (`cli.md`, TEXT-4, TEXT-5), which
+  answers weaknesses 18 and 19.
+- **FLAME-26** Replaces FLAME-18 to FLAME-21. For a row, a shown range
+  and a width of `W` columns, the bars to draw are found from left to
+  right. A bar covers the columns from the edge of its offset to the
+  edge of its end (AXIS-18).
+  - A bar whose two edges differ is drawn over those columns. Drawn
+    bars never overlap, lie inside `[0, W)`, and there are at most `W`
+    of them.
+  - A bar whose two edges are equal is not drawn. It is counted: every
+    drawn bar carries the number of bars hidden between it and the
+    drawn bar before it, and the row reports the number hidden after
+    its last drawn bar. Nothing is left out without a number (answers
+    weaknesses 10 and 32). Hidden bars that share an edge add up to
+    less than a column.
+  - After a hidden bar, the next candidate is the first bar that ends
+    at or after the first unit of the next edge (AXIS-19). It is found
+    by bisection, so the work follows the bars drawn and not the bars
+    in the row, and the result is the one a walk over every bar gives.
+  - The gap of one pixel between neighbors (FLAME-20) is the painter's
+    choice and not part of this rule (weaknesses 11 and 36).
+
+  Worked example E gives: `[4, 7)` on column 0 with 1 hidden before it,
+  `[9, 19)` on column 1 with 1 hidden before it, `[19, 1000)` on columns
+  2 to 99.
+- **FLAME-27** Replaces the method of FLAME-10 (weakness 5). The bar of
+  a path is found from its outermost caller inward: the bars under a
+  bar's span on the next row are its children, found by bisection, and
+  the one of the wanted path is picked among them. The result is the
+  same bar.
+- **FLAME-28** FLAME-15 compares in integers: a row counts as shared
+  when `total of its first bar * 100 > selection total * 98`.
+- **FLAME-29** FLAME-22 is split. The library gives the short form of a
+  name (steps 2 and 3). Whether a text fits is measured by the viewer
+  with the font, not estimated from bytes (weakness 35).
+
+Still open for the flame graph: a stable order of siblings (9), an
+inverted graph (24), a sandwich (25), a differential layout (26), and
+grouping (28).

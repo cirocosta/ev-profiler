@@ -1,0 +1,285 @@
+//! The flame graph layout. Rule ids and the worked examples are from
+//! docs/spec/flame-timeline.md.
+
+use ev_profile::flame::{Bar, Drawn, Flame};
+use ev_profile::{
+    Builder, Costs, Kind, PathId, Profile, Selection, SymbolId, SymbolRef, TrackId, TrackSpec, Unit,
+};
+use std::ops::Range;
+
+struct Fixture {
+    builder: Builder,
+    track: TrackId,
+    at: u64,
+}
+
+impl Fixture {
+    fn new(kind: Kind, unit: Unit) -> Self {
+        let mut builder = Builder::new("test");
+        let track = builder.track(TrackSpec::new("t", kind, unit)).unwrap();
+        Self {
+            builder,
+            track,
+            at: 0,
+        }
+    }
+
+    fn path(&mut self, frames: &str) -> PathId {
+        let mut path = PathId::ROOT;
+        for name in frames.split(" > ") {
+            let symbol = self.builder.symbol(SymbolRef::new(name)).unwrap();
+            path = self.builder.push(path, symbol).unwrap();
+        }
+        path
+    }
+
+    /// An aggregate sample, or a point at the next tick.
+    fn sample(&mut self, frames: &str, weight: u64) {
+        let path = self.path(frames);
+        if self.at == u64::MAX {
+            self.builder.add(self.track, weight, path).unwrap();
+        } else {
+            self.builder
+                .point(self.track, self.at, weight, path)
+                .unwrap();
+            self.at += 1;
+        }
+    }
+
+    fn aggregate() -> Self {
+        let mut fixture = Self::new(Kind::Aggregate, Unit::Samples);
+        fixture.at = u64::MAX;
+        fixture
+    }
+}
+
+fn frames(profile: &Profile, path: PathId) -> String {
+    let names: Vec<_> = profile
+        .frames(path)
+        .into_iter()
+        .map(|symbol| &*profile.symbol(symbol).name)
+        .collect();
+    names.join(" > ")
+}
+
+fn flame(profile: &Profile, range: Option<Range<u64>>) -> (Costs, Flame) {
+    let tracks: Vec<_> = profile.track_ids().collect();
+    let costs = Costs::of(&Selection::new(profile, &tracks, range).unwrap());
+    let flame = Flame::of(profile, &costs);
+    (costs, flame)
+}
+
+fn row(profile: &Profile, bars: &[Bar]) -> Vec<(String, u64, u64)> {
+    bars.iter()
+        .map(|bar| (frames(profile, bar.path), bar.offset, bar.end()))
+        .collect()
+}
+
+fn bars(expected: &[(&str, u64, u64)]) -> Vec<(String, u64, u64)> {
+    expected
+        .iter()
+        .map(|&(frames, offset, end)| (frames.to_owned(), offset, end))
+        .collect()
+}
+
+fn symbol(profile: &Profile, name: &str) -> SymbolId {
+    profile
+        .symbol_ids()
+        .find(|&id| *profile.symbol(id).name == *name)
+        .unwrap()
+}
+
+fn site(profile: &Profile, flame: &Flame, name: &str) -> Option<String> {
+    flame
+        .site(symbol(profile, name))
+        .map(|path| frames(profile, path))
+}
+
+/// Worked example A.
+fn gap() -> Profile {
+    let mut f = Fixture::aggregate();
+    f.sample("a", 12);
+    f.sample("a > a > c", 2);
+    f.sample("b > c", 8);
+    f.builder.finish().unwrap()
+}
+
+#[test]
+fn flame_2_to_8_rows_offsets_and_the_gap_of_own_cost() {
+    let p = gap();
+    let (_, flame) = flame(&p, None);
+    assert_eq!((flame.total(), flame.rows()), (22, 3));
+    assert_eq!(row(&p, flame.row(0)), bars(&[("a", 0, 14), ("b", 14, 22)]));
+    assert_eq!(
+        row(&p, flame.row(1)),
+        bars(&[("a > a", 0, 2), ("b > c", 14, 22)])
+    );
+    assert_eq!(row(&p, flame.row(2)), bars(&[("a > a > c", 0, 2)]));
+    assert_eq!(flame.row(3), []);
+    // FLAME-5: nothing under the own cost of `a`.
+    assert_eq!(flame.bars_in(1, &(2..14)), []);
+    assert_eq!(flame.bars_in(1, &(1..15)).len(), 2);
+    assert_eq!(flame.bars_in(0, &(14..15)).len(), 1);
+    assert_eq!(flame.bars_in(0, &(22..30)), []);
+    assert_eq!(flame.bars_in(7, &(0..22)), []);
+}
+
+#[test]
+fn flame_9_10_a_function_has_one_site_and_every_path_is_found() {
+    let p = gap();
+    let (costs, flame) = flame(&p, None);
+    assert_eq!(site(&p, &flame, "c").unwrap(), "b > c");
+    assert_eq!(site(&p, &flame, "a").unwrap(), "a");
+    // every bar is found again from its path alone.
+    for r in 0..flame.rows() {
+        for bar in flame.row(r) {
+            assert_eq!(flame.locate(&p, bar.path), Some(*bar));
+        }
+    }
+    assert_eq!(flame.locate(&p, PathId::ROOT), None);
+    assert_eq!(costs.path_count(), 5);
+}
+
+#[test]
+fn flame_11_a_narrower_selection_moves_every_bar() {
+    let p = gap();
+    let (_, mut narrow) = flame(&p, Some(12..15));
+    assert_eq!(narrow.total(), 3);
+    assert_eq!(row(&p, narrow.row(0)), bars(&[("a", 0, 2), ("b", 2, 3)]));
+    assert_eq!(
+        row(&p, narrow.row(1)),
+        bars(&[("a > a", 0, 2), ("b > c", 2, 3)])
+    );
+    assert_eq!(site(&p, &narrow, "c").unwrap(), "a > a > c");
+    // FLAME-7, and no state of the selection before leaks.
+    let tracks: Vec<_> = p.track_ids().collect();
+    let only_a = Costs::of(&Selection::new(&p, &tracks, Some(0..12)).unwrap());
+    narrow.rebuild(&p, &only_a);
+    assert_eq!((narrow.total(), narrow.rows()), (12, 1));
+    assert_eq!(site(&p, &narrow, "c"), None);
+    let c = p.path_ids().find(|&path| frames(&p, path) == "b > c");
+    assert_eq!(narrow.locate(&p, c.unwrap()), None);
+}
+
+/// Worked example B.
+#[test]
+fn flame_4_siblings_that_tie_keep_the_order_of_their_ids() {
+    let mut f = Fixture::new(Kind::Points, Unit::Samples);
+    f.path("parent");
+    f.path("parent > x");
+    f.path("parent > y");
+    f.sample("parent > y", 4);
+    f.at = 2;
+    f.sample("parent > x", 4);
+    f.sample("parent", 3);
+    let p = f.builder.finish().unwrap();
+    let (_, all) = flame(&p, Some(0..4));
+    assert_eq!(all.total(), 11);
+    assert_eq!(
+        row(&p, all.row(1)),
+        bars(&[("parent > x", 0, 4), ("parent > y", 4, 8)])
+    );
+    let (_, start) = flame(&p, Some(0..2));
+    assert_eq!(row(&p, start.row(1)), bars(&[("parent > y", 0, 4)]));
+    assert_eq!(site(&p, &start, "x"), None);
+    assert_eq!(site(&p, &start, "y").unwrap(), "parent > y");
+}
+
+/// Worked example C.
+#[test]
+fn flame_4_9_15_a_mixed_tree() {
+    let mut f = Fixture::new(Kind::Points, Unit::Time);
+    f.sample("A > B > F", 10);
+    f.sample("C > B > F", 6);
+    f.sample("A > B > F > F", 4);
+    f.sample("A > B > F > G", 11);
+    f.sample("C > F", 9);
+    f.sample("F", 2);
+    let p = f.builder.finish().unwrap();
+    let (costs, flame) = flame(&p, None);
+    assert_eq!(flame.total(), 42);
+    assert_eq!(
+        row(&p, flame.row(0)),
+        bars(&[("A", 0, 25), ("C", 25, 40), ("F", 40, 42)])
+    );
+    assert_eq!(
+        row(&p, flame.row(1)),
+        bars(&[("A > B", 0, 25), ("C > F", 25, 34), ("C > B", 34, 40)])
+    );
+    assert_eq!(
+        row(&p, flame.row(2)),
+        bars(&[("A > B > F", 0, 25), ("C > B > F", 34, 40)])
+    );
+    assert_eq!(
+        row(&p, flame.row(3)),
+        bars(&[("A > B > F > G", 0, 11), ("A > B > F > F", 11, 15)])
+    );
+    assert_eq!(site(&p, &flame, "F").unwrap(), "A > B > F");
+    assert_eq!(site(&p, &flame, "B").unwrap(), "A > B");
+    // FLAME-14: the first hot function is where the view starts.
+    assert_eq!(&*p.symbol(costs.hot()[0]).name, "F");
+    assert_eq!(flame.first_row(), 0);
+}
+
+/// Worked example D.
+#[test]
+fn flame_15_callers_that_every_stack_shares_are_skipped() {
+    let mut f = Fixture::aggregate();
+    f.sample("d1 > d2", 10);
+    f.sample("d1 > d2 > d3", 5);
+    f.sample("d1 > d2 > d3 > d4", 385);
+    f.sample("d1 > d2 > d3 > d4 > d5", 600);
+    let p = f.builder.finish().unwrap();
+    let (_, flame) = flame(&p, None);
+    let widest: Vec<_> = (0..5).map(|r| flame.row(r)[0].total).collect();
+    assert_eq!(widest, [1000, 1000, 990, 985, 600]);
+    assert_eq!(flame.first_row(), 2);
+    // one shared caller is not worth a skip.
+    let (_, short) = self::flame(&gap(), Some(0..12));
+    assert_eq!(short.first_row(), 0);
+}
+
+#[test]
+fn flame_18_26_bars_on_pixels() {
+    let p = gap();
+    let (_, flame) = flame(&p, None);
+    let mut out = Vec::new();
+    let mut draw = |r, shown: Range<u64>, width| {
+        let after = flame.draw(r, &shown, width, &mut out);
+        let bars: Vec<_> = out
+            .iter()
+            .map(|d: &Drawn| (frames(&p, d.bar.path), d.left, d.right))
+            .collect();
+        (bars, after)
+    };
+    let px = |expected: &[(&str, u32, u32)]| -> Vec<(String, u32, u32)> {
+        expected
+            .iter()
+            .map(|&(frames, left, right)| (frames.to_owned(), left, right))
+            .collect()
+    };
+    assert_eq!(
+        draw(0, 0..22, 220),
+        (px(&[("a", 0, 140), ("b", 140, 220)]), 0)
+    );
+    assert_eq!(draw(1, 0..22, 220).0[0], ("a > a".to_owned(), 0, 20));
+    // zoomed to `a`: `b` is outside.
+    assert_eq!(draw(0, 0..14, 1272), (px(&[("a", 0, 1272)]), 0));
+    assert_eq!(draw(1, 0..14, 1272), (px(&[("a > a", 0, 182)]), 0));
+    // two columns for 22 units: `b` gets the second.
+    assert_eq!(draw(0, 0..22, 2), (px(&[("a", 0, 1), ("b", 1, 2)]), 0));
+    assert_eq!(draw(2, 0..22, 3), (px(&[]), 1));
+}
+
+#[test]
+fn flame_7_an_empty_layout_answers_everything() {
+    let flame = Flame::default();
+    assert_eq!((flame.total(), flame.rows(), flame.first_row()), (0, 0, 0));
+    assert_eq!(flame.row(0), []);
+    assert_eq!(flame.bars_in(0, &(0..10)), []);
+    let mut out = vec![];
+    assert_eq!(flame.draw(0, &(0..10), 100, &mut out), 0);
+    let p = gap();
+    assert_eq!(flame.locate(&p, PathId::ROOT), None);
+    assert_eq!(flame.site(symbol(&p, "a")), None);
+}
