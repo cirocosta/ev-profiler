@@ -41,11 +41,19 @@ pub struct Drawn {
     pub hidden: u32,
 }
 
+// one extra byte per bar in a large layout. don't pay for an index
+// when even the widest row is small.
+const BLOCK: usize = 8;
+const LONG_ROW: usize = 8192;
+
 #[derive(Debug, Default)]
 pub struct Flame {
     // the rows one after the other: row r is bars[starts[r]..starts[r + 1]].
     bars: Vec<Bar>,
     starts: Vec<usize>,
+    // last end of each complete block of bars. only blocks wholly
+    // inside one visible row are searched together.
+    ends: Vec<u64>,
     total: u64,
 }
 
@@ -74,6 +82,24 @@ impl Flame {
                 self.place(costs, path, offset);
             }
             row += 1;
+        }
+        self.index_rows();
+    }
+
+    fn index_rows(&mut self) {
+        self.ends.clear();
+        if self
+            .starts
+            .windows(2)
+            .any(|pair| pair[1] - pair[0] >= LONG_ROW)
+        {
+            self.ends.extend(
+                self.bars
+                    .as_chunks::<BLOCK>()
+                    .0
+                    .iter()
+                    .map(|bars| bars[BLOCK - 1].end()),
+            );
         }
     }
 
@@ -116,10 +142,14 @@ impl Flame {
 
     /// the bars of a row that reach into a range of weight.
     pub fn bars_in(&self, row: usize, range: &Range<u64>) -> &[Bar] {
+        self.visible(row, range).1
+    }
+
+    fn visible(&self, row: usize, range: &Range<u64>) -> (usize, &[Bar]) {
         let bars = self.row(row);
         let first = bars.partition_point(|bar| bar.end() <= range.start);
         let last = bars.partition_point(|bar| bar.offset < range.end);
-        &bars[first.min(last)..last]
+        (first, &bars[first.min(last)..last])
     }
 
     /// the bar of a path, or none when the path has no cost
@@ -168,11 +198,55 @@ impl Flame {
             out.clear();
             return 0;
         }
-        draw(self.bars_in(row, shown), shown, width, out)
+        let (first, bars) = self.visible(row, shown);
+        // zoomed rows usually skip just a few bars. only consult the
+        // index at a density of at least one block per pixel.
+        if bars.len() >= LONG_ROW && width > 0 && bars.len() / BLOCK >= width as usize {
+            let base = self.starts[row] + first;
+            draw(bars, shown, width, out, |i, reach| {
+                skip_blocks(&bars[i..], base + i, &self.ends, reach)
+            })
+        } else {
+            draw(bars, shown, width, out, |i, reach| {
+                skip(&bars[i..], |bar| bar.end() < reach)
+            })
+        }
     }
 }
 
-fn draw(bars: &[Bar], shown: &Range<u64>, width: u32, out: &mut Vec<Drawn>) -> u32 {
+// double the step before bisecting. a bisection of the whole row
+// would leave the cache even to skip a few bars.
+fn skip<T>(items: &[T], before: impl Fn(&T) -> bool) -> usize {
+    let mut far = 1;
+    while far < items.len() && before(&items[far]) {
+        far *= 2;
+    }
+    let near = far / 2;
+    near + items[near..far.min(items.len())].partition_point(before)
+}
+
+fn skip_blocks(bars: &[Bar], first: usize, ends: &[u64], reach: u64) -> usize {
+    // the first block may start before the visible row.
+    let head = (BLOCK - first % BLOCK).min(bars.len());
+    if head == bars.len() || bars[head - 1].end() >= reach {
+        return bars[..head].partition_point(|bar| bar.end() < reach);
+    }
+
+    // skip complete blocks, then finish inside the first one that
+    // reaches the next pixel, or inside the partial block at the end.
+    let blocks = &ends[(first + head) / BLOCK..(first + bars.len()) / BLOCK];
+    let start = head + BLOCK * skip(blocks, |&end| end < reach);
+    let rest = &bars[start..];
+    start + rest[..BLOCK.min(rest.len())].partition_point(|bar| bar.end() < reach)
+}
+
+fn draw(
+    bars: &[Bar],
+    shown: &Range<u64>,
+    width: u32,
+    out: &mut Vec<Drawn>,
+    hidden_run: impl Fn(usize, u64) -> usize,
+) -> u32 {
     out.clear();
     // without a pixel column no bar is drawn, and no edge tells how far
     // to skip: the loop below would visit each bar.
@@ -213,18 +287,7 @@ fn draw(bars: &[Bar], shown: &Range<u64>, width: u32, out: &mut Vec<Drawn>) -> u
         // to the first that reaches it: they share the fate of this one.
         // offsets and ends ascend, so that bar is found by bisection.
         let reach = unit_of(shown, width, left + 1);
-        // the bars of one pixel lie side by side in memory, so the
-        // search doubles its step from here before it bisects: a
-        // bisection of the whole row would leave the cache each time.
-        let rest = &bars[i..];
-        let mut far = 1;
-        while far < rest.len() && rest[far].end() < reach {
-            far *= 2;
-        }
-        let near = far / 2;
-        let skipped =
-            near + rest[near..far.min(rest.len())].partition_point(|bar| bar.end() < reach);
-        let skipped = skipped.max(1);
+        let skipped = hidden_run(i, reach).max(1);
         hidden += skipped;
         i += skipped;
     }
@@ -258,7 +321,22 @@ mod tests {
         let mut out = Vec::new();
         let first = bars.partition_point(|bar| bar.end() <= shown.start);
         let last = bars.partition_point(|bar| bar.offset < shown.end);
-        let after = draw(&bars[first..last], &shown, width, &mut out);
+        let slice = &bars[first..last];
+        let after = draw(slice, &shown, width, &mut out, |i, reach| {
+            skip(&slice[i..], |bar| bar.end() < reach)
+        });
+        let ends: Vec<_> = bars
+            .as_chunks::<BLOCK>()
+            .0
+            .iter()
+            .map(|b| b[BLOCK - 1].end())
+            .collect();
+        let mut indexed = Vec::new();
+        let tail = draw(slice, &shown, width, &mut indexed, |i, reach| {
+            skip_blocks(&slice[i..], first + i, &ends, reach)
+        });
+        assert_eq!(out, indexed);
+        assert_eq!(after, tail);
         let rows = out
             .iter()
             .map(|d| (d.bar.offset, d.left, d.right, d.hidden))
@@ -351,6 +429,37 @@ mod tests {
             for (_, left, right, _) in rows {
                 assert!(edge <= left && left < right && right <= width);
                 edge = right;
+            }
+        }
+    }
+
+    #[test]
+    fn dense_rows_ignore_cross_row_blocks_and_drop_stale_ends() {
+        let mut flame = Flame::default();
+        for count in [LONG_ROW + 31, 4, LONG_ROW, 0] {
+            flame.bars.clear();
+            // high ends to the left and low ends to the right break
+            // the ordering outside the middle row.
+            flame.bars.extend([bar(0, 100_000); 5]);
+            let n = u64::try_from(count).unwrap();
+            flame.bars.extend((0..n).map(|i| bar(i * 3, i * 3 + 1)));
+            flame.bars.extend([bar(0, 1); 7]);
+            flame.starts = vec![0, 5, 5 + count, flame.bars.len()];
+            flame.index_rows();
+            assert_eq!(flame.ends.is_empty(), count < LONG_ROW);
+
+            for width in [0, 1, 73, 1024, 1025, u32::MAX] {
+                for first in 0..BLOCK as u64 {
+                    let shown = first..(3 * n).saturating_sub(first).max(first);
+                    let mut out = Vec::new();
+                    let tail = flame.draw(1, &shown, width, &mut out);
+                    let (expected, after) = drawn(flame.row(1), shown, width);
+                    let actual: Vec<_> = out
+                        .iter()
+                        .map(|d| (d.bar.offset, d.left, d.right, d.hidden))
+                        .collect();
+                    assert_eq!((actual, tail), (expected, after));
+                }
             }
         }
     }
