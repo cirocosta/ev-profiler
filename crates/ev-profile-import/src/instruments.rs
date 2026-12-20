@@ -1383,25 +1383,61 @@ impl<'a> Decoder<'a> {
 
     /// The value of a definition, from its label or text and from what
     /// its children gave.
-    #[allow(clippy::too_many_lines)] // one arm per element
     fn define(&mut self, open: &OpenElement) -> Result<Option<ElementValue>, Flaw> {
         let text = &self.scratch[open.mark..];
         let frames = &self.frames[open.frames..];
         let reader = &self.reader;
-        let at = open.at;
-        let flaw = |what: &str| reader.flaw(what, at);
-        let refused = |error: BuildError| reader.refused(error, at);
+        let flaw = |what: &str| reader.flaw(what, open.at);
+        let refused = |error: BuildError| reader.refused(error, open.at);
+        Ok(Some(match open.element {
+            Element::Leaf(kind) => return self.define_leaf(kind, open),
+            Element::Process { pid } => {
+                if text.len() > MAX_LABEL {
+                    let what = format!("a process label of more than {MAX_LABEL} bytes");
+                    return Err(flaw(&what));
+                }
+                ElementValue::Process(self.labels.process(text, pid).map_err(|what| flaw(&what))?)
+            }
+            Element::Thread { tid, process } => self.define_thread(open, tid, process)?,
+            Element::Source { path, extra } => match path {
+                Some(path) if !extra => ElementValue::Source(path),
+                // XML-33
+                _ => return Err(flaw("a source that does not hold exactly one path")),
+            },
+            Element::Frame { binary, source } => self.define_frame(open, binary, source)?,
+            Element::Backtrace => {
+                ElementValue::Backtrace(stack(&mut self.builder, frames).map_err(refused)?)
+            }
+            Element::Tagged { nested } => ElementValue::Tagged(match nested {
+                // XML-47
+                Some(_) if !frames.is_empty() => {
+                    return Err(flaw("a tagged-backtrace with frames beside its backtrace"));
+                }
+                Some(stack) => stack,
+                None => stack(&mut self.builder, frames).map_err(refused)?,
+            }),
+        }))
+    }
+
+    /// The value of an element without children that are read: a name
+    /// from its text, or a number.
+    fn define_leaf(
+        &mut self,
+        kind: ElementKind,
+        open: &OpenElement,
+    ) -> Result<Option<ElementValue>, Flaw> {
+        let text = &self.scratch[open.mark..];
+        let reader = &self.reader;
+        let flaw = |what: &str| reader.flaw(what, open.at);
         let max_text_bytes = self.max_text_bytes;
         let too_much_text = || {
             let max = max_text_bytes as u64;
-            refused(BuildError::Limit {
-                limit: Limit::TextBytes,
-                max,
-            })
+            let limit = Limit::TextBytes;
+            reader.refused(BuildError::Limit { limit, max }, open.at)
         };
-        Ok(Some(match open.element {
-            Element::Leaf(ElementKind::Other) => return Ok(None),
-            Element::Leaf(ElementKind::Path) => {
+        Ok(Some(match kind {
+            ElementKind::Other => return Ok(None),
+            ElementKind::Path => {
                 // XML-31
                 let path = text.trim_matches([' ', '\t', '\n', '\r']);
                 if file_name(path).len() > MAX_LABEL {
@@ -1410,7 +1446,7 @@ impl<'a> Decoder<'a> {
                 }
                 ElementValue::Path(self.labels.path(path).map_err(|what| flaw(&what))?)
             }
-            Element::Leaf(ElementKind::Binary) => {
+            ElementKind::Binary => {
                 // XML-31: the image without its directories.
                 let name = file_name(text);
                 if name.len() > MAX_LABEL {
@@ -1420,7 +1456,7 @@ impl<'a> Decoder<'a> {
                 ElementValue::Binary(self.labels.module(name).map_err(|what| flaw(&what))?)
             }
             // SIGNPOST-3
-            Element::Leaf(ElementKind::EventType) => {
+            ElementKind::EventType => {
                 ElementValue::EventType(match text.trim_matches([' ', '\t', '\n', '\r']) {
                     "Begin" => Phase::Begin,
                     "End" => Phase::End,
@@ -1428,7 +1464,7 @@ impl<'a> Decoder<'a> {
                     _ => return Err(flaw("an event-type that is not Begin, End or Event")),
                 })
             }
-            Element::Leaf(ElementKind::SignpostName) => {
+            ElementKind::SignpostName => {
                 let name = text.trim_matches([' ', '\t', '\n', '\r']);
                 if name.len() > MAX_LABEL {
                     let what = format!("a signpost name of more than {MAX_LABEL} bytes");
@@ -1440,7 +1476,7 @@ impl<'a> Decoder<'a> {
                 ElementValue::SignpostName(id.ok_or_else(too_much_text)?)
             }
             // SIGNPOST-8: the message as the export formats it.
-            Element::Leaf(ElementKind::Message) => {
+            ElementKind::Message => {
                 if text.len() > MAX_LABEL {
                     let what = format!("a signpost message of more than {MAX_LABEL} bytes");
                     return Err(flaw(&what));
@@ -1453,7 +1489,7 @@ impl<'a> Decoder<'a> {
                     Some(id.ok_or_else(too_much_text)?)
                 })
             }
-            Element::Leaf(kind) => {
+            kind => {
                 // the leaf that is left has no content: a sentinel.
                 let Some(name) = kind.number_name() else {
                     return Ok(Some(ElementValue::Sentinel));
@@ -1472,88 +1508,90 @@ impl<'a> Decoder<'a> {
                     _ => ElementValue::Pid(number),
                 }
             }
-            Element::Process { pid } => {
-                if text.len() > MAX_LABEL {
-                    let what = format!("a process label of more than {MAX_LABEL} bytes");
-                    return Err(flaw(&what));
-                }
-                ElementValue::Process(self.labels.process(text, pid).map_err(|what| flaw(&what))?)
-            }
-            Element::Thread { tid, process } => {
-                let process = process.and_then(|i| self.labels.processes.get(i as usize));
-                // XML-28
-                let mut name = if !text.is_empty() {
-                    text.to_owned()
-                } else if let Some(tid) = tid {
-                    format!("Thread {tid}")
-                } else {
-                    return Err(flaw("a thread without a name and without a tid"));
-                };
-                if let Some(process) = process.filter(|p| !p.label.is_empty())
-                    && !text.contains("pid:")
-                {
-                    name.push_str(" \u{b7} ");
-                    name.push_str(&process.label);
-                }
-                // XML-27, XML-46
-                let pid = process.and_then(|p| p.pid);
-                let process = process.map_or("", Process::name);
-                let spec = TrackSpec::new(&name, ev_profile::Kind::Points, Unit::Time)
-                    .thread(pid, tid)
-                    .process(process);
-                let track = self.builder.track(spec).map_err(refused)?;
-                // SIGNPOST-2: two exports define one thread twice.
-                let key = ThreadKey {
-                    name: name.into(),
-                    pid,
-                    tid,
-                    process: process.into(),
-                };
-                let next = u32::try_from(self.threads.len()).unwrap_or(u32::MAX);
-                let slot = *self.thread_slots.entry(key.clone()).or_insert_with(|| {
-                    self.threads.push(key);
-                    next
-                });
-                if self.thread_of.len() <= track.index() {
-                    self.thread_of.resize(track.index() + 1, u32::MAX);
-                }
-                self.thread_of[track.index()] = slot;
-                ElementValue::Thread(track)
-            }
-            Element::Source { path, extra } => match path {
-                Some(path) if !extra => ElementValue::Source(path),
-                // XML-33
-                _ => return Err(flaw("a source that does not hold exactly one path")),
-            },
-            Element::Frame { binary, source } => {
-                let module = binary
-                    .and_then(|i| self.labels.modules.get(i as usize))
-                    .map_or("", |module| &**module);
-                // XML-32: the file name is kept and the path tells two
-                // files with one name apart. XML-52: no name, no file.
-                let file = source
-                    .and_then(|slot| Some((file_name(self.labels.paths.get(slot as usize)?), slot)))
-                    .filter(|(file, _)| !file.is_empty());
-                // XML-42, XML-43
-                let name = demangle(text);
-                let symbol = SymbolRef::new(&name)
-                    .module(module)
-                    .file(file.map_or("", |(file, _)| file), 0);
-                let slot = file.map(|(_, slot)| slot);
-                ElementValue::Frame(self.builder.symbol_in(symbol, slot).map_err(refused)?)
-            }
-            Element::Backtrace => {
-                ElementValue::Backtrace(stack(&mut self.builder, frames).map_err(refused)?)
-            }
-            Element::Tagged { nested } => ElementValue::Tagged(match nested {
-                // XML-47
-                Some(_) if !frames.is_empty() => {
-                    return Err(flaw("a tagged-backtrace with frames beside its backtrace"));
-                }
-                Some(stack) => stack,
-                None => stack(&mut self.builder, frames).map_err(refused)?,
-            }),
         }))
+    }
+
+    /// A thread becomes a track. Its label is the name, and `tid` and
+    /// `process` are what its children gave.
+    fn define_thread(
+        &mut self,
+        open: &OpenElement,
+        tid: Option<u64>,
+        process: Option<u32>,
+    ) -> Result<ElementValue, Flaw> {
+        let text = &self.scratch[open.mark..];
+        let reader = &self.reader;
+        let process = process.and_then(|i| self.labels.processes.get(i as usize));
+        // XML-28
+        let mut name = if !text.is_empty() {
+            text.to_owned()
+        } else if let Some(tid) = tid {
+            format!("Thread {tid}")
+        } else {
+            return Err(reader.flaw("a thread without a name and without a tid", open.at));
+        };
+        if let Some(process) = process.filter(|p| !p.label.is_empty())
+            && !text.contains("pid:")
+        {
+            name.push_str(" \u{b7} ");
+            name.push_str(&process.label);
+        }
+        // XML-27, XML-46
+        let pid = process.and_then(|p| p.pid);
+        let process = process.map_or("", Process::name);
+        let spec = TrackSpec::new(&name, ev_profile::Kind::Points, Unit::Time)
+            .thread(pid, tid)
+            .process(process);
+        let track = self
+            .builder
+            .track(spec)
+            .map_err(|error| reader.refused(error, open.at))?;
+        // SIGNPOST-2: two exports define one thread twice.
+        let key = ThreadKey {
+            name: name.into(),
+            pid,
+            tid,
+            process: process.into(),
+        };
+        let next = u32::try_from(self.threads.len()).unwrap_or(u32::MAX);
+        let slot = *self.thread_slots.entry(key.clone()).or_insert_with(|| {
+            self.threads.push(key);
+            next
+        });
+        if self.thread_of.len() <= track.index() {
+            self.thread_of.resize(track.index() + 1, u32::MAX);
+        }
+        self.thread_of[track.index()] = slot;
+        Ok(ElementValue::Thread(track))
+    }
+
+    /// A frame becomes a symbol. Its label is the name, and `binary`
+    /// and `source` are what its children gave.
+    fn define_frame(
+        &mut self,
+        open: &OpenElement,
+        binary: Option<u32>,
+        source: Option<u32>,
+    ) -> Result<ElementValue, Flaw> {
+        let text = &self.scratch[open.mark..];
+        let module = binary
+            .and_then(|i| self.labels.modules.get(i as usize))
+            .map_or("", |module| &**module);
+        // XML-32: the file name is kept and the path tells two
+        // files with one name apart. XML-52: no name, no file.
+        let file = source
+            .and_then(|slot| Some((file_name(self.labels.paths.get(slot as usize)?), slot)))
+            .filter(|(file, _)| !file.is_empty());
+        // XML-42, XML-43
+        let name = demangle(text);
+        let symbol = SymbolRef::new(&name)
+            .module(module)
+            .file(file.map_or("", |(file, _)| file), 0);
+        let slot = file.map(|(_, slot)| slot);
+        let frame = self.builder.symbol_in(symbol, slot);
+        Ok(ElementValue::Frame(
+            frame.map_err(|error| self.reader.refused(error, open.at))?,
+        ))
     }
 
     /// Hand the value of a closed element to its parent. XML-45: a
