@@ -16,38 +16,112 @@ use std::time::Duration;
 pub const EXPORT: &str = "xcrun xctrace export --input FILE.trace --xpath \
      '/trace-toc/run[@number=\"1\"]/data/table[@schema=\"time-profile\"]' --output profile.xml";
 
-/// BUNDLE-6: where Xcode usually is.
+/// BUNDLE-19: where Xcode usually is.
 const XCODE: &str = "/Applications/Xcode.app/Contents/Developer";
 
-/// How the export is run.
+/// BUNDLE-19: what finding the tool may take. it answers in
+/// milliseconds, with one path.
+const FIND: Bounds = Bounds {
+    timeout: Duration::from_secs(10),
+    max_bytes: 4096,
+};
+
+/// BUNDLE-18: what `xctrace` says of a query for tables that the run
+/// does not have.
+const NO_TABLE: &str = "did not match anything";
+
+/// BUNDLE-19: the tool, and what one call of it may take.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Export {
-    /// BUNDLE-5: the program that finds and runs `xctrace`.
-    pub xcrun: PathBuf,
-    /// BUNDLE-16: a developer directory to try when the export fails
-    /// with the active one.
-    pub xcode: Option<PathBuf>,
+pub struct Xctrace {
+    /// the program itself, so that stopping the call stops the tool.
+    pub tool: PathBuf,
+    /// the developer directory to run it with, when it is not the
+    /// active one.
+    pub developer_dir: Option<PathBuf>,
     /// BUNDLE-9, BUNDLE-10
     pub bounds: Bounds,
 }
 
-impl Default for Export {
-    /// BUNDLE-6, BUNDLE-16: the usual place of Xcode is a second try
-    /// only when it holds `xctrace` and the environment names no
-    /// developer directory of its own.
-    fn default() -> Self {
-        let xcode = Path::new(XCODE);
-        let usable =
-            std::env::var_os("DEVELOPER_DIR").is_none() && xcode.join("usr/bin/xctrace").is_file();
-        Self {
-            xcrun: "/usr/bin/xcrun".into(),
-            xcode: usable.then(|| xcode.to_owned()),
-            bounds: Bounds {
-                time: Duration::from_secs(120),
-                bytes: 256 * 1024 * 1024,
-            },
-        }
+impl Xctrace {
+    /// BUNDLE-9, BUNDLE-10
+    pub const BOUNDS: Bounds = Bounds {
+        timeout: Duration::from_secs(120),
+        max_bytes: 256 * 1024 * 1024,
+    };
+
+    /// BUNDLE-19: the `xctrace` of the active developer directory, or
+    /// of Xcode in its usual place when the environment names none.
+    pub fn locate() -> Result<Self, ExportError> {
+        let fallback = std::env::var_os("DEVELOPER_DIR")
+            .is_none()
+            .then(|| Path::new(XCODE));
+        Self::locate_with(Path::new("/usr/bin/xcrun"), fallback)
     }
+
+    /// BUNDLE-19, with `xcrun` and the usual place of Xcode given.
+    pub fn locate_with(xcrun: &Path, fallback: Option<&Path>) -> Result<Self, ExportError> {
+        let found = capture(Command::new(xcrun).args(["--find", "xctrace"]), FIND);
+        let active = found.and_then(|path| {
+            let path = String::from_utf8_lossy(&path).trim().to_owned();
+            // a tool that says nothing has not found it.
+            if path.is_empty() {
+                let error = io::Error::new(io::ErrorKind::NotFound, "xcrun gave no path");
+                return Err(RunError::Read(error));
+            }
+            Ok(PathBuf::from(path))
+        });
+        let (tool, developer_dir) = match (active, fallback) {
+            (Ok(tool), _) => (tool, None),
+            (Err(error), None) => return Err(ExportError::Locate(error)),
+            (Err(error), Some(xcode)) => {
+                let tool = xcode.join("usr/bin/xctrace");
+                if !tool.is_file() {
+                    return Err(ExportError::Locate(error));
+                }
+                (tool, Some(xcode.to_owned()))
+            }
+        };
+        Ok(Self {
+            tool,
+            developer_dir,
+            bounds: Self::BOUNDS,
+        })
+    }
+
+    /// BUNDLE-5: one export of the tables of a schema.
+    fn table(&self, bundle: &Path, run: Option<u32>, schema: &str) -> Result<Vec<u8>, RunError> {
+        // BUNDLE-15: every run when none is named.
+        let run = run.map_or(String::new(), |run| format!("[@number=\"{run}\"]"));
+        let query = format!("/trace-toc/run{run}/data/table[@schema=\"{schema}\"]");
+        let mut command = Command::new(&self.tool);
+        command.args(["export", "--input"]);
+        command.arg(bundle).args(["--xpath", &query]);
+        if let Some(dir) = &self.developer_dir {
+            command.env("DEVELOPER_DIR", dir);
+        }
+        capture(&mut command, self.bounds)
+    }
+}
+
+/// One run of a bundle, as `xctrace export` writes it.
+#[derive(Debug)]
+pub struct Exported {
+    /// the time profile, and after it the signposts when they were
+    /// read (BUNDLE-18): two documents, one after the other.
+    pub xml: Vec<u8>,
+    pub signposts: Signposts,
+}
+
+/// BUNDLE-18: what became of the signposts of the run.
+#[derive(Debug)]
+pub enum Signposts {
+    /// they follow the time profile.
+    Read,
+    /// the run has no table of them.
+    Absent,
+    /// the tool failed for another reason, and the time profile stands
+    /// alone. a question about spans will find none, and this is why.
+    Failed(RunError),
 }
 
 #[derive(Debug)]
@@ -55,13 +129,15 @@ pub enum ExportError {
     /// BUNDLE-2
     NotMac,
     /// BUNDLE-3
-    Open(io::Error),
+    Resolve(io::Error),
     /// BUNDLE-4
     NotBundle,
+    /// BUNDLE-19
+    Locate(RunError),
     /// BUNDLE-8 to BUNDLE-11
     Run(RunError),
     /// BUNDLE-15: the bundle holds these runs, and none was chosen.
-    Runs(Vec<u32>),
+    AmbiguousRun(Vec<u32>),
 }
 
 impl fmt::Display for ExportError {
@@ -71,15 +147,19 @@ impl fmt::Display for ExportError {
                 f,
                 "an Instruments .trace bundle is read with Xcode, on macOS. Export it there: {EXPORT}"
             ),
-            Self::Open(error) => write!(f, "cannot open the bundle ({error})"),
+            Self::Resolve(error) => write!(f, "cannot open the bundle ({error})"),
             Self::NotBundle => {
                 f.write_str("a directory is read only when it is an Instruments .trace bundle")
             }
+            Self::Locate(error) => write!(
+                f,
+                "xctrace was not found: xcrun --find xctrace {error}. Export by hand: {EXPORT}"
+            ),
             Self::Run(error @ RunError::Start(_)) => {
-                write!(f, "xcrun {error}. Export by hand: {EXPORT}")
+                write!(f, "xctrace {error}. Export by hand: {EXPORT}")
             }
             Self::Run(error) => write!(f, "xctrace export {error}"),
-            Self::Runs(runs) => {
+            Self::AmbiguousRun(runs) => {
                 let list: Vec<_> = runs.iter().map(ToString::to_string).collect();
                 write!(
                     f,
@@ -92,7 +172,15 @@ impl fmt::Display for ExportError {
     }
 }
 
-impl std::error::Error for ExportError {}
+impl std::error::Error for ExportError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Resolve(error) => Some(error),
+            Self::Locate(error) | Self::Run(error) => Some(error),
+            Self::NotMac | Self::NotBundle | Self::AmbiguousRun(_) => None,
+        }
+    }
+}
 
 /// BUNDLE-15: the runs whose tables an export holds, from the `xpath`
 /// that `xctrace` writes on each `node`: `//trace-toc[1]/run[2]/...`.
@@ -112,29 +200,16 @@ fn runs(xml: &[u8]) -> Vec<u32> {
     runs
 }
 
-/// BUNDLE-5, BUNDLE-16: one export of the tables of a schema.
-fn table(
-    bundle: &Path,
-    run: Option<u32>,
-    schema: &str,
-    export: &Export,
-) -> Result<Vec<u8>, RunError> {
-    // BUNDLE-15: every run when none is named.
-    let run = run.map_or(String::new(), |run| format!("[@number=\"{run}\"]"));
-    let query = format!("/trace-toc/run{run}/data/table[@schema=\"{schema}\"]");
-    let command = || {
-        let mut command = Command::new(&export.xcrun);
-        command.args(["xctrace", "export", "--input"]);
-        command.arg(bundle).args(["--xpath", &query]);
-        command
-    };
-    // BUNDLE-16: the active developer directory comes first.
-    let first = capture(&mut command(), export.bounds);
-    match (first, &export.xcode) {
-        (Err(RunError::Failed { .. }), Some(xcode)) => {
-            capture(command().env("DEVELOPER_DIR", xcode), export.bounds)
-        }
-        (first, _) => first,
+/// BUNDLE-3, BUNDLE-4: the bundle as the path that the tool gets.
+fn resolve(bundle: &Path) -> Result<PathBuf, ExportError> {
+    let bundle = bundle.canonicalize().map_err(ExportError::Resolve)?;
+    let named = bundle
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("trace"));
+    if named && bundle.is_dir() {
+        Ok(bundle)
+    } else {
+        Err(ExportError::NotBundle)
     }
 }
 
@@ -142,44 +217,55 @@ fn table(
 /// time profile, and after it the signposts when the run has any
 /// (BUNDLE-18). Without `run`, the bundle must hold one run with a
 /// time profile.
-pub fn time_profile(
+pub fn export_run(
     bundle: &Path,
     run: Option<u32>,
-    export: &Export,
-) -> Result<Vec<u8>, ExportError> {
-    if !cfg!(target_os = "macos") {
-        return Err(ExportError::NotMac);
-    }
-    let bundle = bundle.canonicalize().map_err(ExportError::Open)?;
-    let named = bundle
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("trace"));
-    if !named || !bundle.is_dir() {
-        return Err(ExportError::NotBundle);
-    }
+    xctrace: &Xctrace,
+) -> Result<Exported, ExportError> {
+    let bundle = resolve(bundle)?;
     // BUNDLE-18: each export takes seconds, so the two run together.
     let (profile, signposts) = std::thread::scope(|scope| {
-        let signposts = scope.spawn(|| table(&bundle, run, "os-signpost", export));
-        let profile = table(&bundle, run, "time-profile", export);
-        (profile, signposts.join())
+        let signposts = scope.spawn(|| xctrace.table(&bundle, run, "os-signpost"));
+        let profile = xctrace.table(&bundle, run, "time-profile");
+        // a panic of the other thread is this thread's too.
+        let signposts = signposts
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        (profile, signposts)
     });
     let mut xml = profile.map_err(ExportError::Run)?;
     let found = runs(&xml);
     if run.is_none() && found.len() > 1 {
-        return Err(ExportError::Runs(found));
+        return Err(ExportError::AmbiguousRun(found));
     }
-    match signposts {
-        Ok(Ok(signposts)) => {
+    let signposts = match signposts {
+        Ok(signposts) => {
             xml.push(b'\n');
             xml.extend_from_slice(&signposts);
+            Signposts::Read
         }
-        // BUNDLE-18: a run without a table of signposts is a run
-        // without signposts. a table that is too large or too slow is
-        // an error, because a question about spans would miss them.
-        Ok(Err(RunError::Failed { .. } | RunError::Start(_))) | Err(_) => {}
-        Ok(Err(error)) => return Err(ExportError::Run(error)),
+        Err(RunError::Failed { complaint, .. }) if complaint.contains(NO_TABLE) => {
+            Signposts::Absent
+        }
+        // BUNDLE-18: a table that is too large or too slow is an
+        // error, because the bounds are the caller's to raise.
+        Err(error @ (RunError::TooMuch(_) | RunError::TooLong(_))) => {
+            return Err(ExportError::Run(error));
+        }
+        Err(error) => Signposts::Failed(error),
+    };
+    Ok(Exported { xml, signposts })
+}
+
+/// [`export_run`] with the tool that [`Xctrace::locate`] finds.
+pub fn export(bundle: &Path, run: Option<u32>) -> Result<Exported, ExportError> {
+    // BUNDLE-2: before anything is looked for.
+    if !cfg!(target_os = "macos") {
+        return Err(ExportError::NotMac);
     }
-    Ok(xml)
+    // a path that is no bundle is told as that, with or without Xcode.
+    let bundle = resolve(bundle)?;
+    export_run(&bundle, run, &Xctrace::locate()?)
 }
 
 #[cfg(test)]
@@ -212,13 +298,19 @@ mod tests {
     fn bundle_2_17_messages_say_what_to_do() {
         assert!(ExportError::NotMac.to_string().ends_with(EXPORT));
         assert_eq!(
-            ExportError::Runs(vec![1, 2, 5]).to_string(),
+            ExportError::AmbiguousRun(vec![1, 2, 5]).to_string(),
             "the bundle holds 3 runs with a time profile (1, 2, 5): choose one with --run"
         );
-        let start = RunError::Start(io::Error::from(io::ErrorKind::NotFound));
-        let message = ExportError::Run(start).to_string();
+        let start = || RunError::Start(io::Error::from(io::ErrorKind::NotFound));
+        let message = ExportError::Run(start()).to_string();
         assert!(
-            message.starts_with("xcrun cannot be started ("),
+            message.starts_with("xctrace cannot be started ("),
+            "{message}"
+        );
+        assert!(message.ends_with(EXPORT));
+        let message = ExportError::Locate(start()).to_string();
+        assert!(
+            message.starts_with("xctrace was not found: xcrun --find xctrace cannot be started ("),
             "{message}"
         );
         assert!(message.ends_with(EXPORT));

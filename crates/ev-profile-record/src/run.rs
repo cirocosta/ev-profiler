@@ -1,5 +1,9 @@
 //! Run a tool and capture what it prints, within a time and a size.
-//! No child outlives the call (BUNDLE-12).
+//! The tool does not outlive the call (BUNDLE-12). That holds for the
+//! process that is started and not for what it starts in turn: there
+//! is no way to signal a group of processes without `unsafe` code, so
+//! a caller starts the tool itself and not a program that finds it
+//! (BUNDLE-19).
 
 use std::fmt;
 use std::io::{self, Read};
@@ -11,20 +15,28 @@ use std::time::{Duration, Instant};
 /// How much of a tool's standard error is kept for a message.
 const MAX_COMPLAINT: u64 = 64 * 1024;
 
+/// How often the exit of a tool is asked for once its output ended.
+const EXIT_POLL: Duration = Duration::from_millis(2);
+
+/// How long the last words of a failed tool are waited for. a process
+/// that it left behind can hold the stream open for as long as it
+/// likes, and the message is not worth that.
+const COMPLAINT_WAIT: Duration = Duration::from_millis(500);
+
 /// What a run may take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bounds {
     /// from the start of the process to its exit.
-    pub time: Duration,
+    pub timeout: Duration,
     /// bytes of standard output.
-    pub bytes: u64,
+    pub max_bytes: u64,
 }
 
 #[derive(Debug)]
 pub enum RunError {
     /// the process could not be started.
     Start(io::Error),
-    /// its output could not be read.
+    /// its output could not be read, or its exit could not be asked for.
     Read(io::Error),
     /// it printed more than the bound, which is given.
     TooMuch(u64),
@@ -44,8 +56,13 @@ impl fmt::Display for RunError {
             Self::Start(error) => write!(f, "cannot be started ({error})"),
             Self::Read(error) => write!(f, "cannot be read ({error})"),
             Self::TooMuch(bytes) => write!(f, "printed more than {bytes} bytes"),
-            Self::TooLong(time) => {
-                write!(f, "did not finish within {} seconds", time.as_secs())
+            // whole seconds read best, and a bound below a second is
+            // not "0 seconds".
+            Self::TooLong(timeout) if timeout.subsec_nanos() == 0 => {
+                write!(f, "did not finish within {} seconds", timeout.as_secs())
+            }
+            Self::TooLong(timeout) => {
+                write!(f, "did not finish within {} ms", timeout.as_millis())
             }
             Self::Failed { status, complaint } if complaint.is_empty() => {
                 write!(f, "failed ({status})")
@@ -55,12 +72,19 @@ impl fmt::Display for RunError {
     }
 }
 
-impl std::error::Error for RunError {}
+impl std::error::Error for RunError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Start(error) | Self::Read(error) => Some(error),
+            Self::TooMuch(_) | Self::TooLong(_) | Self::Failed { .. } => None,
+        }
+    }
+}
 
 /// Kills and reaps the child unless it was seen to exit.
-struct Reaped(Child);
+struct KillOnDrop(Child);
 
-impl Drop for Reaped {
+impl Drop for KillOnDrop {
     fn drop(&mut self) {
         // both fail when the child has exited, and that is fine.
         let _ = self.0.kill();
@@ -68,26 +92,40 @@ impl Drop for Reaped {
     }
 }
 
+/// What a tool printed, up to a bound.
+struct Output {
+    bytes: Vec<u8>,
+    /// there was more than the bound.
+    truncated: bool,
+}
+
 /// Read up to `max` bytes and say whether there were more.
-fn read(mut from: impl Read, max: u64) -> io::Result<(Vec<u8>, bool)> {
+fn read(mut from: impl Read, max: u64) -> io::Result<Output> {
     let mut bytes = Vec::new();
     from.by_ref().take(max).read_to_end(&mut bytes)?;
     // one more byte tells the end of the output from the bound.
-    let more = from.read(&mut [0])? != 0;
-    Ok((bytes, more))
+    let truncated = from.read(&mut [0])? != 0;
+    Ok(Output { bytes, truncated })
+}
+
+/// The last line of `text` that is not blank.
+fn last_line(text: &[u8]) -> String {
+    let text = String::from_utf8_lossy(text);
+    let line = text.lines().rev().find(|line| !line.trim().is_empty());
+    line.unwrap_or_default().trim().to_owned()
 }
 
 /// Run `command` with no standard input and give its standard output.
 /// The child is killed and reaped on every way out but success.
 pub fn capture(command: &mut Command, bounds: Bounds) -> Result<Vec<u8>, RunError> {
-    let started = Instant::now();
+    let deadline = Instant::now() + bounds.timeout;
     let child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(RunError::Start)?;
-    let mut child = Reaped(child);
+    let mut child = KillOnDrop(child);
     let (stdout, stderr) = (child.0.stdout.take(), child.0.stderr.take());
     let (stdout, stderr) = (stdout.expect("piped"), stderr.expect("piped"));
     // a pipe that nobody reads fills and stops the tool, so both are
@@ -95,7 +133,7 @@ pub fn capture(command: &mut Command, bounds: Bounds) -> Result<Vec<u8>, RunErro
     // which killing it does.
     let (sent, output) = mpsc::channel();
     thread::spawn(move || {
-        let _ = sent.send(read(stdout, bounds.bytes));
+        let _ = sent.send(read(stdout, bounds.max_bytes));
     });
     let (said, complaint) = mpsc::channel();
     thread::spawn(move || {
@@ -106,37 +144,31 @@ pub fn capture(command: &mut Command, bounds: Bounds) -> Result<Vec<u8>, RunErro
         // what is past the bound is read and dropped.
         let _ = io::copy(&mut stderr, &mut io::sink());
     });
-    let left = |started: Instant| bounds.time.saturating_sub(started.elapsed());
-    let (bytes, more) = match output.recv_timeout(left(started)) {
-        Ok(read) => read.map_err(RunError::Read)?,
-        Err(_) => return Err(RunError::TooLong(bounds.time)),
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let Ok(output) = output.recv_timeout(left()) else {
+        return Err(RunError::TooLong(bounds.timeout));
     };
-    if more {
-        return Err(RunError::TooMuch(bounds.bytes));
+    let output = output.map_err(RunError::Read)?;
+    if output.truncated {
+        return Err(RunError::TooMuch(bounds.max_bytes));
     }
     // the output has ended. the exit follows at once, or never.
     let status = loop {
         if let Some(status) = child.0.try_wait().map_err(RunError::Read)? {
             break status;
         }
-        if left(started).is_zero() {
-            return Err(RunError::TooLong(bounds.time));
+        if left().is_zero() {
+            return Err(RunError::TooLong(bounds.timeout));
         }
-        thread::sleep(Duration::from_millis(2));
+        thread::sleep(EXIT_POLL);
     };
     if status.success() {
-        return Ok(bytes);
+        return Ok(output.bytes);
     }
-    // a tool can leave a child behind that holds the stream open: the
-    // message is not worth waiting for it.
-    let text = complaint
-        .recv_timeout(Duration::from_millis(500))
-        .unwrap_or_default();
-    let text = String::from_utf8_lossy(&text);
-    let complaint = text.lines().rev().find(|line| !line.trim().is_empty());
+    let text = complaint.recv_timeout(COMPLAINT_WAIT).unwrap_or_default();
     Err(RunError::Failed {
         status,
-        complaint: complaint.unwrap_or_default().trim().to_owned(),
+        complaint: last_line(&text),
     })
 }
 
@@ -144,10 +176,10 @@ pub fn capture(command: &mut Command, bounds: Bounds) -> Result<Vec<u8>, RunErro
 mod tests {
     use super::*;
 
-    fn sh(script: &str, time: Duration, bytes: u64) -> Result<Vec<u8>, RunError> {
+    fn sh(script: &str, timeout: Duration, max_bytes: u64) -> Result<Vec<u8>, RunError> {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", script]);
-        capture(&mut command, Bounds { time, bytes })
+        capture(&mut command, Bounds { timeout, max_bytes })
     }
 
     const LONG: Duration = Duration::from_secs(30);
@@ -186,7 +218,11 @@ mod tests {
         }
         assert_eq!(
             sh("sleep 30", short, 64).unwrap_err().to_string(),
-            "did not finish within 0 seconds"
+            "did not finish within 200 ms"
+        );
+        assert_eq!(
+            RunError::TooLong(Duration::from_secs(120)).to_string(),
+            "did not finish within 120 seconds"
         );
     }
 
@@ -226,8 +262,8 @@ mod tests {
     fn bundle_8_a_tool_that_is_not_there_cannot_be_started() {
         let mut command = Command::new("/nonexistent/tool");
         let bounds = Bounds {
-            time: LONG,
-            bytes: 64,
+            timeout: LONG,
+            max_bytes: 64,
         };
         let error = capture(&mut command, bounds).unwrap_err();
         assert!(matches!(error, RunError::Start(_)), "{error}");

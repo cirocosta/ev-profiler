@@ -922,13 +922,34 @@ export of two runs and a stand-in for the tool.
   | not macOS | `an Instruments .trace bundle is read with Xcode, on macOS. Export it there: <command of XML-39>` |
   | the path cannot be resolved | `cannot open the bundle (<reason>)` |
   | a directory that is no bundle | `a directory is read only when it is an Instruments .trace bundle` |
-  | `xcrun` cannot be started | `xcrun cannot be started (<reason>). Export by hand: <command>` |
+  | `xctrace` is not found (BUNDLE-19) | `xctrace was not found: xcrun --find xctrace <what went wrong>. Export by hand: <command>` |
+  | `xctrace` cannot be started | `xctrace cannot be started (<reason>). Export by hand: <command>` |
   | more output than the bound | `xctrace export printed more than 268435456 bytes` |
   | too slow | `xctrace export did not finish within 120 seconds` |
   | the tool fails | `xctrace export failed (<status>): <its last line>` |
 
   The time and size bounds are values of the library call, so a caller
-  can raise them (weakness 17). The command line uses the defaults.
+  can raise them (weakness 17). The command line uses the defaults. A
+  time bound that is not whole seconds is told in milliseconds
+  (`within 200 ms`).
+- **BUNDLE-19** Replaces the process of BUNDLE-5 and all of BUNDLE-16.
+  `xcrun` does not become the tool it finds: it starts it and waits. A
+  call that stops `xcrun` at a bound would leave `xctrace` running,
+  against BUNDLE-12, and a process group cannot be signalled without
+  `unsafe` code. So the tool is found once and then run itself:
+  - `/usr/bin/xcrun --find xctrace` runs with the environment as it is,
+    with 10 seconds and 4096 bytes. The path it prints is the tool.
+  - When that fails, `DEVELOPER_DIR` is not set and
+    `/Applications/Xcode.app/Contents/Developer/usr/bin/xctrace` is a
+    file, that file is the tool, and it runs with `DEVELOPER_DIR` set
+    to that Xcode. With the Command Line Tools active this is the
+    usual case.
+  - Otherwise the import fails with the failure of `xcrun` as the
+    reason.
+  - Each export is then `<tool> export --input PATH --xpath QUERY`. A
+    failed export is not tried again.
+  Checked on this machine: `xcrun xctrace` has one child process, the
+  tool, and the tool run directly has none.
 
 Still open: no bundle is checked in as a fixture (a bundle is a
 directory of binary files that only Xcode reads, and a test run has no
@@ -1040,10 +1061,19 @@ Rules:
 - **BUNDLE-18** The bundle import exports twice, at the same time: the
   query of BUNDLE-15, and the same query with `os-signpost` in the
   place of `time-profile`. The result is the first document, a line
-  feed and the second (XML-56). An export of signposts that the tool
-  refuses is a run without signposts. One that is too large or too slow
-  fails the import (BUNDLE-9, BUNDLE-10), because a question about
-  spans would otherwise miss them without a word.
+  feed and the second (XML-56). The two halves are bounded apart
+  (BUNDLE-9), and the decoder gets them without a bound of its own.
+  What became of the signposts is one of:
+  - read: they follow the time profile;
+  - absent: the tool failed and its last line holds
+    `did not match anything`, which is what it says of a run that has no
+    such table. The time profile stands alone;
+  - too large or too slow: the import fails (BUNDLE-9, BUNDLE-10),
+    because the bounds are the caller's to raise;
+  - failed for any other reason: the time profile stands alone, and the
+    caller is given the failure. The command line prints it as a
+    warning (`cli.md`, CMD-13), because a question about spans would
+    otherwise find none without a word.
 
 ### What an application emits
 

@@ -1,15 +1,15 @@
-//! The export of a bundle, with a script in the place of `xcrun`. The
-//! real tool needs Xcode and a recording, which a test run has not.
+//! The export of a bundle, with a script in the place of `xctrace`.
+//! The real tool needs Xcode and a recording, which a test run has not.
 #![cfg(target_os = "macos")]
 
 use ev_profile_record::run::{Bounds, RunError};
-use ev_profile_record::xctrace::{Export, ExportError, time_profile};
+use ev_profile_record::xctrace::{ExportError, Exported, Signposts, Xctrace, export_run};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// A directory of its own with a bundle in it and a script as `xcrun`.
+/// A directory of its own with a bundle in it and a script as the tool.
 struct Stage {
     dir: PathBuf,
 }
@@ -28,26 +28,38 @@ impl Stage {
         fs::create_dir_all(dir.join("run.trace")).unwrap();
         fs::create_dir_all(dir.join("plain")).unwrap();
         fs::write(dir.join("file.trace"), "").unwrap();
-        let tool = dir.join("xcrun");
-        fs::write(&tool, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
-        Self { dir }
+        let stage = Self { dir };
+        stage.script("xctrace", script);
+        stage
     }
 
-    fn export(&self) -> Export {
-        Export {
-            xcrun: self.dir.join("xcrun"),
-            xcode: None,
+    /// An executable shell script in the stage.
+    fn script(&self, name: &str, script: &str) -> PathBuf {
+        let path = self.dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn xctrace(&self) -> Xctrace {
+        Xctrace {
+            tool: self.dir.join("xctrace"),
+            developer_dir: None,
             bounds: Bounds {
-                time: Duration::from_secs(30),
-                bytes: 4096,
+                timeout: Duration::from_secs(30),
+                max_bytes: 4096,
             },
         }
     }
 
+    fn export(&self, bundle: &str, run: Option<u32>) -> Result<Exported, ExportError> {
+        export_run(&self.dir.join(bundle), run, &self.xctrace())
+    }
+
     fn profile(&self, bundle: &str, run: Option<u32>) -> Result<String, ExportError> {
-        time_profile(&self.dir.join(bundle), run, &self.export())
-            .map(|bytes| String::from_utf8(bytes).unwrap())
+        self.export(bundle, run)
+            .map(|exported| String::from_utf8(exported.xml).unwrap())
     }
 }
 
@@ -62,7 +74,10 @@ const TWO: &str = "<trace-query-result>\
     <node xpath='//trace-toc[1]/run[2]/data[1]/table[17]'></node>\
     </trace-query-result>";
 
-const NO_SIGNPOSTS: &str = r#"case "$*" in *os-signpost*) exit 10;; esac"#;
+const NO_SIGNPOSTS: &str = r#"case "$*" in *os-signpost*)
+  echo "Export failed: The XPath expression did not match anything in this trace's table of contents." >&2
+  exit 10;;
+esac"#;
 
 #[test]
 fn bundle_5_14_the_export_gets_the_resolved_path_and_one_query() {
@@ -72,7 +87,7 @@ fn bundle_5_14_the_export_gets_the_resolved_path_and_one_query() {
     assert_eq!(
         stage.profile("run.trace", None).unwrap(),
         format!(
-            "xctrace\nexport\n--input\n{bundle}\n--xpath\n\
+            "export\n--input\n{bundle}\n--xpath\n\
              /trace-toc/run/data/table[@schema=\"time-profile\"]\n"
         )
     );
@@ -80,7 +95,7 @@ fn bundle_5_14_the_export_gets_the_resolved_path_and_one_query() {
     assert_eq!(
         stage.profile("plain/../run.trace", Some(3)).unwrap(),
         format!(
-            "xctrace\nexport\n--input\n{bundle}\n--xpath\n\
+            "export\n--input\n{bundle}\n--xpath\n\
              /trace-toc/run[@number=\"3\"]/data/table[@schema=\"time-profile\"]\n"
         )
     );
@@ -93,11 +108,28 @@ fn bundle_18_the_signposts_of_the_run_follow_its_time_profile() {
 case "$query" in *os-signpost*) sleep 0.2;; esac
 printf '<%s>' "$query""#;
     let stage = Stage::raw("both", script);
+    let exported = stage.export("run.trace", Some(2)).unwrap();
+    assert!(matches!(exported.signposts, Signposts::Read));
     assert_eq!(
-        stage.profile("run.trace", Some(2)).unwrap(),
+        String::from_utf8(exported.xml).unwrap(),
         "</trace-toc/run[@number=\"2\"]/data/table[@schema=\"time-profile\"]>\n\
          </trace-toc/run[@number=\"2\"]/data/table[@schema=\"os-signpost\"]>"
     );
+    // a run without a table of signposts is a run without signposts.
+    let stage = Stage::new("absent", "printf profile");
+    let exported = stage.export("run.trace", None).unwrap();
+    assert!(matches!(exported.signposts, Signposts::Absent));
+    assert_eq!(exported.xml, b"profile");
+    // any other failure leaves the time profile, and is told.
+    let script =
+        r#"case "$*" in *os-signpost*) echo 'crashed' >&2; exit 139;; *) printf profile;; esac"#;
+    let stage = Stage::raw("crash", script);
+    let exported = stage.export("run.trace", None).unwrap();
+    assert_eq!(exported.xml, b"profile");
+    let Signposts::Failed(error) = exported.signposts else {
+        panic!("{:?}", exported.signposts)
+    };
+    assert_eq!(error.to_string(), "failed (exit status: 139): crashed");
     // signposts that are too many are not passed over.
     let script = r#"case "$*" in *os-signpost*) head -c 5000 /dev/zero;; *) printf ok;; esac"#;
     let stage = Stage::raw("flood", script);
@@ -127,7 +159,7 @@ fn bundle_3_4_only_a_trace_directory_reaches_the_tool() {
         assert!(matches!(error, ExportError::NotBundle), "{path}: {error}");
     }
     let error = stage.profile("missing.trace", None).unwrap_err();
-    assert!(matches!(error, ExportError::Open(_)), "{error}");
+    assert!(matches!(error, ExportError::Resolve(_)), "{error}");
     assert!(error.to_string().starts_with("cannot open the bundle ("));
     assert_eq!(stage.profile("run.trace", None).unwrap(), "ran");
     fs::rename(stage.dir.join("run.trace"), stage.dir.join("RUN.TRACE")).unwrap();
@@ -139,7 +171,7 @@ fn bundle_15_several_runs_need_a_choice() {
     let stage = Stage::new("runs", &format!("printf '%s' \"{TWO}\""));
     let error = stage.profile("run.trace", None).unwrap_err();
     assert!(
-        matches!(&error, ExportError::Runs(runs) if runs == &[1, 2]),
+        matches!(&error, ExportError::AmbiguousRun(runs) if runs == &[1, 2]),
         "{error}"
     );
     // a run that was asked for is what the tool was asked for.
@@ -161,38 +193,66 @@ fn bundle_9_10_11_the_tool_is_bounded_and_its_failure_is_told() {
         "{error}"
     );
     let stage = Stage::new("long", "sleep 30");
-    let mut export = stage.export();
-    export.bounds.time = Duration::from_millis(200);
-    let error = time_profile(&stage.dir.join("run.trace"), None, &export).unwrap_err();
+    let mut xctrace = stage.xctrace();
+    xctrace.bounds.timeout = Duration::from_millis(200);
+    let error = export_run(&stage.dir.join("run.trace"), None, &xctrace).unwrap_err();
     assert!(
         matches!(error, ExportError::Run(RunError::TooLong(_))),
         "{error}"
     );
-    let mut export = stage.export();
-    export.xcrun = stage.dir.join("no-such-tool");
-    let error = time_profile(&stage.dir.join("run.trace"), None, &export).unwrap_err();
+    let mut xctrace = stage.xctrace();
+    xctrace.tool = stage.dir.join("no-such-tool");
+    let error = export_run(&stage.dir.join("run.trace"), None, &xctrace).unwrap_err();
     assert!(
-        error.to_string().starts_with("xcrun cannot be started ("),
+        error.to_string().starts_with("xctrace cannot be started ("),
         "{error}"
     );
 }
 
 #[test]
-fn bundle_16_xcode_in_its_usual_place_is_the_second_try() {
-    let script = r#"if [ -z "$DEVELOPER_DIR" ]; then echo 'requires Xcode' >&2; exit 1; fi
-printf '%s' "$DEVELOPER_DIR""#;
-    let stage = Stage::new("xcode", script);
-    let mut export = stage.export();
-    // whoever runs the tests may have named a developer directory.
-    if std::env::var_os("DEVELOPER_DIR").is_none() {
-        let error = time_profile(&stage.dir.join("run.trace"), None, &export).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "xctrace export failed (exit status: 1): requires Xcode"
+fn bundle_19_the_tool_is_found_once_and_run_itself() {
+    let stage = Stage::new("find", r#"printf '%s' "${DEVELOPER_DIR:-unset}""#);
+    // the active developer directory has it: `xcrun --find` says where.
+    let tool = stage.dir.join("xctrace");
+    let xcrun = stage.script(
+        "xcrun",
+        &format!(
+            r#"[ "$*" = "--find xctrace" ] && echo '{}'"#,
+            tool.display()
+        ),
+    );
+    let elsewhere = stage.dir.join("Xcode");
+    stage.script("Xcode/usr/bin/xctrace", r#"printf '%s' "$DEVELOPER_DIR""#);
+    let found = Xctrace::locate_with(&xcrun, Some(&elsewhere)).unwrap();
+    assert_eq!((&found.tool, &found.developer_dir), (&tool, &None));
+    assert_eq!(found.bounds, Xctrace::BOUNDS);
+    // it has not: Xcode in its usual place is used, and named to the
+    // tool as its developer directory.
+    let failing = stage.script("failing", "echo 'unable to find utility' >&2; exit 72");
+    for xcrun in [failing.clone(), stage.dir.join("no-xcrun")] {
+        let found = Xctrace::locate_with(&xcrun, Some(&elsewhere)).unwrap();
+        assert_eq!(found.tool, elsewhere.join("usr/bin/xctrace"));
+        assert_eq!(found.developer_dir.as_deref(), Some(elsewhere.as_path()));
+        let exported = export_run(&stage.dir.join("run.trace"), None, &found).unwrap();
+        // both exports ran with it, and the second is the signposts.
+        let both = format!("{0}\n{0}", elsewhere.display());
+        assert_eq!(String::from_utf8(exported.xml).unwrap(), both);
+    }
+    // no usual place to look in, or none that holds the tool: the
+    // failure of `xcrun` is the reason given.
+    for fallback in [None, Some(stage.dir.join("plain"))] {
+        let error = Xctrace::locate_with(&failing, fallback.as_deref()).unwrap_err();
+        assert!(matches!(error, ExportError::Locate(_)), "{error}");
+        assert!(
+            error.to_string().starts_with(
+                "xctrace was not found: xcrun --find xctrace failed (exit status: 72): \
+                 unable to find utility. Export by hand: xcrun xctrace export"
+            ),
+            "{error}"
         );
     }
-    export.xcode = Some("/somewhere/Xcode".into());
-    let found = time_profile(&stage.dir.join("run.trace"), None, &export).unwrap();
-    let expected = std::env::var("DEVELOPER_DIR").unwrap_or("/somewhere/Xcode".into());
-    assert_eq!(String::from_utf8(found).unwrap(), expected);
+    // a path is what it must say.
+    let silent = stage.script("silent", "true");
+    let error = Xctrace::locate_with(&silent, None).unwrap_err();
+    assert!(matches!(error, ExportError::Locate(_)), "{error}");
 }

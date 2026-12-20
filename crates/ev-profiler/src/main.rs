@@ -12,7 +12,7 @@ use ev_profile::query::{
 };
 use ev_profile::{Costs, Profile, query};
 use ev_profile_import::{Format, MAX_BYTES, Options};
-use ev_profile_record::xctrace::{self, Export};
+use ev_profile_record::xctrace::{self, Signposts};
 use serde::Serialize;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -48,13 +48,19 @@ fn load(path: &Path, format: Option<Format>, run: Option<u32>) -> Result<Profile
     } else if path.is_dir() {
         // BUNDLE-1: a directory is a bundle or nothing. xcode turns it
         // into the export that the decoder reads.
-        let xml = xctrace::time_profile(path, run, &Export::default())
-            .map_err(|error| at(path, error))?;
-        let options = Options {
-            format: Some(Format::Instruments),
-            ..options
-        };
-        ev_profile_import::decode("", &xml, &options)
+        let exported = xctrace::export(path, run).map_err(|error| at(path, error))?;
+        // CMD-13: the time profile is still worth reading, and a
+        // question about spans must not find none without a word.
+        if let Signposts::Failed(error) = &exported.signposts {
+            let Failure(message) = at(
+                path,
+                format!("the signposts of the run were not read: xctrace export {error}"),
+            );
+            eprintln!("ev-profiler: warning: {}", text::safe(&message));
+        }
+        // the export is the content itself, and each half of it was
+        // bounded when it was captured.
+        ev_profile_import::decode_as(Format::Instruments, &exported.xml, options.limits)
     } else if let Some(run) = run {
         return Err(at(
             path,
