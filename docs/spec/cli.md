@@ -146,6 +146,7 @@ one without being told: files that share a clock say so with
 | `--limit N` | `summary`, `top`, `tree`, `callers`, `stacks`, `spans`, `diff`, `report` | at most N rows; `0` is no limit | 20; `tree` and `callers` 60; `spans` 40; `stacks` and `report` 10 |
 | `--sort KEY` | `top` | `own`, `total` or `name` | `own` |
 | `--sort KEY` | `diff`, `report` with two files | `share` or `weight` | `share` |
+| `--cost KEY` | `diff`, `report` with two files | `own` or `total`: the cost of a function that is compared (DIFF-10) | `own` |
 | `--by KEY` | `top` | add functions up by `function`, `module` or `file` | `function` |
 | `--min PERCENT` | `tree`, `callers` | leave out rows below this share of the selection | `1` |
 | `--depth N` | `tree`, `callers`, `stacks` | at most N levels | 64; `callers` 8; `stacks` 12 |
@@ -658,7 +659,7 @@ of the recording. Both sections are left out when they would be empty.
 `# Profile of AFTER against BEFORE`. The lead sentence names the
 largest change of DIFF-6 with its change in weight and in share.
 `## Selection` lists both sides, labelled `before:` and `after:`.
-`## Change in own cost, by MEASURE` holds the warning of DIFF-8 when it
+`## Change in own cost, by MEASURE` (or `total cost`, DIFF-10) holds the warning of DIFF-8 when it
 applies, the table of DIFF-8 with a rank and a last column that says
 `new` or `gone`, and a line `N of M changed; K unchanged.` Then come
 `## After: functions` and `## Before: functions` as in MD-5, and the
@@ -693,8 +694,8 @@ both parts must not be empty. Several aliases may be given. Two aliases
 with the same OLD are a usage error. An OLD that no function of the
 first selection has fails with `no function is in module OLD`.
 
-**DIFF-5.** For a function let `b` and `a` be its own cost before and
-after, and `B` and `A` the weights of the two selections. Its change in
+**DIFF-5.** For a function let `b` and `a` be its cost before and
+after (its own cost, unless DIFF-10 says its total), and `B` and `A` the weights of the two selections. Its change in
 weight is `a - b`. Its change in share is `a/A - b/B`, in percentage
 points. Direction and order of share changes are decided in integers:
 with `left = b * A` and `right = a * B`, computed in 128 bits, the
@@ -703,7 +704,7 @@ and the size of the change is their difference (COMPARE-24).
 
 **DIFF-6.** Rows are the functions whose own cost or total cost is not
 zero on either side. With `--sort share` (the default) they are ordered
-by the size of the share change of own cost, largest first; with
+by the size of the share change of the compared cost, largest first; with
 `--sort weight` by the size of `a - b`. Ties are ordered by name, then
 module, as plain strings. Functions that did not change in the chosen
 measure are not rows; they are counted.
@@ -730,12 +731,31 @@ and a sign; one that is not zero and rounds to zero prints as
 than a tenth of the larger, a line before the table says
 `The selections differ in weight (BEFORE, AFTER): share shows the mix, change shows the cost.`
 
-**DIFF-9.** JSON. `diff` is `{"sort", "aliases": [[OLD, NEW]...],
-"changed", "unchanged", "rows"}`. `changed` and `unchanged` count
-functions. A row is `name`, `module`, `before`: `{"own", "total"}`,
+**DIFF-9.** JSON. `diff` is `{"sort", "cost", "aliases": [[OLD, NEW]...],
+"changed", "unchanged", "rows"}`. `cost` is `own` or `total`
+(DIFF-10). `changed` and `unchanged` count functions in that cost. A row is `name`, `module`, `before`: `{"own", "total"}`,
 `after`: `{"own", "total"}`, and `status`: `changed`, `new` or `gone`.
 The selection weights are in `before.selection.weight` and
 `after.selection.weight`, so every share can be computed exactly.
+
+**DIFF-10.** `--cost total` compares the total cost of each function,
+what it cost with everything it called, in place of its own cost.
+`b` and `a` of DIFF-5 are then totals; the order, the counts of changed
+and unchanged functions and the columns `before`, `after`, `change` and
+`share` follow. The default is `--cost own`.
+
+A compiler that inlines a function moves its own cost into the caller,
+so a function can have no own cost on either side and still be where
+the time went or was saved. By own cost it is not a row; by total cost
+it is.
+
+Totals overlap: a change shows in the function and in every function
+above it on the stack, and the rows do not add up to the change of the
+selection. Text and Markdown say so in a line before the table:
+`Total cost includes callees: one change shows in every function above it; rows do not add up.`
+The heading is `Change in total cost, by MEASURE`, and in Markdown the
+lead sentence names the largest change in total cost. `(new)` and
+`(gone)` mean the same in both modes.
 
 ## What this answers
 
@@ -753,7 +773,7 @@ The selection weights are in `before.selection.weight` and
 | summary 20: thread CPU and event invisible | JSON-OUT-3 |
 | summary 22: no tree, no callers | `tree`, `callers` |
 | compare 1: shares only | DIFF-5, DIFF-8: weight and share side by side, and a warning |
-| compare 2: own cost only | totals are in JSON (DIFF-9) |
+| compare 2: own cost only | `--cost total` (DIFF-10); both costs of every row are in JSON (DIFF-9) |
 | compare 3: source line in the match | DIFF-3 |
 | compare 4: ambiguous keys hidden | DIFF-3: same name and module is one function, nothing is left out |
 | compare 12: silent 5-row limit, no counts | DIFF-8 heading, DIFF-9 |

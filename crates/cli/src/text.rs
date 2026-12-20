@@ -6,7 +6,7 @@ use crate::Answer;
 use evp_analysis::Sort;
 use evp_model::{Kind, Unit};
 use evp_query::{
-    CallerRows, Diff, DiffSort, Function, Functions, GroupBy, Groups, Omitted, Recording,
+    CallerRows, Diff, DiffCost, DiffSort, Function, Functions, GroupBy, Groups, Omitted, Recording,
     SelectionSummary, ShareChange, SpanNames, SpanRows, Stacks, Status, Tree, share_change,
 };
 use std::fmt::Write as _;
@@ -727,7 +727,11 @@ pub fn points(grew: bool, size: u128, whole: u128) -> String {
     }
 }
 
-/// DIFF-8
+/// DIFF-10: what a reader of a table of totals has to know.
+pub const TOTALS_OVERLAP: &str =
+    "Total cost includes callees: one change shows in every function above it; rows do not add up.";
+
+/// DIFF-8, DIFF-10
 pub fn diff(
     out: &mut String,
     diff: &Diff<'_>,
@@ -748,9 +752,13 @@ pub fn diff(
         DiffSort::Share => "share",
         DiffSort::Weight => "weight",
     };
+    if diff.cost == DiffCost::Total {
+        let _ = writeln!(out, "\n{TOTALS_OVERLAP}");
+    }
     let _ = writeln!(
         out,
-        "\nChange in own cost, by {measure} ({} of {} changed; {} unchanged)",
+        "\nChange in {} cost, by {measure} ({} of {} changed; {} unchanged)",
+        diff.cost.name(),
         diff.rows.len(),
         diff.changed,
         diff.unchanged
@@ -763,7 +771,7 @@ pub fn diff(
         &["before", "after", "change", "share", "function"],
     );
     for row in &diff.rows {
-        let (b, a) = (row.before.own, row.after.own);
+        let (b, a) = (diff.cost.of(row.before), diff.cost.of(row.after));
         let change = match a.cmp(&b) {
             std::cmp::Ordering::Equal => "0".to_owned(),
             std::cmp::Ordering::Greater => format!("+{}", weight(unit, a - b)),

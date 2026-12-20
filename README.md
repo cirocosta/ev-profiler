@@ -39,7 +39,7 @@ flowchart LR
 | What named things ran, how often, how long? | `spans FILE` |
 | What ran during the slow frames only? | any command with `--during NAME --longer 4ms` |
 | What changed between two runs? | `diff BEFORE AFTER` |
-| The same, to paste into a pull request | `report FILE` or `report BEFORE AFTER` |
+| The same, as Markdown for a pull request | `report FILE` or `report BEFORE AFTER` |
 | The selection for another tool | `folded FILE`, or `--json` on any command |
 
 ```
@@ -60,8 +60,8 @@ Call tree (60 of 91 paths, down to 1% of the selection)
      1.01 s   57.71%   30.00 ms        main.hash  workload
 ```
 
-Every answer starts with what was read and what was selected, so a
-number is never without its denominator. Outputs here are cut short.
+Every answer starts with what was read and what was selected, so no
+number is without its denominator. Outputs here are cut short.
 
 ## What ran during the slow frames
 
@@ -118,7 +118,7 @@ Change in own cost, by share (4 of 5 changed; 25 unchanged)
 
 Each side takes its own selection (`--before-track`, `--before-range`,
 `--before-run`). `--alias OLD=NEW` matches a module that was renamed.
-`report` writes the comparison as Markdown, with names escaped.
+`--cost total` compares totals, which finds a function that was inlined.
 
 ## What it reads
 

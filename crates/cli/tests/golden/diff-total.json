@@ -1,0 +1,221 @@
+{
+  "schema": 1,
+  "command": "diff",
+  "before": {
+    "recording": {
+      "path": "mutex.pprof",
+      "format": "pprof",
+      "origin_ns": "0",
+      "duration_ns": 0,
+      "functions": 17,
+      "tracks": [
+        {
+          "number": 1,
+          "name": "contentions",
+          "kind": "aggregate",
+          "unit": "count",
+          "event": "contentions",
+          "process": null,
+          "pid": null,
+          "tid": null,
+          "samples": 3,
+          "marks": 0,
+          "weight": 778,
+          "extent_ns": null,
+          "cpu": null
+        },
+        {
+          "number": 2,
+          "name": "delay",
+          "kind": "aggregate",
+          "unit": "time",
+          "event": "delay",
+          "process": null,
+          "pid": null,
+          "tid": null,
+          "samples": 3,
+          "marks": 0,
+          "weight": 38340110,
+          "extent_ns": null,
+          "cpu": null
+        }
+      ],
+      "preferred": 2,
+      "notes": [
+        "Sampled every 1 count of contentions."
+      ]
+    },
+    "selection": {
+      "tracks": [
+        2
+      ],
+      "compatible": [],
+      "kind": "aggregate",
+      "unit": "time",
+      "event": "delay",
+      "range": [
+        0,
+        38340110
+      ],
+      "explicit": false,
+      "samples": 3,
+      "marks": 0,
+      "weight": 38340110,
+      "filter": null,
+      "during": null,
+      "windows": null
+    }
+  },
+  "after": {
+    "recording": {
+      "path": "block.pprof",
+      "format": "pprof",
+      "origin_ns": "0",
+      "duration_ns": 0,
+      "functions": 14,
+      "tracks": [
+        {
+          "number": 1,
+          "name": "contentions",
+          "kind": "aggregate",
+          "unit": "count",
+          "event": "contentions",
+          "process": null,
+          "pid": null,
+          "tid": null,
+          "samples": 4,
+          "marks": 0,
+          "weight": 789,
+          "extent_ns": null,
+          "cpu": null
+        },
+        {
+          "number": 2,
+          "name": "delay",
+          "kind": "aggregate",
+          "unit": "time",
+          "event": "delay",
+          "process": null,
+          "pid": null,
+          "tid": null,
+          "samples": 4,
+          "marks": 0,
+          "weight": 148157470,
+          "extent_ns": null,
+          "cpu": null
+        }
+      ],
+      "preferred": 2,
+      "notes": [
+        "Sampled every 1 count of contentions."
+      ]
+    },
+    "selection": {
+      "tracks": [
+        2
+      ],
+      "compatible": [],
+      "kind": "aggregate",
+      "unit": "time",
+      "event": "delay",
+      "range": [
+        0,
+        148157470
+      ],
+      "explicit": false,
+      "samples": 4,
+      "marks": 0,
+      "weight": 148157470,
+      "filter": null,
+      "during": null,
+      "windows": null
+    }
+  },
+  "diff": {
+    "sort": "weight",
+    "cost": "total",
+    "aliases": [],
+    "changed": 30,
+    "unchanged": 0,
+    "rows": [
+      {
+        "name": "main.main",
+        "module": "workload",
+        "before": {
+          "own": 0,
+          "total": 0
+        },
+        "after": {
+          "own": 0,
+          "total": 109902585
+        },
+        "status": "new"
+      },
+      {
+        "name": "runtime.main",
+        "module": "workload",
+        "before": {
+          "own": 0,
+          "total": 0
+        },
+        "after": {
+          "own": 0,
+          "total": 109902585
+        },
+        "status": "new"
+      },
+      {
+        "name": "runtime.chanrecv1",
+        "module": "workload",
+        "before": {
+          "own": 0,
+          "total": 0
+        },
+        "after": {
+          "own": 88111919,
+          "total": 88111919
+        },
+        "status": "new"
+      },
+      {
+        "name": "runtime/pprof.StopCPUProfile",
+        "module": "workload",
+        "before": {
+          "own": 0,
+          "total": 0
+        },
+        "after": {
+          "own": 0,
+          "total": 88106585
+        },
+        "status": "new"
+      },
+      {
+        "name": "sync.(*Mutex).Unlock",
+        "module": "workload",
+        "before": {
+          "own": 38324111,
+          "total": 38324111
+        },
+        "after": {
+          "own": 0,
+          "total": 0
+        },
+        "status": "gone"
+      },
+      {
+        "name": "sync.(*Mutex).Lock",
+        "module": "workload",
+        "before": {
+          "own": 0,
+          "total": 0
+        },
+        "after": {
+          "own": 38254885,
+          "total": 38254885
+        },
+        "status": "new"
+      }
+    ]
+  }
+}

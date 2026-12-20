@@ -2,10 +2,12 @@
 //! issue. Rules are MD-n in docs/spec/cli.md. Like the text form it
 //! renders values of `evp_query` and computes nothing itself.
 
-use crate::text::{count, narrowed, place, points, record_noun, share, time, weight};
+use crate::text::{
+    TOTALS_OVERLAP, count, narrowed, place, points, record_noun, share, time, weight,
+};
 use evp_model::Unit;
 use evp_query::{
-    Diff, DiffSort, Functions, Recording, SelectionSummary, ShareChange, Stacks, Status,
+    Diff, DiffCost, DiffSort, Functions, Recording, SelectionSummary, ShareChange, Stacks, Status,
     share_change,
 };
 use std::fmt::Write as _;
@@ -252,53 +254,59 @@ pub fn report(part: &Part<'_>) -> String {
     out
 }
 
-/// MD-7: two recordings and what changed.
-pub fn comparison(before: &Part<'_>, after: &Part<'_>, diff: &Diff<'_>) -> String {
-    let mut out = format!(
-        "# Profile of {} against {}\n\n",
-        path(&after.recording),
-        path(&before.recording)
-    );
-    let unit = after.selected.unit;
-    let (whole_b, whole_a) = (before.selected.weight, after.selected.weight);
-    let change = |b: u64, a: u64| match a.cmp(&b) {
-        std::cmp::Ordering::Equal => "0".to_owned(),
-        std::cmp::Ordering::Greater => format!("+{}", weight(unit, a - b)),
-        std::cmp::Ordering::Less => format!("-{}", weight(unit, b - a)),
-    };
-    let share_of = |b: u64, a: u64| {
+/// The change of a cost between two selections, as a weight and as
+/// a share (DIFF-5, DIFF-7).
+struct Change {
+    unit: Unit,
+    whole_before: u64,
+    whole_after: u64,
+}
+
+impl Change {
+    fn weight(&self, before: u64, after: u64) -> String {
+        match after.cmp(&before) {
+            std::cmp::Ordering::Equal => "0".to_owned(),
+            std::cmp::Ordering::Greater => format!("+{}", weight(self.unit, after - before)),
+            std::cmp::Ordering::Less => format!("-{}", weight(self.unit, before - after)),
+        }
+    }
+
+    fn share(&self, before: u64, after: u64) -> String {
+        let (whole_b, whole_a) = (self.whole_before, self.whole_after);
         if whole_b == 0 || whole_a == 0 {
+            return "-".to_owned();
+        }
+        let ShareChange { grew, size } = share_change(before, whole_b, after, whole_a);
+        points(grew, size, u128::from(whole_b) * u128::from(whole_a))
+    }
+
+    fn or_dash(&self, value: u64) -> String {
+        if value == 0 {
             "-".to_owned()
         } else {
-            let ShareChange { grew, size } = share_change(b, whole_b, a, whole_a);
-            points(grew, size, u128::from(whole_b) * u128::from(whole_a))
+            weight(self.unit, value)
         }
-    };
-    if let Some(row) = diff.rows.first() {
-        let _ = writeln!(
-            out,
-            "The largest change in own cost is {}: {} ({}).",
-            code(row.name),
-            change(row.before.own, row.after.own),
-            share_of(row.before.own, row.after.own)
-        );
-    } else {
-        out.push_str("No function changed in own cost.\n");
     }
-    let _ = write!(out, "\n{CAUTION}\n\n## Selection\n\n");
-    selection(&mut out, "before: ", before);
-    selection(&mut out, "after: ", after);
+}
+
+/// MD-7, DIFF-8, DIFF-10: the section with the table of changes.
+fn changes(out: &mut String, diff: &Diff<'_>, change: &Change) {
+    let cost = diff.cost;
     let measure = match diff.sort {
         DiffSort::Share => "share",
         DiffSort::Weight => "weight",
     };
-    let _ = write!(out, "\n## Change in own cost, by {measure}\n\n");
+    let _ = write!(out, "\n## Change in {} cost, by {measure}\n\n", cost.name());
+    if cost == DiffCost::Total {
+        let _ = write!(out, "{TOTALS_OVERLAP}\n\n");
+    }
+    let (whole_b, whole_a) = (change.whole_before, change.whole_after);
     if whole_b.abs_diff(whole_a) > whole_b.max(whole_a) / 10 {
         let _ = write!(
             out,
             "The selections differ in weight ({}, {}): share shows the mix, change shows the cost.\n\n",
-            weight(unit, whole_b),
-            weight(unit, whole_a)
+            weight(change.unit, whole_b),
+            weight(change.unit, whole_a)
         );
     }
     if !diff.rows.is_empty() {
@@ -308,13 +316,7 @@ pub fn comparison(before: &Part<'_>, after: &Part<'_>, diff: &Diff<'_>) -> Strin
         );
     }
     for (i, row) in diff.rows.iter().enumerate() {
-        let or_dash = |value: u64| {
-            if value == 0 {
-                "-".to_owned()
-            } else {
-                weight(unit, value)
-            }
-        };
+        let (b, a) = (cost.of(row.before), cost.of(row.after));
         let _ = writeln!(
             out,
             "| {} | {} | {} | {} | {} | {} | {} | {} |",
@@ -325,10 +327,10 @@ pub fn comparison(before: &Part<'_>, after: &Part<'_>, diff: &Diff<'_>) -> Strin
             } else {
                 code(row.module)
             },
-            or_dash(row.before.own),
-            or_dash(row.after.own),
-            change(row.before.own, row.after.own),
-            share_of(row.before.own, row.after.own),
+            change.or_dash(b),
+            change.or_dash(a),
+            change.weight(b, a),
+            change.share(b, a),
             match row.status {
                 Status::New => "new",
                 Status::Gone => "gone",
@@ -344,6 +346,38 @@ pub fn comparison(before: &Part<'_>, after: &Part<'_>, diff: &Diff<'_>) -> Strin
         diff.changed,
         diff.unchanged
     );
+}
+
+/// MD-7: two recordings and what changed.
+pub fn comparison(before: &Part<'_>, after: &Part<'_>, diff: &Diff<'_>) -> String {
+    let mut out = format!(
+        "# Profile of {} against {}\n\n",
+        path(&after.recording),
+        path(&before.recording)
+    );
+    let change = Change {
+        unit: after.selected.unit,
+        whole_before: before.selected.weight,
+        whole_after: after.selected.weight,
+    };
+    let cost = diff.cost;
+    if let Some(row) = diff.rows.first() {
+        let (b, a) = (cost.of(row.before), cost.of(row.after));
+        let _ = writeln!(
+            out,
+            "The largest change in {} cost is {}: {} ({}).",
+            cost.name(),
+            code(row.name),
+            change.weight(b, a),
+            change.share(b, a)
+        );
+    } else {
+        let _ = writeln!(out, "No function changed in {} cost.", cost.name());
+    }
+    let _ = write!(out, "\n{CAUTION}\n\n## Selection\n\n");
+    selection(&mut out, "before: ", before);
+    selection(&mut out, "after: ", after);
+    changes(&mut out, diff, &change);
     out.push_str("\n## After: functions\n\n");
     functions(&mut out, after);
     out.push_str("\n## Before: functions\n\n");

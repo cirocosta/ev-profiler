@@ -45,6 +45,8 @@ Output:
   --json                 exact integers and raw names, for programs
   --limit N              at most N rows; 0 is no limit
   --sort KEY             top: own, total, name. diff, report: share, weight
+  --cost KEY             diff, report: compare the own cost of each function,
+                         or its total with what it calls (own)
   --by KEY               top: add up by function, module or file (function)
   --min PERCENT          tree, callers: leave out rows below this share (1)
   --depth N              tree, callers, stacks: at most N levels

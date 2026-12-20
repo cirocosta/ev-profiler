@@ -133,6 +133,7 @@
   },
   "diff": {
     "sort": "share",
+    "cost": "own",
     "aliases": [],
     "changed": 5,
     "unchanged": 25,

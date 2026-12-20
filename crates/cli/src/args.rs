@@ -4,7 +4,7 @@
 use evp_analysis::Sort;
 use evp_analysis::spans::Choice;
 use evp_import::Format;
-use evp_query::{Anchor, AskedRange, DiffSort, GroupBy, RowLimit, Tracks};
+use evp_query::{Anchor, AskedRange, DiffCost, DiffSort, GroupBy, RowLimit, Tracks};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -110,6 +110,7 @@ enum Opt {
     Json,
     Limit,
     Sort,
+    Cost,
     By,
     Min,
     Depth,
@@ -117,7 +118,7 @@ enum Opt {
 }
 
 impl Opt {
-    const ALL: [Self; 24] = [
+    const ALL: [Self; 25] = [
         Self::Format,
         Self::Run,
         Self::BeforeRun,
@@ -138,6 +139,7 @@ impl Opt {
         Self::Json,
         Self::Limit,
         Self::Sort,
+        Self::Cost,
         Self::By,
         Self::Min,
         Self::Depth,
@@ -167,6 +169,7 @@ impl Opt {
             Self::Json => "json",
             Self::Limit => "limit",
             Self::Sort => "sort",
+            Self::Cost => "cost",
             Self::By => "by",
             Self::Min => "min",
             Self::Depth => "depth",
@@ -203,7 +206,7 @@ impl Opt {
             Self::Min => matches!(command, Tree | Callers),
             Self::Depth => matches!(command, Tree | Callers | Stacks),
             Self::Function => command == Callers,
-            Self::BeforeRun | Self::BeforeTrack | Self::BeforeRange | Self::Alias => {
+            Self::BeforeRun | Self::BeforeTrack | Self::BeforeRange | Self::Alias | Self::Cost => {
                 matches!(command, Diff | Report)
             }
         }
@@ -214,9 +217,12 @@ impl Opt {
     /// the option goes with any number of files.
     fn files_of_report(self) -> Option<usize> {
         match self {
-            Self::BeforeRun | Self::BeforeTrack | Self::BeforeRange | Self::Alias | Self::Sort => {
-                Some(2)
-            }
+            Self::BeforeRun
+            | Self::BeforeTrack
+            | Self::BeforeRange
+            | Self::Alias
+            | Self::Sort
+            | Self::Cost => Some(2),
             Self::Spans | Self::Anchor => Some(1),
             _ => None,
         }
@@ -255,6 +261,8 @@ pub struct Args {
     /// `--by`: none is by function.
     pub by: Option<GroupBy>,
     pub diff_sort: DiffSort,
+    /// DIFF-10: the cost that a comparison is about.
+    pub diff_cost: DiffCost,
     /// `--min`, in millionths of the selection.
     pub min: Option<u32>,
     pub depth: Option<usize>,
@@ -304,6 +312,7 @@ impl Args {
             sort: Sort::Own,
             by: None,
             diff_sort: DiffSort::Share,
+            diff_cost: DiffCost::Own,
             min: None,
             depth: None,
             aliases: Vec::new(),
@@ -375,6 +384,8 @@ Output:
   --json                 exact integers and raw names, for programs
   --limit N              at most N rows; 0 is no limit
   --sort KEY             top: own, total, name. diff, report: share, weight
+  --cost KEY             diff, report: compare the own cost of each function,
+                         or its total with what it calls (own)
   --by KEY               top: add up by function, module or file (function)
   --min PERCENT          tree, callers: leave out rows below this share (1)
   --depth N              tree, callers, stacks: at most N levels
@@ -563,6 +574,13 @@ impl Args {
                 })?);
             }
             Opt::Sort => self.set_sort(&value)?,
+            Opt::Cost => {
+                self.diff_cost = match value.as_str() {
+                    "own" => DiffCost::Own,
+                    "total" => DiffCost::Total,
+                    _ => return usage(format!("--cost takes own or total: {value}")),
+                };
+            }
             Opt::By => {
                 self.by = match value.as_str() {
                     "function" => None,
@@ -910,6 +928,16 @@ mod tests {
             (args.diff_sort, args.before_track),
             (DiffSort::Weight, Some(Tracks::Numbers(vec![3])))
         );
+        // DIFF-10
+        assert_eq!(args.diff_cost, DiffCost::Own);
+        assert_eq!(
+            run("diff a b --cost total").unwrap().diff_cost,
+            DiffCost::Total
+        );
+        assert_eq!(
+            run("report a b --cost total").unwrap().diff_cost,
+            DiffCost::Total
+        );
         assert_eq!(
             run("callers x --function parse")
                 .unwrap()
@@ -926,6 +954,9 @@ mod tests {
             "top x --limit -1",
             "top x --sort share",
             "diff a b --sort own",
+            "diff a b --cost share",
+            "top x --cost total",
+            "report x --cost total",
             "tree x --depth 0",
             "tree x --min 100.1",
             "tree x --min 1.00001",

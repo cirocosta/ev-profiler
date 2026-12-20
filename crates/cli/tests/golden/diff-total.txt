@@ -1,0 +1,30 @@
+Before
+mutex.pprof: pprof, 2 tracks, 17 functions
+
+     #  kind       unit   samples    weight  name
+     1  aggregate  count        3       778  contentions
+  >  2  aggregate  time         3  38.34 ms  delay
+
+Selection: track 2, all of it: 3 stacks, 38.34 ms
+
+After
+block.pprof: pprof, 2 tracks, 14 functions
+
+     #  kind       unit   samples     weight  name
+     1  aggregate  count        4        789  contentions
+  >  2  aggregate  time         4  148.16 ms  delay
+
+Selection: track 2, all of it: 4 stacks, 148.16 ms
+
+The selections differ in weight (38.34 ms, 148.16 ms): share shows the mix, change shows the cost.
+
+Total cost includes callees: one change shows in every function above it; rows do not add up.
+
+Change in total cost, by weight (6 of 30 changed; 0 unchanged)
+    before      after      change     share  function
+         -  109.90 ms  +109.90 ms  +74.18pp  main.main  workload  (new)
+         -  109.90 ms  +109.90 ms  +74.18pp  runtime.main  workload  (new)
+         -   88.11 ms   +88.11 ms  +59.47pp  runtime.chanrecv1  workload  (new)
+         -   88.11 ms   +88.11 ms  +59.47pp  runtime/pprof.StopCPUProfile  workload  (new)
+  38.32 ms          -   -38.32 ms  -99.96pp  sync.(*Mutex).Unlock  workload  (gone)
+         -   38.25 ms   +38.25 ms  +25.82pp  sync.(*Mutex).Lock  workload  (new)

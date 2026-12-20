@@ -197,6 +197,48 @@ fn diff_8_9_two_recordings_side_by_side() {
     );
 }
 
+#[test]
+fn diff_10_total_cost_is_asked_for_and_says_that_rows_overlap() {
+    let args = [
+        "diff",
+        "mutex.pprof",
+        "block.pprof",
+        "--cost",
+        "total",
+        "--sort",
+        "weight",
+        "--limit",
+        "6",
+    ];
+    golden("diff-total.txt", &args, b"");
+    golden("diff-total.json", &[&args[..], &["--json"]].concat(), b"");
+    golden(
+        "report-mutex-block-total.md",
+        &[
+            "report",
+            "mutex.pprof",
+            "block.pprof",
+            "--cost",
+            "total",
+            "--limit",
+            "4",
+        ],
+        b"",
+    );
+    // own cost is the default, and it is written down either way.
+    let ran = run(&["diff", "mutex.pprof", "block.pprof", "--json"]);
+    let value: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!(value["diff"]["cost"], "own");
+    let ran = run(&["top", "cpu.pprof", "--cost", "total"]);
+    assert_eq!(
+        (ran.status, ran.err.as_str()),
+        (
+            2,
+            "ev-profiler: top does not take --cost\nTry: ev-profiler help\n"
+        )
+    );
+}
+
 /// Two profiles on one clock: one sampled, one of open and close events.
 const SPEEDSCOPE: &str = r#"{"$schema":"https://www.speedscope.app/file-format-schema.json",
  "activeProfileIndex":1,

@@ -448,6 +448,7 @@ fn compare(args: &Args, before: &Loaded, after: &Loaded) -> Result<String, Failu
         after.side(),
         &args.aliases,
         args.diff_sort,
+        args.diff_cost,
         args.row_limit(),
     )
     .map_err(|error| Failure(error.to_string()))?;

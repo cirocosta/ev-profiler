@@ -7,9 +7,9 @@ use evp_analysis::{Cost, Costs, SelectError, Sort};
 use evp_model::{Builder, Kind, Profile, SymbolRef, TrackSpec, Unit};
 use evp_query::RowLimit;
 use evp_query::{
-    AskedRange, ClockFor, Cut, DiffError, DiffSort, Omitted, Pick, PickError, Picked, Recording,
-    SelectionSummary, Side, Status, Tracks, callers, default_track, diff, folded, functions, pick,
-    share_change, tree,
+    AskedRange, ClockFor, Cut, DiffCost, DiffError, DiffSort, Omitted, Pick, PickError, Picked,
+    Recording, SelectionSummary, Side, Status, Tracks, callers, default_track, diff, folded,
+    functions, pick, share_change, tree,
 };
 
 fn track(name: &str, kind: Kind, unit: Unit) -> TrackSpec<'_> {
@@ -613,7 +613,15 @@ fn diff_3_5_6_functions_match_by_name_and_module_and_order_by_change() {
     );
     let (cb, ca) = (Costs::of(&pb.selection), Costs::of(&pa.selection));
     let run = |sort, limit| {
-        let out = diff(side(&pb, &cb), side(&pa, &ca), &[], sort, limit).unwrap();
+        let out = diff(
+            side(&pb, &cb),
+            side(&pa, &ca),
+            &[],
+            sort,
+            DiffCost::Own,
+            limit,
+        )
+        .unwrap();
         let rows: Vec<_> = out
             .rows
             .iter()
@@ -660,6 +668,7 @@ fn diff_3_5_6_functions_match_by_name_and_module_and_order_by_change() {
             side(&pa, &ca),
             &[],
             DiffSort::Share,
+            DiffCost::Own,
             RowLimit::new(1),
         )
         .unwrap(),
@@ -667,10 +676,97 @@ fn diff_3_5_6_functions_match_by_name_and_module_and_order_by_change() {
     .unwrap();
     assert_eq!(
         json,
-        serde_json::json!({"sort": "share", "aliases": [], "changed": 4, "unchanged": 2, "rows": [
+        serde_json::json!({"sort": "share", "cost": "own", "aliases": [], "changed": 4, "unchanged": 2, "rows": [
             {"name": "cache", "module": "app", "before": {"own": 0, "total": 0},
              "after": {"own": 20, "total": 20}, "status": "new"}
         ]})
+    );
+}
+
+#[test]
+fn diff_10_total_cost_shows_a_function_that_has_no_own_cost() {
+    // `prepare` has no frame of its own on either side: what it costs
+    // is in what it calls. by own cost it did not change.
+    let before = stacks(&[
+        ("main@app;paint@app;prepare@app;blend@app", 45),
+        ("main@app;paint@app;fill@app", 146),
+    ]);
+    let after = stacks(&[
+        ("main@app;paint@app;prepare@app;blend@app", 9),
+        ("main@app;paint@app;fill@app", 105),
+    ]);
+    let (pb, pa) = (
+        pick(&before, &Pick::default()).unwrap(),
+        pick(&after, &Pick::default()).unwrap(),
+    );
+    let (cb, ca) = (Costs::of(&pb.selection), Costs::of(&pa.selection));
+    let run = |sort, cost: DiffCost| {
+        let out = diff(
+            side(&pb, &cb),
+            side(&pa, &ca),
+            &[],
+            sort,
+            cost,
+            RowLimit::new(0),
+        )
+        .unwrap();
+        assert_eq!(out.cost, cost);
+        let rows: Vec<_> = out
+            .rows
+            .iter()
+            .map(|r| (r.name, cost.of(r.before), cost.of(r.after)))
+            .collect();
+        (out.changed, out.unchanged, rows)
+    };
+    assert_eq!(
+        run(DiffSort::Weight, DiffCost::Own),
+        (2, 3, vec![("fill", 146, 105), ("blend", 45, 9)])
+    );
+    // by total cost every function above a change shows it: the rows
+    // overlap and do not add up to the change of the selection.
+    assert_eq!(
+        run(DiffSort::Weight, DiffCost::Total),
+        (
+            5,
+            0,
+            vec![
+                ("main", 191, 114),
+                ("paint", 191, 114),
+                ("fill", 146, 105),
+                ("blend", 45, 9),
+                ("prepare", 45, 9),
+            ]
+        )
+    );
+    // the share of a total: `main` and `paint` are all of both
+    // selections and did not change. 45/191 against 9/114, and
+    // 146/191 against 105/114, differ by the same 3411/(191*114).
+    assert_eq!(
+        run(DiffSort::Share, DiffCost::Total),
+        (
+            3,
+            2,
+            vec![("blend", 45, 9), ("fill", 146, 105), ("prepare", 45, 9)]
+        )
+    );
+    assert_eq!(share_change(45, 191, 9, 114).size, 3411);
+    let json = serde_json::to_value(
+        diff(
+            side(&pb, &cb),
+            side(&pa, &ca),
+            &[],
+            DiffSort::Share,
+            DiffCost::Total,
+            RowLimit::new(0),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(json["cost"], "total");
+    assert_eq!(
+        json["rows"][2],
+        serde_json::json!({"name": "prepare", "module": "app", "before": {"own": 0, "total": 45},
+            "after": {"own": 0, "total": 9}, "status": "changed"})
     );
 }
 
@@ -702,6 +798,7 @@ fn diff_3_4_lines_do_not_split_a_function_and_an_alias_joins_modules() {
             side(&pa, &ca),
             aliases,
             DiffSort::Share,
+            DiffCost::Own,
             RowLimit::new(0),
         )
     };
@@ -767,6 +864,7 @@ fn diff_2_7_what_cannot_be_compared() {
         side(&heap, &ch),
         &[],
         DiffSort::Share,
+        DiffCost::Own,
         RowLimit::new(0),
     )
     .unwrap_err();
@@ -780,6 +878,7 @@ fn diff_2_7_what_cannot_be_compared() {
             side(&samples, &cs),
             &[],
             DiffSort::Weight,
+            DiffCost::Own,
             RowLimit::new(0)
         )
         .is_err()
@@ -790,6 +889,7 @@ fn diff_2_7_what_cannot_be_compared() {
         side(&wall, &cw),
         &[],
         DiffSort::Weight,
+        DiffCost::Own,
         RowLimit::new(0),
     )
     .unwrap();
@@ -808,6 +908,7 @@ fn diff_2_7_what_cannot_be_compared() {
             side(&one, &c1),
             &[],
             sort,
+            DiffCost::Own,
             RowLimit::new(0),
         )
     };

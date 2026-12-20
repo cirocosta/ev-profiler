@@ -19,6 +19,38 @@ pub enum DiffSort {
     Weight,
 }
 
+/// DIFF-10: which cost of a function a comparison is about.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiffCost {
+    /// what the function's own frames cost.
+    #[default]
+    Own,
+    /// what the function cost with everything it called. The compiler
+    /// moves own cost when it inlines; the total stays where it was.
+    Total,
+}
+
+impl DiffCost {
+    /// The one of the two costs of a function that is compared.
+    #[must_use]
+    pub fn of(self, cost: Cost) -> u64 {
+        match self {
+            Self::Own => cost.own,
+            Self::Total => cost.total,
+        }
+    }
+
+    /// `own` or `total`, as the option and the headings write it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Own => "own",
+            Self::Total => "total",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DiffError {
     /// DIFF-2
@@ -54,8 +86,12 @@ impl std::error::Error for DiffError {}
 #[derive(Clone, Debug, Serialize)]
 pub struct Diff<'a> {
     pub sort: DiffSort,
+    /// DIFF-10: the cost that `sort`, `changed` and the order of the
+    /// rows are about.
+    pub cost: DiffCost,
     pub aliases: &'a [(String, String)],
-    /// functions that changed in the measure of `sort`, shown or not.
+    /// functions whose `cost` changed in the measure of `sort`, shown
+    /// or not.
     pub changed: usize,
     pub unchanged: usize,
     pub rows: Vec<DiffRow<'a>>,
@@ -136,12 +172,13 @@ fn comparable(before: Side<'_>, after: Side<'_>, sort: DiffSort) -> Result<(u64,
     Ok((whole_b, whole_a))
 }
 
-/// DIFF-1 to DIFF-7.
+/// DIFF-1 to DIFF-7, DIFF-10.
 pub fn diff<'a>(
     before: Side<'a>,
     after: Side<'a>,
     aliases: &'a [(String, String)],
     sort: DiffSort,
+    cost: DiffCost,
     limit: RowLimit,
 ) -> Result<Diff<'a>, DiffError> {
     let (whole_b, whole_a) = comparable(before, after, sort)?;
@@ -186,13 +223,14 @@ pub fn diff<'a>(
     let costs_a = after
         .costs
         .by_group(after.selection.profile(), &groups_a, names.len());
-    // DIFF-5, DIFF-6
+    // DIFF-5, DIFF-6, DIFF-10
     let mut rows: Vec<(u128, DiffRow<'a>)> = Vec::new();
     for (i, &(name, module)) in names.iter().enumerate() {
         let (b, a) = (costs_b[i], costs_a[i]);
+        let (compared_b, compared_a) = (cost.of(b), cost.of(a));
         let size = match sort {
-            DiffSort::Share => share_change(b.own, whole_b, a.own, whole_a).size,
-            DiffSort::Weight => u128::from(b.own.abs_diff(a.own)),
+            DiffSort::Share => share_change(compared_b, whole_b, compared_a, whole_a).size,
+            DiffSort::Weight => u128::from(compared_b.abs_diff(compared_a)),
         };
         if size == 0 {
             continue;
@@ -219,6 +257,7 @@ pub fn diff<'a>(
     let changed = rows.len();
     Ok(Diff {
         sort,
+        cost,
         aliases,
         changed,
         unchanged: names.len() - changed,
