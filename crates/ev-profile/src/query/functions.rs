@@ -1,7 +1,7 @@
 //! Functions by cost, one by one and added up by module or file.
 
 use super::RowLimit;
-use crate::{Costs, Profile, Sort, Symbol, SymbolId};
+use crate::{Costs, Profile, Sort, Symbol};
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -52,23 +52,25 @@ pub fn functions<'a>(
     own_only: bool,
     limit: RowLimit,
 ) -> Functions<'a> {
-    let sorted;
-    let ids: &[SymbolId] = match (sort, own_only) {
-        (Sort::Own, true) => costs.hot(),
-        (Sort::Own, false) => costs.functions(),
-        (_, _) => {
-            sorted = costs.functions_by(profile, sort);
-            &sorted
-        }
+    let ids = if own_only {
+        costs.hot()
+    } else {
+        costs.functions()
     };
-    let qualifies = |id: &&SymbolId| !own_only || costs.function(**id).own != 0;
+    let count = ids.len();
+    let take = limit.rows().min(count);
+    let sorted;
+    let rows = if sort == Sort::Own {
+        &ids[..take]
+    } else {
+        sorted = costs.function_prefix(profile, sort, ids, take);
+        &sorted
+    };
     Functions {
         sort,
-        count: ids.iter().filter(qualifies).count(),
-        rows: ids
+        count,
+        rows: rows
             .iter()
-            .filter(qualifies)
-            .take(limit.rows())
             .map(|&id| {
                 let cost = costs.function(id);
                 FunctionRow {
