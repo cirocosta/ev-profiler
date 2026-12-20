@@ -1,7 +1,7 @@
 //! What a question is asked of: some tracks, a range, optionally
 //! windows inside the range, and optionally a filter on the call paths.
 
-use crate::{Kind, PathId, Profile, Symbol, Track, TrackId, Unit};
+use crate::{Kind, PathId, Profile, Symbol, Track, TrackId, Unfiltered, Unit};
 use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
@@ -276,10 +276,18 @@ impl<'p> Selection<'p> {
 
     /// COVER-1 to COVER-4
     pub fn coverage(&self) -> Coverage {
+        self.coverage_with_totals(None)
+    }
+
+    // Costs already tallied the same windows before applying the filter.
+    pub(crate) fn coverage_with_totals(&self, totals: Option<Unfiltered>) -> Coverage {
         let windows = self.windows();
+        let Unfiltered { samples, weight } = totals.unwrap_or_default();
         let mut coverage = Coverage {
             windows: windows.len(),
             outside: self.outside,
+            samples,
+            weight,
             ..Coverage::default()
         };
         // whether any track holds a sample in each window.
@@ -287,13 +295,18 @@ impl<'p> Selection<'p> {
         for track in self.tracks() {
             let mut counted = 0;
             for (window, holds) in windows.iter().zip(&mut holds) {
+                if totals.is_some() && *holds {
+                    continue;
+                }
                 let inside = track.samples_in(window);
                 *holds |= !inside.is_empty();
-                // SEL-13: a sample that reaches into two windows is
-                // one sample.
-                coverage.samples += inside.len() - seen_before(&mut counted, &inside);
-                for &sample in &track.samples()[inside] {
-                    coverage.weight += track.weight_in(sample, window);
+                if totals.is_none() {
+                    // SEL-13: a sample that reaches into two windows is
+                    // one sample.
+                    coverage.samples += inside.len() - seen_before(&mut counted, &inside);
+                    for &sample in &track.samples()[inside] {
+                        coverage.weight += track.weight_in(sample, window);
+                    }
                 }
             }
         }
