@@ -71,14 +71,14 @@ fn source_file(candidate: &str) -> &str {
 }
 
 /// SAMPLE-17 to SAMPLE-22: a frame label as name, image and source file.
-fn frame(label: &str, n: usize) -> Result<(&str, &str, &str), Flaw> {
+fn frame(label: &str, line_number: usize) -> Result<(&str, &str, &str), Flaw> {
     let Some(at) = label.rfind(" (in ") else {
         return Ok((label, "", ""));
     };
     let mut name = label[..at].trim_end();
     let rest = &label[at + " (in ".len()..];
     if rest.len() > MAX_IMAGE_TEXT {
-        return Err(format!("oversized image details on line {n}").into());
+        return Err(format!("oversized image details on line {line_number}").into());
     }
     let mut depth = 1usize;
     let close = rest.char_indices().find_map(|(i, c)| {
@@ -90,11 +90,11 @@ fn frame(label: &str, n: usize) -> Result<(&str, &str, &str), Flaw> {
         (depth == 0).then_some(i)
     });
     let Some(close) = close else {
-        return Err(format!("unclosed image name on line {n}").into());
+        return Err(format!("unclosed image name on line {line_number}").into());
     };
     let (image, trailer) = (rest[..close].trim(), &rest[close + 1..]);
     if image.is_empty() {
-        return Err(format!("empty image name on line {n}").into());
+        return Err(format!("empty image name on line {line_number}").into());
     }
     // SAMPLE-19
     let mut candidate = trailer;
@@ -137,7 +137,7 @@ struct Reader {
 impl Reader {
     /// SAMPLE-12, SAMPLE-15: a finished row leaves what its children
     /// did not account for.
-    fn close(&mut self, n: usize) -> Result<(), Flaw> {
+    fn close_row(&mut self, line_number: usize) -> Result<(), Flaw> {
         let row = self.open.pop().expect("a row is open");
         let own = row.count - row.children;
         if own == 0 {
@@ -147,13 +147,16 @@ impl Reader {
         if path == PathId::ROOT {
             let symbol = match self.no_stack {
                 Some(symbol) => symbol,
-                None => self.builder.symbol(SymbolRef::new("[no stack]")).at(n)?,
+                None => self
+                    .builder
+                    .symbol(SymbolRef::new("[no stack]"))
+                    .at(line_number)?,
             };
             self.no_stack = Some(symbol);
-            path = self.builder.push(path, symbol).at(n)?;
+            path = self.builder.push(path, symbol).at(line_number)?;
         }
         let track = self.track.expect("a thread comes before its frames");
-        self.builder.add(track, own, path).at(n)
+        self.builder.add(track, own, path).at(line_number)
     }
 }
 
@@ -171,7 +174,7 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     };
     let mut margin = None;
     let mut last = 0;
-    for (n, line) in rows {
+    for (line_number, line) in rows {
         // SAMPLE-3, SAMPLE-4
         if END.iter().any(|end| line.starts_with(end)) {
             break;
@@ -180,7 +183,7 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
         if line.is_empty() {
             continue;
         }
-        last = n;
+        last = line_number;
         // SAMPLE-5
         let body = line.trim_start_matches([' ', '+', '|', ':', '!']);
         let column = line.len() - body.len();
@@ -192,7 +195,7 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
             label.is_empty(),
             body[digits..].starts_with(char::is_whitespace),
         ) else {
-            return Err(format!("expected a count and a frame on line {n}").into());
+            return Err(format!("expected a count and a frame on line {line_number}").into());
         };
         // SAMPLE-6, SAMPLE-7
         let margin = *margin.get_or_insert(column);
@@ -201,20 +204,20 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
             .filter(|indent| indent % 2 == 0)
             .map(|indent| indent / 2)
             .filter(|&depth| depth <= reader.open.len() && depth <= MAX_DEPTH)
-            .ok_or_else(|| format!("invalid stack depth on line {n}"))?;
+            .ok_or_else(|| format!("invalid stack depth on line {line_number}"))?;
         while reader.open.len() > depth {
-            reader.close(n)?;
+            reader.close_row(line_number)?;
         }
         // SAMPLE-9
         let thread = thread_id(label);
         if thread.is_some() != (depth == 0) {
-            return Err(format!("invalid thread or indentation on line {n}").into());
+            return Err(format!("invalid thread or indentation on line {line_number}").into());
         }
         let path = if let Some(id) = thread {
             // SAMPLE-10, SAMPLE-11
             let tid = (id != u64::MAX).then_some(id);
             let spec = TrackSpec::new(label, Kind::Aggregate, Unit::Samples).thread(None, tid);
-            reader.track = Some(reader.builder.track(spec).at(n)?);
+            reader.track = Some(reader.builder.track(spec).at(line_number)?);
             PathId::ROOT
         } else {
             // SAMPLE-13
@@ -223,14 +226,16 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
                 .children
                 .checked_add(weight)
                 .filter(|&sum| sum <= parent.count)
-                .ok_or_else(|| format!("children exceed their parent's count on line {n}"))?;
+                .ok_or_else(|| {
+                    format!("children exceed their parent's count on line {line_number}")
+                })?;
             let above = parent.path;
             // SAMPLE-14
-            let (name, image, file) = frame(label, n)?;
+            let (name, image, file) = frame(label, line_number)?;
             let name = demangle(name);
             let symbol = SymbolRef::new(&name).module(image).file(file, 0);
-            let symbol = reader.builder.symbol(symbol).at(n)?;
-            reader.builder.push(above, symbol).at(n)?
+            let symbol = reader.builder.symbol(symbol).at(line_number)?;
+            reader.builder.push(above, symbol).at(line_number)?
         };
         reader.open.push(Row {
             count: weight,
@@ -243,7 +248,7 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
         return Err("the call graph is empty. Capture while the process is running".into());
     }
     while !reader.open.is_empty() {
-        reader.close(last)?;
+        reader.close_row(last)?;
     }
     // SAMPLE-24
     reader

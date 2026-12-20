@@ -28,7 +28,7 @@ struct Header<'a> {
 }
 
 /// PERF-5: `SECONDS.FRACTION:` as nanoseconds, in integers only.
-fn time(token: &str) -> Option<u64> {
+fn timestamp(token: &str) -> Option<u64> {
     let (seconds, fraction) = token.strip_suffix(':')?.split_once('.')?;
     if fraction.len() > 9 {
         return None;
@@ -44,7 +44,7 @@ fn header(line: &str) -> Option<Header<'_>> {
     let offset = |token: &str| token.as_ptr() as usize - line.as_ptr() as usize;
     let (stamp, time) = line
         .split_whitespace()
-        .find_map(|token| Some((token, time(token)?)))?;
+        .find_map(|token| Some((token, timestamp(token)?)))?;
     let mut thread = line[..offset(stamp)].trim_end();
     let mut cpu = None;
     if thread.ends_with(']') {
@@ -148,9 +148,9 @@ pub(crate) fn looks_like(text: &str) -> bool {
 }
 
 /// PERF-22: every structural failure reads the same.
-fn expected(n: usize) -> Flaw {
+fn not_an_event(line_number: usize) -> Flaw {
     format!(
-        "expected a timestamped perf event with IP, symbol and image on line {n}. \
+        "expected a timestamped perf event with IP, symbol and image on line {line_number}. \
          Export with: {PERF_EXPORT}"
     )
     .into()
@@ -164,18 +164,20 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     let mut periods = false;
     let mut samples = 0u64;
     // PERF-2
-    let mut rows = lines(text).map(|(n, line)| (n, line.trim())).peekable();
-    while let Some((n, line)) = rows.next() {
+    let mut rows = lines(text)
+        .map(|(line_number, line)| (line_number, line.trim()))
+        .peekable();
+    while let Some((line_number, line)) = rows.next() {
         // PERF-3
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let head = header(line).ok_or_else(|| expected(n))?;
+        let head = header(line).ok_or_else(|| not_an_event(line_number))?;
         periods |= head.period;
         // PERF-8
         frames.clear();
         if let Some(inline) = head.inline {
-            frames.push(frame(inline).ok_or_else(|| expected(n))?);
+            frames.push(frame(inline).ok_or_else(|| not_an_event(line_number))?);
         }
         while let Some(&(at, next)) = rows.peek() {
             if next.is_empty() || next.starts_with('#') || header(next).is_some() {
@@ -186,12 +188,12 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
                     format!("the call chain is deeper than {MAX_DEPTH} on line {at}").into(),
                 );
             }
-            frames.push(frame(next).ok_or_else(|| expected(at))?);
+            frames.push(frame(next).ok_or_else(|| not_an_event(at))?);
             rows.next();
         }
         // PERF-10
         if frames.is_empty() {
-            return Err(expected(n));
+            return Err(not_an_event(line_number));
         }
         // PERF-9: perf prints the leaf first. an inlined frame belongs
         // to the image of the frame it was inlined into, its caller.
@@ -201,8 +203,8 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
             image = frame.image.map_or(image, module);
             let symbol = builder
                 .symbol(SymbolRef::new(&frame.name).module(image))
-                .at(n)?;
-            path = builder.push(path, symbol).at(n)?;
+                .at(line_number)?;
+            path = builder.push(path, symbol).at(line_number)?;
         }
         // PERF-19: the idle threads share tid 0, one per CPU.
         let idle = head.cpu.filter(|_| head.tid == 0);
@@ -218,12 +220,12 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
             let spec = TrackSpec::new(&name, Kind::Points, Unit::Samples)
                 .event(head.event)
                 .thread(head.pid, Some(head.tid));
-            let track = builder.track(spec).at(n)?;
+            let track = builder.track(spec).at(line_number)?;
             tracks.insert(key, track);
             track
         };
         // PERF-15, PERF-16
-        builder.point(track, head.time, 1, path).at(n)?;
+        builder.point(track, head.time, 1, path).at(line_number)?;
         samples += 1;
     }
     // PERF-21
@@ -256,7 +258,7 @@ mod tests {
             (".5:", None),
             ("-1.5:", None),
         ] {
-            assert_eq!(time(token), expected, "{token}");
+            assert_eq!(timestamp(token), expected, "{token}");
         }
     }
 

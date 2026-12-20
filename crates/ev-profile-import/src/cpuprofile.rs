@@ -2,8 +2,9 @@
 //! Rules are CPUPROFILE-n in docs/spec/import-chrome.md.
 //!
 //! A profile is a tree of call frames and a list of samples that name
-//! tree nodes. A trace delivers it in chunks, so [`Cpu`] collects nodes
-//! and samples first and checks the tree only when all of them are in.
+//! tree nodes. A trace delivers it in chunks, so [`CpuProfile`] collects
+//! nodes and samples first and checks the tree only when all of them are
+//! in.
 
 use crate::demangle::demangle;
 use crate::error::Flaw;
@@ -38,13 +39,13 @@ const TIME: &str = "a CPU profile startTime or endTime is negative, not a number
 /// No node: a root has this parent.
 const NONE: u32 = u32::MAX;
 
-/// The states of a node while [`Cpu::link`] looks for rings.
+/// The states of a node while [`CpuProfile::link_nodes`] looks for rings.
 const ON_WALK: u8 = 1;
 const REACHES_ROOT: u8 = 2;
 
 /// TRACE-14: microseconds as written, to whole nanoseconds. A sign is
 /// refused, also on zero (JSON-24).
-pub(crate) fn micros(text: &str) -> Option<u64> {
+pub(crate) fn micros_to_nanos(text: &str) -> Option<u64> {
     match scaled(text, 3)? {
         (false, ns) => Some(ns),
         (true, _) => None,
@@ -62,7 +63,7 @@ pub(crate) fn aside<'a>(json: &mut Json<'a>) -> Result<Option<Json<'a>>, Flaw> {
 }
 
 /// A node id: an integer from 0 to 4,294,967,295 (CPUPROFILE-4).
-fn id(json: &mut Json<'_>) -> Result<u32, Flaw> {
+fn node_id(json: &mut Json<'_>) -> Result<u32, Flaw> {
     json.peek()?;
     let at = json.offset();
     u32::try_from(json.unsigned()?).map_err(|_| json.invalid_at(at))
@@ -70,7 +71,7 @@ fn id(json: &mut Json<'_>) -> Result<u32, Flaw> {
 
 /// CPUPROFILE-28: a hit count or a delta is whole in any spelling
 /// (JSON-23). A delta may be negative (CPUPROFILE-14).
-fn count(json: &mut Json<'_>, signed: bool) -> Result<i128, Flaw> {
+fn whole_number(json: &mut Json<'_>, signed: bool) -> Result<i128, Flaw> {
     json.peek()?;
     let at = json.offset();
     match whole(json.number()?) {
@@ -124,7 +125,7 @@ impl<'a> Members<'a> {
     }
 
     /// CPUPROFILE-12: `startTime` and `endTime` in nanoseconds.
-    pub fn range(&self) -> Result<(Option<u64>, Option<u64>), Flaw> {
+    pub fn time_range(&self) -> Result<(Option<u64>, Option<u64>), Flaw> {
         let time = |member: &Option<Json<'_>>| {
             let Some(mut json) = member.clone() else {
                 return Ok(None);
@@ -132,7 +133,9 @@ impl<'a> Members<'a> {
             if json.peek()? != ValueKind::Number {
                 return Err(Flaw::from(TIME));
             }
-            micros(json.number()?).map(Some).ok_or(Flaw::from(TIME))
+            micros_to_nanos(json.number()?)
+                .map(Some)
+                .ok_or(Flaw::from(TIME))
         };
         let (start, end) = (time(&self.start)?, time(&self.end)?);
         if let (Some(start), Some(end)) = (start, end)
@@ -186,15 +189,15 @@ struct Node {
 
 /// The nodes and samples of one profile, from one file or from the
 /// chunks of a trace in the order they apply.
-pub(crate) struct Cpu {
+pub(crate) struct CpuProfile {
     max_nodes: usize,
     nodes: Vec<Node>,
     /// node id to position in `nodes`. ids are sparse (CPUPROFILE-5).
-    index: HashMap<u32, u32>,
+    positions: HashMap<u32, u32>,
     /// `children`: the position of the parent and the id of the child.
-    downs: Vec<(u32, u32)>,
+    child_links: Vec<(u32, u32)>,
     /// `parent`: the position of the child and the id of the parent.
-    ups: Vec<(u32, u32)>,
+    parent_links: Vec<(u32, u32)>,
     /// node ids, then node positions once the tree is checked.
     samples: Vec<u32>,
     /// microseconds, one per sample when the profile is timed.
@@ -202,33 +205,33 @@ pub(crate) struct Cpu {
     /// whether the chunks that carry samples carry deltas.
     timed: Option<bool>,
     /// positions, reused by every walk towards the root.
-    stack: Vec<usize>,
+    walk: Vec<usize>,
 }
 
-impl Default for Cpu {
+impl Default for CpuProfile {
     fn default() -> Self {
         Self::new(MAX_NODES)
     }
 }
 
-impl Cpu {
+impl CpuProfile {
     fn new(max_nodes: usize) -> Self {
         Self {
             max_nodes,
             nodes: Vec::new(),
-            index: HashMap::new(),
-            downs: Vec::new(),
-            ups: Vec::new(),
+            positions: HashMap::new(),
+            child_links: Vec::new(),
+            parent_links: Vec::new(),
             samples: Vec::new(),
             deltas: Vec::new(),
             timed: None,
-            stack: Vec::new(),
+            walk: Vec::new(),
         }
     }
 
     /// CPUPROFILE-6, CPUPROFILE-26: the symbol of a call frame, and
     /// whether it is V8's `(idle)`.
-    fn frame(builder: &mut Builder, json: &mut Json<'_>) -> Result<(SymbolId, bool), Flaw> {
+    fn call_frame(builder: &mut Builder, json: &mut Json<'_>) -> Result<(SymbolId, bool), Flaw> {
         json.peek()?;
         let at = json.offset();
         let (mut name, mut url, mut line, mut script) = (None, None, None, None);
@@ -311,19 +314,23 @@ impl Cpu {
             let (Some(mut node), Some(mut frame)) = (node, frame) else {
                 return Err(json.invalid_at(at));
             };
-            if self.index.insert(id(&mut node)?, position).is_some() {
+            if self
+                .positions
+                .insert(node_id(&mut node)?, position)
+                .is_some()
+            {
                 return Err("duplicate CPU node id".into());
             }
-            let (symbol, idle) = Self::frame(builder, &mut frame)?;
+            let (symbol, idle) = Self::call_frame(builder, &mut frame)?;
             if let Some(children) = children {
                 self.children(position, children.named(CHILDREN))?;
             }
             if let Some(mut parent) = parent {
-                self.ups.push((position, id(&mut parent)?));
+                self.parent_links.push((position, node_id(&mut parent)?));
             }
             let weight = match hits {
                 Some(mut hits) => {
-                    u64::try_from(count(&mut hits, false)?).map_err(|_| hits.invalid())?
+                    u64::try_from(whole_number(&mut hits, false)?).map_err(|_| hits.invalid())?
                 }
                 None => 0,
             };
@@ -341,10 +348,10 @@ impl Cpu {
     fn children(&mut self, parent: u32, mut json: Json<'_>) -> Result<(), Flaw> {
         json.array()?;
         while json.element()? {
-            if self.downs.len() == MAX_LINKS {
+            if self.child_links.len() == MAX_LINKS {
                 return Err(format!("more than {MAX_LINKS} CPU node links").into());
             }
-            self.downs.push((parent, id(&mut json)?));
+            self.child_links.push((parent, node_id(&mut json)?));
         }
         Ok(())
     }
@@ -357,7 +364,7 @@ impl Cpu {
             if self.samples.len() == MAX_SAMPLES {
                 return Err(format!("more than {MAX_SAMPLES} CPU profile samples").into());
             }
-            self.samples.push(id(&mut json)?);
+            self.samples.push(node_id(&mut json)?);
         }
         Ok(self.samples.len() - before)
     }
@@ -373,7 +380,7 @@ impl Cpu {
             }
             json.peek()?;
             let at = json.offset();
-            let delta = i64::try_from(count(&mut json, true)?);
+            let delta = i64::try_from(whole_number(&mut json, true)?);
             self.deltas.push(delta.map_err(|_| json.invalid_at(at))?);
         }
         Ok(self.deltas.len() - before)
@@ -410,7 +417,7 @@ impl Cpu {
 
     /// TRACE-33, TRACE-36: add what the `args` of a trace event carry.
     /// Gives the members of its profile object, for their times.
-    pub fn chunk<'a>(
+    pub fn add_chunk<'a>(
         &mut self,
         builder: &mut Builder,
         args: &Json<'a>,
@@ -451,16 +458,16 @@ impl Cpu {
 
     /// CPUPROFILE-8: turn the links into one parent per node and check
     /// that the nodes are one tree.
-    fn link(&mut self) -> Result<(), Flaw> {
+    fn link_nodes(&mut self) -> Result<(), Flaw> {
         let Self {
             nodes,
-            index,
-            ups,
-            downs,
-            stack,
+            positions,
+            parent_links,
+            child_links,
+            walk,
             ..
         } = self;
-        let find = |id: u32| index.get(&id).copied().ok_or(Flaw::from(MISSING));
+        let find = |id: u32| positions.get(&id).copied().ok_or(Flaw::from(MISSING));
         let mut attach = |child: u32, parent: u32| {
             let slot = &mut nodes[child as usize].parent;
             if *slot != NONE && *slot != parent {
@@ -469,10 +476,10 @@ impl Cpu {
             *slot = parent;
             Ok(())
         };
-        for &(child, parent) in &*ups {
+        for &(child, parent) in &*parent_links {
             attach(child, find(parent)?)?;
         }
-        for &(parent, child) in &*downs {
+        for &(parent, child) in &*child_links {
             attach(find(child)?, parent)?;
         }
         match nodes.iter().filter(|node| node.parent == NONE).count() {
@@ -491,13 +498,13 @@ impl Cpu {
                     return Err(CYCLE.into());
                 }
                 state[at] = ON_WALK;
-                stack.push(at);
+                walk.push(at);
                 if nodes[at].parent == NONE {
                     break;
                 }
                 at = nodes[at].parent as usize;
             }
-            for at in stack.drain(..) {
+            for at in walk.drain(..) {
                 state[at] = REACHES_ROOT;
             }
         }
@@ -509,20 +516,20 @@ impl Cpu {
     /// once and CPUPROFILE-27 holds: the model refuses a path that is too
     /// long, whatever the order of the nodes.
     fn path(&mut self, builder: &mut Builder, node: usize) -> Result<PathId, BuildError> {
-        self.stack.clear();
+        self.walk.clear();
         let mut at = node;
         let mut path = loop {
             let node = &self.nodes[at];
             if node.path != PathId::ROOT {
                 break node.path;
             }
-            self.stack.push(at);
+            self.walk.push(at);
             if node.parent == NONE {
                 break PathId::ROOT;
             }
             at = node.parent as usize;
         };
-        while let Some(at) = self.stack.pop() {
+        while let Some(at) = self.walk.pop() {
             let node = &mut self.nodes[at];
             path = builder.push(path, node.symbol)?;
             node.path = path;
@@ -543,10 +550,10 @@ impl Cpu {
         end: Option<u64>,
         stats: &mut Stats,
     ) -> Result<bool, Flaw> {
-        self.link()?;
+        self.link_nodes()?;
         // CPUPROFILE-10: in every mode.
         for sample in &mut self.samples {
-            *sample = *self.index.get(sample).ok_or(MISSING)?;
+            *sample = *self.positions.get(sample).ok_or(MISSING)?;
         }
         // CPUPROFILE-16
         if !self.samples.is_empty() && self.timed == Some(true) {
@@ -608,10 +615,10 @@ fn decode(text: &str, limits: Limits, max_nodes: usize) -> Result<Profile, Flaw>
     }
     json.end()?;
     let mut builder = Builder::with_limits(FORMAT, limits);
-    let mut cpu = Cpu::new(max_nodes);
+    let mut cpu = CpuProfile::new(max_nodes);
     cpu.add(&mut builder, &members, None)?;
     // CPUPROFILE-12: a file without startTime starts at 0.
-    let (start, end) = members.range()?;
+    let (start, end) = members.time_range()?;
     let spec = TrackSpec::new("JavaScript", Kind::Points, Unit::Samples);
     let mut stats = Stats::default();
     if !cpu.finish(&mut builder, spec, start.unwrap_or(0), end, &mut stats)? {

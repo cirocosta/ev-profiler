@@ -149,7 +149,7 @@ struct Header<'a> {
 }
 
 /// A frame that an `O` event opened and no `C` event closed yet.
-struct Open {
+struct OpenFrame {
     index: usize,
     path: PathId,
     /// its place among the spans of the profile, when it has a clock.
@@ -175,7 +175,7 @@ fn member<'a>(json: &mut Json<'a>, what: &'static str) -> Result<Option<Json<'a>
 
 /// SPEEDSCOPE-43: an index that names a profile. Anything else is a
 /// hint that cannot be followed, and no reason to refuse the file.
-fn hint(json: &mut Json<'_>) -> Result<Option<usize>, Flaw> {
+fn profile_index(json: &mut Json<'_>) -> Result<Option<usize>, Flaw> {
     if json.peek()? == ValueKind::Number {
         return Ok(json.number()?.parse().ok());
     }
@@ -184,7 +184,7 @@ fn hint(json: &mut Json<'_>) -> Result<Option<usize>, Flaw> {
 }
 
 /// SPEEDSCOPE-25: a string of exactly one character.
-fn letter(json: &mut Json<'_>) -> Result<char, Flaw> {
+fn single_char(json: &mut Json<'_>) -> Result<char, Flaw> {
     json.peek()?;
     let start = json.offset();
     let text = json.string()?;
@@ -206,7 +206,7 @@ struct Reader {
     /// ends. samples next to each other mostly share their callers, so
     /// the shared part is compared and not looked up again.
     stack: Vec<(usize, PathId)>,
-    open: Vec<Open>,
+    open: Vec<OpenFrame>,
     /// SPEEDSCOPE-29: the frames of the evented profile that is being
     /// read, in the order they opened.
     spans: Vec<(std::ops::Range<u64>, SymbolId)>,
@@ -514,7 +514,7 @@ impl Reader {
         let (mut kind, mut frame, mut at) = (None, None, None);
         while let Some(key) = events.key()? {
             match &*key {
-                "type" => kind = Some(letter(events)?),
+                "type" => kind = Some(single_char(events)?),
                 "frame" => frame = Some(events.unsigned()?),
                 "at" => at = Some(events.number()?),
                 _ => events.skip()?,
@@ -579,7 +579,7 @@ impl Reader {
                     // the end is known when the frame closes.
                     self.spans.push((now..now, symbol));
                 }
-                self.open.push(Open { index, path, span });
+                self.open.push(OpenFrame { index, path, span });
                 continue;
             }
             // SPEEDSCOPE-28: by index, not by symbol.
@@ -642,7 +642,7 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
         match &*key {
             "shared" => shared = member(&mut json, "speedscope shared.frames")?,
             "profiles" => profiles = member(&mut json, "speedscope profiles")?,
-            "activeProfileIndex" => active = hint(&mut json)?,
+            "activeProfileIndex" => active = profile_index(&mut json)?,
             // SPEEDSCOPE-2
             _ => json.skip()?,
         }

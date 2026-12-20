@@ -20,7 +20,7 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     let mut builder = Builder::with_limits(FORMAT, limits);
     // FOLDED-7: the format does not say what the weight measures.
     let track = builder.track(TrackSpec::new("All stacks", Kind::Aggregate, Unit::Count))?;
-    for (n, line) in lines(text) {
+    for (line_number, line) in lines(text) {
         // FOLDED-1
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -30,18 +30,22 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
         let (stack, weight) = line
             .rsplit_once(char::is_whitespace)
             .and_then(|(stack, weight)| Some((stack, count(weight).filter(|&w| w > 0)?)))
-            .ok_or_else(|| format!("line {n} needs a stack and a positive integer weight"))?;
+            .ok_or_else(|| {
+                format!("line {line_number} needs a stack and a positive integer weight")
+            })?;
         let mut path = PathId::ROOT;
         // FOLDED-4, FOLDED-5
         for frame in stack.split(';') {
             let frame = frame.trim();
             if frame.is_empty() {
-                return Err(format!("empty frame on line {n}").into());
+                return Err(format!("empty frame on line {line_number}").into());
             }
-            let symbol = builder.symbol(SymbolRef::new(&demangle(frame))).at(n)?;
-            path = builder.push(path, symbol).at(n)?;
+            let symbol = builder
+                .symbol(SymbolRef::new(&demangle(frame)))
+                .at(line_number)?;
+            path = builder.push(path, symbol).at(line_number)?;
         }
-        builder.add(track, weight, path).at(n)?;
+        builder.add(track, weight, path).at(line_number)?;
     }
     Ok(builder.finish()?)
 }

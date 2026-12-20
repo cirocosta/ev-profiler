@@ -6,7 +6,7 @@
 //! ends: metadata names a thread wherever it stands, begin and end
 //! events pair up by time, and the chunks of a profile apply by time.
 
-use crate::cpuprofile::{Cpu, Stats, aside, micros};
+use crate::cpuprofile::{CpuProfile, Stats, aside, micros_to_nanos};
 use crate::demangle::demangle;
 use crate::error::Flaw;
 use crate::json::{Json, ValueKind, scaled_sum};
@@ -42,7 +42,7 @@ enum Field<T> {
 
 /// Read a member that must be of one kind. `read` gives `None` for a
 /// value of the right kind that still does not fit.
-fn member<'a, T>(
+fn member_of_kind<'a, T>(
     json: &mut Json<'a>,
     kind: ValueKind,
     read: impl FnOnce(&mut Json<'a>) -> Result<Option<T>, Flaw>,
@@ -60,24 +60,24 @@ fn member<'a, T>(
 }
 
 fn string<'a>(json: &mut Json<'a>) -> Result<Field<Cow<'a, str>>, Flaw> {
-    member(json, ValueKind::String, |json| json.string().map(Some))
+    member_of_kind(json, ValueKind::String, |json| json.string().map(Some))
 }
 
 /// A time as written. It is converted when a rule needs it (TRACE-7).
 fn number<'a>(json: &mut Json<'a>) -> Result<Field<&'a str>, Flaw> {
-    member(json, ValueKind::Number, |json| json.number().map(Some))
+    member_of_kind(json, ValueKind::Number, |json| json.number().map(Some))
 }
 
 /// TRACE-6: a process or thread id is a signed integer of 64 bits.
 fn integer(json: &mut Json<'_>) -> Result<Field<i64>, Flaw> {
-    member(json, ValueKind::Number, |json| {
+    member_of_kind(json, ValueKind::Number, |json| {
         Ok(json.number()?.parse().ok())
     })
 }
 
 /// TRACE-30, TRACE-31: the id of a CPU profile as its raw text, which
 /// is what tells two profiles apart.
-fn id<'a>(json: &mut Json<'a>, text: &'a str) -> Result<Field<&'a str>, Flaw> {
+fn raw_id<'a>(json: &mut Json<'a>, text: &'a str) -> Result<Field<&'a str>, Flaw> {
     let kind = json.peek()?;
     let start = json.offset();
     let fits = if kind == ValueKind::Number {
@@ -140,7 +140,7 @@ struct Event<'a> {
 }
 
 /// A name or category for a symbol.
-fn text<'e>(field: &'e Field<Cow<'_, str>>) -> Result<&'e str, Skip> {
+fn text_or_empty<'e>(field: &'e Field<Cow<'_, str>>) -> Result<&'e str, Skip> {
     match field {
         Field::Is(text) => Ok(text),
         Field::Absent => Ok(""),
@@ -167,7 +167,7 @@ impl<'a> Event<'a> {
             match &*key {
                 // TRACE-8: exactly one character.
                 "ph" => {
-                    event.ph = member(json, ValueKind::String, |json| {
+                    event.ph = member_of_kind(json, ValueKind::String, |json| {
                         let ph = json.string()?;
                         let mut chars = ph.chars();
                         Ok(chars.next().filter(|_| chars.next().is_none()))
@@ -179,7 +179,7 @@ impl<'a> Event<'a> {
                 "cat" => event.cat = string(json)?,
                 "ts" => event.ts = number(json)?,
                 "dur" => event.dur = number(json)?,
-                "id" => event.id = id(json, text)?,
+                "id" => event.id = raw_id(json, text)?,
                 "args" => event.args = aside(json)?,
                 _ => json.skip()?,
             }
@@ -192,9 +192,9 @@ impl<'a> Event<'a> {
     }
 
     /// TRACE-14: `ts` in nanoseconds.
-    fn at(&self) -> Result<u64, Skip> {
+    fn timestamp(&self) -> Result<u64, Skip> {
         match self.ts {
-            Field::Is(ts) => micros(ts).ok_or(Skip::Time),
+            Field::Is(ts) => micros_to_nanos(ts).ok_or(Skip::Time),
             Field::Absent => Err(Skip::Missing),
             Field::Wrong => Err(Skip::Time),
         }
@@ -271,7 +271,7 @@ struct Single<'a> {
 }
 
 /// One track of a thread while its spans are placed.
-struct Row {
+struct TrackRow {
     track: TrackId,
     /// where the open spans end, outermost first.
     open_ends: Vec<u64>,
@@ -280,7 +280,7 @@ struct Row {
 /// SPANS-12: the tracks of one thread, kept so that the track for a
 /// span is found without looking at every track.
 struct Placement {
-    rows: Vec<Row>,
+    rows: Vec<TrackRow>,
     /// rows with an open span, by the end of the innermost one.
     busy: BTreeSet<(u64, usize)>,
     /// rows with nothing open.
@@ -290,7 +290,7 @@ struct Placement {
 impl Placement {
     fn new(main: TrackId) -> Self {
         Self {
-            rows: vec![Row {
+            rows: vec![TrackRow {
                 track: main,
                 open_ends: Vec::new(),
             }],
@@ -337,7 +337,7 @@ impl Placement {
 
 /// TRACE-45: a track says which thread it belongs to, as far as the
 /// model can hold the ids.
-fn spec<'s>(
+fn track_spec<'s>(
     names: &'s Names<'_>,
     name: &'s str,
     (pid, tid): (i64, i64),
@@ -464,12 +464,12 @@ impl<'a> Trace<'a> {
             _ => "",
         };
         match (ph, name) {
-            ('M', "thread_name") => self.naming(event, true),
-            ('M', "process_name") => self.naming(event, false),
+            ('M', "thread_name") => self.name_thread_or_process(event, true),
+            ('M', "process_name") => self.name_thread_or_process(event, false),
             ('M', _) => Ok(()),
-            ('P', "Profile") => self.header(event),
-            ('P', "ProfileChunk") => self.chunk(event),
-            ('P' | 'X' | 'I', "CpuProfile") => self.single(event),
+            ('P', "Profile") => self.profile_header(event),
+            ('P', "ProfileChunk") => self.profile_chunk(event),
+            ('P' | 'X' | 'I', "CpuProfile") => self.single_profile(event),
             ('X', _) => self.complete(event),
             ('B' | 'E', _) => self.edge(event, ph == 'B'),
             ('i' | 'I' | 'R', _) => self.instant(event),
@@ -482,7 +482,7 @@ impl<'a> Trace<'a> {
     }
 
     /// TRACE-19, TRACE-44: an event that names a thread or a process.
-    fn naming(&mut self, event: &Event<'a>, thread: bool) -> Result<(), Skip> {
+    fn name_thread_or_process(&mut self, event: &Event<'a>, thread: bool) -> Result<(), Skip> {
         let pid = or_zero(&event.pid)?;
         let tid = if thread {
             Some(or_zero(&event.tid)?)
@@ -567,7 +567,7 @@ impl<'a> Trace<'a> {
     /// TRACE-26, TRACE-43: the name is the symbol, the category its
     /// module.
     fn symbol(&mut self, event: &Event<'_>) -> Result<SymbolId, Skip> {
-        let (name, module) = (text(&event.name)?, text(&event.cat)?);
+        let (name, module) = (text_or_empty(&event.name)?, text_or_empty(&event.cat)?);
         let name = if name.trim().is_empty() {
             "(unnamed)".into()
         } else {
@@ -579,7 +579,7 @@ impl<'a> Trace<'a> {
     /// TRACE-22
     fn complete(&mut self, event: &Event<'a>) -> Result<(), Skip> {
         let thread = event.thread()?;
-        let (start, end) = (event.at()?, event.end()?);
+        let (start, end) = (event.timestamp()?, event.end()?);
         let symbol = self.symbol(event)?;
         let order = self.keep()?;
         let lane = self.lane(thread)?;
@@ -599,7 +599,7 @@ impl<'a> Trace<'a> {
     /// TRACE-23: the name and category of an `E` are not read.
     fn edge(&mut self, event: &Event<'a>, begin: bool) -> Result<(), Skip> {
         let thread = event.thread()?;
-        let at = event.at()?;
+        let at = event.timestamp()?;
         let begin = if begin {
             Some(self.symbol(event)?)
         } else {
@@ -613,7 +613,7 @@ impl<'a> Trace<'a> {
     /// TRACE-25
     fn instant(&mut self, event: &Event<'a>) -> Result<(), Skip> {
         let thread = event.thread()?;
-        let at = event.at()?;
+        let at = event.timestamp()?;
         let symbol = self.symbol(event)?;
         self.keep()?;
         self.lane(thread)?.marks.push((at, symbol));
@@ -622,7 +622,7 @@ impl<'a> Trace<'a> {
 
     /// TRACE-30: the profile that a header or chunk belongs to. `tid` is
     /// not part of the key.
-    fn profile(&mut self, pid: i64, id: &'a str) -> Result<&mut Chunked<'a>, Skip> {
+    fn chunked_profile(&mut self, pid: i64, id: &'a str) -> Result<&mut Chunked<'a>, Skip> {
         let at = if let Some(&at) = self.chunked_of.get(&(pid, id)) {
             at
         } else {
@@ -641,34 +641,34 @@ impl<'a> Trace<'a> {
     }
 
     /// TRACE-32: the header owns the thread and the start.
-    fn header(&mut self, event: &Event<'a>) -> Result<(), Skip> {
+    fn profile_header(&mut self, event: &Event<'a>) -> Result<(), Skip> {
         let (pid, tid) = event.thread()?;
-        let (id, at) = (event.id()?, event.at()?);
-        let profile = self.profile(pid, id)?;
+        let (id, at) = (event.id()?, event.timestamp()?);
+        let profile = self.chunked_profile(pid, id)?;
         profile.twice |= profile.header.replace((tid, at)).is_some();
         Ok(())
     }
 
     /// TRACE-33: the `tid` of a chunk is not read.
-    fn chunk(&mut self, event: &Event<'a>) -> Result<(), Skip> {
+    fn profile_chunk(&mut self, event: &Event<'a>) -> Result<(), Skip> {
         let pid = or_zero(&event.pid)?;
-        let (id, at, args) = (event.id()?, event.at()?, event.args()?);
+        let (id, at, args) = (event.id()?, event.timestamp()?, event.args()?);
         self.keep()?;
-        self.profile(pid, id)?.chunks.push((at, args));
+        self.chunked_profile(pid, id)?.chunks.push((at, args));
         Ok(())
     }
 
     /// TRACE-36
-    fn single(&mut self, event: &Event<'a>) -> Result<(), Skip> {
+    fn single_profile(&mut self, event: &Event<'a>) -> Result<(), Skip> {
         let (pid, tid) = event.thread()?;
-        let (at, args) = (event.at()?, event.args()?);
+        let (at, args) = (event.timestamp()?, event.args()?);
         self.room()?;
         self.singles.push(Single { pid, tid, at, args });
         Ok(())
     }
 
     /// TRACE-20
-    fn label(&self, pid: i64, tid: i64) -> String {
+    fn thread_label(&self, pid: i64, tid: i64) -> String {
         let thread = self.names.get(&(pid, Some(tid)));
         let thread = thread.map_or("Thread", |name| &**name);
         let process = self.names.get(&(pid, None));
@@ -677,7 +677,7 @@ impl<'a> Trace<'a> {
     }
 
     /// TRACE-28: one group of tracks per thread, by process and thread.
-    fn threads(&mut self) -> Result<(), Flaw> {
+    fn write_threads(&mut self) -> Result<(), Flaw> {
         let mut lanes = take(&mut self.lanes);
         lanes.sort_unstable_by_key(|lane| (lane.pid, lane.tid));
         // reused by every thread.
@@ -690,8 +690,8 @@ impl<'a> Trace<'a> {
                 continue;
             }
             let thread = (lane.pid, lane.tid);
-            let label = self.label(lane.pid, lane.tid);
-            let main = spec(&self.names, &label, thread, Kind::Intervals, Unit::Time);
+            let label = self.thread_label(lane.pid, lane.tid);
+            let main = track_spec(&self.names, &label, thread, Kind::Intervals, Unit::Time);
             let main = self.builder.track(main)?;
             // TRACE-27: marks stay on the main track, those of zero-length
             // pairs last.
@@ -709,8 +709,8 @@ impl<'a> Trace<'a> {
                 } else {
                     // SPANS-8: the span crosses what is open on every row.
                     let name = format!("{label} · overlap {}", rows.rows.len());
-                    let track = spec(&self.names, &name, thread, Kind::Intervals, Unit::Time);
-                    rows.rows.push(Row {
+                    let track = track_spec(&self.names, &name, thread, Kind::Intervals, Unit::Time);
+                    rows.rows.push(TrackRow {
                         track: self.builder.track(track)?,
                         open_ends: Vec::new(),
                     });
@@ -730,7 +730,7 @@ impl<'a> Trace<'a> {
 
     /// TRACE-28: the CPU profiles follow the threads. Chunked ones come
     /// first, by process and by the raw bytes of the id.
-    fn profiles(&mut self) -> Result<(), Flaw> {
+    fn write_profiles(&mut self) -> Result<(), Flaw> {
         let mut chunked = take(&mut self.chunked);
         chunked.sort_unstable_by_key(|profile| (profile.pid, profile.id));
         for mut profile in chunked {
@@ -742,54 +742,59 @@ impl<'a> Trace<'a> {
             let outcome = if profile.twice {
                 Err("two Profile events have the same pid and id".into())
             } else {
-                self.chunks(&mut profile, tid, start)
+                self.write_chunked(&mut profile, tid, start)
             };
-            self.embedded(outcome)?;
+            self.count_embedded(outcome)?;
         }
         for single in take(&mut self.singles) {
-            let outcome = self.whole(&single);
-            self.embedded(outcome)?;
+            let outcome = self.write_single(&single);
+            self.count_embedded(outcome)?;
         }
         Ok(())
     }
 
     /// TRACE-33, TRACE-34: one chunked profile, on the clock of its
     /// header. Gives whether it made a track.
-    fn chunks(&mut self, profile: &mut Chunked<'a>, tid: i64, start: u64) -> Result<bool, Flaw> {
+    fn write_chunked(
+        &mut self,
+        profile: &mut Chunked<'a>,
+        tid: i64,
+        start: u64,
+    ) -> Result<bool, Flaw> {
         // by time. the sort keeps file order where times are equal.
         profile.chunks.sort_by_key(|&(at, _)| at);
-        let mut cpu = Cpu::default();
+        let mut cpu = CpuProfile::default();
         for (_, args) in &profile.chunks {
-            cpu.chunk(&mut self.builder, args)?;
+            cpu.add_chunk(&mut self.builder, args)?;
         }
         // a string id is shown as the text it stands for.
         let id = match Json::new(profile.id, EVENTS).string() {
             Ok(id) => id,
             Err(_) => profile.id.into(),
         };
-        let name = format!("{} · CPU {id}", self.label(profile.pid, tid));
+        let name = format!("{} · CPU {id}", self.thread_label(profile.pid, tid));
         let thread = (profile.pid, tid);
-        let track = spec(&self.names, &name, thread, Kind::Points, Unit::Samples);
+        let track = track_spec(&self.names, &name, thread, Kind::Points, Unit::Samples);
         cpu.finish(&mut self.builder, track, start, None, &mut self.stats)
     }
 
     /// TRACE-36: a profile in one event. Its own `startTime` comes
     /// before the time of the event.
-    fn whole(&mut self, single: &Single<'a>) -> Result<bool, Flaw> {
-        let mut cpu = Cpu::default();
-        let members = cpu.chunk(&mut self.builder, &single.args)?;
-        let (start, end) = members.range()?;
+    fn write_single(&mut self, single: &Single<'a>) -> Result<bool, Flaw> {
+        let mut cpu = CpuProfile::default();
+        let members = cpu.add_chunk(&mut self.builder, &single.args)?;
+        let (start, end) = members.time_range()?;
         let start = start.unwrap_or(single.at);
-        let name = format!("{} · CPU", self.label(single.pid, single.tid));
+        let name = format!("{} · CPU", self.thread_label(single.pid, single.tid));
         let thread = (single.pid, single.tid);
-        let track = spec(&self.names, &name, thread, Kind::Points, Unit::Samples);
+        let track = track_spec(&self.names, &name, thread, Kind::Points, Unit::Samples);
         cpu.finish(&mut self.builder, track, start, end, &mut self.stats)
     }
 
     /// TRACE-35, TRACE-46: a profile inside a trace that holds nothing,
     /// or that cannot be read, is left out and counted. What the model
     /// refuses still ends the import.
-    fn embedded(&mut self, outcome: Result<bool, Flaw>) -> Result<(), Flaw> {
+    fn count_embedded(&mut self, outcome: Result<bool, Flaw>) -> Result<(), Flaw> {
         match outcome {
             Ok(true) => {}
             Ok(false) => self.incomplete += 1,
@@ -872,8 +877,8 @@ impl<'a> Trace<'a> {
     }
 
     fn finish(mut self, json: &Json<'_>) -> Result<Profile, Flaw> {
-        self.threads()?;
-        self.profiles()?;
+        self.write_threads()?;
+        self.write_profiles()?;
         let notes = self.notes(json);
         let mut builder = self.builder;
         for note in &notes {
