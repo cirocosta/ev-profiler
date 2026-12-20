@@ -9,6 +9,7 @@
 
 use crate::demangle::demangle;
 use crate::error::Flaw;
+use crate::index::Index;
 use crate::json::{self, Json, ValueKind};
 use crate::text::count;
 use ev_profile::{
@@ -36,9 +37,6 @@ const NEWEST: u32 = 79;
 /// FIREFOX-18
 const UNNAMED: &str = "(unnamed)";
 
-/// "No row" in a column of row indices. No table has this many rows.
-const NONE: u32 = u32::MAX;
-
 // FIREFOX-17: bits of `funcTable.flags`.
 const HAS_RESOURCE: u8 = 4;
 const HAS_FILE: u8 = 8;
@@ -48,10 +46,14 @@ const HAS_LINE: u8 = 16;
 const HAS_LIBRARY: u8 = 2;
 const HAS_CATEGORY: u8 = 4;
 
-// FIREFOX-70: what a frame says about the category of its stack.
-const INHERIT: u8 = 0;
-const IDLE: u8 = 1;
-const BUSY: u8 = 2;
+/// FIREFOX-70: what a frame says about the category of its stack.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrameCategory {
+    /// the frame names no category: its stack is what its caller's is.
+    Inherit,
+    Idle,
+    Busy,
+}
 
 const WRONG_LENGTH: &str = "a Firefox table column does not have the length of its table";
 const BAD_TIME: &str = "invalid or overflowing Firefox timestamp";
@@ -99,13 +101,13 @@ fn row_index(json: &mut Json<'_>, rows: usize, flaw: &'static str) -> Result<u32
 
 /// FIREFOX-16: a signed 32-bit integer or `null`. `null` and negative
 /// numbers both mean none.
-fn index_or_none(json: &mut Json<'_>) -> Result<u32, Flaw> {
+fn non_negative(json: &mut Json<'_>) -> Result<Option<u32>, Flaw> {
     if json.null()? {
-        return Ok(NONE);
+        return Ok(None);
     }
     let at = json.offset();
     let value = i32::try_from(json.integer()?).map_err(|_| json.invalid_at(at))?;
-    Ok(u32::try_from(value).unwrap_or(NONE))
+    Ok(u32::try_from(value).ok())
 }
 
 /// FIREFOX-35: sums are made in units of 1e-15 ms. This many of them are
@@ -423,6 +425,36 @@ fn read_libraries(json: Json<'_>) -> Result<Vec<Cow<'_, str>>, Flaw> {
     Ok(libraries)
 }
 
+/// FIREFOX-52: what a row of markers is, which says which of its
+/// endpoints are used.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MarkerPhase {
+    Instant,
+    Interval,
+    IntervalStart,
+    IntervalEnd,
+}
+
+impl MarkerPhase {
+    fn read(json: &mut Json<'_>) -> Result<Self, Flaw> {
+        match integer_up_to(json, 255)? {
+            0 => Ok(Self::Instant),
+            1 => Ok(Self::Interval),
+            2 => Ok(Self::IntervalStart),
+            3 => Ok(Self::IntervalEnd),
+            _ => Err("invalid Firefox marker phase".into()),
+        }
+    }
+
+    fn has_start(self) -> bool {
+        self != Self::IntervalEnd
+    }
+
+    fn has_end(self) -> bool {
+        matches!(self, Self::Interval | Self::IntervalEnd)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Suffix {
     Plain,
@@ -506,16 +538,16 @@ struct Names<'t, 'a> {
 
 struct Function {
     name: u32,
-    resource: u32,
+    resource: Option<Index>,
     /// the string that holds the file name.
-    file: u32,
+    file: Option<Index>,
     line: u32,
 }
 
 struct Resource {
     name: u32,
     /// FIREFOX-64: a library that has a name, or none.
-    library: u32,
+    library: Option<Index>,
 }
 
 /// The four call path tables, where they sit together (FIREFOX-8).
@@ -531,15 +563,15 @@ struct PathTables<'a> {
 #[derive(Default)]
 struct Stacks {
     /// the parent row of each stack row, which is an earlier row.
-    prefix: Vec<u32>,
+    prefix: Vec<Option<Index>>,
     frame: Vec<u32>,
     /// the function of each frame.
     function: Vec<u32>,
     /// FIREFOX-70: per frame. empty when categories are not known.
-    class: Vec<u8>,
+    class: Vec<FrameCategory>,
     /// FIREFOX-64: the library of each frame that has one with a name.
     /// empty when frames do not say.
-    library: Vec<u32>,
+    library: Vec<Option<Index>>,
     functions: Vec<Function>,
     resources: Vec<Resource>,
     /// FIREFOX-66: the symbol of each function that a sample reached.
@@ -550,7 +582,7 @@ struct Stacks {
     /// whether each such row is idle. empty like `class`.
     idle: Vec<bool>,
     /// reused between samples.
-    chain: Vec<u32>,
+    chain: Vec<Index>,
 }
 
 impl Stacks {
@@ -616,7 +648,7 @@ impl Stacks {
         let strings = string_table.strings.len();
         for_each_row(name, table.length, |_, json| {
             let name = row_index(json, strings, BAD_STRING)?;
-            let library = NONE;
+            let library = None;
             self.resources.push(Resource { name, library });
             Ok(())
         })?;
@@ -624,9 +656,10 @@ impl Stacks {
             return Ok(());
         };
         for_each_row(library, table.length, |i, json| {
-            let library = index_or_none(json)?;
-            if has_name(libraries, library) {
-                self.resources[i].library = library;
+            if let Some(library) = non_negative(json)?
+                && has_name(libraries, library)
+            {
+                self.resources[i].library = Index::new(library);
             }
             Ok(())
         })
@@ -646,8 +679,8 @@ impl Stacks {
         for_each_row(name, length, |_, json| {
             self.functions.push(Function {
                 name: row_index(json, strings, BAD_STRING)?,
-                resource: NONE,
-                file: NONE,
+                resource: None,
+                file: None,
                 line: 0,
             });
             Ok(())
@@ -661,8 +694,9 @@ impl Stacks {
              set: &mut dyn FnMut(&mut Function, u32) -> Result<(), Flaw>| {
                 let Some(json) = json else { return Ok(()) };
                 for_each_row(json, length, |row, json| {
-                    let value = index_or_none(json)?;
-                    if value != NONE && is_present(&bits, row, bit) {
+                    if let Some(value) = non_negative(json)?
+                        && is_present(&bits, row, bit)
+                    {
                         set(&mut functions[row], value)?;
                     }
                     Ok(())
@@ -672,12 +706,12 @@ impl Stacks {
             if value as usize >= resources {
                 return Err("invalid Firefox resource index".into());
             }
-            function.resource = value;
+            function.resource = Index::new(value);
             Ok(())
         })?;
         column(source, HAS_FILE, &mut |function, value| {
             let file = string_table.sources.get(value as usize);
-            function.file = *file.ok_or("invalid Firefox source index")?;
+            function.file = Index::new(*file.ok_or("invalid Firefox source index")?);
             Ok(())
         })?;
         // FIREFOX-19: the source table comes before the older column.
@@ -685,8 +719,8 @@ impl Stacks {
             if value as usize >= strings {
                 return Err(BAD_STRING.into());
             }
-            if function.file == NONE {
-                function.file = value;
+            if function.file.is_none() {
+                function.file = Index::new(value);
             }
             Ok(())
         })?;
@@ -715,23 +749,21 @@ impl Stacks {
         let bits = read_flags(bits, length)?;
         if let Some(library) = library {
             for_each_row(library, length, |row, json| {
-                let library = index_or_none(json)?;
-                let named = is_present(&bits, row, HAS_LIBRARY) && has_name(libraries, library);
-                self.library.push(if named { library } else { NONE });
+                let library = non_negative(json)?.filter(|&library| {
+                    is_present(&bits, row, HAS_LIBRARY) && has_name(libraries, library)
+                });
+                self.library.push(library.and_then(Index::new));
                 Ok(())
             })?;
         }
         // the categories are read only when one of them is idle time.
         if let (Some(idle), Some(category)) = (idle, category) {
             for_each_row(category, length, |row, json| {
-                let category = index_or_none(json)?;
-                let own = category != NONE && is_present(&bits, row, HAS_CATEGORY);
-                self.class.push(if !own {
-                    INHERIT
-                } else if category == idle {
-                    IDLE
-                } else {
-                    BUSY
+                let own = non_negative(json)?.filter(|_| is_present(&bits, row, HAS_CATEGORY));
+                self.class.push(match own {
+                    None => FrameCategory::Inherit,
+                    Some(category) if category == idle => FrameCategory::Idle,
+                    Some(_) => FrameCategory::Busy,
                 });
                 Ok(())
             })?;
@@ -753,9 +785,9 @@ impl Stacks {
         match (prefix, offset) {
             (Some(prefix), None) => for_each_row(prefix, table.length, |row, json| {
                 self.prefix.push(if json.null()? {
-                    NONE
+                    None
                 } else {
-                    row_index(json, row, "invalid Firefox stack prefix")?
+                    Index::new(row_index(json, row, "invalid Firefox stack prefix")?)
                 });
                 Ok(())
             }),
@@ -764,11 +796,13 @@ impl Stacks {
                     return Err(BAD_OFFSET.into());
                 }
                 let back = integer_up_to(json, u64::from(u32::MAX))?;
+                // an offset of 0 is a row without a parent.
                 let parent = match usize::try_from(back) {
-                    Ok(0) => Some(NONE),
+                    Ok(0) => Some(None),
                     Ok(back) => row
                         .checked_sub(back)
-                        .and_then(|row| u32::try_from(row).ok()),
+                        .and_then(|row| u32::try_from(row).ok())
+                        .map(Index::new),
                     Err(_) => None,
                 };
                 self.prefix.push(parent.ok_or(BAD_OFFSET)?);
@@ -794,19 +828,20 @@ impl Stacks {
         let name = &*names.strings[row.name as usize];
         // FIREFOX-64: the library, which the resource names in older
         // files and the frame in newer ones, before the resource.
-        let resource = self.resources.get(row.resource as usize);
+        let resource = row
+            .resource
+            .and_then(|resource| self.resources.get(resource.get()));
         let library = resource
-            .map(|resource| resource.library)
-            .filter(|&library| library != NONE)
-            .or_else(|| self.library.get(frame).copied())
-            .and_then(|library| names.libraries.get(library as usize));
+            .and_then(|resource| resource.library)
+            .or_else(|| self.library.get(frame).copied().flatten())
+            .and_then(|library| names.libraries.get(library.get()));
         let module = match (library, resource) {
             (Some(library), _) => &**library,
             (None, Some(resource)) => &*names.strings[resource.name as usize],
             (None, None) => "",
         };
         // FIREFOX-19: a line without a file is dropped.
-        let (file, line) = match names.strings.get(row.file as usize) {
+        let (file, line) = match row.file.and_then(|file| names.strings.get(file.get())) {
             Some(file) => (&**file, row.line),
             None => ("", 0),
         };
@@ -827,37 +862,37 @@ impl Stacks {
     /// back down, so each row is worked out once and nothing recurses.
     fn path(
         &mut self,
-        row: u32,
+        row: Index,
         names: Names<'_, '_>,
         decoder: &mut Decoder,
     ) -> Result<(PathId, bool), Flaw> {
-        let known = |stacks: &Self, row: u32| {
-            let idle = stacks.idle.get(row as usize).copied().unwrap_or(false);
-            (stacks.paths[row as usize], idle)
+        let known = |stacks: &Self, row: Index| {
+            let idle = stacks.idle.get(row.get()).copied().unwrap_or(false);
+            (stacks.paths[row.get()], idle)
         };
-        if self.paths[row as usize] != PathId::ROOT {
+        if self.paths[row.get()] != PathId::ROOT {
             return Ok(known(self, row));
         }
         let mut chain = std::mem::take(&mut self.chain);
-        let mut above = row;
-        while above != NONE && self.paths[above as usize] == PathId::ROOT {
-            chain.push(above);
-            above = self.prefix[above as usize];
+        let mut above = Some(row);
+        while let Some(row) = above.filter(|row| self.paths[row.get()] == PathId::ROOT) {
+            chain.push(row);
+            above = self.prefix[row.get()];
         }
         let (mut path, mut idle) = match above {
-            NONE => (PathId::ROOT, false),
-            _ => known(self, above),
+            None => (PathId::ROOT, false),
+            Some(above) => known(self, above),
         };
         while let Some(row) = chain.pop() {
-            let row = row as usize;
+            let row = row.get();
             let frame = self.frame[row] as usize;
             let symbol = self.symbol(frame, names, decoder)?;
             path = decoder.builder.push(path, symbol)?;
             // FIREFOX-70: a frame without a category takes its caller's.
             idle = match self.class.get(frame) {
-                Some(&IDLE) => true,
-                Some(&BUSY) => false,
-                _ => idle,
+                Some(FrameCategory::Idle) => true,
+                Some(FrameCategory::Busy) => false,
+                Some(FrameCategory::Inherit) | None => idle,
             };
             self.paths[row] = path;
             if let Some(flag) = self.idle.get_mut(row) {
@@ -1336,9 +1371,9 @@ impl Decoder {
             // FIREFOX-36
             let json = stack.next()?;
             let node = if json.null()? {
-                NONE
+                None
             } else {
-                row_index(json, rows, "invalid Firefox sample stack")?
+                Index::new(row_index(json, rows, "invalid Firefox sample stack")?)
             };
             // FIREFOX-34
             let step = read_fine(time.next()?)?;
@@ -1365,8 +1400,8 @@ impl Decoder {
                 WeightType::Tracing => end > start,
                 WeightType::Samples | WeightType::Bytes => amount > 0,
             };
-            let Some(stacks) = stacks.as_deref_mut().filter(|_| kept && node != NONE) else {
-                self.count_dropped(node, amount, start, end);
+            let (Some(stacks), Some(node), true) = (stacks.as_deref_mut(), node, kept) else {
+                self.count_dropped(node.is_some(), amount, start, end);
                 continue;
             };
             let (path, idle) = stacks.path(node, names, self)?;
@@ -1405,8 +1440,8 @@ impl Decoder {
 
     /// FIREFOX-38 to FIREFOX-41: a row that gives no sample is counted
     /// and still extends the clock.
-    fn count_dropped(&mut self, node: u32, amount: i128, start: i64, end: i64) {
-        if node == NONE {
+    fn count_dropped(&mut self, has_stack: bool, amount: i128, start: i64, end: i64) {
+        if !has_stack {
             self.stackless += 1;
         } else if amount == 0 {
             self.weightless += 1;
@@ -1457,18 +1492,14 @@ impl Decoder {
         for _ in 0..length {
             // FIREFOX-52
             let phase = match &mut phase {
-                Some(phase) => integer_up_to(phase.next()?, 255)?,
-                None => 0,
+                Some(phase) => MarkerPhase::read(phase.next()?)?,
+                None => MarkerPhase::Instant,
             };
-            if phase > 3 {
-                return Err("invalid Firefox marker phase".into());
-            }
             let name = row_index(name.next()?, strings, BAD_STRING)?;
-            let (opens, closes) = (phase != 3, phase == 1 || phase == 3);
-            let from = endpoint(start.next()?, opens)?;
+            let from = endpoint(start.next()?, phase.has_start())?;
             let to = match &mut end {
-                Some(end) => endpoint(end.next()?, closes)?,
-                None if closes => return Err("missing Firefox marker end".into()),
+                Some(end) => endpoint(end.next()?, phase.has_end())?,
+                None if phase.has_end() => return Err("missing Firefox marker end".into()),
                 None => None,
             };
             if let (Some(from), Some(to)) = (from, to)
@@ -1476,7 +1507,7 @@ impl Decoder {
             {
                 return Err("reversed Firefox marker interval".into());
             }
-            let first = if phase == 0 {
+            let first = if phase == MarkerPhase::Instant {
                 Suffix::Plain
             } else {
                 Suffix::Start

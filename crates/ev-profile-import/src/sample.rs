@@ -25,9 +25,15 @@ pub(crate) fn looks_like(text: &str) -> bool {
     text.starts_with("Analysis of sampling ") || text.lines().any(|line| line.trim() == START)
 }
 
+/// SAMPLE-8: the row that starts a thread.
+struct ThreadHeader {
+    /// SAMPLE-28: the id of the thread, when it is a number that is kept.
+    tid: Option<u64>,
+}
+
 /// SAMPLE-8: `Thread_23 ...`, `Thread 0x1a2b`, but not a frame that
 /// happens to be named like one.
-fn thread_id(label: &str) -> Option<u64> {
+fn thread_header(label: &str) -> Option<ThreadHeader> {
     let rest = label
         .strip_prefix("Thread_")
         .or_else(|| label.strip_prefix("Thread "))?;
@@ -35,18 +41,18 @@ fn thread_id(label: &str) -> Option<u64> {
         return None;
     }
     let id = rest.split([' ', ':']).next().unwrap_or_default();
-    match id.strip_prefix("0x") {
+    // an id too long for 64 bits is still a thread. it has no number.
+    let tid = match id.strip_prefix("0x") {
         Some(hex) if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
-            // an id too long for 64 bits is still a thread. it has no number.
-            Some(u64::from_str_radix(hex, 16).unwrap_or(u64::MAX))
+            u64::from_str_radix(hex, 16).ok()
         }
-        Some(_) => None,
-        None => id
-            .bytes()
-            .all(|b| b.is_ascii_digit())
-            .then(|| count(id).unwrap_or(u64::MAX))
-            .filter(|_| !id.is_empty()),
-    }
+        None if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) => count(id),
+        Some(_) | None => return None,
+    };
+    // the largest id that fits has no number either: `u64::MAX` was
+    // what stood for "too long" here, and what is read stays the same.
+    let tid = tid.filter(|&tid| tid != u64::MAX);
+    Some(ThreadHeader { tid })
 }
 
 /// The source file of a location such as `+ 7  (App.m:27)` or
@@ -209,13 +215,12 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
             reader.close_row(line_number)?;
         }
         // SAMPLE-9
-        let thread = thread_id(label);
+        let thread = thread_header(label);
         if thread.is_some() != (depth == 0) {
             return Err(format!("invalid thread or indentation on line {line_number}").into());
         }
-        let path = if let Some(id) = thread {
+        let path = if let Some(ThreadHeader { tid }) = thread {
             // SAMPLE-10, SAMPLE-11
-            let tid = (id != u64::MAX).then_some(id);
             let spec = TrackSpec::new(label, Kind::Aggregate, Unit::Samples).thread(None, tid);
             reader.track = Some(reader.builder.track(spec).at(line_number)?);
             PathId::ROOT
@@ -263,6 +268,8 @@ mod tests {
 
     #[test]
     fn sample_8_which_labels_are_thread_headers() {
+        // a thread without a number is written as `u64::MAX` here.
+        let thread_id = |label| thread_header(label).map(|header| header.tid.unwrap_or(u64::MAX));
         for (label, expected) in [
             ("Thread_23   DispatchQueue_1: main (serial)", Some(23)),
             ("Thread_42: ev-arena", Some(42)),

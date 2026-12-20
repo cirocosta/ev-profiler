@@ -8,6 +8,7 @@
 
 use crate::demangle::demangle;
 use crate::error::Flaw;
+use crate::index::Index;
 use crate::json::{Json, ValueKind, scaled, whole};
 use ev_profile::{
     BuildError, Builder, Kind, Limits, PathId, Profile, SymbolId, SymbolRef, TrackSpec, Unit,
@@ -36,12 +37,14 @@ const CYCLE: &str = "cycle in the CPU profile tree: a node is its own ancestor";
 const RANGE: &str = "a CPU sample falls outside the clock range that can be held";
 const TIME: &str = "a CPU profile startTime or endTime is negative, not a number or too large";
 
-/// No node: a root has this parent.
-const NONE: u32 = u32::MAX;
-
 /// The states of a node while [`CpuProfile::link_nodes`] looks for rings.
-const ON_WALK: u8 = 1;
-const REACHES_ROOT: u8 = 2;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    Unknown,
+    /// the walk that is under way passed the node.
+    OnWalk,
+    ReachesRoot,
+}
 
 /// TRACE-14: microseconds as written, to whole nanoseconds. A sign is
 /// refused, also on zero (JSON-24).
@@ -177,8 +180,8 @@ impl Stats {
 }
 
 struct Node {
-    /// the position of the parent node, or [`NONE`].
-    parent: u32,
+    /// the position of the parent node. a root has none.
+    parent: Option<Index>,
     symbol: SymbolId,
     /// the call path down to this node, once a sample needed it.
     path: PathId,
@@ -335,7 +338,7 @@ impl CpuProfile {
                 None => 0,
             };
             self.nodes.push(Node {
-                parent: NONE,
+                parent: None,
                 symbol,
                 path: PathId::ROOT,
                 weight,
@@ -470,7 +473,8 @@ impl CpuProfile {
         let find = |id: u32| positions.get(&id).copied().ok_or(Flaw::from(MISSING));
         let mut attach = |child: u32, parent: u32| {
             let slot = &mut nodes[child as usize].parent;
-            if *slot != NONE && *slot != parent {
+            let parent = Index::new(parent);
+            if slot.is_some() && *slot != parent {
                 return Err(Flaw::from("a CPU profile node has two parents"));
             }
             *slot = parent;
@@ -482,7 +486,7 @@ impl CpuProfile {
         for &(parent, child) in &*child_links {
             attach(find(child)?, parent)?;
         }
-        match nodes.iter().filter(|node| node.parent == NONE).count() {
+        match nodes.iter().filter(|node| node.parent.is_none()).count() {
             // every node has a parent, so the links close a ring.
             0 if !nodes.is_empty() => return Err(CYCLE.into()),
             0 | 1 => {}
@@ -490,22 +494,22 @@ impl CpuProfile {
         }
         // with one root, a node that does not reach it is on a ring or
         // below one. each node is walked once, and nothing recurses.
-        let mut state = vec![0u8; nodes.len()];
+        let mut reach = vec![Reach::Unknown; nodes.len()];
         for first in 0..nodes.len() {
             let mut at = first;
-            while state[at] != REACHES_ROOT {
-                if state[at] == ON_WALK {
+            while reach[at] != Reach::ReachesRoot {
+                if reach[at] == Reach::OnWalk {
                     return Err(CYCLE.into());
                 }
-                state[at] = ON_WALK;
+                reach[at] = Reach::OnWalk;
                 walk.push(at);
-                if nodes[at].parent == NONE {
+                let Some(parent) = nodes[at].parent else {
                     break;
-                }
-                at = nodes[at].parent as usize;
+                };
+                at = parent.get();
             }
             for at in walk.drain(..) {
-                state[at] = REACHES_ROOT;
+                reach[at] = Reach::ReachesRoot;
             }
         }
         Ok(())
@@ -524,10 +528,10 @@ impl CpuProfile {
                 break node.path;
             }
             self.walk.push(at);
-            if node.parent == NONE {
+            let Some(parent) = node.parent else {
                 break PathId::ROOT;
-            }
-            at = node.parent as usize;
+            };
+            at = parent.get();
         };
         while let Some(at) = self.walk.pop() {
             let node = &mut self.nodes[at];

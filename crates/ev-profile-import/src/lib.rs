@@ -11,6 +11,7 @@ mod detect;
 mod error;
 mod firefox;
 mod folded;
+mod index;
 mod instruments;
 mod json;
 mod perf;
