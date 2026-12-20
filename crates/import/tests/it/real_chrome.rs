@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 #[test]
 fn a_trace_of_node_agrees_with_an_independent_count() {
-    let bytes = include_bytes!("fixtures/chrome/node.trace.json");
+    let bytes = include_bytes!("../fixtures/chrome/node.trace.json");
     let profile = decode("node.trace.json", bytes, &Options::default()).unwrap();
     assert_eq!(profile.format(), "chrome-trace");
     // the threads that only have a name hold nothing and are no track.
@@ -36,7 +36,7 @@ fn a_trace_of_node_agrees_with_an_independent_count() {
     }
     own.retain(|_, weight| *weight != 0);
     // lines of `nanoseconds TAB name`.
-    let oracle: BTreeMap<String, u64> = include_str!("fixtures/chrome/node.own.txt")
+    let oracle: BTreeMap<String, u64> = include_str!("../fixtures/chrome/node.own.txt")
         .lines()
         .map(|line| {
             let (weight, name) = line.split_once('\t').unwrap();

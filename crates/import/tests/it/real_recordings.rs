@@ -34,7 +34,7 @@ fn oracle(text: &str) -> BTreeMap<String, u64> {
 
 #[test]
 fn an_instruments_export_agrees_with_an_independent_count() {
-    let bytes = include_bytes!("fixtures/instruments/workload.time-profile.xml.gz");
+    let bytes = include_bytes!("../fixtures/instruments/workload.time-profile.xml.gz");
     let profile = decode("workload.time-profile.xml.gz", bytes, &Options::default()).unwrap();
     assert_eq!(profile.format(), "instruments");
     let tracks = profile.tracks();
@@ -53,7 +53,7 @@ fn an_instruments_export_agrees_with_an_independent_count() {
     assert!(profile.duration() > 2_400_000_000 && profile.duration() < 2_600_000_000);
     assert_eq!(
         own(&profile),
-        oracle(include_str!("fixtures/instruments/workload.own.txt"))
+        oracle(include_str!("../fixtures/instruments/workload.own.txt"))
     );
     // the binary is the module and the source is the file.
     let mix = profile
@@ -66,7 +66,7 @@ fn an_instruments_export_agrees_with_an_independent_count() {
 
 #[test]
 fn a_v8_cpu_profile_agrees_with_an_independent_count() {
-    let bytes = include_bytes!("fixtures/cpuprofile/workload.cpuprofile");
+    let bytes = include_bytes!("../fixtures/cpuprofile/workload.cpuprofile");
     let profile = decode("workload.cpuprofile", bytes, &Options::default()).unwrap();
     assert_eq!(profile.format(), "cpuprofile");
     let [track] = profile.tracks() else {
@@ -76,7 +76,7 @@ fn a_v8_cpu_profile_agrees_with_an_independent_count() {
     assert_eq!(track.samples().len(), 749);
     assert_eq!(
         own(&profile),
-        oracle(include_str!("fixtures/cpuprofile/workload.own.txt"))
+        oracle(include_str!("../fixtures/cpuprofile/workload.own.txt"))
     );
     // the script is the file, with the line the function starts on.
     let parse = profile
@@ -91,7 +91,7 @@ fn a_v8_cpu_profile_agrees_with_an_independent_count() {
 fn signposts_of_a_real_run_choose_the_samples_of_its_slow_frames() {
     // the time profile and the signposts of one run of frames.c: 120
     // frames, and every tenth paints for 9 ms in a function of its own.
-    let bytes = include_bytes!("fixtures/instruments/frames.xml.gz");
+    let bytes = include_bytes!("../fixtures/instruments/frames.xml.gz");
     let profile = decode("frames.xml.gz", bytes, &Options::default()).unwrap();
     let [samples, spans] = profile.tracks() else {
         panic!("two tracks")
@@ -133,7 +133,7 @@ fn signposts_of_a_real_run_choose_the_samples_of_its_slow_frames() {
     let narrowed = picked.during.as_ref().unwrap();
     assert_eq!((narrowed.found, narrowed.chosen), (120, 12));
     // the windows and the weights that during.py finds in the export.
-    let oracle = include_str!("fixtures/instruments/frames.during.txt");
+    let oracle = include_str!("../fixtures/instruments/frames.during.txt");
     let (windows, weights): (Vec<_>, Vec<_>) =
         oracle.lines().partition(|line| line.starts_with("window"));
     let origin = u64::try_from(profile.origin()).unwrap();

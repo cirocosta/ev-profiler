@@ -5,7 +5,7 @@ use evp_analysis::{Costs, Selection};
 use evp_import::{Options, decode};
 use evp_model::{Kind, Unit};
 
-const RECORDING: &str = include_str!("fixtures/sample/workload.sample.txt");
+const RECORDING: &str = include_str!("../fixtures/sample/workload.sample.txt");
 
 /// The section `Sort by top of stack`: samples per leaf function.
 fn top_of_stack() -> Vec<(String, String, u64)> {
