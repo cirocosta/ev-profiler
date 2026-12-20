@@ -962,3 +962,122 @@ fn an_answer_that_cannot_be_written_is_a_failure_and_a_reader_that_left_is_not()
         (Some(0), String::new())
     );
 }
+
+/// The command of an example as its arguments and what it reads from
+/// standard input: `ev-profiler ARGS`, or `printf 'TEXT' | ev-profiler
+/// ARGS`. Quotes group, as in a shell, and nothing else of a shell is
+/// understood.
+fn example(command: &str) -> (Vec<String>, Vec<u8>) {
+    let (stdin, command) = match command.strip_prefix("printf '") {
+        Some(rest) => {
+            let (text, command) = rest.split_once("' | ").expect("printf 'TEXT' | COMMAND");
+            (text.replace("\\n", "\n").replace("\\t", "\t"), command)
+        }
+        None => (String::new(), command),
+    };
+    let rest = command
+        .strip_prefix("ev-profiler")
+        .unwrap_or_else(|| panic!("an example runs ev-profiler: {command}"));
+    let (mut args, mut word, mut quote) = (Vec::new(), None::<String>, None);
+    for c in rest.chars() {
+        match (c, quote) {
+            (c, Some(open)) if c == open => quote = None,
+            ('"' | '\'', None) => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            (c, None) if c.is_whitespace() => args.extend(word.take()),
+            (c, _) => word.get_or_insert_default().push(c),
+        }
+    }
+    args.extend(word);
+    (args, stdin.into_bytes())
+}
+
+/// What a document shows of the tool is what the tool prints: every
+/// line under a `$ ev-profiler ...` in a fenced block is a line of the
+/// output of that command, and the lines come in that order. A
+/// document may leave lines out, with `...` or without.
+///
+/// The commands run where every fixture is found by its name. A fence
+/// that is opened with a second word, as in `json NAME`, holds the
+/// file of that name.
+#[test]
+fn the_examples_in_the_documents_are_what_the_tool_prints() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("documents");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let fixtures = root.join("crates/import/tests/fixtures");
+    for format in std::fs::read_dir(fixtures).unwrap() {
+        for file in std::fs::read_dir(format.unwrap().path()).unwrap() {
+            let file = file.unwrap().path();
+            if file.is_file() {
+                std::fs::copy(&file, dir.join(file.file_name().unwrap())).unwrap();
+            }
+        }
+    }
+    let mut examples = 0;
+    for document in [
+        "README.md",
+        "docs/cli.md",
+        "docs/json.md",
+        "docs/model.md",
+        "docs/formats.md",
+    ] {
+        let text = std::fs::read_to_string(root.join(document)).unwrap();
+        // the blocks: what follows the fence, and the lines inside.
+        let mut blocks = Vec::<(&str, Vec<&str>)>::new();
+        let mut open = false;
+        for line in text.lines() {
+            match (line.strip_prefix("```"), open) {
+                (Some(info), false) => {
+                    blocks.push((info, Vec::new()));
+                    open = true;
+                }
+                (Some(_), true) => open = false,
+                (None, true) => blocks.last_mut().unwrap().1.push(line),
+                (None, false) => {}
+            }
+        }
+        for (info, lines) in blocks {
+            if let Some((_, name)) = info.split_once(' ') {
+                std::fs::write(dir.join(name), lines.join("\n") + "\n").unwrap();
+                continue;
+            }
+            let mut lines = lines.into_iter().peekable();
+            while let Some(line) = lines.next() {
+                let Some(command) = line.strip_prefix("$ ") else {
+                    continue;
+                };
+                let (args, stdin) = example(command);
+                let mut child = Command::new(env!("CARGO_BIN_EXE_ev-profiler"))
+                    .args(&args)
+                    .current_dir(&dir)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                child.stdin.take().unwrap().write_all(&stdin).unwrap();
+                let output = child.wait_with_output().unwrap();
+                let printed = String::from_utf8(output.stdout).unwrap()
+                    + &String::from_utf8(output.stderr).unwrap();
+                let mut printed_lines = printed.lines();
+                while let Some(shown) = lines.next_if(|line| !line.starts_with("$ ")) {
+                    if shown.is_empty() || shown == "..." {
+                        continue;
+                    }
+                    assert!(
+                        printed_lines.any(|line| line.trim_end() == shown.trim_end()),
+                        "{document}: `{command}` does not print this line, or not in this \
+                         order:\n{shown}\n\nIt prints:\n{printed}"
+                    );
+                }
+                examples += 1;
+            }
+        }
+    }
+    // a document that lost its fences would pass with nothing checked.
+    assert!(examples >= 20, "{examples} examples were found");
+}
