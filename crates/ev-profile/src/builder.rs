@@ -3,7 +3,7 @@
 
 use crate::hash::Seeded;
 use crate::limits::{MAX_NOTE_BYTES, MAX_NOTES};
-use crate::path::Node;
+use crate::path::{Node, mark_outermost};
 use crate::symbol::Interner;
 use crate::{
     BuildError, Kind, Limit, Limits, Mark, PathId, Profile, Sample, SymbolId, SymbolRef, Thread,
@@ -164,6 +164,8 @@ impl Builder {
             parent,
             symbol,
             depth: above.depth + 1,
+            // found for all nodes at once when the recording is done.
+            outermost: false,
         });
         self.paths.insert(key, id);
         Ok(id)
@@ -339,7 +341,7 @@ impl Builder {
             clock,
             preferred,
             symbols,
-            nodes,
+            mut nodes,
             ..
         } = self;
         // TRACK-9. the preferred track moves down by the tracks dropped
@@ -368,6 +370,7 @@ impl Builder {
             .chain(declared)
             .max()
             .unwrap_or_default();
+        mark_outermost(&mut nodes, symbols.symbols.len());
         Ok(Profile {
             format,
             tracks,

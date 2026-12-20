@@ -362,3 +362,64 @@ fn rebuilding_gives_the_same_answer_as_a_fresh_computation() {
         }
     }
 }
+
+/// xorshift, with a fixed seed.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 % n as u64).unwrap()
+    }
+}
+
+#[test]
+fn cost_5_6_10_function_costs_agree_with_a_walk_of_the_tree() {
+    // few functions and deep paths, so most paths recurse somewhere.
+    let mut random = Random(0x9E37_79B9_7F4A_7C15);
+    let mut b = Builder::new("test");
+    let symbols: Vec<_> = (0..12)
+        .map(|i| b.symbol(SymbolRef::new(&format!("f{i}"))).unwrap())
+        .collect();
+    let mut paths = vec![PathId::ROOT];
+    for _ in 0..4000 {
+        let parent = paths[random.below(paths.len()).max(random.below(paths.len()))];
+        let symbol = symbols[random.below(symbols.len())];
+        paths.push(b.push(parent, symbol).unwrap());
+    }
+    let track = b
+        .track(TrackSpec::new("t", Kind::Points, Unit::Samples))
+        .unwrap();
+    for at in 0..20_000u64 {
+        let path = paths[1 + random.below(paths.len() - 1)];
+        b.point(track, at, 1 + at % 5, path).unwrap();
+    }
+    let p = b.finish().unwrap();
+    let identity: Vec<u32> = (0..12).collect();
+    let track = &p.tracks()[0];
+    let mut costs = Costs::default();
+    for range in [0..20_000, 0..1, 500..9000, 19_990..20_000] {
+        costs.rebuild(&Selection::new(&p, &ids(&p), Some(range.clone())).unwrap());
+        let direct: Vec<_> = p.symbol_ids().map(|f| costs.function(f)).collect();
+        // COST-10 walks the costed tree; the function costs do not.
+        assert_eq!(direct, costs.by_group(&p, &identity, 12));
+        // the slowest way: every sample, every frame of its path.
+        let mut slow = vec![Cost::default(); 12];
+        for &sample in &track.samples()[track.samples_in(&range)] {
+            let frames = p.frames(sample.path);
+            for (i, f) in frames.iter().enumerate() {
+                if !frames[..i].contains(f) {
+                    slow[f.index()].total += sample.weight;
+                }
+            }
+            slow[frames.last().unwrap().index()].own += sample.weight;
+        }
+        assert_eq!(direct, slow);
+        let listed = costs.functions();
+        assert!(listed.iter().all(|f| costs.function(*f).total != 0));
+        let costed = direct.iter().filter(|cost| cost.total != 0).count();
+        assert_eq!(listed.len(), costed);
+    }
+}

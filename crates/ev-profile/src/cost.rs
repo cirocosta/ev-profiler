@@ -1,6 +1,7 @@
 //! The costs of a selection: per call path, per function, and the order
 //! in which a call tree lists them. One pass over the selected samples
-//! and one over the call paths, however the result is then viewed.
+//! and passes over the call paths that never follow a child list,
+//! however the result is then viewed.
 
 use crate::{PathId, Profile, Selection, SymbolId};
 use std::cmp::Reverse;
@@ -26,9 +27,6 @@ pub struct Costs {
     samples: usize,
     marks: usize,
     unfiltered: Unfiltered,
-    // scratch for the walk that folds paths into functions.
-    active: Vec<u32>,
-    walk: Vec<(PathId, usize)>,
 }
 
 /// An order for the function list.
@@ -87,15 +85,26 @@ impl Costs {
         self.start.clear();
         self.start.resize(n + 1, 0);
         self.depth = 0;
+        self.symbols.clear();
+        self.symbols
+            .resize(profile.symbols().len(), Cost::default());
         for path in profile.path_ids().rev() {
             let cost = &mut self.paths[path.index()];
             cost.total += cost.own;
-            let total = cost.total;
+            let Cost { own, total } = *cost;
             if total != 0 {
-                let parent = profile.parent(path).index();
-                self.paths[parent].total += total;
-                self.start[parent] += 1;
-                self.depth = self.depth.max(profile.depth(path));
+                let node = &profile.nodes[path.index()];
+                self.paths[node.parent.index()].total += total;
+                self.start[node.parent.index()] += 1;
+                self.depth = self.depth.max(node.depth);
+                // COST-5, COST-6: the path's total is final here, and
+                // of the paths that end in one function only the
+                // outermost on each stack add to the function's total.
+                let function = &mut self.symbols[node.symbol.index()];
+                function.own += own;
+                if node.outermost {
+                    function.total += total;
+                }
             }
         }
         for i in 1..=n {
@@ -118,7 +127,21 @@ impl Costs {
                 b_total.cmp(&a_total).then(a.cmp(b))
             });
         }
-        self.fold(profile);
+        // COST-7
+        let symbols = &self.symbols;
+        self.functions.clear();
+        self.functions.extend(
+            profile
+                .symbol_ids()
+                .filter(|f| symbols[f.index()].total != 0),
+        );
+        self.functions.sort_unstable_by_key(|f| {
+            let cost = symbols[f.index()];
+            (Reverse(cost.own), Reverse(cost.total), *f)
+        });
+        self.hot = self
+            .functions
+            .partition_point(|f| symbols[f.index()].own != 0);
     }
 
     /// COST-3: the weight of the whole selection.
@@ -226,50 +249,5 @@ impl Costs {
             }
         }
         costs
-    }
-
-    /// COST-5, COST-6: walk the costed tree depth first, counting how
-    /// often each symbol is on the current path. A function's total only
-    /// grows at its outermost occurrence.
-    fn fold(&mut self, profile: &Profile) {
-        self.symbols.clear();
-        self.symbols
-            .resize(profile.symbols().len(), Cost::default());
-        self.functions.clear();
-        self.active.clear();
-        self.active.resize(profile.symbols().len(), 0);
-        self.walk.clear();
-        self.walk.push((PathId::ROOT, 0));
-        while let Some((path, next)) = self.walk.pop() {
-            if let Some(&child) = self.children(path).get(next) {
-                self.walk.push((path, next + 1));
-                let symbol = profile.leaf(child).expect("not the root");
-                let cost = self.paths[child.index()];
-                let function = &mut self.symbols[symbol.index()];
-                if function.total == 0 {
-                    self.functions.push(symbol);
-                }
-                if self.active[symbol.index()] == 0 {
-                    function.total += cost.total;
-                }
-                function.own += cost.own;
-                self.active[symbol.index()] += 1;
-                self.walk.push((child, 0));
-            } else if let Some(symbol) = profile.leaf(path) {
-                self.active[symbol.index()] -= 1;
-            }
-        }
-        let symbols = &self.symbols;
-        self.functions.sort_unstable_by(|a, b| {
-            let (a_cost, b_cost) = (symbols[a.index()], symbols[b.index()]);
-            b_cost
-                .own
-                .cmp(&a_cost.own)
-                .then(b_cost.total.cmp(&a_cost.total))
-                .then(a.cmp(b))
-        });
-        self.hot = self
-            .functions
-            .partition_point(|f| symbols[f.index()].own != 0);
     }
 }

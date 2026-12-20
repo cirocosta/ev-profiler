@@ -10,9 +10,9 @@ below are from an Apple M-series laptop, release build, 2026-12-20.
 
 | recording | input | samples | paths | functions | decode | rate | memory | costs | costs again | top and tree |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| folded | 137 MiB | 250,000 | 287,035 | 5,931 | 214 ms | 638 MiB/s | 16 MiB | 6.4 ms | 5.9 ms | 0.15 ms |
-| perf script | 133 MiB | 110,000 | 200,969 | 5,909 | 265 ms | 502 MiB/s | 7 MiB | 4.2 ms | 3.8 ms | 0.16 ms |
-| at the limits | - | 3,900,000 | 1,899,949 | 50,000 | - | - | - | 166 ms | 65 ms for a tenth of the clock | 0.88 ms |
+| folded | 137 MiB | 250,000 | 287,035 | 5,931 | 216 ms | 633 MiB/s | 15 MiB | 3.3 ms | 3.0 ms | 0.16 ms |
+| perf script | 133 MiB | 110,000 | 200,969 | 5,909 | 279 ms | 478 MiB/s | 8 MiB | 2.0 ms | 1.8 ms | 0.17 ms |
+| at the limits | - | 3,900,000 | 1,899,949 | 50,000 | - | - | - | 53 ms | 22 ms for a tenth of the clock | 0.87 ms |
 
 - The first two are synthetic text near the 256 MiB input limit: deep
   stacks drawn from one call tree, a few thousand functions, 16 threads
@@ -35,11 +35,18 @@ below are from an Apple M-series laptop, release build, 2026-12-20.
 2. A profile is small next to its text: a tenth or less.
 3. Answers from existing costs are far inside a frame (0.9 ms at the
    limits against 8.3 ms).
-4. Computing costs is not. At the limits a new range takes 65 ms and
-   the whole selection 166 ms, eight to twenty frames at 120 Hz. The
-   time goes to work that is proportional to the number of call paths
-   in the recording (clearing, ordering children, folding functions),
+4. Computing costs is not. At the limits a new range takes 22 ms and
+   the whole selection 53 ms, three to seven frames at 120 Hz. For a
+   text-sized recording it is 2 to 3 ms, inside a frame but most of the
+   4 ms the charter allows the CPU. The time goes to passes over every
+   call path of the recording (clearing, adding up, ordering children),
    not to the samples in the range.
+
+The first measurement had these at 65 ms, 166 ms and 6 ms. Most of it
+was a depth-first walk that folded paths into functions. Whether a path
+is the outermost one that ends in its function is a fact of the
+recording, so it is now found once when the recording is finished
+(41 ms at the limits) and the fold is part of a linear pass.
 
 ## Budgets
 
