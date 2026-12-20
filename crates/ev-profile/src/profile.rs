@@ -23,10 +23,12 @@ impl Profile {
         self.format
     }
 
+    #[inline]
     pub fn tracks(&self) -> &[Track] {
         &self.tracks
     }
 
+    #[inline]
     pub fn track(&self, id: TrackId) -> &Track {
         &self.tracks[id.index()]
     }
@@ -46,6 +48,7 @@ impl Profile {
     }
 
     /// SPAN-6: the text of a label.
+    #[inline]
     pub fn label(&self, id: LabelId) -> &str {
         &self.labels[id.index()]
     }
@@ -68,10 +71,12 @@ impl Profile {
         }
     }
 
+    #[inline]
     pub fn symbols(&self) -> &[Symbol] {
         &self.symbols
     }
 
+    #[inline]
     pub fn symbol(&self, id: SymbolId) -> &Symbol {
         &self.symbols[id.index()]
     }
@@ -81,6 +86,7 @@ impl Profile {
     }
 
     /// All call paths including the root, which is index 0.
+    #[inline]
     pub fn path_count(&self) -> usize {
         self.nodes.len()
     }
@@ -104,16 +110,19 @@ impl Profile {
     }
 
     /// The path without its last frame. The root is its own parent.
+    #[inline]
     pub fn parent(&self, path: PathId) -> PathId {
         self.nodes[path.index()].parent
     }
 
     /// The last frame of a path. The root has none.
+    #[inline]
     pub fn leaf(&self, path: PathId) -> Option<SymbolId> {
         (path != PathId::ROOT).then(|| self.nodes[path.index()].symbol)
     }
 
     /// How many frames a path has.
+    #[inline]
     pub fn depth(&self, path: PathId) -> u16 {
         self.nodes[path.index()].depth
     }

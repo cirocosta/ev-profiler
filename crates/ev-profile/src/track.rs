@@ -9,11 +9,13 @@ use std::ops::Range;
 pub struct TrackId(pub(crate) u32);
 
 impl TrackId {
+    #[inline]
     pub fn index(self) -> usize {
         self.0 as usize
     }
 
     /// The track as people count it: the first is 1.
+    #[inline]
     pub fn number(self) -> usize {
         self.index() + 1
     }
@@ -76,6 +78,7 @@ impl LabelId {
         NonZeroU32::new(number).map(Self)
     }
 
+    #[inline]
     pub fn index(self) -> usize {
         self.0.get() as usize - 1
     }
@@ -95,10 +98,12 @@ pub struct Span {
 }
 
 impl Span {
+    #[inline]
     pub fn range(&self) -> Range<u64> {
         self.start..self.end
     }
 
+    #[inline]
     pub fn ticks(&self) -> u64 {
         self.end - self.start
     }
@@ -157,10 +162,12 @@ impl Track {
         &self.name
     }
 
+    #[inline]
     pub fn kind(&self) -> Kind {
         self.kind
     }
 
+    #[inline]
     pub fn unit(&self) -> Unit {
         self.unit
     }
@@ -175,21 +182,25 @@ impl Track {
     }
 
     /// The sum of all sample weights.
+    #[inline]
     pub fn total(&self) -> u64 {
         self.total
     }
 
     /// SPAN-5: in order of start, the outer of two that start together
     /// first. Empty for a track that was given samples.
+    #[inline]
     pub fn spans(&self) -> &[Span] {
         &self.spans
     }
 
     /// In position order. Equal positions are in input order.
+    #[inline]
     pub fn samples(&self) -> &[Sample] {
         &self.samples
     }
 
+    #[inline]
     pub fn marks(&self) -> &[Mark] {
         &self.marks
     }
@@ -235,18 +246,21 @@ impl Track {
 
     /// The samples that touch a half-open range. SEL-5: at a shared
     /// boundary a sample belongs only to the range on its right.
+    #[inline]
     pub fn samples_in(&self, range: &Range<u64>) -> Range<usize> {
         let end = self.samples.partition_point(|s| s.at < range.end);
         let start = self.samples[..end].partition_point(|s| self.end(*s) <= range.start);
         start..end
     }
 
+    #[inline]
     pub fn marks_in(&self, range: &Range<u64>) -> Range<usize> {
         let start = self.marks.partition_point(|m| m.at < range.start);
         start..self.marks.partition_point(|m| m.at < range.end)
     }
 
     /// SEL-6, SEL-7: how much of a sample's weight lies inside a range.
+    #[inline]
     pub fn weight_in(&self, sample: Sample, range: &Range<u64>) -> u64 {
         match self.kind {
             Kind::Points => {

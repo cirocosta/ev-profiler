@@ -68,16 +68,6 @@ pub enum Sort {
     Name,
 }
 
-impl std::fmt::Display for Sort {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Own => "own",
-            Self::Total => "total",
-            Self::Name => "name",
-        })
-    }
-}
-
 /// FILT-2: what the selection held before its filter.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Unfiltered {
@@ -266,6 +256,7 @@ impl Costs {
     }
 
     /// COST-3: the weight of the whole selection.
+    #[inline]
     pub fn total(&self) -> u64 {
         self.paths.first().map_or(0, |root| root.total)
     }
@@ -289,11 +280,13 @@ impl Costs {
         self.depth
     }
 
+    #[inline]
     pub fn path(&self, path: PathId) -> Cost {
         self.paths[path.index()]
     }
 
     /// COST-4: the callees of a path that have a cost, heaviest first.
+    #[inline]
     pub fn children(&self, path: PathId) -> &[PathId] {
         let (start, count) = self.kids[path.index()];
         &self.children[start as usize..][..count as usize]
@@ -312,6 +305,7 @@ impl Costs {
             .filter(|&path| self.path(path).own != 0)
     }
 
+    #[inline]
     pub fn function(&self, symbol: SymbolId) -> Cost {
         self.symbols[symbol.index()].cost
     }
@@ -325,6 +319,7 @@ impl Costs {
     }
 
     /// COST-7: every function with a cost, in default order.
+    #[inline]
     pub fn functions(&self) -> &[SymbolId] {
         &self.functions
     }
@@ -357,6 +352,7 @@ impl Costs {
     }
 
     /// The functions with a cost of their own, in the same order.
+    #[inline]
     pub fn hot(&self) -> &[SymbolId] {
         &self.functions[..self.hot]
     }

@@ -20,9 +20,9 @@ pub struct Recording<'a> {
 pub struct TrackRow<'a> {
     pub number: usize,
     pub name: &'a str,
-    #[serde(serialize_with = "super::ser::name")]
+    #[serde(serialize_with = "super::ser::kind")]
     pub kind: Kind,
-    #[serde(serialize_with = "super::ser::name")]
+    #[serde(serialize_with = "super::ser::unit")]
     pub unit: Unit,
     pub event: Option<&'a str>,
     pub process: Option<&'a str>,

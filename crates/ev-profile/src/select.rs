@@ -230,6 +230,7 @@ impl<'p> Selection<'p> {
         Self::new(profile, &[track], None).expect("one whole track is a valid selection")
     }
 
+    #[inline]
     pub fn profile(&self) -> &'p Profile {
         self.profile
     }
@@ -243,12 +244,14 @@ impl<'p> Selection<'p> {
     }
 
     /// Ticks for timed tracks, weight for a track without a clock.
+    #[inline]
     pub fn range(&self) -> &Range<u64> {
         &self.range
     }
 
     /// SEL-10: where the selection lies inside its range: the windows
     /// it was narrowed to, or the range itself.
+    #[inline]
     pub fn windows(&self) -> &[Range<u64>] {
         self.windows
             .as_deref()

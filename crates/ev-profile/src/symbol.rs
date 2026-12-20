@@ -8,6 +8,7 @@ use std::hash::{BuildHasher, RandomState};
 pub struct SymbolId(pub(crate) u32);
 
 impl SymbolId {
+    #[inline]
     pub fn index(self) -> usize {
         self.0 as usize
     }
