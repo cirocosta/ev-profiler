@@ -29,6 +29,7 @@ impl<'a> From<&'a Symbol> for Function<'a> {
 /// JSON-OUT-6
 #[derive(Clone, Debug, Serialize)]
 pub struct Functions<'a> {
+    #[serde(serialize_with = "super::ser::name")]
     pub sort: Sort,
     /// how many functions qualify, shown or not.
     pub count: usize,
@@ -95,6 +96,7 @@ pub enum GroupBy {
 #[derive(Clone, Debug, Serialize)]
 pub struct Groups<'a> {
     pub by: GroupBy,
+    #[serde(serialize_with = "super::ser::name")]
     pub sort: Sort,
     /// how many groups have a cost, shown or not.
     pub count: usize,

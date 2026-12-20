@@ -223,7 +223,7 @@ mod tests {
 
     fn bar(offset: u64, end: u64) -> Bar {
         Bar {
-            path: PathId(1),
+            path: PathId::from_index(1),
             offset,
             total: end - offset,
         }

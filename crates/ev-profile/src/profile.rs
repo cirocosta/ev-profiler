@@ -1,6 +1,6 @@
 //! A finished recording. Nothing in it changes after the builder is done.
 
-use crate::path::Node;
+use crate::path::{Frame, Node};
 use crate::{LabelId, PathId, Symbol, SymbolId, Track, TrackId};
 use std::ops::Range;
 
@@ -88,6 +88,19 @@ impl Profile {
     /// Every path but the root, parents before their children.
     pub fn path_ids(&self) -> impl DoubleEndedIterator<Item = PathId> + ExactSizeIterator + use<> {
         (1..u32::try_from(self.nodes.len()).expect("the path limit fits u32")).map(PathId)
+    }
+
+    /// The last frame of a path, with all that is known of it in one
+    /// read. The root has none.
+    #[inline]
+    pub fn frame(&self, path: PathId) -> Option<Frame> {
+        let node = &self.nodes[path.index()];
+        (path != PathId::ROOT).then_some(Frame {
+            parent: node.parent,
+            symbol: node.symbol,
+            depth: node.depth,
+            outermost: node.outermost,
+        })
     }
 
     /// The path without its last frame. The root is its own parent.

@@ -1,7 +1,6 @@
 //! One series of measurements and the rules for cutting a range out of it.
 
 use crate::{PathId, SymbolId};
-use serde::Serialize;
 use std::fmt;
 use std::num::NonZeroU32;
 use std::ops::Range;
@@ -20,8 +19,7 @@ impl TrackId {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Kind {
     /// The leaf of the path ran exclusively for the span.
     Intervals,
@@ -41,8 +39,7 @@ impl fmt::Display for Kind {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Unit {
     /// Nanoseconds.
     Time,

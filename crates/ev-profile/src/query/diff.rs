@@ -74,7 +74,9 @@ pub enum Status {
 pub struct DiffRow<'a> {
     pub name: &'a str,
     pub module: &'a str,
+    #[serde(serialize_with = "super::ser::cost")]
     pub before: Cost,
+    #[serde(serialize_with = "super::ser::cost")]
     pub after: Cost,
     pub status: Status,
 }

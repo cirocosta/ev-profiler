@@ -10,7 +10,9 @@ use serde::Serialize;
 pub struct SelectionSummary<'a> {
     pub tracks: Vec<usize>,
     pub compatible: Vec<usize>,
+    #[serde(serialize_with = "super::ser::name")]
     pub kind: Kind,
+    #[serde(serialize_with = "super::ser::name")]
     pub unit: Unit,
     pub event: Option<&'a str>,
     pub range: [u64; 2],

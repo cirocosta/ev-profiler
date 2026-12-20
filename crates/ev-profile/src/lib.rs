@@ -26,7 +26,7 @@ pub use callers::{Caller, Callers};
 pub use cost::{Cost, Costs, Sort, Unfiltered};
 pub use error::BuildError;
 pub use limits::{Limit, Limits};
-pub use path::PathId;
+pub use path::{Frame, PathId};
 pub use profile::Profile;
 pub use select::{Coverage, Held, SelectError, Selection};
 pub use symbol::{Symbol, SymbolId, SymbolRef};

@@ -10,6 +10,7 @@ mod functions;
 mod pick;
 mod recording;
 mod selection;
+mod ser;
 mod spans;
 mod stacks;
 mod tree;

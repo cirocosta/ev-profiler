@@ -9,7 +9,7 @@ use std::cmp::Reverse;
 
 /// `own` is what profilers call self cost: weight observed with this
 /// path, or this function, as the leaf. `total` includes callees.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cost {
     pub own: u64,
     pub total: u64,
@@ -57,8 +57,7 @@ impl Default for Function {
 }
 
 /// An order for the function list.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Sort {
     /// COST-7: own cost, then total, then id.
     #[default]
@@ -67,6 +66,16 @@ pub enum Sort {
     Total,
     /// Name, then module, file, line and id.
     Name,
+}
+
+impl std::fmt::Display for Sort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Own => "own",
+            Self::Total => "total",
+            Self::Name => "name",
+        })
+    }
 }
 
 /// FILT-2: what the selection held before its filter.
@@ -231,14 +240,14 @@ impl Costs {
         if total == 0 {
             return None;
         }
-        let node = &profile.nodes[index];
+        let path = PathId::from_index(index);
+        let node = profile.frame(path)?;
         let parent = node.parent.index();
         self.paths[parent].total += total;
         self.kids[parent].1 += 1;
         self.depth = self.depth.max(node.depth);
         // COST-5, COST-6: of the paths that end in one function only
         // the outermost on each stack add to the function's total.
-        let path = PathId(u32::try_from(index).expect("the path limit fits u32"));
         let function = &mut self.symbols[node.symbol.index()];
         function.cost.own += own;
         if node.outermost {

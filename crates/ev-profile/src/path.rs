@@ -10,9 +10,35 @@ impl PathId {
     /// The empty path, above every outermost caller.
     pub const ROOT: Self = Self(0);
 
+    #[inline]
     pub fn index(self) -> usize {
         self.0 as usize
     }
+
+    /// The path that [`PathId::index`] gives this number for. It is a
+    /// path of a profile only if the profile has that many: an id
+    /// made from another number makes the profile panic when asked.
+    ///
+    /// # Panics
+    ///
+    /// If the index is beyond the largest id there can be.
+    #[inline]
+    pub fn from_index(index: usize) -> Self {
+        Self(u32::try_from(index).expect("the path limit fits u32"))
+    }
+}
+
+/// The last frame of a call path, and what the path hangs from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Frame {
+    /// The path without this frame.
+    pub parent: PathId,
+    pub symbol: SymbolId,
+    /// How many frames the path has, this one included.
+    pub depth: u16,
+    /// No frame above this one on the path is of the same symbol. A
+    /// function's total grows only where this holds (COST-6).
+    pub outermost: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
