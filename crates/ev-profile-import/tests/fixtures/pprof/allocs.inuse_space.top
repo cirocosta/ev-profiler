@@ -1,0 +1,40 @@
+Type: inuse_space
+Showing nodes accounting for 8254603B, 100% of 8254603B total
+      flat  flat%   sum%        cum   cum%
+  8208902B 99.45% 99.45%   8208902B 99.45%  main.allocate
+    41597B   0.5%   100%     45701B  0.55%  runtime.mallocgc
+     4104B  0.05%   100%      4104B  0.05%  runtime.mallocgcSmallScanNoHeaderSC2
+         0     0%   100%   8208902B 99.45%  main.main
+         0     0%   100%      4144B  0.05%  runtime.(*scavengerState).init
+         0     0%   100%      4104B  0.05%  runtime.(*scavengerState).sleep
+         0     0%   100%      8208B 0.099%  runtime.(*timer).maybeAdd
+         0     0%   100%      8208B 0.099%  runtime.(*timer).modify
+         0     0%   100%      8208B 0.099%  runtime.(*timer).reset
+         0     0%   100%      8208B 0.099%  runtime.(*timers).addHeap
+         0     0%   100%     20311B  0.25%  runtime.allocm
+         0     0%   100%      8248B   0.1%  runtime.bgscavenge
+         0     0%   100%      4357B 0.053%  runtime.gcBgMarkWorker
+         0     0%   100%      5204B 0.063%  runtime.gcStart.func4
+         0     0%   100%      8208B 0.099%  runtime.growslice
+         0     0%   100%      4698B 0.057%  runtime.mProfStackInit
+         0     0%   100%   8208902B 99.45%  runtime.main
+         0     0%   100%      4698B 0.057%  runtime.makeProfStackFP
+         0     0%   100%      4698B 0.057%  runtime.makeslice
+         0     0%   100%      8681B  0.11%  runtime.malg
+         0     0%   100%      8802B  0.11%  runtime.mcall
+         0     0%   100%      4698B 0.057%  runtime.mcommoninit
+         0     0%   100%     10409B  0.13%  runtime.mstart
+         0     0%   100%     10409B  0.13%  runtime.mstart0
+         0     0%   100%     10409B  0.13%  runtime.mstart1
+         0     0%   100%     20311B  0.25%  runtime.newm
+         0     0%   100%     32795B   0.4%  runtime.newobject
+         0     0%   100%      8681B  0.11%  runtime.newproc.func1
+         0     0%   100%      8681B  0.11%  runtime.newproc1
+         0     0%   100%      8802B  0.11%  runtime.park_m
+         0     0%   100%      4104B  0.05%  runtime.resetForSleep
+         0     0%   100%     15107B  0.18%  runtime.resetspinning
+         0     0%   100%     15107B  0.18%  runtime.schedule
+         0     0%   100%      5204B 0.063%  runtime.startTheWorldWithSema
+         0     0%   100%     20311B  0.25%  runtime.startm
+         0     0%   100%     13885B  0.17%  runtime.systemstack
+         0     0%   100%     20311B  0.25%  runtime.wakep

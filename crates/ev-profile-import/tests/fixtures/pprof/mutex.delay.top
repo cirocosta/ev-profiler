@@ -1,0 +1,20 @@
+Type: delay
+Showing nodes accounting for 38340110ns, 100% of 38340110ns total
+      flat  flat%   sum%        cum   cum%
+38324111ns   100%   100% 38324111ns   100%  sync.(*Mutex).Unlock (inline)
+   15999ns 0.042%   100%    15999ns 0.042%  runtime.unlock
+         0     0%   100% 38324111ns   100%  main.contend.func1
+         0     0%   100%     5750ns 0.015%  runtime.asyncPreempt2.func1
+         0     0%   100%     5750ns 0.015%  runtime.findRunnable
+         0     0%   100%    10249ns 0.027%  runtime.forEachP
+         0     0%   100%    10249ns 0.027%  runtime.forEachP.func1
+         0     0%   100%    10249ns 0.027%  runtime.forEachPInternal
+         0     0%   100%    10249ns 0.027%  runtime.gcBgMarkWorker
+         0     0%   100%    10249ns 0.027%  runtime.gcMarkDone
+         0     0%   100%    10249ns 0.027%  runtime.gcMarkTermination
+         0     0%   100%     5750ns 0.015%  runtime.gopreempt_m
+         0     0%   100%     5750ns 0.015%  runtime.goschedImpl
+         0     0%   100%     5750ns 0.015%  runtime.mcall
+         0     0%   100%     5750ns 0.015%  runtime.runSafePointFn
+         0     0%   100%     5750ns 0.015%  runtime.schedule
+         0     0%   100%    10249ns 0.027%  runtime.systemstack

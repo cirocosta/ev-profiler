@@ -1,0 +1,86 @@
+Type: alloc_objects
+Showing nodes accounting for 3866, 100% of 3866 total
+      flat  flat%   sum%        cum   cum%
+      1995 51.60% 51.60%       1995 51.60%  main.allocate
+       592 15.31% 66.92%        848 21.93%  runtime.mallocgc
+       581 15.03% 81.95%        581 15.03%  runtime/pprof.allFrames
+       256  6.62% 88.57%        256  6.62%  runtime.mallocgcSmallScanNoHeaderSC2
+       256  6.62% 95.19%        256  6.62%  syscall.ByteSliceFromString
+        60  1.55% 96.74%         60  1.55%  main.order
+        50  1.29% 98.03%         54  1.40%  runtime/pprof.(*profileBuilder).emitLocation
+        26  0.67% 98.71%         26  0.67%  compress/gzip.NewWriterLevel
+        20  0.52% 99.22%         20  0.52%  os.statNolog
+        17  0.44% 99.66%         17  0.44%  runtime/pprof.(*profMap).lookup
+         4   0.1% 99.77%          4   0.1%  runtime/pprof.(*protobuf).varint (inline)
+         2 0.052% 99.82%          2 0.052%  compress/flate.newHuffmanEncoder
+         2 0.052% 99.87%          2 0.052%  runtime/pprof.StartCPUProfile
+         1 0.026% 99.90%          4   0.1%  compress/flate.(*compressor).init
+         1 0.026% 99.92%          1 0.026%  compress/flate.(*fastGen).addBlock
+         1 0.026% 99.95%          5  0.13%  compress/flate.NewWriter (inline)
+         1 0.026%   100%          1 0.026%  compress/flate.newFastEnc
+         1 0.026%   100%          1 0.026%  runtime/pprof.(*profileBuilder).stringIndex
+         0     0%   100%          1 0.026%  compress/flate.(*Writer).Close
+         0     0%   100%          1 0.026%  compress/flate.(*compressor).close
+         0     0%   100%          1 0.026%  compress/flate.(*compressor).deflateFast
+         0     0%   100%          1 0.026%  compress/flate.(*fastEncL1).encode
+         0     0%   100%          2 0.052%  compress/flate.newHuffmanBitWriter
+         0     0%   100%          1 0.026%  compress/gzip.(*Writer).Close
+         0     0%   100%          5  0.13%  compress/gzip.(*Writer).Write
+         0     0%   100%       2313 59.83%  main.main
+         0     0%   100%        256  6.62%  os.Create (inline)
+         0     0%   100%         20  0.52%  os.Getwd
+         0     0%   100%        256  6.62%  os.OpenFile
+         0     0%   100%        256  6.62%  os.ignoringEINTR (inline)
+         0     0%   100%         20  0.52%  os.init
+         0     0%   100%        256  6.62%  os.open (inline)
+         0     0%   100%        256  6.62%  os.openFileNolog
+         0     0%   100%        256  6.62%  os.openFileNolog.func1 (inline)
+         0     0%   100%         43  1.11%  runtime.(*scavengerState).init
+         0     0%   100%        512 13.24%  runtime.(*scavengerState).sleep
+         0     0%   100%        768 19.87%  runtime.(*timer).maybeAdd
+         0     0%   100%        768 19.87%  runtime.(*timer).modify
+         0     0%   100%        768 19.87%  runtime.(*timer).reset (inline)
+         0     0%   100%        768 19.87%  runtime.(*timers).addHeap
+         0     0%   100%         11  0.28%  runtime.allocm
+         0     0%   100%        555 14.36%  runtime.bgscavenge
+         0     0%   100%         20  0.52%  runtime.doInit (inline)
+         0     0%   100%         20  0.52%  runtime.doInit1
+         0     0%   100%          8  0.21%  runtime.gcBgMarkWorker
+         0     0%   100%          2 0.052%  runtime.gcStart.func4
+         0     0%   100%        768 19.87%  runtime.growslice
+         0     0%   100%          4   0.1%  runtime.mProfStackInit (inline)
+         0     0%   100%       2333 60.35%  runtime.main
+         0     0%   100%          4   0.1%  runtime.makeProfStackFP (inline)
+         0     0%   100%          4   0.1%  runtime.makeslice
+         0     0%   100%         18  0.47%  runtime.malg
+         0     0%   100%        260  6.73%  runtime.mcall
+         0     0%   100%          4   0.1%  runtime.mcommoninit
+         0     0%   100%          5  0.13%  runtime.mstart
+         0     0%   100%          5  0.13%  runtime.mstart0
+         0     0%   100%          5  0.13%  runtime.mstart1
+         0     0%   100%         11  0.28%  runtime.newm
+         0     0%   100%         76  1.97%  runtime.newobject
+         0     0%   100%         18  0.47%  runtime.newproc.func1
+         0     0%   100%         18  0.47%  runtime.newproc1
+         0     0%   100%        260  6.73%  runtime.park_m
+         0     0%   100%        256  6.62%  runtime.resetForSleep
+         0     0%   100%          9  0.23%  runtime.resetspinning
+         0     0%   100%          9  0.23%  runtime.schedule
+         0     0%   100%          2 0.052%  runtime.startTheWorldWithSema
+         0     0%   100%         11  0.28%  runtime.startm
+         0     0%   100%         20  0.52%  runtime.systemstack
+         0     0%   100%         11  0.28%  runtime.wakep
+         0     0%   100%         17  0.44%  runtime/pprof.(*profileBuilder).addCPUData
+         0     0%   100%        635 16.43%  runtime/pprof.(*profileBuilder).appendLocsForStack
+         0     0%   100%        642 16.61%  runtime/pprof.(*profileBuilder).build
+         0     0%   100%          5  0.13%  runtime/pprof.(*profileBuilder).flush
+         0     0%   100%          3 0.078%  runtime/pprof.(*profileBuilder).pbLine
+         0     0%   100%          6  0.16%  runtime/pprof.(*profileBuilder).pbSample
+         0     0%   100%          3 0.078%  runtime/pprof.(*protobuf).int64 (inline)
+         0     0%   100%          3 0.078%  runtime/pprof.(*protobuf).int64Opt (inline)
+         0     0%   100%          3 0.078%  runtime/pprof.(*protobuf).uint64 (inline)
+         0     0%   100%          1 0.026%  runtime/pprof.(*protobuf).uint64s
+         0     0%   100%         26  0.67%  runtime/pprof.newProfileBuilder
+         0     0%   100%        685 17.72%  runtime/pprof.profileWriter
+         0     0%   100%        256  6.62%  syscall.BytePtrFromString (inline)
+         0     0%   100%        256  6.62%  syscall.Open

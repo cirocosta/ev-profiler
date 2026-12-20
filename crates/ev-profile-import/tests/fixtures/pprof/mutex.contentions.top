@@ -1,0 +1,20 @@
+Type: contentions
+Showing nodes accounting for 778, 100% of 778 total
+      flat  flat%   sum%        cum   cum%
+       775 99.61% 99.61%        775 99.61%  sync.(*Mutex).Unlock (inline)
+         3  0.39%   100%          3  0.39%  runtime.unlock (inline)
+         0     0%   100%        775 99.61%  main.contend.func1
+         0     0%   100%          1  0.13%  runtime.asyncPreempt2.func1
+         0     0%   100%          1  0.13%  runtime.findRunnable
+         0     0%   100%          2  0.26%  runtime.forEachP (inline)
+         0     0%   100%          2  0.26%  runtime.forEachP.func1
+         0     0%   100%          2  0.26%  runtime.forEachPInternal
+         0     0%   100%          2  0.26%  runtime.gcBgMarkWorker
+         0     0%   100%          2  0.26%  runtime.gcMarkDone
+         0     0%   100%          2  0.26%  runtime.gcMarkTermination
+         0     0%   100%          1  0.13%  runtime.gopreempt_m (inline)
+         0     0%   100%          1  0.13%  runtime.goschedImpl
+         0     0%   100%          1  0.13%  runtime.mcall
+         0     0%   100%          1  0.13%  runtime.runSafePointFn
+         0     0%   100%          1  0.13%  runtime.schedule
+         0     0%   100%          2  0.26%  runtime.systemstack

@@ -1,0 +1,17 @@
+Type: delay
+Showing nodes accounting for 148157470ns, 100% of 148157470ns total
+      flat  flat%   sum%        cum   cum%
+88111919ns 59.47% 59.47% 88111919ns 59.47%  runtime.chanrecv1
+38254885ns 25.82% 85.29% 38254885ns 25.82%  sync.(*Mutex).Lock (inline)
+21790666ns 14.71%   100% 21790666ns 14.71%  sync.(*WaitGroup).Wait
+         0     0%   100% 21790666ns 14.71%  main.contend
+         0     0%   100% 38254885ns 25.82%  main.contend.func1
+         0     0%   100% 109902585ns 74.18%  main.main
+         0     0%   100%     5334ns 0.0036%  main.order
+         0     0%   100%     5334ns 0.0036%  runtime.gcBgMarkStartWorkers
+         0     0%   100%     5334ns 0.0036%  runtime.gcStart
+         0     0%   100% 109902585ns 74.18%  runtime.main
+         0     0%   100%     5334ns 0.0036%  runtime.makeslice
+         0     0%   100%     5334ns 0.0036%  runtime.mallocgc
+         0     0%   100%     5334ns 0.0036%  runtime.mallocgcLarge
+         0     0%   100% 88106585ns 59.47%  runtime/pprof.StopCPUProfile

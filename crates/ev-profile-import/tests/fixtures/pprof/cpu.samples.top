@@ -1,0 +1,50 @@
+Type: samples
+Showing nodes accounting for 175, 100% of 175 total
+      flat  flat%   sum%        cum   cum%
+        49 28.00% 28.00%         49 28.00%  slices.partitionOrdered[go.shape.int]
+        41 23.43% 51.43%         41 23.43%  crypto/internal/fips140/sha256.blockSHA2
+        21 12.00% 63.43%         70 40.00%  crypto/internal/fips140/sha256.(*Digest).Write
+        10  5.71% 69.14%         10  5.71%  main.fib
+         9  5.14% 74.29%         66 37.71%  crypto/internal/fips140/sha256.(*Digest).checkSum
+         5  2.86% 77.14%         77 44.00%  crypto/internal/fips140/sha256.(*Digest).Sum
+         4  2.29% 79.43%          6  3.43%  crypto/internal/fips140.RecordApproved
+         4  2.29% 81.71%          4  2.29%  crypto/internal/fips140/sha256.(*Digest).Reset
+         4  2.29% 84.00%         46 26.29%  crypto/internal/fips140/sha256.block
+         4  2.29% 86.29%          4  2.29%  slices.insertionSortOrdered[go.shape.int]
+         3  1.71% 88.00%          7  4.00%  crypto/internal/fips140/sha256.New (inline)
+         3  1.71% 89.71%        101 57.71%  main.hash
+         3  1.71% 91.43%          3  1.71%  runtime.memmove
+         3  1.71% 93.14%          5  2.86%  slices.medianOrdered[go.shape.int]
+         2  1.14% 94.29%          2  1.14%  crypto/internal/fips140.getIndicator
+         2  1.14% 95.43%          2  1.14%  runtime.pthread_cond_signal
+         2  1.14% 96.57%          2  1.14%  slices.order2Ordered[go.shape.int] (inline)
+         1  0.57% 97.14%          1  0.57%  internal/byteorder.BEPutUint32 (inline)
+         1  0.57% 97.71%         60 34.29%  main.order
+         1  0.57% 98.29%          1  0.57%  runtime.asyncPreempt
+         1  0.57% 98.86%          1  0.57%  runtime.madvise
+         1  0.57% 99.43%          1  0.57%  runtime.mmap
+         1  0.57%   100%         59 33.71%  slices.pdqsortOrdered[go.shape.int]
+         0     0%   100%          1  0.57%  crypto/internal/fips140deps/byteorder.BEPutUint32 (inline)
+         0     0%   100%          7  4.00%  crypto/sha256.New (inline)
+         0     0%   100%         98 56.00%  crypto/sha256.Sum256
+         0     0%   100%        171 97.71%  main.main
+         0     0%   100%          2  1.14%  runtime.(*mheap).alloc.func1
+         0     0%   100%          2  1.14%  runtime.(*mheap).allocSpan
+         0     0%   100%          1  0.57%  runtime.(*mheap).grow
+         0     0%   100%          2  1.14%  runtime.gopreempt_m (inline)
+         0     0%   100%          2  1.14%  runtime.goschedImpl
+         0     0%   100%        171 97.71%  runtime.main
+         0     0%   100%          2  1.14%  runtime.morestack
+         0     0%   100%          2  1.14%  runtime.newstack
+         0     0%   100%          2  1.14%  runtime.notewakeup
+         0     0%   100%          2  1.14%  runtime.semawakeup
+         0     0%   100%          2  1.14%  runtime.startm
+         0     0%   100%          1  0.57%  runtime.sysMap
+         0     0%   100%          1  0.57%  runtime.sysMapOS
+         0     0%   100%          1  0.57%  runtime.sysUsed (inline)
+         0     0%   100%          1  0.57%  runtime.sysUsedOS (inline)
+         0     0%   100%          2  1.14%  runtime.systemstack
+         0     0%   100%          2  1.14%  runtime.wakep
+         0     0%   100%         59 33.71%  slices.Sort[go.shape.[]int,go.shape.int] (inline)
+         0     0%   100%          5  2.86%  slices.choosePivotOrdered[go.shape.int]
+         0     0%   100%         59 33.71%  sort.Ints
