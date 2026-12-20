@@ -815,3 +815,38 @@ fn diff_2_7_what_cannot_be_compared() {
     assert_eq!(run(DiffSort::Share).unwrap_err(), DiffError::Empty);
     assert_eq!(run(DiffSort::Weight).unwrap().changed, 2);
 }
+
+#[test]
+fn limited_functions_match_prefix_of_full_order_with_ties() {
+    let profile = stacks(&[
+        ("root;only_caller;read@z", 10),
+        ("root;read@a", 10),
+        ("root;parse", 10),
+        ("root;parse;read@b", 10),
+        ("root;read@a;read@b", 5),
+    ]);
+    let costs = Costs::of(&pick(&profile, &Pick::default()).unwrap().selection);
+    for sort in [Sort::Own, Sort::Total, Sort::Name] {
+        for own_only in [false, true] {
+            let full = functions(
+                &profile,
+                &costs,
+                sort,
+                own_only,
+                ev_profile::query::RowLimit::NONE,
+            );
+            assert_eq!(full.count, if own_only { 4 } else { 6 });
+            for limit in 1..=full.count + 1 {
+                let prefix = functions(
+                    &profile,
+                    &costs,
+                    sort,
+                    own_only,
+                    ev_profile::query::RowLimit::new(limit),
+                );
+                assert_eq!(prefix.count, full.count);
+                assert_eq!(prefix.rows, full.rows[..limit.min(full.count)]);
+            }
+        }
+    }
+}

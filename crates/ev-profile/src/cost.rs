@@ -208,14 +208,24 @@ impl Costs {
 
     /// Every function with a cost, in the order asked for.
     pub fn functions_by(&self, profile: &Profile, sort: Sort) -> Vec<SymbolId> {
-        let mut functions = self.functions.clone();
+        self.function_prefix(profile, sort, self.functions(), self.functions.len())
+    }
+
+    pub(crate) fn function_prefix(
+        &self,
+        profile: &Profile,
+        sort: Sort,
+        functions: &[SymbolId],
+        limit: usize,
+    ) -> Vec<SymbolId> {
+        let mut functions = functions.to_vec();
         match sort {
-            Sort::Own => {}
-            Sort::Total => functions.sort_unstable_by_key(|&id| {
+            Sort::Own => functions.truncate(limit),
+            Sort::Total => sort_prefix(&mut functions, limit, |&id| {
                 let cost = self.function(id);
                 (Reverse(cost.total), Reverse(cost.own), id)
             }),
-            Sort::Name => functions.sort_unstable_by_key(|&id| {
+            Sort::Name => sort_prefix(&mut functions, limit, |&id| {
                 let symbol = profile.symbol(id);
                 (&symbol.name, &symbol.module, &symbol.file, symbol.line, id)
             }),
@@ -257,4 +267,12 @@ impl Costs {
         }
         costs
     }
+}
+
+fn sort_prefix<T, K: Ord>(items: &mut Vec<T>, limit: usize, key: impl Fn(&T) -> K) {
+    if limit < items.len() {
+        items.select_nth_unstable_by_key(limit, &key);
+        items.truncate(limit);
+    }
+    items.sort_unstable_by_key(key);
 }
