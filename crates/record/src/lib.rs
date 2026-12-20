@@ -1,6 +1,7 @@
-//! The system recorders as subprocesses: `xctrace` on macOS. This crate
-//! starts them, bounds their time and their output, and hands back bytes. It decodes nothing: the bytes go to
-//! `evp-import`.
+//! Run the system recorders and hand bounded exports to `evp-import`.
+//! Decoding and validating the result belong to the caller.
 
+#[cfg(target_os = "linux")]
+pub mod perf;
 pub mod run;
 pub mod xctrace;
