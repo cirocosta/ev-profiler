@@ -837,6 +837,33 @@ pub fn differ_in_weight(before: u64, after: u64) -> bool {
     before != 0 && after != 0 && before.abs_diff(after) > before.max(after) / 10
 }
 
+pub fn group_noun(by: GroupBy) -> &'static str {
+    match by {
+        GroupBy::Module => "module",
+        GroupBy::File => "file",
+    }
+}
+
+pub fn unknown_note(diff: &Diff<'_>, unit: Unit, before: u64, after: u64) -> Option<String> {
+    let group = group_noun(diff.by?);
+    let unknown = diff.unknown?;
+    let describe = |value, whole| format!("{} ({})", weight(unit, value), share(value, whole));
+    let mut note = format!(
+        "Unknown {group} at the leaf: {} before, {} after.",
+        describe(unknown.before.own, before),
+        describe(unknown.after.own, after)
+    );
+    if diff.cost == DiffCost::Total {
+        let _ = write!(
+            note,
+            " Anywhere on the stack: {} before, {} after.",
+            describe(unknown.before.total, before),
+            describe(unknown.after.total, after)
+        );
+    }
+    Some(note)
+}
+
 pub fn address_note(diff: &Diff<'_>) -> Option<String> {
     let n = diff.raw_addresses?.get();
     let groups = if n == 1 {
@@ -874,6 +901,9 @@ pub fn diff(
         DiffSort::Share => "share",
         DiffSort::Weight => "weight",
     };
+    if let Some(note) = unknown_note(diff, unit, whole_b, whole_a) {
+        let _ = writeln!(out, "\n{note}");
+    }
     if let Some(note) = address_note(diff) {
         let _ = writeln!(out, "\n{note}");
     }
@@ -899,11 +929,7 @@ pub fn diff(
             "after",
             "change",
             "share",
-            match diff.by {
-                None => "function",
-                Some(GroupBy::Module) => "module",
-                Some(GroupBy::File) => "file",
-            },
+            diff.by.map_or("function", group_noun),
         ],
     );
     for row in &diff.rows {

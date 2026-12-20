@@ -332,6 +332,14 @@ when unknown, and leaves `module` empty. Groups compare labels, so no
 function addresses enter the match. A two-file report keeps the separate
 function tables for context.
 
+If a frame lacks the grouping key, the comparison shows how much
+weight has an unknown file or module at the leaf. With `--cost total`
+it also shows the weight of stacks with a missing name anywhere.
+JSON records both costs under `diff.unknown.before` and
+`diff.unknown.after`. These figures include unchanged groups and
+groups outside the row limit. Missing names can hide changes between
+files or modules.
+
 For unnamed pprof frames, `diff` matches the recorded build ID, file
 offset and module when all are available. An alias still renames only
 the module. Named functions match across builds as before.

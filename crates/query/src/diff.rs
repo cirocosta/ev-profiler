@@ -120,7 +120,20 @@ pub struct Diff<'a> {
     /// unchanged groups and those beyond the row limit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_addresses: Option<std::num::NonZeroUsize>,
+    /// cost without a module or file, even if unchanged or outside the limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unknown: Option<UnknownCosts>,
     pub rows: Vec<DiffRow<'a>>,
+}
+
+/// own counts leaves without a name for the grouping key. total counts
+/// stacks that visit at least one such frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct UnknownCosts {
+    #[serde(serialize_with = "super::ser::cost")]
+    pub before: Cost,
+    #[serde(serialize_with = "super::ser::cost")]
+    pub after: Cost,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -239,6 +252,18 @@ pub fn diff<'a>(
     diff_by(before, after, aliases, sort, cost, limit, None)
 }
 
+fn group_key<'a>(
+    symbol: &'a evp_model::Symbol,
+    by: Option<GroupBy>,
+    rename: &mut dyn FnMut(&'a str) -> &'a str,
+) -> (&'a str, &'a str, SymbolOrigin) {
+    match by {
+        None => (&symbol.name, rename(&symbol.module), symbol.origin),
+        Some(GroupBy::Module) => (rename(&symbol.module), "", SymbolOrigin::Named),
+        Some(GroupBy::File) => (&symbol.file, "", SymbolOrigin::Named),
+    }
+}
+
 /// As [`diff`], optionally combining functions by the same key as
 /// [`super::groups`]. A stack contributes once to a group's total even
 /// when several of its frames belong to the group.
@@ -263,18 +288,7 @@ pub fn diff_by<'a>(
         let mut group_of = vec![u32::MAX; profile.symbols().len()];
         for &id in side.costs.functions() {
             let symbol = profile.symbol(id);
-            let key = match by {
-                None => (&*symbol.name, rename(&symbol.module), symbol.origin),
-                Some(group) => {
-                    let name = group.key(symbol);
-                    let name = if group == GroupBy::Module {
-                        rename(name)
-                    } else {
-                        name
-                    };
-                    (name, "", SymbolOrigin::Named)
-                }
-            };
+            let key = group_key(symbol, by, rename);
             group_of[id.index()] = *keys.entry(key).or_insert_with(|| {
                 names.push(key);
                 u32::try_from(names.len() - 1).expect("fewer functions than the symbol limit")
@@ -308,10 +322,17 @@ pub fn diff_by<'a>(
     // the size of each change, in the cost and the measure that were
     // asked for. a function that did not change is not a row.
     let mut rows: Vec<(u128, DiffRow<'a>)> = Vec::new();
+    let mut unknown = None;
     let mut raw_addresses = 0;
     for (i, &(name, module, origin)) in names.iter().enumerate() {
         raw_addresses += usize::from(origin == SymbolOrigin::Absolute);
         let (b, a) = (costs_b[i], costs_a[i]);
+        if by.is_some() && name.is_empty() {
+            unknown = Some(UnknownCosts {
+                before: b,
+                after: a,
+            });
+        }
         let (compared_b, compared_a) = (cost.of(b), cost.of(a));
         let size = match sort {
             DiffSort::Share => share_change(compared_b, whole_b, compared_a, whole_a).size,
@@ -348,6 +369,7 @@ pub fn diff_by<'a>(
         aliases,
         changed,
         unchanged: names.len() - changed,
+        unknown,
         raw_addresses: std::num::NonZeroUsize::new(raw_addresses),
         rows: rows
             .into_iter()

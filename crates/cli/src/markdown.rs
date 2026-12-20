@@ -3,8 +3,8 @@
 //! computes nothing itself.
 
 use crate::text::{
-    address_note, caveats, count, differ_in_weight, grouping, narrowed, places, points,
-    record_noun, share, time, totals_overlap, weight,
+    address_note, caveats, count, differ_in_weight, group_noun, grouping, narrowed, places, points,
+    record_noun, share, time, totals_overlap, unknown_note, weight,
 };
 use evp_model::{SymbolOrigin, Unit};
 use evp_query::{
@@ -318,6 +318,9 @@ fn changes(out: &mut String, diff: &Diff<'_>, change: &Change) {
             weight(change.unit, whole_a)
         );
     }
+    if let Some(note) = unknown_note(diff, change.unit, whole_b, whole_a) {
+        let _ = write!(out, "{note}\n\n");
+    }
     if let Some(note) = address_note(diff) {
         let _ = write!(out, "{note}\n\n");
     }
@@ -426,11 +429,20 @@ pub fn comparison(before: &Part<'_>, after: &Part<'_>, diff: &Diff<'_>) -> Strin
             );
         }
     } else if let Some(by) = diff.by {
-        let group = match by {
-            GroupBy::Module => "module",
-            GroupBy::File => "file",
-        };
-        let _ = writeln!(out, "No {group} changed in {} cost.", cost.name());
+        let group = group_noun(by);
+        if diff.unknown.is_some() && diff.unchanged == 1 {
+            let _ = writeln!(out, "No {group} names were recorded in either selection.");
+        } else {
+            let measure = match diff.sort {
+                DiffSort::Share => "share",
+                DiffSort::Weight => "weight",
+            };
+            let _ = writeln!(
+                out,
+                "No {group} group changed in {measure} of {} cost.",
+                cost.name()
+            );
+        }
     } else if diff.raw_addresses.is_some() {
         let _ = writeln!(out, "No recorded group changed in {} cost.", cost.name());
     } else {

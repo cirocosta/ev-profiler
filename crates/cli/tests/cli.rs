@@ -173,6 +173,47 @@ fn the_heaviest_stacks() {
 }
 
 #[test]
+fn grouped_diff_warns_when_all_file_names_are_missing() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let (before, after) = (dir.join("files-a.folded"), dir.join("files-b.folded"));
+    std::fs::write(&before, "a;b 5\n").unwrap();
+    std::fs::write(&after, "c 3\n").unwrap();
+    let (b, a) = (before.to_str().unwrap(), after.to_str().unwrap());
+    for command in ["diff", "report"] {
+        let result = run(&[command, b, a, "--format", "folded", "--by", "file"]);
+        assert_eq!(result.status, 0, "{}", result.err);
+        assert!(
+            result
+                .out
+                .contains("Unknown file at the leaf: 5 (100.00%) before, 3 (100.00%) after."),
+            "{}",
+            result.out
+        );
+        if command == "report" {
+            assert!(
+                result
+                    .out
+                    .contains("No file names were recorded in either selection.")
+            );
+        }
+    }
+    let result = run(&["diff", b, a, "--format", "folded", "--by", "file", "--json"]);
+    let value: serde_json::Value = serde_json::from_str(&result.out).unwrap();
+    let d = &value["diff"];
+    assert_eq!(d["unknown"]["before"]["own"], 5);
+    assert_eq!(d["unknown"]["after"]["total"], 3);
+    assert_eq!(d["changed"], 0);
+    let result = run(&[
+        "diff", b, a, "--format", "folded", "--by", "module", "--cost", "total",
+    ]);
+    assert!(
+        result
+            .out
+            .contains("Anywhere on the stack: 5 (100.00%) before, 3 (100.00%) after.")
+    );
+}
+
+#[test]
 fn grouped_comparisons_use_the_same_costs_as_top() {
     fn json(args: &[&str]) -> serde_json::Value {
         let result = run(args);
