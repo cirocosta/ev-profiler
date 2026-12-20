@@ -489,3 +489,29 @@ fn functions_of_one_name_go_by_their_module() {
         [early]
     );
 }
+
+#[test]
+fn a_selection_prints_what_was_selected_and_not_the_recording() {
+    let mut b = Builder::new("test");
+    let t = b.track(track("t", Kind::Points, Unit::Time)).unwrap();
+    let mut path = PathId::ROOT;
+    for i in 0..5000u32 {
+        let f = b.symbol(sym(&format!("f{}", i % 300))).unwrap();
+        path = if i % 50 == 0 {
+            b.path(&[f]).unwrap()
+        } else {
+            b.push(path, f).unwrap()
+        };
+        b.point(t, u64::from(i), 1, path).unwrap();
+    }
+    let p = b.finish().unwrap();
+    let selection = Selection::track(&p, t)
+        .within(&[10..20, 40..50])
+        .unwrap()
+        .focus(|symbol| &*symbol.name == "f7");
+    assert_eq!(
+        format!("{selection:?}"),
+        "Selection { tracks: [TrackId(0)], range: 0..5000, windows: Some(2), outside: 0, \
+         filtered: true, .. }"
+    );
+}

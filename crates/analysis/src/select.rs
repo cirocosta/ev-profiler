@@ -60,7 +60,7 @@ impl fmt::Display for SelectError {
 
 impl std::error::Error for SelectError {}
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Selection<'p> {
     profile: &'p Profile,
     tracks: Vec<TrackId>,
@@ -72,6 +72,20 @@ pub struct Selection<'p> {
     outside: usize,
     // one flag per call path; narrowing the clock shares the mask.
     keep: Option<Arc<Vec<bool>>>,
+}
+
+/// What was selected, and not what it was selected from: a recording
+/// is millions of samples, and a filter is one flag for each call path.
+impl fmt::Debug for Selection<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Selection")
+            .field("tracks", &self.tracks)
+            .field("range", &self.range)
+            .field("windows", &self.windows.as_ref().map(Vec::len))
+            .field("outside", &self.outside)
+            .field("filtered", &self.keep.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 /// in order, and merged where they overlap. Windows that only
