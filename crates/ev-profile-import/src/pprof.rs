@@ -334,7 +334,8 @@ impl Reader<'_> {
             };
             let track = self
                 .builder
-                .track(TrackSpec::new(name, Kind::Aggregate, unit))?;
+                // PPROF-27: two value types of one unit do not add up.
+                .track(TrackSpec::new(name, Kind::Aggregate, unit).event(name))?;
             // PPROF-15
             let chosen = self.tables.default_sample_type;
             if chosen > 0 && *kind == *self.tables.string(chosen)? {

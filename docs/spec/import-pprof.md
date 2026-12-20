@@ -81,6 +81,9 @@ Only these fields are read. Numbers are protobuf field numbers.
 
 ## Call paths
 
+- **PPROF-27** Each track carries its value type's name as its event
+  (TRACK-3), so `alloc_space` and `inuse_space`, both bytes, are never
+  added to each other.
 - **PPROF-16** `location_id[0]` is the leaf. The path runs from the last
   location to the first.
 - **PPROF-17** A location with several `line` entries holds inlined

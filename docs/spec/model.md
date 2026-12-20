@@ -61,9 +61,10 @@ A track has a name, a kind, a unit and optionally an event.
 
 - **TRACK-1** An `intervals` track has unit `time`.
 - **TRACK-2** A track's name is not empty after trimming.
-- **TRACK-3** The event names what a hardware or software counter
-  counted, with its modifiers, such as `cycles:u`. Tracks with different
-  events never mix.
+- **TRACK-3** The event names what was counted when the unit alone
+  does not say: a hardware or software counter of a sampling profiler
+  (`cycles:u`), or one value type of a profile (`alloc_space`). Tracks
+  of different events never mix.
 - **TRACK-4** A track may say which thread and process it belongs to
   (`tid`, `pid`, process name). Importers fill what the format states.
 - **TRACK-5** A sample has a non-root path and a weight above zero.
