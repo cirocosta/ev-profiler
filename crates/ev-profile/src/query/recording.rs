@@ -1,6 +1,6 @@
 //! What a recording holds: its tracks and what each measured.
 
-use crate::{Kind, Profile, Track, Unit};
+use crate::{Kind, Profile, Track, TrackId, Unit};
 use serde::Serialize;
 
 /// JSON-OUT-3
@@ -81,7 +81,7 @@ impl<'a> Recording<'a> {
                     }
                 })
                 .collect(),
-            preferred: profile.preferred().map(|id| id.index() + 1),
+            preferred: profile.preferred().map(TrackId::number),
             notes: profile.notes(),
         }
     }

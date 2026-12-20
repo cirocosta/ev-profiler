@@ -2,7 +2,7 @@
 //! selection was narrowed to.
 
 use super::{Picked, RowLimit};
-use crate::Profile;
+use crate::{Held, Profile};
 use serde::Serialize;
 use std::cmp::Reverse;
 
@@ -31,7 +31,7 @@ pub fn span_names(profile: &Profile, limit: RowLimit) -> SpanNames<'_> {
         .into_iter()
         .map(|summary| SpanName {
             name: summary.name,
-            tracks: summary.tracks.iter().map(|id| id.index() + 1).collect(),
+            tracks: summary.tracks.iter().map(|id| id.number()).collect(),
             occurrences: summary.occurrences,
             time_ns: summary.ticks,
             shortest_ns: summary.shortest,
@@ -78,8 +78,8 @@ pub fn span_rows(picked: &Picked<'_>, limit: RowLimit) -> SpanRows {
             let bounds = selection.range();
             let range = &occurrence.range;
             let kept = range.start.max(bounds.start)..range.end.min(bounds.end);
-            let (samples, weight) = if kept.is_empty() {
-                (0, 0)
+            let held = if kept.is_empty() {
+                Held::default()
             } else {
                 selection.held(&kept)
             };
@@ -88,8 +88,8 @@ pub fn span_rows(picked: &Picked<'_>, limit: RowLimit) -> SpanRows {
                 track: occurrence.track,
                 range_ns: [range.start, range.end],
                 label: occurrence.label.clone(),
-                samples,
-                weight,
+                samples: held.samples,
+                weight: held.weight,
             }
         })
         .collect();

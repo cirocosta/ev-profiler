@@ -13,6 +13,11 @@ impl TrackId {
     pub fn index(self) -> usize {
         self.0 as usize
     }
+
+    /// The track as people count it: the first is 1.
+    pub fn number(self) -> usize {
+        self.index() + 1
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize)]

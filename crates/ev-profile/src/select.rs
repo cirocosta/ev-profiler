@@ -97,6 +97,14 @@ pub(crate) fn seen_before(counted: &mut usize, inside: &Range<usize>) -> usize {
     again
 }
 
+/// COVER-1: what the selected tracks hold of one stretch of the clock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    pub samples: usize,
+    /// of an interval that reaches past the stretch, the part inside.
+    pub weight: u64,
+}
+
 /// COVER-1 to COVER-4: what the selected tracks hold of the windows of
 /// a selection, before its filter.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -251,18 +259,18 @@ impl<'p> Selection<'p> {
         self.windows.is_some()
     }
 
-    /// COVER-1: what the selected tracks hold of one span of the clock,
-    /// before the filter: samples and weight.
-    pub fn held(&self, window: &Range<u64>) -> (usize, u64) {
-        let (mut samples, mut weight) = (0, 0);
+    /// COVER-1: what the selected tracks hold of one stretch of the
+    /// clock, before the filter.
+    pub fn held(&self, window: &Range<u64>) -> Held {
+        let mut held = Held::default();
         for track in self.tracks() {
             let inside = track.samples_in(window);
-            samples += inside.len();
+            held.samples += inside.len();
             for &sample in &track.samples()[inside] {
-                weight += track.weight_in(sample, window);
+                held.weight += track.weight_in(sample, window);
             }
         }
-        (samples, weight)
+        held
     }
 
     /// COVER-1 to COVER-4

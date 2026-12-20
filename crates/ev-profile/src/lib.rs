@@ -28,6 +28,6 @@ pub use error::BuildError;
 pub use limits::{Limit, Limits};
 pub use path::PathId;
 pub use profile::Profile;
-pub use select::{Coverage, SelectError, Selection};
+pub use select::{Coverage, Held, SelectError, Selection};
 pub use symbol::{Symbol, SymbolId, SymbolRef};
 pub use track::{Kind, LabelId, Mark, Sample, Span, Thread, ThreadCpu, Track, TrackId, Unit};

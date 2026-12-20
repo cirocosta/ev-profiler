@@ -7,7 +7,8 @@
 
 use ev_profile::query::RowLimit;
 use ev_profile::query::{
-    ClockFor, Elsewhere, Pick, PickError, Selected, Tracks, pick, span_names, span_rows,
+    Anchor, AskedRange, ClockFor, Pick, PickError, SelectionSummary, SpanSource, Tracks, pick,
+    span_names, span_rows,
 };
 use ev_profile::spans::{Choice, Occurrence, occurrences};
 use ev_profile::{
@@ -361,8 +362,12 @@ fn sel_13_an_interval_in_two_windows_is_one_sample() {
 fn cover_1_to_4_what_the_tracks_hold_of_each_window() {
     let p = frames();
     let ui = Selection::track(&p, id(&p, 2));
-    assert_eq!(ui.held(&(130..190)), (6, 60));
-    assert_eq!(ui.held(&(200..245)), (0, 0));
+    let held = |window| {
+        let held = ui.held(&window);
+        (held.samples, held.weight)
+    };
+    assert_eq!(held(130..190), (6, 60));
+    assert_eq!(held(200..245), (0, 0));
     // a selection that is not narrowed is one window: its range.
     let whole = ui.coverage();
     assert_eq!((whole.windows, whole.ticks, whole.sampled), (1, 650, 1));
@@ -440,7 +445,10 @@ fn pick_10_11_the_spans_and_the_samples_of_one_thread() {
     assert_eq!(Costs::of(&picked.selection).total(), 100 + 120 + 60);
     // a range bounds the windows.
     let ranged = Pick {
-        range: Some((Some(150), Some(350))),
+        range: Some(AskedRange {
+            start: Some(150),
+            end: Some(350),
+        }),
         ..during("paint", Tracks::Default, Choice::default())
     };
     let picked = pick(&p, &ranged).unwrap();
@@ -517,7 +525,10 @@ fn pick_12_the_choice_and_what_goes_wrong() {
     );
     // every window outside the range.
     let late = Pick {
-        range: Some((Some(620), None)),
+        range: Some(AskedRange {
+            start: Some(620),
+            end: None,
+        }),
         ..during("frame", Tracks::Default, Choice::default())
     };
     assert_eq!(
@@ -539,7 +550,7 @@ fn json_out_13_the_selection_says_what_narrowed_it() {
     );
     let picked = pick(&p, &asked).unwrap();
     let costs = Costs::of(&picked.selection);
-    let selected = Selected::of(&picked, &asked, &costs);
+    let selected = SelectionSummary::of(&picked, &asked, &costs);
     let json = serde_json::to_value(&selected).unwrap();
     assert_eq!(
         json["during"],
@@ -562,7 +573,7 @@ fn json_out_13_the_selection_says_what_narrowed_it() {
     // nothing narrowed: both members are null.
     let plain = Pick::default();
     let picked = pick(&p, &plain).unwrap();
-    let selected = Selected::of(&picked, &plain, &Costs::of(&picked.selection));
+    let selected = SelectionSummary::of(&picked, &plain, &Costs::of(&picked.selection));
     let json = serde_json::to_value(&selected).unwrap();
     assert!(json["during"].is_null() && json["windows"].is_null());
 }
@@ -666,13 +677,16 @@ fn pick_13_spans_of_another_recording_line_up_by_one_instant() {
     let other = spans_alone();
     // the first tick of the spans is 100, so its ticks count from there.
     assert_eq!(other.origin(), 100);
-    let elsewhere = Elsewhere {
+    let source = SpanSource {
         profile: &other,
         path: "spans.json",
-        anchor: (1000, 40),
+        anchor: Anchor {
+            there_ns: 1000,
+            here_ns: 40,
+        },
     };
     let asked = |name, choice| Pick {
-        spans: Some(elsewhere),
+        spans: Some(source),
         ..during(name, Tracks::Default, choice)
     };
     // the samples of the thread that the other recording names.
@@ -687,7 +701,7 @@ fn pick_13_spans_of_another_recording_line_up_by_one_instant() {
     // "paint" on the worker's thread, and the other recording has not.
     let narrowed = picked.during.as_ref().unwrap();
     assert_eq!((narrowed.tracks.clone(), narrowed.found), (vec![1], 3));
-    let selected = serde_json::to_value(Selected::of(&picked, &paint, &costs)).unwrap();
+    let selected = serde_json::to_value(SelectionSummary::of(&picked, &paint, &costs)).unwrap();
     assert_eq!(selected["during"]["file"], "spans.json");
     assert_eq!(
         selected["during"]["anchor_ns"],
@@ -715,16 +729,19 @@ fn pick_13_spans_of_another_recording_line_up_by_one_instant() {
     );
     assert_eq!(picked.selection.windows(), [0..10]);
     let costs = Costs::of(&picked.selection);
-    let selected = serde_json::to_value(Selected::of(&picked, &early, &costs)).unwrap();
+    let selected = serde_json::to_value(SelectionSummary::of(&picked, &early, &costs)).unwrap();
     assert_eq!(selected["during"]["chosen"], 2);
     assert_eq!(selected["windows"]["count"], 1);
     assert_eq!(selected["windows"]["outside"], 1);
     // another instant moves every window: 100 ticks later, the paints
     // fall on other samples.
     let late = Pick {
-        spans: Some(Elsewhere {
-            anchor: (1000, 140),
-            ..elsewhere
+        spans: Some(SpanSource {
+            anchor: Anchor {
+                there_ns: 1000,
+                here_ns: 140,
+            },
+            ..source
         }),
         ..during("paint", Tracks::Default, Choice::default())
     };
@@ -732,9 +749,12 @@ fn pick_13_spans_of_another_recording_line_up_by_one_instant() {
     assert_eq!(picked.selection.windows(), [230..290, 410..500, 600..620]);
     // every window before the clock: nothing to ask.
     let never = Pick {
-        spans: Some(Elsewhere {
-            anchor: (5000, 0),
-            ..elsewhere
+        spans: Some(SpanSource {
+            anchor: Anchor {
+                there_ns: 5000,
+                here_ns: 0,
+            },
+            ..source
         }),
         ..during("paint", Tracks::Default, Choice::default())
     };
@@ -846,7 +866,10 @@ fn pick_10_occurrences_outside_the_range_are_counted_one_by_one() {
     }
     let p = b.finish().unwrap();
     let asked = Pick {
-        range: Some((Some(0), Some(50))),
+        range: Some(AskedRange {
+            start: Some(0),
+            end: Some(50),
+        }),
         tracks: Tracks::Numbers(vec![1]),
         ..during("paint", Tracks::Default, Choice::default())
     };
@@ -856,7 +879,10 @@ fn pick_10_occurrences_outside_the_range_are_counted_one_by_one() {
         PickError::Select(SelectError::NoWindow)
     );
     let asked = Pick {
-        range: Some((Some(0), Some(155))),
+        range: Some(AskedRange {
+            start: Some(0),
+            end: Some(155),
+        }),
         ..asked
     };
     let picked = pick(&p, &asked).unwrap();
@@ -866,7 +892,7 @@ fn pick_10_occurrences_outside_the_range_are_counted_one_by_one() {
     assert_eq!(narrowed.outside, 2);
     assert_eq!(picked.selection.windows(), [100..155]);
     let costs = Costs::of(&picked.selection);
-    let selected = serde_json::to_value(Selected::of(&picked, &asked, &costs)).unwrap();
+    let selected = serde_json::to_value(SelectionSummary::of(&picked, &asked, &costs)).unwrap();
     assert_eq!(selected["windows"]["count"], 1);
     assert_eq!(selected["windows"]["outside"], 2);
 }

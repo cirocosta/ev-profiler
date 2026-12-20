@@ -7,7 +7,7 @@ use serde::Serialize;
 
 /// JSON-OUT-4
 #[derive(Clone, Debug, Serialize)]
-pub struct Selected<'a> {
+pub struct SelectionSummary<'a> {
     pub tracks: Vec<usize>,
     pub compatible: Vec<usize>,
     pub kind: Kind,
@@ -70,10 +70,10 @@ pub struct Filter<'a> {
     pub weight: u64,
 }
 
-impl<'a> Selected<'a> {
+impl<'a> SelectionSummary<'a> {
     pub fn of(picked: &Picked<'a>, pick: &Pick<'a>, costs: &Costs) -> Self {
         let selection = &picked.selection;
-        let numbers = |ids: &[TrackId]| ids.iter().map(|id| id.index() + 1).collect();
+        let numbers = |ids: &[TrackId]| ids.iter().map(|id| id.number()).collect();
         let range = selection.range();
         // several tracks without a clock have no common range.
         let end = if range.end == u64::MAX {
@@ -100,10 +100,10 @@ impl<'a> Selected<'a> {
             }),
             during: picked.during.as_ref().map(|narrowed| During {
                 name: pick.during.unwrap_or_default(),
-                file: pick.spans.map(|elsewhere| elsewhere.path),
+                file: pick.spans.map(|source| source.path),
                 anchor_ns: pick
                     .spans
-                    .map(|elsewhere| [elsewhere.anchor.0, elsewhere.anchor.1]),
+                    .map(|source| [source.anchor.there_ns, source.anchor.here_ns]),
                 tracks: narrowed.tracks.clone(),
                 occurrences: narrowed.found,
                 chosen: narrowed.chosen,

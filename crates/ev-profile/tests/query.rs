@@ -5,9 +5,9 @@
 
 use ev_profile::query::RowLimit;
 use ev_profile::query::{
-    ClockFor, Cut, DiffError, DiffSort, Omitted, Pick, PickError, Picked, Recording, Selected,
-    Side, Status, Tracks, callers, default_track, diff, folded, functions, pick, share_change,
-    tree,
+    AskedRange, ClockFor, Cut, DiffError, DiffSort, Omitted, Pick, PickError, Picked, Recording,
+    SelectionSummary, Side, Status, Tracks, callers, default_track, diff, folded, functions, pick,
+    share_change, tree,
 };
 use ev_profile::{
     Builder, Cost, Costs, Kind, Profile, SelectError, Sort, SymbolRef, TrackSpec, Unit,
@@ -147,12 +147,12 @@ fn pick_2_3_the_format_s_preference_wins_and_all_follows_it() {
 #[test]
 fn pick_6_to_9_a_range_is_on_the_clock_and_needs_one() {
     let p = threads();
-    let ranged = |range, tracks| {
+    let ranged = |(start, end), tracks| {
         pick(
             &p,
             &Pick {
                 tracks,
-                range: Some(range),
+                range: Some(AskedRange { start, end }),
                 ..Pick::default()
             },
         )
@@ -191,7 +191,10 @@ fn pick_6_to_9_a_range_is_on_the_clock_and_needs_one() {
     let error = pick(
         &flat,
         &Pick {
-            range: Some((None, None)),
+            range: Some(AskedRange {
+                start: None,
+                end: None,
+            }),
             ..Pick::default()
         },
     )
@@ -204,7 +207,10 @@ fn json_out_3_4_the_recording_and_the_selection_as_values() {
     let p = threads();
     let asked = Pick {
         tracks: Tracks::Numbers(vec![2]),
-        range: Some((Some(4), Some(26))),
+        range: Some(AskedRange {
+            start: Some(4),
+            end: Some(26),
+        }),
         ignore: Some("g"),
         ..Pick::default()
     };
@@ -232,7 +238,7 @@ fn json_out_3_4_the_recording_and_the_selection_as_values() {
             ],
         })
     );
-    let selected = serde_json::to_value(Selected::of(&picked, &asked, &costs)).unwrap();
+    let selected = serde_json::to_value(SelectionSummary::of(&picked, &asked, &costs)).unwrap();
     assert_eq!(
         selected,
         serde_json::json!({
@@ -246,7 +252,7 @@ fn json_out_3_4_the_recording_and_the_selection_as_values() {
     let flat = stacks(&[("a;b", 3), ("a", 2)]);
     assert_eq!(Recording::of(&flat, "-").duration_ns, 0);
     let picked = pick(&flat, &Pick::default()).unwrap();
-    let selected = Selected::of(&picked, &Pick::default(), &Costs::of(&picked.selection));
+    let selected = SelectionSummary::of(&picked, &Pick::default(), &Costs::of(&picked.selection));
     assert_eq!(
         (selected.range, selected.explicit, selected.weight),
         ([0, 5], false, 5)
@@ -581,9 +587,8 @@ fn text_14_folded_output_reads_back_as_folded_stacks() {
     assert_eq!(text(&q), "semi:colon 9\n");
 }
 
-fn side<'a>(profile: &'a Profile, picked: &'a Picked<'a>, costs: &'a Costs) -> Side<'a> {
+fn side<'a>(picked: &'a Picked<'a>, costs: &'a Costs) -> Side<'a> {
     Side {
-        profile,
         selection: &picked.selection,
         costs,
     }
@@ -609,14 +614,7 @@ fn diff_3_5_6_functions_match_by_name_and_module_and_order_by_change() {
     );
     let (cb, ca) = (Costs::of(&pb.selection), Costs::of(&pa.selection));
     let run = |sort, limit| {
-        let out = diff(
-            side(&before, &pb, &cb),
-            side(&after, &pa, &ca),
-            &[],
-            sort,
-            limit,
-        )
-        .unwrap();
+        let out = diff(side(&pb, &cb), side(&pa, &ca), &[], sort, limit).unwrap();
         let rows: Vec<_> = out
             .rows
             .iter()
@@ -651,15 +649,16 @@ fn diff_3_5_6_functions_match_by_name_and_module_and_order_by_change() {
             ]
         )
     );
-    assert_eq!(share_change(60, 100, 110, 200), (false, 1000));
+    let change = share_change(60, 100, 110, 200);
+    assert_eq!((change.grew, change.size), (false, 1000));
     assert_eq!(
-        share_change(u64::MAX, u64::MAX, 0, u64::MAX).1,
+        share_change(u64::MAX, u64::MAX, 0, u64::MAX).size,
         u128::from(u64::MAX).pow(2)
     );
     let json = serde_json::to_value(
         diff(
-            side(&before, &pb, &cb),
-            side(&after, &pa, &ca),
+            side(&pb, &cb),
+            side(&pa, &ca),
             &[],
             DiffSort::Share,
             RowLimit::new(1),
@@ -700,8 +699,8 @@ fn diff_3_4_lines_do_not_split_a_function_and_an_alias_joins_modules() {
     let (cb, ca) = (Costs::of(&pb.selection), Costs::of(&pa.selection));
     let run = |aliases| {
         diff(
-            side(&before, &pb, &cb),
-            side(&after, &pa, &ca),
+            side(&pb, &cb),
+            side(&pa, &ca),
             aliases,
             DiffSort::Share,
             RowLimit::new(0),
@@ -765,8 +764,8 @@ fn diff_2_7_what_cannot_be_compared() {
     let costs = |picked: &Picked<'_>| Costs::of(&picked.selection);
     let (c1, ch, cw, cs) = (costs(&one), costs(&heap), costs(&wall), costs(&samples));
     let error = diff(
-        side(&p, &one, &c1),
-        side(&p, &heap, &ch),
+        side(&one, &c1),
+        side(&heap, &ch),
         &[],
         DiffSort::Share,
         RowLimit::new(0),
@@ -778,8 +777,8 @@ fn diff_2_7_what_cannot_be_compared() {
     );
     assert!(
         diff(
-            side(&p, &one, &c1),
-            side(&flat, &samples, &cs),
+            side(&one, &c1),
+            side(&samples, &cs),
             &[],
             DiffSort::Weight,
             RowLimit::new(0)
@@ -788,8 +787,8 @@ fn diff_2_7_what_cannot_be_compared() {
     );
     // DIFF-2: kinds may differ.
     let out = diff(
-        side(&p, &one, &c1),
-        side(&p, &wall, &cw),
+        side(&one, &c1),
+        side(&wall, &cw),
         &[],
         DiffSort::Weight,
         RowLimit::new(0),
@@ -806,8 +805,8 @@ fn diff_2_7_what_cannot_be_compared() {
     let ce = costs(&empty);
     let run = |sort| {
         diff(
-            side(&p, &empty, &ce),
-            side(&p, &one, &c1),
+            side(&empty, &ce),
+            side(&one, &c1),
             &[],
             sort,
             RowLimit::new(0),

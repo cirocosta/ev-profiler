@@ -4,7 +4,8 @@
 
 use crate::text::{count, place, points, share, time, weight};
 use ev_profile::query::{
-    Diff, DiffSort, Functions, Recording, Selected, Stacks, Status, share_change,
+    Diff, DiffSort, Functions, Recording, SelectionSummary, ShareChange, Stacks, Status,
+    share_change,
 };
 use ev_profile::{Kind, Unit};
 use std::fmt::Write as _;
@@ -54,7 +55,7 @@ fn path(recording: &Recording<'_>) -> String {
 /// One side of a report: a recording, its selection and its answers.
 pub struct Part<'a> {
     pub recording: Recording<'a>,
-    pub selected: Selected<'a>,
+    pub selected: SelectionSummary<'a>,
     pub functions: Functions<'a>,
     pub stacks: Stacks<'a>,
 }
@@ -274,7 +275,7 @@ pub fn comparison(before: &Part<'_>, after: &Part<'_>, diff: &Diff<'_>) -> Strin
         if whole_b == 0 || whole_a == 0 {
             "-".to_owned()
         } else {
-            let (grew, size) = share_change(b, whole_b, a, whole_a);
+            let ShareChange { grew, size } = share_change(b, whole_b, a, whole_a);
             points(grew, size, u128::from(whole_b) * u128::from(whole_a))
         }
     };

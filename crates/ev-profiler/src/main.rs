@@ -5,10 +5,10 @@ mod args;
 mod markdown;
 mod text;
 
-use args::{Args, Bounds, Command, Parsed, Usage};
+use args::{Args, Command, Parsed, UsageError};
 use ev_profile::query::{
-    CallerRows, Cut, Diff, Elsewhere, Functions, Pick, Recording, RowLimit, SCHEMA, Selected, Side,
-    SpanNames, SpanRows, Stacks, Tracks, Tree,
+    AskedRange, CallerRows, Cut, Diff, Functions, Pick, Recording, RowLimit, SCHEMA,
+    SelectionSummary, Side, SpanNames, SpanRows, SpanSource, Stacks, Tracks, Tree,
 };
 use ev_profile::{Costs, Profile, Sort, query};
 use ev_profile_import::{Format, MAX_BYTES, Options};
@@ -19,7 +19,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 /// CMD-6: what went wrong, as the one line that is printed. the
-/// message may quote the recording, so it is made safe where it is
+/// message may quote the recording, so it is made sanitize where it is
 /// printed and nowhere else.
 struct Failure(String);
 
@@ -58,7 +58,7 @@ fn load(path: &Path, format: Option<Format>, run: Option<u32>) -> Result<Profile
                 path,
                 format!("the signposts of the run were not read: xctrace export {error}"),
             );
-            eprintln!("ev-profiler: warning: {}", text::safe(&message));
+            eprintln!("ev-profiler: warning: {}", text::sanitize(&message));
         }
         // the export is the content itself, and each half of it was
         // bounded when it was captured.
@@ -100,20 +100,20 @@ enum Answer<'a> {
 
 /// One recording with the selection that was asked of it, and the
 /// costs of that selection.
-struct Asked<'a> {
+struct Question<'a> {
     loaded: &'a Loaded,
     pick: Pick<'a>,
     picked: query::Picked<'a>,
     costs: Costs,
 }
 
-impl<'a> Asked<'a> {
+impl<'a> Question<'a> {
     fn new(
         loaded: &'a Loaded,
         args: &'a Args,
         tracks: &Tracks,
-        range: Option<Bounds>,
-        spans: Option<Elsewhere<'a>>,
+        range: Option<AskedRange>,
+        spans: Option<SpanSource<'a>>,
     ) -> Result<Self, Failure> {
         let pick = Pick {
             tracks: tracks.clone(),
@@ -127,7 +127,7 @@ impl<'a> Asked<'a> {
         let picked = query::pick(&loaded.profile, &pick).map_err(|error| {
             // PICK-13: a failure is said of the file it is about.
             let path = match spans {
-                Some(elsewhere) if error.about_spans() => elsewhere.path,
+                Some(source) if error.about_spans() => source.path,
                 _ => &loaded.path,
             };
             at(Path::new(path), error)
@@ -145,13 +145,12 @@ impl<'a> Asked<'a> {
         Recording::of(&self.loaded.profile, &self.loaded.path)
     }
 
-    fn selected(&self) -> Selected<'a> {
-        Selected::of(&self.picked, &self.pick, &self.costs)
+    fn selected(&self) -> SelectionSummary<'a> {
+        SelectionSummary::of(&self.picked, &self.pick, &self.costs)
     }
 
     fn side(&'a self) -> Side<'a> {
         Side {
-            profile: &self.loaded.profile,
             selection: &self.picked.selection,
             costs: &self.costs,
         }
@@ -252,7 +251,7 @@ impl<'a> Asked<'a> {
             out.push('\n');
             for note in notes {
                 out.push_str("Note: ");
-                out.push_str(&text::safe(note));
+                out.push_str(&text::sanitize(note));
                 out.push('\n');
             }
         }
@@ -260,7 +259,7 @@ impl<'a> Asked<'a> {
     }
 
     /// TEXT-6, TEXT-7: what every text output starts with.
-    fn head(&self, out: &mut String, all: bool) -> Selected<'a> {
+    fn head(&self, out: &mut String, all: bool) -> SelectionSummary<'a> {
         let selected = self.selected();
         text::recording(out, &self.recording(), &selected.tracks, all);
         out.push('\n');
@@ -286,7 +285,7 @@ struct Single<'a> {
     schema: u32,
     command: &'static str,
     recording: Recording<'a>,
-    selection: Selected<'a>,
+    selection: SelectionSummary<'a>,
     #[serde(flatten)]
     answer: Answer<'a>,
 }
@@ -303,7 +302,7 @@ struct SpansOut<'a> {
 #[derive(Serialize)]
 struct SideOut<'a> {
     recording: Recording<'a>,
-    selection: Selected<'a>,
+    selection: SelectionSummary<'a>,
 }
 
 #[derive(Serialize)]
@@ -390,23 +389,23 @@ fn run(args: &Args) -> Result<Vec<u8>, Failure> {
     let loaded = load_all(args)?;
     // CMD-15: the recording that has the spans, and the instant that
     // lines it up with the one that is asked.
-    let elsewhere = match &args.spans {
+    let source = match &args.spans {
         Some(path) => Some(Loaded {
             path: path.to_string_lossy().into_owned(),
             profile: load(path, None, None)?,
         }),
         None => None,
     };
-    let span_source = elsewhere
+    let span_source = source
         .as_ref()
         .zip(args.anchor)
-        .map(|(other, anchor)| Elsewhere {
+        .map(|(other, anchor)| SpanSource {
             profile: &other.profile,
             path: &other.path,
             anchor,
         });
     // one recording, asked as the options say.
-    let one = || Asked::new(&loaded[0], args, &args.track, args.range, span_source);
+    let one = || Question::new(&loaded[0], args, &args.track, args.range, span_source);
     let text = match (args.command, &loaded[..]) {
         (Command::Formats, _) => formats(args),
         (Command::Diff | Command::Report, [before, after]) => compare(args, before, after)?,
@@ -434,14 +433,14 @@ fn run(args: &Args) -> Result<Vec<u8>, Failure> {
 /// DIFF-1 to DIFF-9, MD-7: two recordings, as a comparison or as a
 /// report of one.
 fn compare(args: &Args, before: &Loaded, after: &Loaded) -> Result<String, Failure> {
-    let before = Asked::new(
+    let before = Question::new(
         before,
         args,
         args.before_track.as_ref().unwrap_or(&args.track),
         args.before_range.or(args.range),
         None,
     )?;
-    let after = Asked::new(after, args, &args.track, args.range, None)?;
+    let after = Question::new(after, args, &args.track, args.range, None)?;
     let diff = query::diff(
         before.side(),
         after.side(),
@@ -458,7 +457,7 @@ fn compare(args: &Args, before: &Loaded, after: &Loaded) -> Result<String, Failu
         ));
     }
     if args.json {
-        fn side<'a>(asked: &Asked<'a>) -> SideOut<'a> {
+        fn side<'a>(asked: &Question<'a>) -> SideOut<'a> {
             SideOut {
                 recording: asked.recording(),
                 selection: asked.selected(),
@@ -483,7 +482,7 @@ fn compare(args: &Args, before: &Loaded, after: &Loaded) -> Result<String, Failu
 fn main() -> ExitCode {
     let parsed = match args::parse(std::env::args_os().skip(1)) {
         Ok(parsed) => parsed,
-        Err(Usage(message)) => {
+        Err(UsageError(message)) => {
             eprintln!("ev-profiler: {message}\nTry: ev-profiler help");
             return ExitCode::from(2);
         }
@@ -500,7 +499,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(Failure(message)) => {
-            eprintln!("ev-profiler: {}", text::safe(&message));
+            eprintln!("ev-profiler: {}", text::sanitize(&message));
             ExitCode::from(1)
         }
     }

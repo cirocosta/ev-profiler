@@ -2,7 +2,7 @@
 //! docs/spec/cli.md. Nothing here reads a file.
 
 use ev_profile::Sort;
-use ev_profile::query::{DiffSort, GroupBy, RowLimit, Tracks};
+use ev_profile::query::{Anchor, AskedRange, DiffSort, GroupBy, RowLimit, Tracks};
 use ev_profile::spans::Choice;
 use ev_profile_import::Format;
 use std::ffi::OsString;
@@ -224,7 +224,6 @@ impl Opt {
 }
 
 /// PICK-6: bounds on the recording clock in nanoseconds.
-pub type Bounds = (Option<u64>, Option<u64>);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Args {
@@ -236,8 +235,8 @@ pub struct Args {
     pub before_run: Option<u32>,
     pub track: Tracks,
     pub before_track: Option<Tracks>,
-    pub range: Option<Bounds>,
-    pub before_range: Option<Bounds>,
+    pub range: Option<AskedRange>,
+    pub before_range: Option<AskedRange>,
     /// CMD-14: only while a span of this name was open.
     pub during: Option<String>,
     /// CMD-14: which occurrences of the span.
@@ -246,7 +245,7 @@ pub struct Args {
     pub spans: Option<PathBuf>,
     /// CMD-15: one instant on the clock of the spans and on the clock
     /// of the recording, in nanoseconds.
-    pub anchor: Option<(u64, u64)>,
+    pub anchor: Option<Anchor>,
     pub focus: Option<String>,
     pub ignore: Option<String>,
     pub function: Option<String>,
@@ -322,16 +321,16 @@ pub enum Parsed {
 
 /// CMD-5: a mistake in how the program was called.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Usage(pub String);
+pub struct UsageError(pub String);
 
-fn usage<T>(message: impl Into<String>) -> Result<T, Usage> {
-    Err(Usage(message.into()))
+fn usage<T>(message: impl Into<String>) -> Result<T, UsageError> {
+    Err(UsageError(message.into()))
 }
 
 pub const HELP: &str = "\
 ev-profiler: read, query and compare profiles
 
-Usage: ev-profiler [COMMAND] [OPTIONS] FILE...
+UsageError: ev-profiler [COMMAND] [OPTIONS] FILE...
 
 Commands:
   summary FILE        the recording, the selection and the hottest functions
@@ -428,39 +427,44 @@ fn parse_decimal(text: &str, below: u32) -> Option<u64> {
         .checked_add(fraction * 10u64.pow(below - places))
 }
 
-fn parse_range(text: &str) -> Result<Bounds, Usage> {
+fn parse_range(text: &str) -> Result<AskedRange, UsageError> {
     let bound = |part: &str| match part {
         "" => Some(None),
         part => parse_time(part).map(Some),
     };
     text.split_once("..")
-        .and_then(|(start, end)| Some((bound(start)?, bound(end)?)))
+        .and_then(|(start, end)| {
+            Some(AskedRange {
+                start: bound(start)?,
+                end: bound(end)?,
+            })
+        })
         .ok_or_else(|| {
-            Usage(format!(
+            UsageError(format!(
                 "--range takes START..END with units ns, us, ms or s, such as 1.5s..2s: {text}"
             ))
         })
 }
 
-fn parse_tracks(text: &str) -> Result<Tracks, Usage> {
+fn parse_tracks(text: &str) -> Result<Tracks, UsageError> {
     if text == "all" {
         return Ok(Tracks::All);
     }
     parse_numbers(text).map(Tracks::Numbers).ok_or_else(|| {
-        Usage(format!(
+        UsageError(format!(
             "--track takes numbers from 1 joined by commas, or all: {text}"
         ))
     })
 }
 
-fn parse_alias(text: &str) -> Result<(String, String), Usage> {
+fn parse_alias(text: &str) -> Result<(String, String), UsageError> {
     match text.split_once('=') {
         Some((old, new)) if !old.is_empty() && !new.is_empty() => Ok((old.into(), new.into())),
         _ => usage(format!("--alias takes OLD=NEW: {text}")),
     }
 }
 
-fn parse_count(option: &str, text: &str, least: usize) -> Result<usize, Usage> {
+fn parse_count(option: &str, text: &str, least: usize) -> Result<usize, UsageError> {
     match text.parse() {
         Ok(n) if n >= least => Ok(n),
         _ => usage(format!(
@@ -470,7 +474,7 @@ fn parse_count(option: &str, text: &str, least: usize) -> Result<usize, Usage> {
 }
 
 /// CMD-13: runs are numbered from 1.
-fn parse_run(option: &str, text: &str) -> Result<u32, Usage> {
+fn parse_run(option: &str, text: &str) -> Result<u32, UsageError> {
     match text.parse() {
         Ok(n) if n >= 1 => Ok(n),
         _ => usage(format!("--{option} takes a run number from 1: {text}")),
@@ -487,7 +491,7 @@ fn parse_numbers(text: &str) -> Option<Vec<usize>> {
 impl Args {
     /// Take the value of one option. `Opt::Json` has none and is not
     /// set here.
-    fn set(&mut self, opt: Opt, value: String) -> Result<(), Usage> {
+    fn set(&mut self, opt: Opt, value: String) -> Result<(), UsageError> {
         let name = opt.name();
         // CMD-12
         let needle = |value: String| {
@@ -501,7 +505,7 @@ impl Args {
             Opt::Json => self.json = true,
             Opt::Format => {
                 self.format = Some(Format::from_name(&value).ok_or_else(|| {
-                    Usage(format!(
+                    UsageError(format!(
                         "no format is named {value}. ev-profiler formats lists the names"
                     ))
                 })?);
@@ -515,7 +519,7 @@ impl Args {
             Opt::During => self.during = Some(value),
             Opt::Longer => {
                 self.choice.longer = Some(parse_time(&value).ok_or_else(|| {
-                    Usage(format!(
+                    UsageError(format!(
                         "--longer takes a time with unit ns, us, ms or s, such as 4ms: {value}"
                     ))
                 })?);
@@ -523,7 +527,7 @@ impl Args {
             Opt::Slowest => self.choice.slowest = Some(parse_count(name, &value, 1)?),
             Opt::Nth => {
                 self.choice.numbers = Some(parse_numbers(&value).ok_or_else(|| {
-                    Usage(format!(
+                    UsageError(format!(
                         "--nth takes numbers from 1 joined by commas: {value}"
                     ))
                 })?);
@@ -531,11 +535,14 @@ impl Args {
             Opt::Labelled => self.choice.label = Some(value),
             Opt::Spans => self.spans = Some(value.into()),
             Opt::Anchor => {
-                let pair = value
-                    .split_once('=')
-                    .and_then(|(there, here)| Some((parse_time(there)?, parse_time(here)?)));
-                self.anchor = Some(pair.ok_or_else(|| {
-                    Usage(format!(
+                let anchor = value.split_once('=').and_then(|(there, here)| {
+                    Some(Anchor {
+                        there_ns: parse_time(there)?,
+                        here_ns: parse_time(here)?,
+                    })
+                });
+                self.anchor = Some(anchor.ok_or_else(|| {
+                    UsageError(format!(
                         "--anchor takes THERE=HERE, two times with units ns, us, ms or s, \
                          such as 94977036182750ns=702.864ms: {value}"
                     ))
@@ -550,7 +557,7 @@ impl Args {
                 let millionths = parse_decimal(&value, 4).filter(|&m| m <= 1_000_000);
                 let millionths = millionths.and_then(|m| u32::try_from(m).ok());
                 self.min = Some(millionths.ok_or_else(|| {
-                    Usage(format!(
+                    UsageError(format!(
                         "--min takes a percentage from 0 to 100 with at most 4 decimals: {value}"
                     ))
                 })?);
@@ -576,7 +583,7 @@ impl Args {
     }
 
     /// CMD-9: `top` sorts functions, and a comparison sorts changes.
-    fn set_sort(&mut self, value: &str) -> Result<(), Usage> {
+    fn set_sort(&mut self, value: &str) -> Result<(), UsageError> {
         let command = self.command;
         match (command, value) {
             (Command::Top, "own") => self.sort = Sort::Own,
@@ -598,7 +605,7 @@ impl Args {
     /// What can be said only when every argument was read: CMD-1,
     /// CMD-4, and the options that depend on the files or on each
     /// other. `given` are the options in the order they were written.
-    fn validate(&self, given: &[Opt]) -> Result<(), Usage> {
+    fn validate(&self, given: &[Opt]) -> Result<(), UsageError> {
         let command = self.command;
         let (least, most) = command.files();
         if !(least..=most).contains(&self.files.len()) {
@@ -670,7 +677,7 @@ fn help_or_version(args: &[OsString]) -> Option<Parsed> {
 }
 
 /// CMD-1 to CMD-15. `args` are the arguments after the program name.
-pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, Usage> {
+pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, UsageError> {
     let args: Vec<OsString> = args.into_iter().collect();
     if let Some(parsed) = help_or_version(&args) {
         return Ok(parsed);
@@ -724,7 +731,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, Usage> 
             (_, None) => rest
                 .next()
                 .and_then(|value| value.into_string().ok())
-                .ok_or_else(|| Usage(format!("--{name} needs a value")))?,
+                .ok_or_else(|| UsageError(format!("--{name} needs a value")))?,
         };
         out.set(opt, value)?;
     }
@@ -743,7 +750,7 @@ mod tests {
         match parse(line.split_whitespace().map(OsString::from)) {
             Ok(Parsed::Run(args)) => Ok(*args),
             Ok(other) => Err(format!("{other:?}")),
-            Err(Usage(message)) => Err(message),
+            Err(UsageError(message)) => Err(message),
         }
     }
 
@@ -954,7 +961,8 @@ mod tests {
                 (Some(0), Some(18_446_744_073_000_000_000)),
             ),
         ] {
-            assert_eq!(parse_range(text), Ok(expected), "{text}");
+            let (start, end) = expected;
+            assert_eq!(parse_range(text), Ok(AskedRange { start, end }), "{text}");
         }
         for bad in [
             "",

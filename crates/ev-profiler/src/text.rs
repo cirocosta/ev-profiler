@@ -4,14 +4,14 @@
 
 use crate::Answer;
 use ev_profile::query::{
-    CallerRows, Diff, DiffSort, Function, Functions, GroupBy, Groups, Omitted, Recording, Selected,
-    SpanNames, SpanRows, Stacks, Status, Tree, share_change,
+    CallerRows, Diff, DiffSort, Function, Functions, GroupBy, Groups, Omitted, Recording,
+    SelectionSummary, ShareChange, SpanNames, SpanRows, Stacks, Status, Tree, share_change,
 };
 use ev_profile::{Kind, Sort, Unit};
 use std::fmt::Write as _;
 
-/// TEXT-2: a name from a recording, made safe to print on one line.
-pub fn safe(name: &str) -> String {
+/// TEXT-2: a name from a recording, made sanitize to print on one line.
+pub fn sanitize(name: &str) -> String {
     name.chars()
         .map(|c| match c {
             '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => {
@@ -141,8 +141,8 @@ pub fn place(function: &Function<'_>) -> Option<String> {
 /// TEXT-10: a name and, when it is known, where the function lives.
 fn function(function: &Function<'_>) -> String {
     match place(function) {
-        Some(place) => format!("{}  {}", safe(function.name), safe(&place)),
-        None => safe(function.name),
+        Some(place) => format!("{}  {}", sanitize(function.name), sanitize(&place)),
+        None => sanitize(function.name),
     }
 }
 
@@ -162,7 +162,7 @@ pub fn recording(out: &mut String, recording: &Recording<'_>, selected: &[usize]
     } else {
         recording.path
     };
-    let _ = write!(out, "{}: {}", safe(path), recording.format);
+    let _ = write!(out, "{}: {}", sanitize(path), recording.format);
     if recording.duration_ns != 0 {
         let _ = write!(out, ", {} recorded", time(recording.duration_ns));
     }
@@ -189,7 +189,7 @@ pub fn recording(out: &mut String, recording: &Recording<'_>, selected: &[usize]
             track.unit.to_string(),
             track.samples.to_string(),
             weight(track.unit, track.weight),
-            safe(track.name),
+            sanitize(track.name),
         ]);
     }
     table.render(out);
@@ -205,7 +205,7 @@ pub fn recording(out: &mut String, recording: &Recording<'_>, selected: &[usize]
 
 /// TEXT-19: what narrowed a selection and what its windows hold, one
 /// line each. `quote` renders a name from the recording or the user.
-pub fn narrowed(selected: &Selected<'_>, quote: impl Fn(&str) -> String) -> Vec<String> {
+pub fn narrowed(selected: &SelectionSummary<'_>, quote: impl Fn(&str) -> String) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(during) = &selected.during {
         let mut choice = Vec::new();
@@ -283,7 +283,12 @@ pub fn narrowed(selected: &Selected<'_>, quote: impl Fn(&str) -> String) -> Vec<
 
 /// TEXT-8 to TEXT-18: the answer of a command, after the head.
 /// `min_millionths` is the share below which a tree leaves rows out.
-pub fn answer(out: &mut String, answer: &Answer<'_>, selected: &Selected<'_>, min_millionths: u32) {
+pub fn answer(
+    out: &mut String,
+    answer: &Answer<'_>,
+    selected: &SelectionSummary<'_>,
+    min_millionths: u32,
+) {
     match answer {
         Answer::Functions(list) => functions(out, list, selected),
         Answer::Groups(list) => groups(out, list, selected),
@@ -325,14 +330,14 @@ pub fn span_names(out: &mut String, list: &SpanNames<'_>) {
             time(row.shortest_ns),
             time(row.longest_ns),
             tracks.join(","),
-            safe(row.name),
+            sanitize(row.name),
         ]);
     }
     table.render(out);
 }
 
 /// TEXT-18
-pub fn occurrences(out: &mut String, list: &SpanRows, selected: &Selected<'_>) {
+pub fn occurrences(out: &mut String, list: &SpanRows, selected: &SelectionSummary<'_>) {
     let _ = writeln!(
         out,
         "\nOccurrences in order of start ({} of {})",
@@ -356,14 +361,14 @@ pub fn occurrences(out: &mut String, list: &SpanRows, selected: &Selected<'_>) {
             time(end - start),
             row.samples.to_string(),
             weight(selected.unit, row.weight),
-            row.label.as_deref().map(safe).unwrap_or_default(),
+            row.label.as_deref().map(sanitize).unwrap_or_default(),
         ]);
     }
     table.render(out);
 }
 
 /// TEXT-7 to TEXT-9
-pub fn selection(out: &mut String, selected: &Selected<'_>) {
+pub fn selection(out: &mut String, selected: &SelectionSummary<'_>) {
     let _ = write!(out, "Selection: {}", numbers(&selected.tracks));
     if selected.explicit {
         let [start, end] = selected.range;
@@ -396,16 +401,16 @@ pub fn selection(out: &mut String, selected: &Selected<'_>) {
         Unit::Time | Unit::Bytes => writeln!(out, ", {total}"),
         Unit::Samples | Unit::Count => writeln!(out, ", weight {total}"),
     };
-    for line in narrowed(selected, |name| format!("\"{}\"", safe(name))) {
+    for line in narrowed(selected, |name| format!("\"{}\"", sanitize(name))) {
         let _ = writeln!(out, "{line}");
     }
     if let Some(filter) = &selected.filter {
         let mut parts = Vec::new();
         if let Some(text) = filter.focus {
-            parts.push(format!("focus \"{}\"", safe(text)));
+            parts.push(format!("focus \"{}\"", sanitize(text)));
         }
         if let Some(text) = filter.ignore {
-            parts.push(format!("ignore \"{}\"", safe(text)));
+            parts.push(format!("ignore \"{}\"", sanitize(text)));
         }
         let _ = writeln!(
             out,
@@ -434,7 +439,7 @@ pub fn selection(out: &mut String, selected: &Selected<'_>) {
 }
 
 /// TEXT-10
-pub fn functions(out: &mut String, list: &Functions<'_>, selected: &Selected<'_>) {
+pub fn functions(out: &mut String, list: &Functions<'_>, selected: &SelectionSummary<'_>) {
     if selected.weight == 0 {
         out.push_str("\nThe selection holds no samples.\n");
         return;
@@ -464,7 +469,7 @@ pub fn functions(out: &mut String, list: &Functions<'_>, selected: &Selected<'_>
 }
 
 /// TEXT-16
-pub fn groups(out: &mut String, list: &Groups<'_>, selected: &Selected<'_>) {
+pub fn groups(out: &mut String, list: &Groups<'_>, selected: &SelectionSummary<'_>) {
     if selected.weight == 0 {
         out.push_str("\nThe selection holds no samples.\n");
         return;
@@ -496,7 +501,7 @@ pub fn groups(out: &mut String, list: &Groups<'_>, selected: &Selected<'_>) {
             if row.name.is_empty() {
                 "(unknown)".to_owned()
             } else {
-                safe(row.name)
+                sanitize(row.name)
             },
         ]);
     }
@@ -571,7 +576,7 @@ fn nested<R>(
 }
 
 /// TEXT-12
-pub fn tree(out: &mut String, tree: &Tree<'_>, selected: &Selected<'_>, millionths: u32) {
+pub fn tree(out: &mut String, tree: &Tree<'_>, selected: &SelectionSummary<'_>, millionths: u32) {
     if selected.weight == 0 {
         out.push_str("\nThe selection holds no samples.\n");
         return;
@@ -611,7 +616,12 @@ pub fn tree(out: &mut String, tree: &Tree<'_>, selected: &Selected<'_>, milliont
 }
 
 /// TEXT-13
-pub fn callers(out: &mut String, list: &CallerRows<'_>, selected: &Selected<'_>, millionths: u32) {
+pub fn callers(
+    out: &mut String,
+    list: &CallerRows<'_>,
+    selected: &SelectionSummary<'_>,
+    millionths: u32,
+) {
     if selected.weight == 0 {
         out.push_str("\nThe selection holds no samples.\n");
         return;
@@ -646,7 +656,7 @@ pub fn callers(out: &mut String, list: &CallerRows<'_>, selected: &Selected<'_>,
 }
 
 /// TEXT-15
-pub fn stacks(out: &mut String, list: &Stacks<'_>, selected: &Selected<'_>) {
+pub fn stacks(out: &mut String, list: &Stacks<'_>, selected: &SelectionSummary<'_>) {
     if selected.weight == 0 {
         out.push_str("\nThe selection holds no samples.\n");
         return;
@@ -698,7 +708,12 @@ pub fn points(grew: bool, size: u128, whole: u128) -> String {
 }
 
 /// DIFF-8
-pub fn diff(out: &mut String, diff: &Diff<'_>, before: &Selected<'_>, after: &Selected<'_>) {
+pub fn diff(
+    out: &mut String,
+    diff: &Diff<'_>,
+    before: &SelectionSummary<'_>,
+    after: &SelectionSummary<'_>,
+) {
     let unit = after.unit;
     let (whole_b, whole_a) = (before.weight, after.weight);
     if whole_b.abs_diff(whole_a) > whole_b.max(whole_a) / 10 {
@@ -737,13 +752,13 @@ pub fn diff(out: &mut String, diff: &Diff<'_>, before: &Selected<'_>, after: &Se
         let share = if whole_b == 0 || whole_a == 0 {
             "-".to_owned()
         } else {
-            let (grew, size) = share_change(b, whole_b, a, whole_a);
+            let ShareChange { grew, size } = share_change(b, whole_b, a, whole_a);
             points(grew, size, u128::from(whole_b) * u128::from(whole_a))
         };
         let mut name = if row.module.is_empty() {
-            safe(row.name)
+            sanitize(row.name)
         } else {
-            format!("{}  {}", safe(row.name), safe(row.module))
+            format!("{}  {}", sanitize(row.name), sanitize(row.module))
         };
         match row.status {
             Status::New => name.push_str("  (new)"),
@@ -788,12 +803,15 @@ mod tests {
 
     #[test]
     fn text_2_names_cannot_break_a_line_or_reorder_it() {
-        assert_eq!(safe("a\tb\nc\u{1b}[31m"), "a\u{FFFD}b\u{FFFD}c\u{FFFD}[31m");
         assert_eq!(
-            safe("x\u{202E}y\u{2066}z\u{200F}"),
+            sanitize("a\tb\nc\u{1b}[31m"),
+            "a\u{FFFD}b\u{FFFD}c\u{FFFD}[31m"
+        );
+        assert_eq!(
+            sanitize("x\u{202E}y\u{2066}z\u{200F}"),
             "x\u{FFFD}y\u{FFFD}z\u{FFFD}"
         );
-        assert_eq!(safe("函数 λ <T as U>::f"), "函数 λ <T as U>::f");
+        assert_eq!(sanitize("函数 λ <T as U>::f"), "函数 λ <T as U>::f");
     }
 
     #[test]

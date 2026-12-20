@@ -24,7 +24,7 @@ pub enum Tracks {
 pub struct Pick<'a> {
     pub tracks: Tracks,
     /// PICK-6: bounds on the recording clock. Either may be open.
-    pub range: Option<(Option<u64>, Option<u64>)>,
+    pub range: Option<AskedRange>,
     pub focus: Option<&'a str>,
     pub ignore: Option<&'a str>,
     /// PICK-10: only while a span of this name was open.
@@ -32,19 +32,33 @@ pub struct Pick<'a> {
     /// PICK-12: which of its occurrences.
     pub choice: Choice,
     /// PICK-13: the spans are those of another recording.
-    pub spans: Option<Elsewhere<'a>>,
+    pub spans: Option<SpanSource<'a>>,
 }
 
-/// PICK-13: another recording of the same run, and one instant that
-/// both recorded.
+/// PICK-6: a stretch of the clock as it was asked for, in ticks. A
+/// bound that was not given is that end of the recording.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AskedRange {
+    pub start: Option<u64>,
+    pub end: Option<u64>,
+}
+
+/// PICK-13: one instant that two recordings of a run both recorded, in
+/// nanoseconds as each writes its clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Anchor {
+    /// on the clock of the recording that has the spans.
+    pub there_ns: u64,
+    /// on the clock of the recording that is asked.
+    pub here_ns: u64,
+}
+
+/// PICK-13: another recording of the same run, which has the spans.
 #[derive(Clone, Copy, Debug)]
-pub struct Elsewhere<'a> {
+pub struct SpanSource<'a> {
     pub profile: &'a Profile,
     pub path: &'a str,
-    /// the instant in nanoseconds as each recording writes its clock:
-    /// first on the clock of the spans, then on the clock of the
-    /// recording that is asked.
-    pub anchor: (u64, u64),
+    pub anchor: Anchor,
 }
 
 /// PICK-9: what of a selection lies on the clock.
@@ -160,7 +174,20 @@ impl fmt::Display for PickError {
     }
 }
 
-impl std::error::Error for PickError {}
+impl std::error::Error for PickError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Select(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<SelectError> for PickError {
+    fn from(error: SelectError) -> Self {
+        Self::Select(error)
+    }
+}
 
 /// A selection and how it came about.
 #[derive(Clone, Debug)]
@@ -251,21 +278,21 @@ fn narrow<'p>(
     span_tracks: Vec<TrackId>,
 ) -> Result<(Selection<'p>, Narrowed), PickError> {
     let profile = selection.profile();
-    let source = pick.spans.map_or(profile, |elsewhere| elsewhere.profile);
+    let span_profile = pick.spans.map_or(profile, |source| source.profile);
     // PICK-11: when a selected track is on a thread that has the span,
     // only that thread's occurrences count.
     let near: Vec<TrackId> = span_tracks
         .iter()
         .copied()
         .filter(|&span_track| {
-            let span_track = source.track(span_track);
+            let span_track = span_profile.track(span_track);
             selection
                 .tracks()
                 .any(|track| same_thread(track, span_track))
         })
         .collect();
     let used = if near.is_empty() { span_tracks } else { near };
-    let found = occurrences(source, &used, name);
+    let found = occurrences(span_profile, &used, name);
     let found_count = found.len();
     // PICK-12: a number that nothing has is a mistake, not a choice
     // that keeps less.
@@ -277,7 +304,7 @@ fn narrow<'p>(
             found: found_count,
         });
     }
-    let chosen = pick.choice.of(source, found);
+    let chosen = pick.choice.of(span_profile, found);
     if chosen.is_empty() {
         return Err(PickError::NoOccurrence {
             name: name.into(),
@@ -286,18 +313,20 @@ fn narrow<'p>(
     }
     // PICK-13: a tick of the spans, plus this, is a tick of the
     // selection. both clocks count from their first tick.
-    let shift = pick.spans.map_or(0, |elsewhere| {
-        let (there, here) = elsewhere.anchor;
-        (source.origin() - i128::from(there)) + (i128::from(here) - profile.origin())
+    let shift = pick.spans.map_or(0, |source| {
+        let Anchor { there_ns, here_ns } = source.anchor;
+        (span_profile.origin() - i128::from(there_ns)) + (i128::from(here_ns) - profile.origin())
     });
     let moved = |tick: u64| u64::try_from((i128::from(tick) + shift).max(0)).unwrap_or(u64::MAX);
     let on_clock: Vec<PlacedOccurrence> = chosen
         .iter()
         .map(|occurrence| PlacedOccurrence {
             number: occurrence.number,
-            track: occurrence.track.index() + 1,
+            track: occurrence.track.number(),
             range: moved(occurrence.range.start)..moved(occurrence.range.end),
-            label: occurrence.label.map(|label| source.label(label).into()),
+            label: occurrence
+                .label
+                .map(|label| span_profile.label(label).into()),
         })
         .filter(|placed| !placed.range.is_empty())
         .collect();
@@ -312,9 +341,9 @@ fn narrow<'p>(
     };
     let inside = on_clock.iter().filter(reaches).count();
     let windows: Vec<_> = on_clock.iter().map(|placed| placed.range.clone()).collect();
-    let selection = selection.within(&windows).map_err(PickError::Select)?;
+    let selection = selection.within(&windows)?;
     let narrowed = Narrowed {
-        tracks: used.iter().map(|id| id.index() + 1).collect(),
+        tracks: used.iter().map(|id| id.number()).collect(),
         found: found_count,
         chosen: chosen.len(),
         outside: chosen.len() - inside,
@@ -329,9 +358,9 @@ pub fn pick<'p>(profile: &'p Profile, pick: &Pick<'_>) -> Result<Picked<'p>, Pic
     let clocked = pick.range.is_some() || pick.during.is_some();
     let all: Vec<TrackId> = profile.track_ids().collect();
     // PICK-13: the recording that has the spans.
-    let source = pick.spans.map_or(profile, |elsewhere| elsewhere.profile);
+    let span_profile = pick.spans.map_or(profile, |source| source.profile);
     let span_tracks = match pick.during {
-        Some(name) => span_tracks(source, name)?,
+        Some(name) => span_tracks(span_profile, name)?,
         None => Vec::new(),
     };
     let mut tracks = Vec::new();
@@ -353,7 +382,7 @@ pub fn pick<'p>(profile: &'p Profile, pick: &Pick<'_>) -> Result<Picked<'p>, Pic
                 track.kind() == Kind::Points
                     && span_tracks
                         .iter()
-                        .any(|&span_track| same_thread(track, source.track(span_track)))
+                        .any(|&span_track| same_thread(track, span_profile.track(span_track)))
             };
             let near = profile.preferred().filter(sampled).or_else(|| {
                 profile
@@ -371,7 +400,7 @@ pub fn pick<'p>(profile: &'p Profile, pick: &Pick<'_>) -> Result<Picked<'p>, Pic
         }
     }
     let Some(&head) = tracks.first() else {
-        return Err(PickError::Select(SelectError::NoTracks));
+        return Err(SelectError::NoTracks.into());
     };
     let same = |id: &TrackId| profile.track(*id).compatible(profile.track(head));
     if pick.tracks == Tracks::All {
@@ -380,12 +409,12 @@ pub fn pick<'p>(profile: &'p Profile, pick: &Pick<'_>) -> Result<Picked<'p>, Pic
     if clocked && profile.track(head).kind() == Kind::Aggregate {
         return Err(PickError::NoClock {
             needs: ClockFor::of(pick),
-            track: Some(head.index() + 1),
+            track: Some(head.number()),
         });
     }
     let range = match pick.range {
         None => None,
-        Some((start, end)) => {
+        Some(AskedRange { start, end }) => {
             let (start, end) = (start.unwrap_or(0), end.unwrap_or(u64::MAX));
             if start >= end {
                 return Err(PickError::Outside {

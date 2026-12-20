@@ -1,7 +1,7 @@
 //! Two selections compared function by function.
 
 use super::RowLimit;
-use crate::{Cost, Costs, Profile, Selection, Unit};
+use crate::{Cost, Costs, Selection, Unit};
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -82,39 +82,43 @@ pub struct DiffRow<'a> {
 /// One side of a comparison.
 #[derive(Clone, Copy)]
 pub struct Side<'a> {
-    pub profile: &'a Profile,
     pub selection: &'a Selection<'a>,
     pub costs: &'a Costs,
 }
 
-/// DIFF-5: how much the share of `a` in `whole_a` differs from that of
-/// `b` in `whole_b`, as a numerator over `whole_a * whole_b`, and
-/// whether it grew.
-pub fn share_change(b: u64, whole_b: u64, a: u64, whole_a: u64) -> (bool, u128) {
-    let left = u128::from(b) * u128::from(whole_a);
-    let right = u128::from(a) * u128::from(whole_b);
-    (right > left, left.abs_diff(right))
+/// DIFF-5: how a share of one whole differs from a share of another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShareChange {
+    /// the share after is the larger one.
+    pub grew: bool,
+    /// the difference of the shares, as a numerator over the product
+    /// of the two wholes.
+    pub size: u128,
 }
 
-/// DIFF-1 to DIFF-7.
-pub fn diff<'a>(
-    before: Side<'a>,
-    after: Side<'a>,
-    aliases: &'a [(String, String)],
-    sort: DiffSort,
-    limit: RowLimit,
-) -> Result<Diff<'a>, DiffError> {
-    let (units, events) = (
-        (before.selection.unit(), after.selection.unit()),
-        (before.selection.event(), after.selection.event()),
-    );
-    if units.0 != units.1 {
+/// DIFF-5: how much the share of `a` in `whole_a` differs from that of
+/// `b` in `whole_b`.
+pub fn share_change(b: u64, whole_b: u64, a: u64, whole_a: u64) -> ShareChange {
+    let left = u128::from(b) * u128::from(whole_a);
+    let right = u128::from(a) * u128::from(whole_b);
+    ShareChange {
+        grew: right > left,
+        size: left.abs_diff(right),
+    }
+}
+
+/// DIFF-2: two selections compare when they measure the same,
+/// and by share only when both hold something. Gives the totals of the
+/// two, before and after.
+fn comparable(before: Side<'_>, after: Side<'_>, sort: DiffSort) -> Result<(u64, u64), DiffError> {
+    let (unit_b, unit_a) = (before.selection.unit(), after.selection.unit());
+    if unit_b != unit_a {
         return Err(DiffError::Units {
-            before: units.0,
-            after: units.1,
+            before: unit_b,
+            after: unit_a,
         });
     }
-    if let (Some(b), Some(a)) = events
+    if let (Some(b), Some(a)) = (before.selection.event(), after.selection.event())
         && b != a
     {
         return Err(DiffError::Events {
@@ -126,13 +130,26 @@ pub fn diff<'a>(
     if sort == DiffSort::Share && (whole_b == 0 || whole_a == 0) {
         return Err(DiffError::Empty);
     }
+    Ok((whole_b, whole_a))
+}
+
+/// DIFF-1 to DIFF-7.
+pub fn diff<'a>(
+    before: Side<'a>,
+    after: Side<'a>,
+    aliases: &'a [(String, String)],
+    sort: DiffSort,
+    limit: RowLimit,
+) -> Result<Diff<'a>, DiffError> {
+    let (whole_b, whole_a) = comparable(before, after, sort)?;
     // DIFF-3: a function is a name and a module.
     let mut keys = HashMap::<(&str, &str), u32>::new();
     let mut names = Vec::<(&str, &str)>::new();
     let mut group = |side: Side<'a>, rename: &dyn Fn(&'a str) -> &'a str| {
-        let mut group_of = vec![u32::MAX; side.profile.symbols().len()];
+        let profile = side.selection.profile();
+        let mut group_of = vec![u32::MAX; profile.symbols().len()];
         for &id in side.costs.functions() {
-            let symbol = side.profile.symbol(id);
+            let symbol = profile.symbol(id);
             let key = (&*symbol.name, rename(&symbol.module));
             group_of[id.index()] = *keys.entry(key).or_insert_with(|| {
                 names.push(key);
@@ -162,14 +179,16 @@ pub fn diff<'a>(
     let groups_a = group(after, &|module| module);
     let costs_b = before
         .costs
-        .by_group(before.profile, &groups_b, names.len());
-    let costs_a = after.costs.by_group(after.profile, &groups_a, names.len());
+        .by_group(before.selection.profile(), &groups_b, names.len());
+    let costs_a = after
+        .costs
+        .by_group(after.selection.profile(), &groups_a, names.len());
     // DIFF-5, DIFF-6
     let mut rows: Vec<(u128, DiffRow<'a>)> = Vec::new();
     for (i, &(name, module)) in names.iter().enumerate() {
         let (b, a) = (costs_b[i], costs_a[i]);
         let size = match sort {
-            DiffSort::Share => share_change(b.own, whole_b, a.own, whole_a).1,
+            DiffSort::Share => share_change(b.own, whole_b, a.own, whole_a).size,
             DiffSort::Weight => u128::from(b.own.abs_diff(a.own)),
         };
         if size == 0 {
