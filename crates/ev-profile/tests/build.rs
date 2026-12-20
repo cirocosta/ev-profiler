@@ -1,0 +1,510 @@
+//! Building a profile: symbols, paths, tracks, the clock and limits.
+//! Rule ids are from docs/spec/model.md.
+// fixtures name a builder, a track, a profile and symbols with one letter.
+#![allow(clippy::many_single_char_names)]
+
+use ev_profile::{
+    BuildError, Builder, Kind, Limit, Limits, PathId, SymbolRef, ThreadCpu, TrackSpec, Unit,
+};
+
+fn sym(name: &str) -> SymbolRef<'_> {
+    SymbolRef::new(name)
+}
+
+fn limit<T>(limit: Limit, max: u64) -> Result<T, BuildError> {
+    Err(BuildError::Limit { limit, max })
+}
+
+fn track(name: &str, kind: Kind, unit: Unit) -> TrackSpec<'_> {
+    TrackSpec::new(name, kind, unit)
+}
+
+#[test]
+fn sym_1_every_field_identifies_a_symbol() {
+    let mut b = Builder::new("test");
+    let plain = b.symbol(sym("visit")).unwrap();
+    let variants = [
+        sym("visit").module("app"),
+        sym("visit").file("tree.rs", 0),
+        sym("visit").file("tree.rs", 19),
+        sym("visit").module("app").file("tree.rs", 19),
+    ];
+    let mut ids = vec![plain];
+    for variant in variants {
+        let id = b.symbol(variant).unwrap();
+        assert!(!ids.contains(&id), "{variant:?}");
+        assert_eq!(b.symbol(variant).unwrap(), id);
+        ids.push(id);
+    }
+    assert_eq!(b.symbol(sym("visit")).unwrap(), plain);
+}
+
+#[test]
+fn sym_2_a_name_is_required_and_the_rest_may_be_unknown() {
+    let mut b = Builder::new("test");
+    for name in ["", " ", "\t\n"] {
+        assert_eq!(b.symbol(sym(name)), Err(BuildError::EmptyName));
+    }
+    let id = b.symbol(sym("f")).unwrap();
+    let path = b.path(&[id]).unwrap();
+    let t = b.track(track("t", Kind::Aggregate, Unit::Count)).unwrap();
+    b.add(t, 1, path).unwrap();
+    let p = b.finish().unwrap();
+    let symbol = p.symbol(id);
+    assert_eq!(
+        (&*symbol.name, &*symbol.module, &*symbol.file, symbol.line),
+        ("f", "", "", 0)
+    );
+}
+
+#[test]
+fn sym_4_a_discriminator_separates_equal_symbols_within_one_import() {
+    let mut b = Builder::new("test");
+    let a = b.symbol_in(sym("run").file("main.rs", 1), Some(1)).unwrap();
+    let z = b.symbol_in(sym("run").file("main.rs", 1), Some(2)).unwrap();
+    let none = b.symbol(sym("run").file("main.rs", 1)).unwrap();
+    assert_ne!(a, z);
+    assert_ne!(a, none);
+    assert_eq!(
+        b.symbol_in(sym("run").file("main.rs", 1), Some(2)).unwrap(),
+        z
+    );
+}
+
+#[test]
+fn path_1_2_3_paths_are_interned_and_keep_recursion() {
+    let mut b = Builder::new("test");
+    let a = b.symbol(sym("a")).unwrap();
+    let z = b.symbol(sym("z")).unwrap();
+    let aa = b.path(&[a, a]).unwrap();
+    let one = b.path(&[a]).unwrap();
+    assert_ne!(aa, one);
+    assert!(aa > one);
+    assert_eq!(b.push(one, a).unwrap(), aa);
+    assert_eq!(b.path(&[a, a]).unwrap(), aa);
+    let az = b.path(&[a, z]).unwrap();
+    let t = b.track(track("t", Kind::Aggregate, Unit::Count)).unwrap();
+    b.add(t, 1, aa).unwrap();
+    b.add(t, 1, az).unwrap();
+    let p = b.finish().unwrap();
+    assert_eq!(p.frames(aa), [a, a]);
+    assert_eq!(p.frames(az), [a, z]);
+    assert_eq!(p.callers(az).collect::<Vec<_>>(), [z, a]);
+    assert_eq!(
+        (p.depth(PathId::ROOT), p.depth(one), p.depth(aa)),
+        (0, 1, 2)
+    );
+    assert_eq!(p.parent(aa), one);
+    assert_eq!(p.parent(one), PathId::ROOT);
+    assert_eq!(p.leaf(PathId::ROOT), None);
+    assert_eq!(p.frames(PathId::ROOT), []);
+}
+
+#[test]
+fn path_4_depth_is_limited() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(sym("f")).unwrap();
+    let deepest = b.path(&[f; 1024]).unwrap();
+    assert_eq!(
+        b.push(deepest, f),
+        Err(BuildError::Limit {
+            limit: Limit::Depth,
+            max: 1024
+        })
+    );
+}
+
+#[test]
+fn unknown_ids_are_refused() {
+    let mut other = Builder::new("other");
+    for name in ["a", "b", "c"] {
+        other.symbol(sym(name)).unwrap();
+    }
+    let stranger = other.symbol(sym("d")).unwrap();
+    let ab = {
+        let a = other.symbol(sym("a")).unwrap();
+        let b = other.symbol(sym("b")).unwrap();
+        other.path(&[a, b]).unwrap()
+    };
+    let foreign_track = {
+        other
+            .track(track("0", Kind::Points, Unit::Samples))
+            .unwrap();
+        other
+            .track(track("1", Kind::Points, Unit::Samples))
+            .unwrap()
+    };
+    let mut b = Builder::new("test");
+    let f = b.symbol(sym("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let t = b.track(track("t", Kind::Points, Unit::Samples)).unwrap();
+    assert_eq!(
+        b.push(PathId::ROOT, stranger),
+        Err(BuildError::Unknown("symbol"))
+    );
+    assert_eq!(b.push(ab, f), Err(BuildError::Unknown("call path")));
+    assert_eq!(b.point(t, 0, 1, ab), Err(BuildError::Unknown("call path")));
+    assert_eq!(
+        b.point(foreign_track, 0, 1, path),
+        Err(BuildError::Unknown("track"))
+    );
+    assert_eq!(b.mark(t, 0, stranger), Err(BuildError::Unknown("symbol")));
+    assert_eq!(
+        b.mark(foreign_track, 0, f),
+        Err(BuildError::Unknown("track"))
+    );
+}
+
+#[test]
+fn track_1_2_intervals_measure_time_and_tracks_have_names() {
+    let mut b = Builder::new("test");
+    for unit in [Unit::Samples, Unit::Bytes, Unit::Count] {
+        assert_eq!(
+            b.track(track("t", Kind::Intervals, unit)),
+            Err(BuildError::IntervalsNeedTime)
+        );
+    }
+    assert_eq!(
+        b.track(track(" ", Kind::Points, Unit::Time)),
+        Err(BuildError::EmptyName)
+    );
+}
+
+#[test]
+fn track_4_a_track_keeps_what_the_format_says_about_its_thread() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(sym("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let spec = track("worker", Kind::Points, Unit::Samples)
+        .event("cycles:u")
+        .thread(Some(7), Some(9))
+        .process("app");
+    let t = b.track(spec).unwrap();
+    b.point(t, 0, 1, path).unwrap();
+    let p = b.finish().unwrap();
+    let t = &p.tracks()[0];
+    assert_eq!(t.name(), "worker");
+    assert_eq!(t.event(), Some("cycles:u"));
+    assert_eq!((t.thread().pid, t.thread().tid), (Some(7), Some(9)));
+    assert_eq!(&*t.thread().process, "app");
+}
+
+#[test]
+fn track_5_6_samples_need_a_path_a_weight_and_a_total_that_fits() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(sym("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let count = b.track(track("n", Kind::Aggregate, Unit::Count)).unwrap();
+    let spans = b.track(track("t", Kind::Intervals, Unit::Time)).unwrap();
+    assert_eq!(b.add(count, 1, PathId::ROOT), Err(BuildError::NoPath));
+    assert_eq!(b.add(count, 0, path), Err(BuildError::NoWeight));
+    assert_eq!(b.span(spans, 1..1, path), Err(BuildError::NoWeight));
+    #[allow(clippy::reversed_empty_ranges)]
+    let reversed = 2..1;
+    assert_eq!(b.span(spans, reversed, path), Err(BuildError::Reversed));
+    assert_eq!(
+        b.span(count, 0..1, path),
+        Err(BuildError::WrongKind {
+            track: Kind::Aggregate,
+            sample: Kind::Intervals
+        })
+    );
+    b.add(count, u64::MAX, path).unwrap();
+    assert_eq!(b.add(count, 1, path), Err(BuildError::TotalOverflow));
+}
+
+#[test]
+fn track_7_marks_need_a_clock() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(sym("f")).unwrap();
+    let folded = b.track(track("n", Kind::Aggregate, Unit::Count)).unwrap();
+    assert_eq!(b.mark(folded, 0, f), Err(BuildError::MarkWithoutClock));
+}
+
+#[test]
+fn track_8_thread_cpu_deltas_move_with_their_samples() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(sym("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let t = b.track(track("t", Kind::Points, Unit::Samples)).unwrap();
+    for (at, weight) in [(30, 3), (10, 1), (20, 2), (10, 4)] {
+        b.point(t, at, weight, path).unwrap();
+    }
+    let cpu = ThreadCpu {
+        deltas_ns: vec![Some(300), None, Some(0), Some(400)],
+        raw_ns: 900,
+        missing: 1,
+    };
+    b.thread_cpu(t, cpu.clone()).unwrap();
+    assert!(matches!(
+        b.thread_cpu(t, cpu.clone()),
+        Err(BuildError::ThreadCpu(_))
+    ));
+    let folded = b.track(track("n", Kind::Aggregate, Unit::Count)).unwrap();
+    assert!(matches!(
+        b.thread_cpu(folded, cpu),
+        Err(BuildError::ThreadCpu(_))
+    ));
+    let p = b.finish().unwrap();
+    let t = &p.tracks()[0];
+    let weights: Vec<_> = t.samples().iter().map(|s| s.weight).collect();
+    assert_eq!(weights, [1, 4, 2, 3]);
+    let cpu = t.cpu().unwrap();
+    assert_eq!(cpu.deltas_ns, [None, Some(400), Some(0), Some(300)]);
+    assert_eq!(
+        (cpu.attributed_ns(), cpu.raw_ns, cpu.missing),
+        (700, 900, 1)
+    );
+}
+
+#[test]
+fn track_8_a_delta_column_must_match_its_samples() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(sym("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let t = b.track(track("t", Kind::Points, Unit::Samples)).unwrap();
+    b.point(t, 0, 1, path).unwrap();
+    b.thread_cpu(t, ThreadCpu::default()).unwrap();
+    assert!(matches!(b.finish(), Err(BuildError::ThreadCpu(_))));
+}
+
+#[test]
+fn track_9_empty_tracks_are_dropped_and_an_empty_profile_is_an_error() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(sym("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    b.track(track("empty", Kind::Points, Unit::Samples))
+        .unwrap();
+    let marks = b
+        .track(track("marks", Kind::Points, Unit::Samples))
+        .unwrap();
+    let used = b
+        .track(track("used", Kind::Aggregate, Unit::Count))
+        .unwrap();
+    b.mark(marks, 5, f).unwrap();
+    b.add(used, 1, path).unwrap();
+    let p = b.finish().unwrap();
+    let names: Vec<_> = p.tracks().iter().map(ev_profile::Track::name).collect();
+    assert_eq!(names, ["marks", "used"]);
+
+    let mut b = Builder::new("test");
+    b.track(track("empty", Kind::Points, Unit::Samples))
+        .unwrap();
+    assert_eq!(b.finish().unwrap_err(), BuildError::Empty);
+}
+
+#[test]
+fn clock_1_to_4_timed_tracks_share_a_rebased_clock() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(sym("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let cpu = b.track(track("cpu", Kind::Points, Unit::Samples)).unwrap();
+    let work = b.track(track("work", Kind::Intervals, Unit::Time)).unwrap();
+    let bytes = b
+        .track(track("bytes", Kind::Aggregate, Unit::Bytes))
+        .unwrap();
+    let marks = b
+        .track(track("marks", Kind::Points, Unit::Samples))
+        .unwrap();
+    let base = u64::MAX - 42;
+    b.point(cpu, base + 7, 2, path).unwrap();
+    b.point(cpu, base + 3, 1, path).unwrap();
+    b.span(work, base + 6..base + 20, path).unwrap();
+    b.span(work, base + 1..base + 6, path).unwrap();
+    b.add(bytes, 8, path).unwrap();
+    b.add(bytes, 5, path).unwrap();
+    b.mark(marks, base, f).unwrap();
+    let p = b.finish().unwrap();
+    assert_eq!(p.origin(), i128::from(base));
+    assert_eq!(p.duration(), 20);
+    let [cpu, work, bytes, marks] = p.tracks() else {
+        panic!()
+    };
+    assert_eq!(cpu.samples()[0].at, 3);
+    assert_eq!(cpu.total(), 3);
+    assert_eq!(work.samples()[0].at, 1);
+    assert_eq!(work.total(), 19);
+    // CLOCK-8: an aggregate is positioned by the weight before it.
+    assert_eq!(bytes.samples()[1].at, 8);
+    assert_eq!(bytes.total(), 13);
+    assert_eq!(marks.marks()[0].at, 0);
+    assert_eq!(p.domain(cpu), 0..20);
+    assert_eq!(p.domain(work), 0..20);
+    assert_eq!(p.domain(bytes), 0..13);
+}
+
+#[test]
+fn clock_3_equal_positions_keep_input_order() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(sym("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let t = b.track(track("t", Kind::Points, Unit::Samples)).unwrap();
+    for (at, weight) in [(5, 1), (2, 2), (5, 3), (2, 4), (5, 5)] {
+        b.point(t, at, weight, path).unwrap();
+    }
+    b.mark(t, 9, f).unwrap();
+    b.mark(t, 4, f).unwrap();
+    let p = b.finish().unwrap();
+    let t = &p.tracks()[0];
+    let rows: Vec<_> = t.samples().iter().map(|s| (s.at, s.weight)).collect();
+    assert_eq!(rows, [(0, 2), (0, 4), (3, 1), (3, 3), (3, 5)]);
+    assert_eq!(t.marks().iter().map(|m| m.at).collect::<Vec<_>>(), [2, 7]);
+}
+
+#[test]
+fn clock_5_a_declared_tick_extends_the_clock_without_a_cost() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(sym("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let t = b.track(track("t", Kind::Points, Unit::Time)).unwrap();
+    b.clock(100);
+    b.clock(180);
+    b.clock(90);
+    b.point(t, 103, 500, path).unwrap();
+    b.point(t, 140, 300, path).unwrap();
+    let p = b.finish().unwrap();
+    assert_eq!(p.origin(), 90);
+    assert_eq!(p.duration(), 91);
+    assert_eq!(p.tracks()[0].extent(), 13..51);
+    assert_eq!(p.tracks()[0].total(), 800);
+}
+
+#[test]
+fn clock_6_intervals_on_one_track_do_not_overlap() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(sym("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let t = b
+        .track(track("spans", Kind::Intervals, Unit::Time))
+        .unwrap();
+    b.span(t, 14..22, path).unwrap();
+    b.span(t, 21..23, path).unwrap();
+    assert_eq!(
+        b.finish().unwrap_err(),
+        BuildError::Overlap {
+            track: "spans".into(),
+            at: 7
+        }
+    );
+}
+
+#[test]
+fn clock_6_touching_intervals_are_not_an_overlap() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(sym("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let t = b
+        .track(track("spans", Kind::Intervals, Unit::Time))
+        .unwrap();
+    b.span(t, 4..12, path).unwrap();
+    b.span(t, 12..13, path).unwrap();
+    assert_eq!(b.finish().unwrap().duration(), 9);
+}
+
+#[test]
+fn clock_7_the_last_tick_is_a_valid_origin_but_not_a_valid_offset() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(sym("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let t = b.track(track("t", Kind::Points, Unit::Samples)).unwrap();
+    b.point(t, u64::MAX, 1, path).unwrap();
+    let p = b.finish().unwrap();
+    assert_eq!(p.origin(), i128::from(u64::MAX));
+    assert_eq!(p.domain(&p.tracks()[0]), 0..1);
+
+    for mark in [false, true] {
+        let mut b = Builder::new("test");
+        let f = b.symbol(sym("f")).unwrap();
+        let path = b.path(&[f]).unwrap();
+        let t = b.track(track("t", Kind::Points, Unit::Samples)).unwrap();
+        b.point(t, 0, 1, path).unwrap();
+        if mark {
+            b.mark(t, u64::MAX, f).unwrap();
+        } else {
+            b.point(t, u64::MAX, 1, path).unwrap();
+        }
+        assert_eq!(b.finish().unwrap_err(), BuildError::ClockOverflow);
+    }
+
+    let mut b = Builder::new("test");
+    let f = b.symbol(sym("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let t = b.track(track("t", Kind::Points, Unit::Samples)).unwrap();
+    b.point(t, 0, 1, path).unwrap();
+    b.clock(u64::MAX);
+    assert_eq!(b.finish().unwrap_err(), BuildError::ClockOverflow);
+}
+
+#[test]
+fn limit_1_each_table_has_a_ceiling_that_names_itself() {
+    let limits = Limits {
+        records: 3,
+        symbols: 2,
+        paths: 3,
+        depth: 2,
+        tracks: 2,
+        label_bytes: 8,
+        text_bytes: 20,
+    };
+    let mut b = Builder::with_limits("test", limits);
+    assert_eq!(b.symbol(sym("123456789")), limit(Limit::LabelBytes, 8));
+    assert_eq!(
+        b.symbol(sym("1234").module("56").file("789", 1)),
+        limit(Limit::LabelBytes, 8)
+    );
+    let a = b.symbol(sym("aaaa")).unwrap();
+    let z = b.symbol(sym("zzzz")).unwrap();
+    assert_eq!(b.symbol(sym("c")), limit(Limit::Symbols, 2));
+    assert_eq!(b.symbol(sym("aaaa")), Ok(a));
+    let az = b.path(&[a, z]).unwrap();
+    assert_eq!(b.push(az, a), limit(Limit::Depth, 2));
+    let za = b.push(PathId::ROOT, z).unwrap();
+    assert_eq!(b.push(za, a), limit(Limit::Paths, 3));
+    let t = b
+        .track(track("12345678", Kind::Points, Unit::Samples))
+        .unwrap();
+    assert_eq!(
+        b.track(track("123456789", Kind::Points, Unit::Samples)),
+        limit(Limit::LabelBytes, 8)
+    );
+    // 8 bytes of symbols and 8 of track names are spent. 4 are left.
+    assert_eq!(
+        b.track(track("12345", Kind::Points, Unit::Samples)),
+        limit(Limit::TextBytes, 20)
+    );
+    b.track(track("1234", Kind::Points, Unit::Samples)).unwrap();
+    assert_eq!(
+        b.track(track("x", Kind::Points, Unit::Samples)),
+        limit(Limit::Tracks, 2)
+    );
+    b.point(t, 0, 1, az).unwrap();
+    b.mark(t, 0, a).unwrap();
+    b.point(t, 1, 1, az).unwrap();
+    assert_eq!(b.point(t, 2, 1, az), limit(Limit::Records, 3));
+    assert_eq!(b.mark(t, 2, a), limit(Limit::Records, 3));
+    assert_eq!(
+        BuildError::Limit {
+            limit: Limit::Records,
+            max: 3
+        }
+        .to_string(),
+        "the recording exceeds 3 samples and marks"
+    );
+}
+
+#[test]
+fn notes_past_the_limit_are_dropped() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(sym("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let t = b.track(track("t", Kind::Aggregate, Unit::Count)).unwrap();
+    b.add(t, 1, path).unwrap();
+    b.note("x".repeat(4097));
+    for i in 0..40 {
+        b.note(format!("note {i}"));
+    }
+    let p = b.finish().unwrap();
+    assert_eq!(p.notes().len(), 32);
+    assert_eq!(p.notes()[0], "note 0");
+    assert_eq!(p.format(), "test");
+}
