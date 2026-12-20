@@ -180,9 +180,18 @@ fn draw(bars: &[Bar], shown: &Range<u64>, width: u32, out: &mut Vec<Drawn>) -> u
         return u32::try_from(bars.len()).unwrap_or(u32::MAX);
     }
     let (mut i, mut hidden) = (0, 0usize);
+    // adjacent bars share a rounded edge. gaps and jumps over hidden
+    // bars still need a fresh conversion from weight to pixels.
+    let (mut end, mut column) = (0, 0);
     while let Some(&bar) = bars.get(i) {
-        let left = edge(shown, width, bar.offset);
-        let right = edge(shown, width, bar.end());
+        let left = if end == bar.offset {
+            column
+        } else {
+            edge(shown, width, bar.offset)
+        };
+        end = bar.end();
+        let right = edge(shown, width, end);
+        column = right;
         if left < right {
             let hidden = u32::try_from(std::mem::take(&mut hidden)).unwrap_or(u32::MAX);
             out.push(Drawn {
