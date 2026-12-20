@@ -583,6 +583,21 @@ fn folded_output_reads_back_as_folded_stacks() {
     };
     assert_eq!(text(&p), "main 2\nmain;a b;x;y 7\ntab bed name 1\n");
     assert_eq!(text(&q), "semi:colon 9\n");
+    // the output goes to a terminal as often as to a file: a name must
+    // not color it, move the cursor or turn the line around.
+    let mut b = Builder::new("test");
+    let hostile = b
+        .symbol(SymbolRef::new(
+            "esc\u{1b}[31m\u{9b}x\u{7f}\u{202e}y\u{2066}z",
+        ))
+        .unwrap();
+    let path = b.path(&[hostile]).unwrap();
+    let t = b.track(track("t", Kind::Aggregate, Unit::Count)).unwrap();
+    b.add(t, 1, path).unwrap();
+    assert_eq!(
+        text(&b.finish().unwrap()),
+        "esc\u{fffd}[31m\u{fffd}x\u{fffd}\u{fffd}y\u{fffd}z 1\n"
+    );
 }
 
 fn side<'a>(picked: &'a Picked<'a>, costs: &'a Costs) -> Side<'a> {

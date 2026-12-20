@@ -6,21 +6,16 @@ use crate::Answer;
 use evp_analysis::Sort;
 use evp_model::{Kind, Unit};
 use evp_query::{
-    CallerRows, Diff, DiffCost, DiffSort, Function, Functions, GroupBy, Groups, Omitted, Recording,
-    SelectionSummary, ShareChange, SpanNames, SpanRows, Stacks, Status, Tree, share_change,
+    CallerRows, Diff, DiffCost, DiffSort, Function, Functions, GroupBy, Groups, Omitted,
+    REPLACEMENT, Recording, SelectionSummary, ShareChange, SpanNames, SpanRows, Stacks, Status,
+    Tree, share_change, unsafe_to_print,
 };
 use std::fmt::Write as _;
 
 /// a name from a recording, made safe to print on one line.
 pub fn sanitize(name: &str) -> String {
     name.chars()
-        .map(|c| match c {
-            '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => {
-                '\u{FFFD}'
-            }
-            c if c.is_control() => '\u{FFFD}',
-            c => c,
-        })
+        .map(|c| if unsafe_to_print(c) { REPLACEMENT } else { c })
         .collect()
 }
 
@@ -858,6 +853,11 @@ mod tests {
             "x\u{FFFD}y\u{FFFD}z\u{FFFD}"
         );
         assert_eq!(sanitize("函数 λ <T as U>::f"), "函数 λ <T as U>::f");
+        // a line separator would start a row that the recording wrote.
+        assert_eq!(
+            sanitize("a\u{2028}b\u{2029}c\u{061C}d"),
+            "a\u{FFFD}b\u{FFFD}c\u{FFFD}d"
+        );
     }
 
     #[test]

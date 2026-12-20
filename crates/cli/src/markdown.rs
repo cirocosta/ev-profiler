@@ -8,7 +8,7 @@ use crate::text::{
 use evp_model::Unit;
 use evp_query::{
     Diff, DiffCost, DiffSort, Functions, Recording, SelectionSummary, ShareChange, Stacks, Status,
-    share_change,
+    share_change, unsafe_to_print,
 };
 use std::fmt::Write as _;
 
@@ -27,16 +27,7 @@ pub fn code(text: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            '\u{061C}'
-            | '\u{200E}'
-            | '\u{200F}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}' => {
-                let _ = write!(out, "\\u{{{:x}}}", u32::from(c));
-            }
-            c if c.is_control() => {
+            c if unsafe_to_print(c) => {
                 let _ = write!(out, "\\u{{{:x}}}", u32::from(c));
             }
             c => out.push(c),
