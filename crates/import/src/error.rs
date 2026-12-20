@@ -6,7 +6,7 @@ use std::fmt;
 
 /// how to turn a raw perf capture into text that can be read.
 pub const PERF_EXPORT: &str =
-    "perf script --ns -i perf.data -F comm,pid,tid,cpu,time,event,ip,sym,dso > perf.txt";
+    "perf script --ns -i perf.data -F comm,pid,tid,time,event,ip,sym,dso > perf.txt";
 
 /// what can be read, for the message that says nothing matched.
 pub(crate) const FORMATS: &str = "pprof, folded stacks, macOS sample, perf script, \

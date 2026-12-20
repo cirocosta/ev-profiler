@@ -10,7 +10,7 @@ query a recording are in [cli.md](cli.md).
 | `pprof` | Go `runtime/pprof`, `go tool pprof` | `go test -bench . -cpuprofile cpu.pprof` | one aggregate track per sample type |
 | `folded` | stack collapsing scripts, `ev-profiler folded` | one line per stack: `main;work 3` | one aggregate track |
 | `sample` | macOS `sample` | `sample PID 1 -file out.txt` | one aggregate track per thread |
-| `perf-script` | Linux `perf` | `perf record -g`, then `perf script --ns -i perf.data -F comm,pid,tid,cpu,time,event,ip,sym,dso > perf.txt` | timed samples per thread and event |
+| `perf-script` | Linux `perf` | `perf record -g`, then `perf script --ns -i perf.data -F comm,pid,tid,time,event,ip,sym,dso > perf.txt` | timed samples per thread and event |
 | `chrome-trace` | Chrome, Node, any writer of trace events | `node --trace-event-categories v8 app.js` | spans and marks per thread, embedded CPU profiles |
 | `cpuprofile` | V8 | `node --cpu-prof app.js` | timed samples, one track |
 | `firefox` | Firefox Profiler, Samply | save the profile from Firefox Profiler | samples and marks per thread |
@@ -206,8 +206,12 @@ Note: The profile covers 2.028 s.
 
 - **Tracks.** One per command, id and event: `ls 1234  cpu-clock`.
   Kind points, unit samples. The idle task (tid 0) gets a track per
-  CPU: `swapper 0 [CPU 1]  cpu-clock`. The tid is recorded, and the
-  pid when the id is printed as `PID/TID`.
+  CPU when the export includes it, as in `swapper 0 [CPU 1]  cpu-clock`.
+  The export includes the tid and, for `PID/TID`, the pid.
+  Some per-process
+  recordings lack CPU IDs. Requesting `cpu` from `perf script` then
+  fails. To distinguish idle threads, record with `--sample-cpu` and
+  add `cpu` after `tid` in the export field list.
 - **Weight.** 1 for each sample. A period, when printed, is ignored
   and a note says so.
 - **Clock.** The sample's timestamp: seconds, one to nine decimals.
@@ -393,7 +397,7 @@ column.
 $ printf '{"meta":{"version":24},"threads":[]}' | ev-profiler summary -
 ev-profiler: stdin: firefox: this is an unprocessed Gecko profile: it has meta.version and no meta.preprocessedProfileVersion. Load it in Firefox Profiler and save the profile from there
 $ printf 'sched:sched_switch: prev_comm=a\n' | ev-profiler summary - --format perf-script
-ev-profiler: stdin: perf-script: expected a timestamped perf event with IP, symbol and image on line 1. Export with: perf script --ns -i perf.data -F comm,pid,tid,cpu,time,event,ip,sym,dso > perf.txt
+ev-profiler: stdin: perf-script: expected a timestamped perf event with IP, symbol and image on line 1. Export with: perf script --ns -i perf.data -F comm,pid,tid,time,event,ip,sym,dso > perf.txt
 $ printf '{"nodes":[1],"samples":[]}' | ev-profiler summary -
 ev-profiler: stdin: cpuprofile: invalid CPU nodes at line 1, column 11
 ```
