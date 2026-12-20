@@ -77,7 +77,7 @@ fn optional<'a, T>(
 }
 
 /// A JSON integer from 0 to `max`. Anything else is a positional error.
-fn bounded(json: &mut Json<'_>, max: u64) -> Result<u64, Flaw> {
+fn integer_up_to(json: &mut Json<'_>, max: u64) -> Result<u64, Flaw> {
     json.peek()?;
     let at = json.offset();
     let value = json.unsigned()?;
@@ -89,8 +89,8 @@ fn bounded(json: &mut Json<'_>, max: u64) -> Result<u64, Flaw> {
 
 /// A row of a table that has `rows` rows. An integer that is no such
 /// row fails with `flaw`.
-fn index(json: &mut Json<'_>, rows: usize, flaw: &'static str) -> Result<u32, Flaw> {
-    let value = bounded(json, u64::from(u32::MAX))?;
+fn row_index(json: &mut Json<'_>, rows: usize, flaw: &'static str) -> Result<u32, Flaw> {
+    let value = integer_up_to(json, u64::from(u32::MAX))?;
     match u32::try_from(value) {
         Ok(row) if (row as usize) < rows => Ok(row),
         _ => Err(flaw.into()),
@@ -99,7 +99,7 @@ fn index(json: &mut Json<'_>, rows: usize, flaw: &'static str) -> Result<u32, Fl
 
 /// FIREFOX-16: a signed 32-bit integer or `null`. `null` and negative
 /// numbers both mean none.
-fn maybe(json: &mut Json<'_>) -> Result<u32, Flaw> {
+fn index_or_none(json: &mut Json<'_>) -> Result<u32, Flaw> {
     if json.null()? {
         return Ok(NONE);
     }
@@ -110,27 +110,27 @@ fn maybe(json: &mut Json<'_>) -> Result<u32, Flaw> {
 
 /// FIREFOX-35: sums are made in units of 1e-15 ms. This many of them are
 /// one nanosecond.
-const FINE: i128 = 1_000_000_000;
+const FINE_PER_NANO: i128 = 1_000_000_000;
 
 /// FIREFOX-35: the text of a number of milliseconds, exact to the unit
 /// of sums.
-fn fine_of(text: &str) -> Result<i128, Flaw> {
+fn fine_from_text(text: &str) -> Result<i128, Flaw> {
     let (negative, nanos, below) = json::split(text, 6, 9).ok_or(BAD_TIME)?;
-    let value = i128::from(nanos) * FINE + i128::from(below);
+    let value = i128::from(nanos) * FINE_PER_NANO + i128::from(below);
     Ok(if negative { -value } else { value })
 }
 
 /// FIREFOX-35: a time or a duration. Only a JSON number is one.
-fn fine(json: &mut Json<'_>) -> Result<i128, Flaw> {
+fn read_fine(json: &mut Json<'_>) -> Result<i128, Flaw> {
     if json.peek()? != ValueKind::Number {
         return Err(BAD_TIME.into());
     }
-    fine_of(json.number()?)
+    fine_from_text(json.number()?)
 }
 
 /// FIREFOX-35: whole nanoseconds, half away from zero, within 64 bits.
-fn nanos(fine: i128) -> Result<i64, Flaw> {
-    let whole = (fine.abs() + FINE / 2) / FINE;
+fn fine_to_nanos(fine: i128) -> Result<i64, Flaw> {
+    let whole = (fine.abs() + FINE_PER_NANO / 2) / FINE_PER_NANO;
     i64::try_from(if fine < 0 { -whole } else { whole }).map_err(|_| BAD_TIME.into())
 }
 
@@ -208,7 +208,7 @@ impl<'a> Column<'a> {
 
 /// Read a whole column of `length` rows. LIMIT-1: `row` runs at most
 /// `length` times, and the length was held against its limit.
-fn each<'a>(
+fn for_each_row<'a>(
     json: Json<'a>,
     length: usize,
     mut row: impl FnMut(usize, &mut Json<'a>) -> Result<(), Flaw>,
@@ -341,7 +341,7 @@ impl Meta {
             let json = &mut json;
             match &*key {
                 "preprocessedProfileVersion" => {
-                    version = optional(json, |json| bounded(json, u64::from(u32::MAX)))?;
+                    version = optional(json, |json| integer_up_to(json, u64::from(u32::MAX)))?;
                 }
                 "version" => gecko = optional(json, Json::skip)?.is_some(),
                 "symbolicated" => symbolicated = optional(json, Json::boolean)?,
@@ -387,7 +387,7 @@ impl Meta {
 }
 
 /// FIREFOX-12
-fn strings(json: Json<'_>) -> Result<Vec<Cow<'_, str>>, Flaw> {
+fn read_strings(json: Json<'_>) -> Result<Vec<Cow<'_, str>>, Flaw> {
     let mut json = json.named("Firefox strings");
     let mut strings = Vec::new();
     json.array()?;
@@ -401,7 +401,7 @@ fn strings(json: Json<'_>) -> Result<Vec<Cow<'_, str>>, Flaw> {
 }
 
 /// FIREFOX-64: the short name of each library.
-fn libraries(json: Json<'_>) -> Result<Vec<Cow<'_, str>>, Flaw> {
+fn read_libraries(json: Json<'_>) -> Result<Vec<Cow<'_, str>>, Flaw> {
     let mut json = json.named("Firefox libraries");
     let mut libraries = Vec::new();
     json.array()?;
@@ -432,7 +432,7 @@ enum Suffix {
 
 /// The strings in use and what hangs off them (FIREFOX-7).
 #[derive(Default)]
-struct Text<'a> {
+struct StringTable<'a> {
     strings: Vec<Cow<'a, str>>,
     /// FIREFOX-14: the file name of each source, as a string index.
     sources: Vec<u32>,
@@ -440,28 +440,30 @@ struct Text<'a> {
     marks: HashMap<(u32, Suffix), SymbolId>,
 }
 
-impl<'a> Text<'a> {
+impl<'a> StringTable<'a> {
     fn read(
         array: Option<Json<'a>>,
         sources: Option<Json<'a>>,
         what: &'static str,
     ) -> Result<Self, Flaw> {
-        let mut text = Self::default();
+        let mut string_table = Self::default();
         if let Some(array) = array {
-            text.strings = strings(array)?;
+            string_table.strings = read_strings(array)?;
         }
         if let Some(sources) = sources {
             let names = ["filename", "name"];
             let table = Table::read(&mut sources.named(what), names, MAX_RESOURCES, RESOURCES)?;
             let [filename, name] = table.members;
             let column = filename.or(name).ok_or_else(|| table.at.invalid())?;
-            let rows = text.strings.len();
-            each(column, table.length, |_, json| {
-                text.sources.push(index(json, rows, BAD_STRING)?);
+            let rows = string_table.strings.len();
+            for_each_row(column, table.length, |_, json| {
+                string_table
+                    .sources
+                    .push(row_index(json, rows, BAD_STRING)?);
                 Ok(())
             })?;
         }
-        Ok(text)
+        Ok(string_table)
     }
 }
 
@@ -470,18 +472,18 @@ const RESOURCES: &str = "Firefox resources or sources";
 
 /// FIREFOX-64: a library that is not in the list, or has no name there,
 /// names nothing.
-fn named(libraries: &[Cow<'_, str>], library: u32) -> bool {
+fn has_name(libraries: &[Cow<'_, str>], library: u32) -> bool {
     libraries
         .get(library as usize)
         .is_some_and(|name| !name.trim().is_empty())
 }
 
 /// FIREFOX-16, FIREFOX-17: one column of bits, 0 to 255 each.
-fn flags(json: Option<Json<'_>>, length: usize) -> Result<Vec<u8>, Flaw> {
+fn read_flags(json: Option<Json<'_>>, length: usize) -> Result<Vec<u8>, Flaw> {
     let mut bits = Vec::new();
     if let Some(json) = json {
-        each(json, length, |_, json| {
-            bits.push(u8::try_from(bounded(json, 255)?).unwrap_or(u8::MAX));
+        for_each_row(json, length, |_, json| {
+            bits.push(u8::try_from(integer_up_to(json, 255)?).unwrap_or(u8::MAX));
             Ok(())
         })?;
     }
@@ -491,7 +493,7 @@ fn flags(json: Option<Json<'_>>, length: usize) -> Result<Vec<u8>, Flaw> {
 /// FIREFOX-16: without flags, a value that is there is present.
 /// FIREFOX-17: with flags, a value is present when its bit is set, so
 /// a padding 0 is not taken for row 0.
-fn present(bits: &[u8], row: usize, bit: u8) -> bool {
+fn is_present(bits: &[u8], row: usize, bit: u8) -> bool {
     bits.get(row).is_none_or(|flags| flags & bit != 0)
 }
 
@@ -517,7 +519,7 @@ struct Resource {
 }
 
 /// The four call path tables, where they sit together (FIREFOX-8).
-struct Tables<'a> {
+struct PathTables<'a> {
     stack: Json<'a>,
     frame: Option<Json<'a>>,
     function: Option<Json<'a>>,
@@ -553,8 +555,8 @@ struct Stacks {
 
 impl Stacks {
     fn read(
-        tables: Tables<'_>,
-        text: &Text<'_>,
+        tables: PathTables<'_>,
+        string_table: &StringTable<'_>,
         libraries: &[Cow<'_, str>],
         idle: Option<u32>,
     ) -> Result<Self, Flaw> {
@@ -589,11 +591,11 @@ impl Stacks {
         let mut stacks = Self::default();
         // FIREFOX-13: no resource table is an empty one.
         if let Some(resource) = resource {
-            stacks.resources(resource, text, libraries)?;
+            stacks.read_resources(resource, string_table, libraries)?;
         }
-        stacks.functions(function, text)?;
-        stacks.frames(frame, idle, libraries)?;
-        stacks.rows(stack)?;
+        stacks.read_functions(function, string_table)?;
+        stacks.read_frames(frame, idle, libraries)?;
+        stacks.read_rows(stack)?;
         stacks.symbols = vec![None; stacks.functions.len()];
         stacks.paths = vec![PathId::ROOT; stacks.prefix.len()];
         if !stacks.class.is_empty() {
@@ -603,17 +605,17 @@ impl Stacks {
     }
 
     /// FIREFOX-13, FIREFOX-64
-    fn resources(
+    fn read_resources(
         &mut self,
         table: Table<'_, 2>,
-        text: &Text<'_>,
+        string_table: &StringTable<'_>,
         libraries: &[Cow<'_, str>],
     ) -> Result<(), Flaw> {
         let [name, library] = table.members;
         let name = name.ok_or_else(|| table.at.invalid())?;
-        let strings = text.strings.len();
-        each(name, table.length, |_, json| {
-            let name = index(json, strings, BAD_STRING)?;
+        let strings = string_table.strings.len();
+        for_each_row(name, table.length, |_, json| {
+            let name = row_index(json, strings, BAD_STRING)?;
             let library = NONE;
             self.resources.push(Resource { name, library });
             Ok(())
@@ -621,9 +623,9 @@ impl Stacks {
         let Some(library) = library else {
             return Ok(());
         };
-        each(library, table.length, |i, json| {
-            let library = maybe(json)?;
-            if named(libraries, library) {
+        for_each_row(library, table.length, |i, json| {
+            let library = index_or_none(json)?;
+            if has_name(libraries, library) {
                 self.resources[i].library = library;
             }
             Ok(())
@@ -632,21 +634,25 @@ impl Stacks {
 
     /// FIREFOX-15 to FIREFOX-17, FIREFOX-66: every index of every row is
     /// checked here, whether a sample reaches the function or not.
-    fn functions(&mut self, table: Table<'_, 6>, text: &Text<'_>) -> Result<(), Flaw> {
+    fn read_functions(
+        &mut self,
+        table: Table<'_, 6>,
+        string_table: &StringTable<'_>,
+    ) -> Result<(), Flaw> {
         let length = table.length;
         let [name, bits, resource, source, file_name, line] = table.members;
         let name = name.ok_or_else(|| table.at.invalid())?;
-        let strings = text.strings.len();
-        each(name, length, |_, json| {
+        let strings = string_table.strings.len();
+        for_each_row(name, length, |_, json| {
             self.functions.push(Function {
-                name: index(json, strings, BAD_STRING)?,
+                name: row_index(json, strings, BAD_STRING)?,
                 resource: NONE,
                 file: NONE,
                 line: 0,
             });
             Ok(())
         })?;
-        let bits = flags(bits, length)?;
+        let bits = read_flags(bits, length)?;
         let functions = &mut self.functions;
         let resources = self.resources.len();
         let mut column =
@@ -654,9 +660,9 @@ impl Stacks {
              bit: u8,
              set: &mut dyn FnMut(&mut Function, u32) -> Result<(), Flaw>| {
                 let Some(json) = json else { return Ok(()) };
-                each(json, length, |row, json| {
-                    let value = maybe(json)?;
-                    if value != NONE && present(&bits, row, bit) {
+                for_each_row(json, length, |row, json| {
+                    let value = index_or_none(json)?;
+                    if value != NONE && is_present(&bits, row, bit) {
                         set(&mut functions[row], value)?;
                     }
                     Ok(())
@@ -670,7 +676,7 @@ impl Stacks {
             Ok(())
         })?;
         column(source, HAS_FILE, &mut |function, value| {
-            let file = text.sources.get(value as usize);
+            let file = string_table.sources.get(value as usize);
             function.file = *file.ok_or("invalid Firefox source index")?;
             Ok(())
         })?;
@@ -691,7 +697,7 @@ impl Stacks {
     }
 
     /// FIREFOX-22, FIREFOX-64, FIREFOX-70
-    fn frames(
+    fn read_frames(
         &mut self,
         table: Table<'_, 4>,
         idle: Option<u32>,
@@ -701,25 +707,25 @@ impl Stacks {
         let [function, bits, category, library] = table.members;
         let function = function.ok_or_else(|| table.at.invalid())?;
         let functions = self.functions.len();
-        each(function, length, |_, json| {
-            let function = index(json, functions, "invalid Firefox function index")?;
+        for_each_row(function, length, |_, json| {
+            let function = row_index(json, functions, "invalid Firefox function index")?;
             self.function.push(function);
             Ok(())
         })?;
-        let bits = flags(bits, length)?;
+        let bits = read_flags(bits, length)?;
         if let Some(library) = library {
-            each(library, length, |row, json| {
-                let library = maybe(json)?;
-                let named = present(&bits, row, HAS_LIBRARY) && named(libraries, library);
+            for_each_row(library, length, |row, json| {
+                let library = index_or_none(json)?;
+                let named = is_present(&bits, row, HAS_LIBRARY) && has_name(libraries, library);
                 self.library.push(if named { library } else { NONE });
                 Ok(())
             })?;
         }
         // the categories are read only when one of them is idle time.
         if let (Some(idle), Some(category)) = (idle, category) {
-            each(category, length, |row, json| {
-                let category = maybe(json)?;
-                let own = category != NONE && present(&bits, row, HAS_CATEGORY);
+            for_each_row(category, length, |row, json| {
+                let category = index_or_none(json)?;
+                let own = category != NONE && is_present(&bits, row, HAS_CATEGORY);
                 self.class.push(if !own {
                     INHERIT
                 } else if category == idle {
@@ -735,29 +741,29 @@ impl Stacks {
 
     /// FIREFOX-23 to FIREFOX-25: a parent is an earlier row, so the rows
     /// form a forest and a walk toward the root always ends.
-    fn rows(&mut self, table: Table<'_, 3>) -> Result<(), Flaw> {
+    fn read_rows(&mut self, table: Table<'_, 3>) -> Result<(), Flaw> {
         let [frame, prefix, offset] = table.members;
         let frame = frame.ok_or_else(|| table.at.invalid())?;
         let frames = self.function.len();
-        each(frame, table.length, |_, json| {
-            let frame = index(json, frames, "invalid Firefox frame index")?;
+        for_each_row(frame, table.length, |_, json| {
+            let frame = row_index(json, frames, "invalid Firefox frame index")?;
             self.frame.push(frame);
             Ok(())
         })?;
         match (prefix, offset) {
-            (Some(prefix), None) => each(prefix, table.length, |row, json| {
+            (Some(prefix), None) => for_each_row(prefix, table.length, |row, json| {
                 self.prefix.push(if json.null()? {
                     NONE
                 } else {
-                    index(json, row, "invalid Firefox stack prefix")?
+                    row_index(json, row, "invalid Firefox stack prefix")?
                 });
                 Ok(())
             }),
-            (None, Some(offset)) => each(offset, table.length, |row, json| {
+            (None, Some(offset)) => for_each_row(offset, table.length, |row, json| {
                 if json.null()? {
                     return Err(BAD_OFFSET.into());
                 }
-                let back = bounded(json, u64::from(u32::MAX))?;
+                let back = integer_up_to(json, u64::from(u32::MAX))?;
                 let parent = match usize::try_from(back) {
                     Ok(0) => Some(NONE),
                     Ok(back) => row
@@ -778,7 +784,7 @@ impl Stacks {
         &mut self,
         frame: usize,
         names: Names<'_, '_>,
-        import: &mut Import,
+        decoder: &mut Decoder,
     ) -> Result<SymbolId, Flaw> {
         let function = self.function[frame] as usize;
         if let Some(symbol) = self.symbols[function] {
@@ -804,14 +810,14 @@ impl Stacks {
             Some(file) => (&**file, row.line),
             None => ("", 0),
         };
-        import.spend(name.len() + module.len() + file.len())?;
+        decoder.spend_label_work(name.len() + module.len() + file.len())?;
         // FIREFOX-57
-        import.unsymbolicated |= name.strip_prefix("0x").is_some_and(|digits| {
+        decoder.unsymbolicated |= name.strip_prefix("0x").is_some_and(|digits| {
             !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_hexdigit())
         });
-        let label = import.label(name);
+        let label = decoder.label(name);
         let symbol = SymbolRef::new(&label).module(module).file(file, line);
-        let symbol = import.builder.symbol(symbol)?;
+        let symbol = decoder.builder.symbol(symbol)?;
         self.symbols[function] = Some(symbol);
         Ok(symbol)
     }
@@ -823,7 +829,7 @@ impl Stacks {
         &mut self,
         row: u32,
         names: Names<'_, '_>,
-        import: &mut Import,
+        decoder: &mut Decoder,
     ) -> Result<(PathId, bool), Flaw> {
         let known = |stacks: &Self, row: u32| {
             let idle = stacks.idle.get(row as usize).copied().unwrap_or(false);
@@ -845,8 +851,8 @@ impl Stacks {
         while let Some(row) = chain.pop() {
             let row = row as usize;
             let frame = self.frame[row] as usize;
-            let symbol = self.symbol(frame, names, import)?;
-            path = import.builder.push(path, symbol)?;
+            let symbol = self.symbol(frame, names, decoder)?;
+            path = decoder.builder.push(path, symbol)?;
             // FIREFOX-70: a frame without a category takes its caller's.
             idle = match self.class.get(frame) {
                 Some(&IDLE) => true,
@@ -995,13 +1001,13 @@ impl<'a> Thread<'a> {
 
 /// FIREFOX-31: what the weight of a sample measures.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Weigh {
+enum WeightType {
     Samples,
     Bytes,
     Tracing,
 }
 
-impl Weigh {
+impl WeightType {
     fn read(member: Option<Json<'_>>) -> Result<Self, Flaw> {
         let Some(json) = member else {
             return Ok(Self::Samples);
@@ -1014,7 +1020,7 @@ impl Weigh {
         }
     }
 
-    fn track(self) -> (Kind, Unit) {
+    fn kind_and_unit(self) -> (Kind, Unit) {
         match self {
             Self::Samples => (Kind::Points, Unit::Samples),
             Self::Bytes => (Kind::Points, Unit::Bytes),
@@ -1024,10 +1030,10 @@ impl Weigh {
 
     /// FIREFOX-37: the weight of a row without a weight column. A count
     /// stays a count and a duration is in the unit of sums.
-    fn one(self) -> i128 {
+    fn default_amount(self) -> i128 {
         match self {
             Self::Samples | Self::Bytes => 1,
-            Self::Tracing => 1_000_000 * FINE,
+            Self::Tracing => 1_000_000 * FINE_PER_NANO,
         }
     }
 
@@ -1046,7 +1052,7 @@ impl Weigh {
             );
         }
         match self {
-            Self::Tracing => fine_of(text),
+            Self::Tracing => fine_from_text(text),
             Self::Samples | Self::Bytes => match count_weight(text) {
                 Some(weight) => Ok(i128::from(weight)),
                 None => Err(whole.into()),
@@ -1068,13 +1074,13 @@ fn cpu_delta(json: &mut Json<'_>, scale: u64, cpu: &mut ThreadCpu) -> Result<Opt
 
 /// What all threads share when the file has it once (FIREFOX-7,
 /// FIREFOX-8, FIREFOX-64).
-struct Common<'a> {
-    text: Option<Text<'a>>,
+struct SharedTables<'a> {
+    string_table: Option<StringTable<'a>>,
     stacks: Option<Stacks>,
     libraries: Option<Vec<Cow<'a, str>>>,
 }
 
-impl<'a> Common<'a> {
+impl<'a> SharedTables<'a> {
     fn read(document: &Document<'a>, meta: &Meta) -> Result<Self, Flaw> {
         let what = "Firefox shared tables";
         let (mut array, mut sources, mut resource) = (None, None, None);
@@ -1095,15 +1101,15 @@ impl<'a> Common<'a> {
                 }
             }
         }
-        let libraries = document.libs.clone().map(libraries).transpose()?;
+        let libraries = document.libs.clone().map(read_libraries).transpose()?;
         // FIREFOX-7: shared sources belong to shared strings.
-        let text = match array {
-            Some(array) => Some(Text::read(Some(array), sources, what)?),
+        let string_table = match array {
+            Some(array) => Some(StringTable::read(Some(array), sources, what)?),
             None => None,
         };
-        let stacks = match (stack, &text) {
-            (Some(stack), Some(text)) => {
-                let tables = Tables {
+        let stacks = match (stack, &string_table) {
+            (Some(stack), Some(string_table)) => {
+                let tables = PathTables {
                     stack,
                     frame,
                     function,
@@ -1111,7 +1117,7 @@ impl<'a> Common<'a> {
                     what,
                 };
                 let libraries = libraries.as_deref().unwrap_or_default();
-                Some(Stacks::read(tables, text, libraries, meta.idle)?)
+                Some(Stacks::read(tables, string_table, libraries, meta.idle)?)
             }
             // FIREFOX-75
             (Some(_), None) => {
@@ -1123,7 +1129,7 @@ impl<'a> Common<'a> {
             (None, _) => None,
         };
         Ok(Self {
-            text,
+            string_table,
             stacks,
             libraries,
         })
@@ -1132,7 +1138,7 @@ impl<'a> Common<'a> {
 
 /// One pass over the threads: the profile being built and what the
 /// notes will say.
-struct Import {
+struct Decoder {
     builder: Builder,
     /// FIREFOX-77: the file time that is tick 0 of the builder.
     base: i64,
@@ -1155,10 +1161,10 @@ struct Import {
     unread: bool,
 }
 
-impl Import {
+impl Decoder {
     fn run(document: &Document<'_>, limits: Limits, base: i64) -> Result<(Self, Meta), Flaw> {
         let meta = Meta::read(document.meta.clone())?;
-        let mut import = Self {
+        let mut decoder = Self {
             builder: Builder::with_limits(FORMAT, limits),
             base,
             lowest: base,
@@ -1173,21 +1179,21 @@ impl Import {
             unscaled: false,
             unread: document.counters,
         };
-        let mut common = Common::read(document, &meta)?;
+        let mut shared = SharedTables::read(document, &meta)?;
         let mut json = document.threads.clone().named("Firefox threads");
         let mut place = 0u64;
         json.array()?;
         while json.element()? {
             let thread = Thread::read(&mut json)?;
             json.about("Firefox threads");
-            let track = import.thread(thread, &mut common, &meta)?;
+            let track = decoder.thread(thread, &mut shared, &meta)?;
             // FIREFOX-69
             if meta.preferred == Some(place) {
-                import.builder.prefer(track);
+                decoder.builder.prefer(track);
             }
             place += 1;
         }
-        Ok((import, meta))
+        Ok((decoder, meta))
     }
 
     /// FIREFOX-77: where a file time lies on the builder's clock. Not at
@@ -1201,7 +1207,7 @@ impl Import {
     }
 
     /// FIREFOX-58: a small file can name one long string many times.
-    fn spend(&mut self, bytes: usize) -> Result<(), Flaw> {
+    fn spend_label_work(&mut self, bytes: usize) -> Result<(), Flaw> {
         self.work = self
             .work
             .checked_sub(bytes)
@@ -1226,7 +1232,7 @@ impl Import {
     fn thread<'a>(
         &mut self,
         thread: Thread<'a>,
-        common: &mut Common<'a>,
+        shared: &mut SharedTables<'a>,
         meta: &Meta,
     ) -> Result<TrackId, Flaw> {
         // FIREFOX-58: on the declared lengths, before a column is read.
@@ -1237,12 +1243,12 @@ impl Import {
             return Err(over(MAX_ROWS, "Firefox samples or markers"));
         }
         self.unread |= thread.allocations;
-        let weigh = thread
+        let weight_type = thread
             .samples
             .as_ref()
             .and_then(|table| table.members[4].clone());
-        let weigh = Weigh::read(weigh)?;
-        let (kind, unit) = weigh.track();
+        let weight_type = WeightType::read(weight_type)?;
+        let (kind, unit) = weight_type.kind_and_unit();
         let title = thread.title();
         // FIREFOX-68
         let spec = TrackSpec::new(&title, kind, unit)
@@ -1254,42 +1260,42 @@ impl Import {
         let track = self.builder.track(spec)?;
         let what = "Firefox thread tables";
         // FIREFOX-7: the thread's own strings where none are shared.
-        let mut own_text = None;
-        let text = match &mut common.text {
-            Some(text) => text,
-            None => own_text.insert(Text::read(thread.strings, thread.sources, what)?),
+        let mut own_strings = None;
+        let string_table = match &mut shared.string_table {
+            Some(string_table) => string_table,
+            None => own_strings.insert(StringTable::read(thread.strings, thread.sources, what)?),
         };
         // FIREFOX-64
         let own_libraries;
-        let libraries = if let Some(libraries) = &common.libraries {
+        let libraries = if let Some(libraries) = &shared.libraries {
             libraries
         } else {
-            own_libraries = thread.libraries.map(libraries).transpose()?;
+            own_libraries = thread.libraries.map(read_libraries).transpose()?;
             own_libraries.as_deref().unwrap_or_default()
         };
         // FIREFOX-8
         let mut own_stacks = None;
-        let stacks = match (&mut common.stacks, thread.stack) {
+        let stacks = match (&mut shared.stacks, thread.stack) {
             (Some(stacks), _) => Some(stacks),
             (None, Some(stack)) => {
-                let tables = Tables {
+                let tables = PathTables {
                     stack,
                     frame: thread.frame,
                     function: thread.function,
                     resource: thread.resource,
                     what,
                 };
-                Some(own_stacks.insert(Stacks::read(tables, text, libraries, meta.idle)?))
+                Some(own_stacks.insert(Stacks::read(tables, string_table, libraries, meta.idle)?))
             }
             (None, None) => None,
         };
         if let Some(table) = thread.samples {
-            let strings = &text.strings;
+            let strings = &string_table.strings;
             let names = Names { strings, libraries };
-            self.samples(table, track, weigh, stacks, names, meta.scale)?;
+            self.samples(table, track, weight_type, stacks, names, meta.scale)?;
         }
         if let Some(table) = thread.markers {
-            self.markers(table, track, text)?;
+            self.markers(table, track, string_table)?;
         }
         Ok(track)
     }
@@ -1299,7 +1305,7 @@ impl Import {
         &mut self,
         table: Table<'_, 6>,
         track: TrackId,
-        weigh: Weigh,
+        weight_type: WeightType,
         mut stacks: Option<&mut Stacks>,
         names: Names<'_, '_>,
         scale: Option<u64>,
@@ -1332,45 +1338,45 @@ impl Import {
             let node = if json.null()? {
                 NONE
             } else {
-                index(json, rows, "invalid Firefox sample stack")?
+                row_index(json, rows, "invalid Firefox sample stack")?
             };
             // FIREFOX-34
-            let step = fine(time.next()?)?;
+            let step = read_fine(time.next()?)?;
             now = if relative {
                 now.checked_add(step).ok_or(BAD_TIME)?
             } else {
                 step
             };
-            let start = nanos(now)?;
+            let start = fine_to_nanos(now)?;
             let amount = match &mut weight {
-                Some(weight) => weigh.amount(weight.next()?)?,
-                None => weigh.one(),
+                Some(weight) => weight_type.amount(weight.next()?)?,
+                None => weight_type.default_amount(),
             };
             let delta = match &mut cpu {
                 Some((cpu, scale)) => cpu_delta(cpu.next()?, *scale, &mut used)?,
                 None => None,
             };
             // FIREFOX-39: the end is rounded from the exact sum.
-            let end = match weigh {
-                Weigh::Tracing => nanos(now.checked_add(amount).ok_or(BAD_TIME)?)?,
-                Weigh::Samples | Weigh::Bytes => start,
+            let end = match weight_type {
+                WeightType::Tracing => fine_to_nanos(now.checked_add(amount).ok_or(BAD_TIME)?)?,
+                WeightType::Samples | WeightType::Bytes => start,
             };
-            let kept = match weigh {
-                Weigh::Tracing => end > start,
-                Weigh::Samples | Weigh::Bytes => amount > 0,
+            let kept = match weight_type {
+                WeightType::Tracing => end > start,
+                WeightType::Samples | WeightType::Bytes => amount > 0,
             };
             let Some(stacks) = stacks.as_deref_mut().filter(|_| kept && node != NONE) else {
-                self.dropped(node, amount, start, end);
+                self.count_dropped(node, amount, start, end);
                 continue;
             };
             let (path, idle) = stacks.path(node, names, self)?;
             let Some(at) = self.tick(start) else { continue };
-            match weigh {
-                Weigh::Tracing => {
+            match weight_type {
+                WeightType::Tracing => {
                     let to = at.saturating_add(start.abs_diff(end));
                     self.builder.interval(track, at..to, path)?;
                 }
-                Weigh::Samples | Weigh::Bytes => {
+                WeightType::Samples | WeightType::Bytes => {
                     let weight = u64::try_from(amount).unwrap_or(u64::MAX);
                     self.builder.point(track, at, weight, path)?;
                 }
@@ -1399,7 +1405,7 @@ impl Import {
 
     /// FIREFOX-38 to FIREFOX-41: a row that gives no sample is counted
     /// and still extends the clock.
-    fn dropped(&mut self, node: u32, amount: i128, start: i64, end: i64) {
+    fn count_dropped(&mut self, node: u32, amount: i128, start: i64, end: i64) {
         if node == NONE {
             self.stackless += 1;
         } else if amount == 0 {
@@ -1422,7 +1428,7 @@ impl Import {
         &mut self,
         table: Table<'_, 5>,
         track: TrackId,
-        text: &mut Text<'_>,
+        string_table: &mut StringTable<'_>,
     ) -> Result<(), Flaw> {
         let length = table.length;
         let [name, start, time, end, phase] = table.members;
@@ -1439,11 +1445,11 @@ impl Import {
         let mut start = Column::open(start.ok_or("missing Firefox marker times")?)?;
         let mut end = end.map(Column::open).transpose()?;
         let mut phase = phase.map(Column::open).transpose()?;
-        let strings = text.strings.len();
+        let strings = string_table.strings.len();
         // FIREFOX-53: an endpoint that the phase does not use is not read.
         let endpoint = |json: &mut Json<'_>, used: bool| -> Result<Option<i64>, Flaw> {
             if used {
-                return nanos(fine(json)?).map(Some);
+                return fine_to_nanos(read_fine(json)?).map(Some);
             }
             json.skip()?;
             Ok(None)
@@ -1451,13 +1457,13 @@ impl Import {
         for _ in 0..length {
             // FIREFOX-52
             let phase = match &mut phase {
-                Some(phase) => bounded(phase.next()?, 255)?,
+                Some(phase) => integer_up_to(phase.next()?, 255)?,
                 None => 0,
             };
             if phase > 3 {
                 return Err("invalid Firefox marker phase".into());
             }
-            let name = index(name.next()?, strings, BAD_STRING)?;
+            let name = row_index(name.next()?, strings, BAD_STRING)?;
             let (opens, closes) = (phase != 3, phase == 1 || phase == 3);
             let from = endpoint(start.next()?, opens)?;
             let to = match &mut end {
@@ -1477,7 +1483,7 @@ impl Import {
             };
             for (at, suffix) in [(from, first), (to, Suffix::End)] {
                 let Some(at) = at else { continue };
-                let label = self.mark(text, name, suffix)?;
+                let label = self.mark_label(string_table, name, suffix)?;
                 if let Some(at) = self.tick(at) {
                     self.builder.mark(track, at, label)?;
                 }
@@ -1492,23 +1498,28 @@ impl Import {
     }
 
     /// FIREFOX-54, FIREFOX-73: the label of a marker name, made once.
-    fn mark(&mut self, text: &mut Text<'_>, name: u32, suffix: Suffix) -> Result<SymbolId, Flaw> {
-        if let Some(&label) = text.marks.get(&(name, suffix)) {
+    fn mark_label(
+        &mut self,
+        string_table: &mut StringTable<'_>,
+        name: u32,
+        suffix: Suffix,
+    ) -> Result<SymbolId, Flaw> {
+        if let Some(&label) = string_table.marks.get(&(name, suffix)) {
             return Ok(label);
         }
-        let raw = &*text.strings[name as usize];
+        let raw = &*string_table.strings[name as usize];
         let end = match suffix {
             Suffix::Plain => "",
             Suffix::Start => " (start)",
             Suffix::End => " (end)",
         };
-        self.spend(raw.len() + end.len())?;
+        self.spend_label_work(raw.len() + end.len())?;
         let mut label = self.label(raw);
         if !end.is_empty() {
             label.to_mut().push_str(end);
         }
         let label = self.builder.symbol(SymbolRef::new(&label))?;
-        text.marks.insert((name, suffix), label);
+        string_table.marks.insert((name, suffix), label);
         Ok(label)
     }
 
@@ -1581,15 +1592,15 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     // FIREFOX-77: the builder counts ticks from zero up, and a file may
     // hold times below its own zero. such a file is read once to find
     // its earliest time and once more from there.
-    let (import, meta) = Import::run(&document, limits, 0)?;
-    if import.lowest >= import.base {
-        return import.finish(&meta);
+    let (decoder, meta) = Decoder::run(&document, limits, 0)?;
+    if decoder.lowest >= decoder.base {
+        return decoder.finish(&meta);
     }
-    let lowest = import.lowest;
+    let lowest = decoder.lowest;
     // Do not hold the first pass's builder while rebuilding.
-    drop(import);
-    let (import, meta) = Import::run(&document, limits, lowest)?;
-    import.finish(&meta)
+    drop(decoder);
+    let (decoder, meta) = Decoder::run(&document, limits, lowest)?;
+    decoder.finish(&meta)
 }
 
 #[cfg(test)]
@@ -1597,7 +1608,9 @@ mod tests {
     use super::*;
 
     fn time(text: &str) -> Option<i64> {
-        fine(&mut Json::new(text, "test")).and_then(nanos).ok()
+        read_fine(&mut Json::new(text, "test"))
+            .and_then(fine_to_nanos)
+            .ok()
     }
 
     #[test]
@@ -1651,8 +1664,8 @@ mod tests {
             assert_eq!(time(text), expected, "{text}");
         }
         // sums are made before rounding: 0.4 ns three times is 1.2 ns.
-        let step = fine(&mut Json::new("4e-7", "test")).unwrap();
-        let sums = [step, 2 * step, 3 * step].map(|sum| nanos(sum).ok());
+        let step = read_fine(&mut Json::new("4e-7", "test")).unwrap();
+        let sums = [step, 2 * step, 3 * step].map(|sum| fine_to_nanos(sum).ok());
         assert_eq!(sums, [Some(0), Some(1), Some(1)]);
     }
 }
