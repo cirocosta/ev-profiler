@@ -246,6 +246,33 @@ fn largest_profile() -> (Profile, Duration) {
 }
 
 /// What the answers cost when a recording is as big as it can be.
+/// The visible bars on a frame, from a layout that already exists.
+/// Report CPU work separately from layout and from actual rendering.
+fn draw_frame(flame: &Flame, width: u32, zoom: u64) -> (Duration, usize) {
+    let span = flame.total() / zoom;
+    let mut out = Vec::new();
+    let mut times = Vec::new();
+    let mut count = 0;
+    for frame in 0..=20 {
+        let start = (flame.total() - span) * frame / 20;
+        let shown = start..start + span;
+        let before = Instant::now();
+        let mut visible = 0;
+        for row in 0..flame.rows() {
+            std::hint::black_box(flame.draw(row, &shown, width, &mut out));
+            visible += std::hint::black_box(out.as_slice()).len();
+        }
+        let elapsed = before.elapsed();
+        assert!(visible > 0 && visible <= width as usize * flame.rows());
+        if frame != 0 {
+            times.push(elapsed);
+            count += visible;
+        }
+    }
+    times.sort_unstable();
+    (times[times.len() / 2], count / times.len())
+}
+
 fn at_the_limits() -> String {
     let (profile, finish) = largest_profile();
     let samples = SAMPLES_AT_THE_LIMITS;
@@ -277,6 +304,8 @@ fn at_the_limits() -> String {
     let started = Instant::now();
     let mut flame = Flame::of(&costs);
     let layout = started.elapsed();
+    let (full_draw, full_bars) = draw_frame(&flame, 1536, 1);
+    let (zoom_draw, zoom_bars) = draw_frame(&flame, 1536, 10);
     // a brush over a ten-thousandth of the recording. the least of a
     // few runs: this is short enough for the machine to disturb.
     let sliver = profile.duration() / 10_000;
@@ -338,7 +367,9 @@ fn at_the_limits() -> String {
         "| at the limits | - | {samples} | {} | {} | {:.0} ms (finish) | - | - | {:.1} ms | {:.1} ms (a tenth) | {:.2} ms |\n\n\
          at the limits: the flame graph of everything {:.1} ms; costs and flame graph of \
          a ten-thousandth of the clock {:.3} ms; costs of {FRAMES} windows that hold \
-         {in_windows} samples {:.2} ms, their coverage {:.2} ms",
+         {in_windows} samples {:.2} ms, their coverage {:.2} ms\n\n\
+         drawing lists at 1536 px, median of 20 frames: full {:.3} ms ({full_bars} bars), \
+         panning at 10x {:.3} ms ({zoom_bars} bars on average)",
         profile.path_count(),
         profile.symbols().len(),
         ms(finish),
@@ -349,6 +380,8 @@ fn at_the_limits() -> String {
         ms(small),
         ms(windows),
         ms(covered),
+        ms(full_draw),
+        ms(zoom_draw),
     )
 }
 

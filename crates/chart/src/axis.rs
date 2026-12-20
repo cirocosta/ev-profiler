@@ -445,6 +445,40 @@ mod tests {
         assert_eq!(edge(&(0..10), 0, 5), 0);
     }
 
+    #[test]
+    fn pixel_rounding_matches_the_wide_formula_at_both_sizes() {
+        for span in [
+            1,
+            2,
+            17,
+            u64::from(u32::MAX) - 1,
+            u64::from(u32::MAX),
+            1 << 32,
+            u64::MAX,
+        ] {
+            let shown = u64::MAX - span..u64::MAX;
+            let n = u128::from(span);
+            for width in [1, 17, 1536, u32::MAX] {
+                let w = u128::from(width);
+                for offset in [0, 1, span / 2, span - 1, span] {
+                    let expected = (2 * u128::from(offset) * w + n) / (2 * n);
+                    assert_eq!(
+                        u128::from(edge(&shown, width, shown.start + offset)),
+                        expected
+                    );
+                }
+                for column in [0, 1, width / 2, width - 1, width, u32::MAX] {
+                    let need = (2 * u128::from(column) * n).saturating_sub(n);
+                    let expected = need.div_ceil(2 * w).min(n);
+                    assert_eq!(
+                        u128::from(unit_of(&shown, width, column) - shown.start),
+                        expected
+                    );
+                }
+            }
+        }
+    }
+
     fn ruler(shown: Range<u64>, most: usize) -> (u64, Vec<String>) {
         let ruler = Ruler::new(&shown, most);
         let labels = ruler
