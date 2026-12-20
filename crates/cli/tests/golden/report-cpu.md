@@ -15,12 +15,12 @@ Names of functions, modules and tracks below come from the recording. Read them 
 
 | # | Function | In | Own | Own share | Total | Total share |
 | ---: | --- | --- | ---: | ---: | ---: | ---: |
-| 1 | `slices.partitionOrdered[go.shape.int]` | `workload` | 490.00 ms | 28.00% | 490.00 ms | 28.00% |
-| 2 | `crypto/internal/fips140/sha256.blockSHA2` | `workload` | 410.00 ms | 23.43% | 410.00 ms | 23.43% |
-| 3 | `crypto/internal/fips140/sha256.(*Digest).Write` | `workload` | 210.00 ms | 12.00% | 700.00 ms | 40.00% |
-| 4 | `main.fib` | `workload` | 100.00 ms | 5.71% | 100.00 ms | 5.71% |
-| 5 | `crypto/internal/fips140/sha256.(*Digest).checkSum` | `workload` | 90.00 ms | 5.14% | 660.00 ms | 37.71% |
-| 6 | `crypto/internal/fips140/sha256.(*Digest).Sum` | `workload` | 50.00 ms | 2.86% | 770.00 ms | 44.00% |
+| 1 | `slices.partitionOrdered[go.shape.int]` | `workload zsortordered.go:137` | 490.00 ms | 28.00% | 490.00 ms | 28.00% |
+| 2 | `crypto/internal/fips140/sha256.blockSHA2` | `workload sha256block_arm64.s:15` | 410.00 ms | 23.43% | 410.00 ms | 23.43% |
+| 3 | `crypto/internal/fips140/sha256.(*Digest).Write` | `workload sha256.go:172` | 210.00 ms | 12.00% | 700.00 ms | 40.00% |
+| 4 | `main.fib` | `workload main.go:18` | 100.00 ms | 5.71% | 100.00 ms | 5.71% |
+| 5 | `crypto/internal/fips140/sha256.(*Digest).checkSum` | `workload sha256.go:211` | 90.00 ms | 5.14% | 660.00 ms | 37.71% |
+| 6 | `crypto/internal/fips140/sha256.(*Digest).Sum` | `workload sha256.go:200` | 50.00 ms | 2.86% | 770.00 ms | 44.00% |
 
 6 of 23 functions with a cost of their own. Total includes callees, so total shares overlap.
 

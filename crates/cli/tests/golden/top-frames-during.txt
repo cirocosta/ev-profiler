@@ -11,8 +11,8 @@ Time is the statistical weight of samples, not a measured duration.
 
 Functions by own cost (5 of 6)
         own    own%      total   total%  function
-  100.00 ms  92.59%  108.00 ms  100.00%  spin  frames
+  100.00 ms  92.59%  108.00 ms  100.00%  spin  frames frames.c
     7.00 ms   6.48%    7.00 ms    6.48%  mach_absolute_time  libsystem_kernel.dylib
-    1.00 ms   0.93%    8.00 ms    7.41%  now  frames
+    1.00 ms   0.93%    8.00 ms    7.41%  now  frames frames.c
        0 ns   0.00%  108.00 ms  100.00%  start  dyld
-       0 ns   0.00%  108.00 ms  100.00%  main  frames
+       0 ns   0.00%  108.00 ms  100.00%  main  frames frames.c

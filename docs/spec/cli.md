@@ -344,15 +344,19 @@ blank line:
 ```
 Functions by own cost (20 of 23)
         own    own%      total  total%  function
-  490.00 ms  28.00%  490.00 ms  28.00%  slices.partitionOrdered[go.shape.int]  workload
-  410.00 ms  23.43%  410.00 ms  23.43%  crypto/internal/fips140/sha256.blockSHA2  workload
+  490.00 ms  28.00%  490.00 ms  28.00%  slices.partitionOrdered[go.shape.int]  workload zsortordered.go:137
+  410.00 ms  23.43%  410.00 ms  23.43%  crypto/internal/fips140/sha256.blockSHA2  workload sha256block_arm64.s:15
 ```
 
 Number columns are right-aligned and as wide as their widest cell. The
-function is the name and, after two spaces, where it lives: the module
-when there is one, and otherwise the last part of the file's path with
-`:LINE` when the line is known (`workload.js:16`). A recording of a
-script has files and no modules. The heading names the order and says how many rows of how many are
+function is the name and, after two spaces, where it lives. Show the
+module and source separated by a space (`workload main.go:16`). Omit
+either part when absent. The source is the last nonempty path component
+(split on `/` or `\`), followed by `:LINE` when the start line is known.
+A line without a file is omitted. JSON retains the full path. DIFF-3
+still matches functions by name and module.
+
+The heading names the order and says how many rows of how many are
 shown. `summary` always orders by own cost and lists functions with own
 cost only; `top` lists every function with a cost, in the order asked
 for. An empty selection prints `The selection holds no samples.` in
@@ -371,11 +375,11 @@ child first (COST-4):
 Call tree (12 of 91 paths, down to 5% of the selection)
       total   total%        own  function
      1.75 s  100.00%          -  (all)
-     1.71 s   97.71%          -    runtime.main  workload
-     1.71 s   97.71%          -      main.main  workload
-     1.01 s   57.71%   30.00 ms        main.hash  workload
-  600.00 ms   34.29%   10.00 ms        main.order  workload
-  590.00 ms   33.71%          -          sort.Ints  workload
+     1.71 s   97.71%          -    runtime.main  workload proc.go:153
+     1.71 s   97.71%          -      main.main  workload main.go:80
+     1.01 s   57.71%   30.00 ms        main.hash  workload main.go:26
+  600.00 ms   34.29%   10.00 ms        main.order  workload main.go:35
+  590.00 ms   33.71%          -          sort.Ints  workload sort.go:170
                                            (1 more, 590.00 ms)
 ```
 
@@ -395,9 +399,9 @@ and under it the chains of callers, nearest caller first:
 ```
 Callers (bottom-up, down to 1% of the selection)
         own    own%  function
-  410.00 ms  23.43%  crypto/internal/fips140/sha256.blockSHA2  workload
-  410.00 ms  23.43%    crypto/internal/fips140/sha256.block  workload
-  410.00 ms  23.43%      crypto/internal/fips140/sha256.(*Digest).Write  workload
+  410.00 ms  23.43%  crypto/internal/fips140/sha256.blockSHA2  workload sha256block_arm64.s:15
+  410.00 ms  23.43%    crypto/internal/fips140/sha256.block  workload sha256block_arm64.go:23
+  410.00 ms  23.43%      crypto/internal/fips140/sha256.(*Digest).Write  workload sha256.go:172
                            (1 more, 410.00 ms)
 ```
 
@@ -420,12 +424,12 @@ says `(N more frames)`.
 ```
 Heaviest stacks (3 of 38, leaf first)
         own    own%  function
-  410.00 ms  23.43%  crypto/internal/fips140/sha256.blockSHA2  workload
-                       crypto/internal/fips140/sha256.block  workload
-                       crypto/internal/fips140/sha256.(*Digest).Write  workload
+  410.00 ms  23.43%  crypto/internal/fips140/sha256.blockSHA2  workload sha256block_arm64.s:15
+                       crypto/internal/fips140/sha256.block  workload sha256block_arm64.go:23
+                       crypto/internal/fips140/sha256.(*Digest).Write  workload sha256.go:172
                        (6 more frames)
-  120.00 ms   6.86%  crypto/internal/fips140/sha256.(*Digest).Write  workload
-                       crypto/sha256.Sum256  workload
+  120.00 ms   6.86%  crypto/internal/fips140/sha256.(*Digest).Write  workload sha256.go:172
+                       crypto/sha256.Sum256  workload sha256.go:53
 ```
 
 **TEXT-16.** `top --by module` and `top --by file` print one row per

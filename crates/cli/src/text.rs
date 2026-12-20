@@ -126,20 +126,24 @@ impl Table {
     }
 }
 
-/// where a function lives, in few words: its module, or else
-/// the last part of its file and the line when that is known. A
-/// recording of a script has files and no modules.
+/// Keep the source visible even when several functions share a module and name.
 pub fn place(function: &Function<'_>) -> Option<String> {
-    if !function.module.is_empty() {
-        return Some(function.module.to_owned());
+    let file = function
+        .file
+        .rsplit(['/', '\\'])
+        .find(|part| !part.is_empty());
+    let Some(file) = file else {
+        return (!function.module.is_empty()).then(|| function.module.to_owned());
+    };
+    let mut place = if function.module.is_empty() {
+        file.to_owned()
+    } else {
+        format!("{} {file}", function.module)
+    };
+    if function.line != 0 {
+        let _ = write!(place, ":{}", function.line);
     }
-    let file = function.file.trim_end_matches('/');
-    let file = file.rsplit_once('/').map_or(file, |(_, last)| last);
-    match (file.is_empty(), function.line) {
-        (true, _) => None,
-        (false, 0) => Some(file.to_owned()),
-        (false, line) => Some(format!("{file}:{line}")),
-    }
+    Some(place)
 }
 
 /// a name and, when it is known, where the function lives.
@@ -836,7 +840,10 @@ mod tests {
                 line,
             })
         };
-        assert_eq!(at("libc.so.6", "src/a.c", 3).as_deref(), Some("libc.so.6"));
+        assert_eq!(at("libc.so.6", "", 3).as_deref(), Some("libc.so.6"));
+        assert_eq!(at("ui", "src/core.rs", 3).as_deref(), Some("ui core.rs:3"));
+        assert_eq!(at("ui", r"src\cache.rs", 0).as_deref(), Some("ui cache.rs"));
+        assert_eq!(at("ui", "/", 3).as_deref(), Some("ui"));
         assert_eq!(
             at("", "file:///work/app.js", 16).as_deref(),
             Some("app.js:16")
