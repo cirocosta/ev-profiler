@@ -233,6 +233,16 @@ fn callers_that_every_stack_shares_are_skipped() {
     // one shared caller is not worth a skip.
     let (_, short) = self::flame(&gap(), Some(0..12));
     assert_eq!(short.first_row(), 0);
+    // a row is shared when its widest bar is above 98 parts in 100. at
+    // 98 it is not.
+    for (widest, first_row) in [(98, 1), (99, 2)] {
+        let mut f = Fixture::aggregate();
+        f.sample("r > s > t > a", widest);
+        f.sample("r > s > t", 100 - widest);
+        let p = f.builder.finish().unwrap();
+        let (_, edge) = self::flame(&p, None);
+        assert_eq!(edge.first_row(), first_row, "{widest} of 100");
+    }
 }
 
 #[test]

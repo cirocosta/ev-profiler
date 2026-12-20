@@ -985,3 +985,90 @@ fn the_range_of_a_clock_that_ends_at_the_last_tick_is_that_range() {
     let summary = SelectionSummary::of(&picked, &asked, &costs);
     assert_eq!(summary.range, [0, u64::MAX]);
 }
+
+#[test]
+fn diff_a_function_is_new_only_when_it_had_no_cost_at_all() {
+    // `f` only called others before, and has a cost of its own after.
+    // by own cost it went from nothing to something, and it is not new.
+    let before = stacks(&[("main;f;g", 5), ("main;h", 5)]);
+    let after = stacks(&[("main;f;g", 2), ("main;f", 3), ("main;h", 5)]);
+    let (pb, pa) = (
+        pick(&before, &Pick::default()).unwrap(),
+        pick(&after, &Pick::default()).unwrap(),
+    );
+    let (cb, ca) = (Costs::of(&pb.selection), Costs::of(&pa.selection));
+    let out = diff(
+        side(&pb, &cb),
+        side(&pa, &ca),
+        &[],
+        DiffSort::Weight,
+        DiffCost::Own,
+        RowLimit::new(0),
+    )
+    .unwrap();
+    let rows: Vec<_> = out
+        .rows
+        .iter()
+        .map(|r| (r.name, r.before.own, r.after.own, r.status))
+        .collect();
+    assert_eq!(
+        rows,
+        [("f", 0, 3, Status::Changed), ("g", 5, 2, Status::Changed)]
+    );
+}
+
+#[test]
+fn diff_rows_that_tie_go_by_name_and_then_by_module() {
+    let before = stacks(&[("a@zlib", 1), ("b@app", 1), ("b@zlib", 1), ("rest", 7)]);
+    let after = stacks(&[("a@zlib", 2), ("b@app", 2), ("b@zlib", 2), ("rest", 4)]);
+    let (pb, pa) = (
+        pick(&before, &Pick::default()).unwrap(),
+        pick(&after, &Pick::default()).unwrap(),
+    );
+    let (cb, ca) = (Costs::of(&pb.selection), Costs::of(&pa.selection));
+    let out = diff(
+        side(&pb, &cb),
+        side(&pa, &ca),
+        &[],
+        DiffSort::Share,
+        DiffCost::Own,
+        RowLimit::new(0),
+    )
+    .unwrap();
+    let rows: Vec<_> = out.rows.iter().map(|r| (r.name, r.module)).collect();
+    assert_eq!(
+        rows,
+        [("rest", ""), ("a", "zlib"), ("b", "app"), ("b", "zlib")]
+    );
+}
+
+#[test]
+fn diff_an_alias_renames_a_module_of_the_first_side_only() {
+    // after the rename another function lives in a module that has
+    // the old name. it is not the function of before.
+    let before = stacks(&[("work@old", 10)]);
+    let after = stacks(&[("work@old", 10), ("work@new", 10)]);
+    let (pb, pa) = (
+        pick(&before, &Pick::default()).unwrap(),
+        pick(&after, &Pick::default()).unwrap(),
+    );
+    let (cb, ca) = (Costs::of(&pb.selection), Costs::of(&pa.selection));
+    let aliases = [("old".to_owned(), "new".to_owned())];
+    let out = diff(
+        side(&pb, &cb),
+        side(&pa, &ca),
+        &aliases,
+        DiffSort::Weight,
+        DiffCost::Own,
+        RowLimit::new(0),
+    )
+    .unwrap();
+    let rows: Vec<_> = out
+        .rows
+        .iter()
+        .map(|r| (r.name, r.module, r.before.own, r.after.own, r.status))
+        .collect();
+    // `work` of `new` is the one of before and did not change.
+    assert_eq!(rows, [("work", "old", 0, 10, Status::New)]);
+    assert_eq!((out.changed, out.unchanged), (1, 1));
+}

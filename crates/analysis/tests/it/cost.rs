@@ -68,6 +68,11 @@ fn recording(numbers: &mut Numbers, functions: u64, paths: usize, ticks: u64) ->
         builder
             .point(track, at, 1 + numbers.below(5), path)
             .unwrap();
+        // an instant now and then, on either track.
+        if numbers.below(7) == 0 {
+            let label = builder.symbol(SymbolRef::new("f0")).unwrap();
+            builder.mark(tracks[numbers.index(2)], at, label).unwrap();
+        }
     }
     Recording {
         profile: builder.finish().unwrap(),
@@ -94,6 +99,11 @@ struct Counted {
     children: Vec<Vec<PathId>>,
     functions: Vec<(SymbolId, Cost, Option<PathId>)>,
     hot: usize,
+    /// the samples and the weight before the filter, and the marks.
+    unfiltered: (usize, u64),
+    marks: usize,
+    /// the paths with a cost of their own, by id.
+    leaves: Vec<PathId>,
 }
 
 fn has_frame(profile: &Profile, path: PathId, name: &str) -> bool {
@@ -113,15 +123,18 @@ fn count(recording: &Recording, asked: &Asked) -> Counted {
         children: vec![Vec::new(); n],
         ..Counted::default()
     };
+    let inside = |at: u64| asked.windows.iter().any(|window| window.contains(&at));
     for &track in &asked.tracks {
+        let marks = profile.track(track).marks();
+        counted.marks += marks.iter().filter(|mark| inside(mark.at)).count();
         for sample in profile.track(track).samples() {
-            if !asked
-                .windows
-                .iter()
-                .any(|window| window.contains(&sample.at))
-            {
+            if !inside(sample.at) {
                 continue;
             }
+            // a filter says which stacks are asked about, not what the
+            // windows hold.
+            counted.unfiltered.0 += 1;
+            counted.unfiltered.1 += sample.weight;
             if let Some(name) = &asked.focus
                 && !has_frame(profile, sample.path, name)
             {
@@ -143,6 +156,10 @@ fn count(recording: &Recording, asked: &Asked) -> Counted {
         }
     }
     counted.total = counted.paths[0].total;
+    counted.leaves = profile
+        .path_ids()
+        .filter(|path| counted.paths[path.index()].own != 0)
+        .collect();
     // heaviest child first, then by id.
     for children in &mut counted.children {
         children.sort_by_key(|path| (Reverse(counted.paths[path.index()].total), *path));
@@ -207,6 +224,13 @@ fn read(recording: &Recording, costs: &Costs) -> Counted {
             .map(|&function| (function, costs.function(function), costs.site(function)))
             .collect(),
         hot: costs.hot().len(),
+        unfiltered: (costs.unfiltered().samples, costs.unfiltered().weight),
+        marks: costs.marks(),
+        leaves: {
+            let mut leaves: Vec<PathId> = costs.leaves().collect();
+            leaves.sort_unstable();
+            leaves
+        },
     }
 }
 
@@ -299,6 +323,29 @@ fn costs_agree_with_a_count_one_sample_at_a_time() {
             read(recording, &fresh),
             expected,
             "{round}: fresh, {asked:?}"
+        );
+        // the coverage counts the windows that hold a sample of any
+        // track, and takes the rest from the costs or counts it itself.
+        let coverage = selection.coverage();
+        assert_eq!(
+            selection.coverage_with_totals(Some(kept.unfiltered())),
+            coverage,
+            "{round}: {asked:?}"
+        );
+        let sampled = |window: &&Range<u64>| {
+            asked.tracks.iter().any(|&track| {
+                let samples = recording.profile.track(track).samples();
+                samples.iter().any(|sample| window.contains(&sample.at))
+            })
+        };
+        assert_eq!(
+            (coverage.sampled, coverage.samples, coverage.weight),
+            (
+                selection.windows().iter().filter(sampled).count(),
+                expected.unfiltered.0,
+                expected.unfiltered.1
+            ),
+            "{round}: {asked:?}"
         );
         let paths = recording.profile.path_count();
         sparse += usize::from(expected.samples * 8 < paths);

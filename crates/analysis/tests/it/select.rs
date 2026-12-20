@@ -449,3 +449,43 @@ fn the_time_of_a_span_name_on_many_tracks_stops_at_the_largest_number() {
     let names = evp_analysis::spans::names(&p);
     assert_eq!((names[0].occurrences, names[0].ticks), (3, u64::MAX));
 }
+
+#[test]
+fn windows_outside_add_up_over_every_narrowing() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(sym("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let t = b.track(track("t", Kind::Points, Unit::Time)).unwrap();
+    for at in 0..100 {
+        b.point(t, at, 1, path).unwrap();
+    }
+    let p = b.finish().unwrap();
+    // one window past the end of the clock.
+    let once = Selection::track(&p, t).within(&[0..10, 200..210]).unwrap();
+    assert_eq!(once.coverage().outside, 1);
+    // and then one that the first narrowing left out.
+    let twice = once.within(&[0..5, 50..60]).unwrap();
+    let kept = twice.windows();
+    assert_eq!((kept.len(), kept[0].clone()), (1, 0..5));
+    assert_eq!(twice.coverage().outside, 2);
+}
+
+#[test]
+fn functions_of_one_name_go_by_their_module() {
+    let mut b = Builder::new("test");
+    // stored in the other order than their modules sort.
+    let late = b.symbol(sym("f").module("zlib")).unwrap();
+    let early = b.symbol(sym("f").module("app")).unwrap();
+    let t = b.track(track("t", Kind::Aggregate, Unit::Samples)).unwrap();
+    for symbol in [late, early] {
+        let path = b.path(&[symbol]).unwrap();
+        b.add(t, 1, path).unwrap();
+    }
+    let p = b.finish().unwrap();
+    let costs = Costs::of(&Selection::track(&p, t));
+    assert_eq!(costs.functions_by(&p, Sort::Name), [early, late]);
+    assert_eq!(
+        costs.function_prefix(&p, Sort::Name, costs.functions(), 1),
+        [early]
+    );
+}
