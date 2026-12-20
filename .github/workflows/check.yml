@@ -26,3 +26,4 @@ jobs:
       # rust-toolchain.toml names the toolchain and its components.
       - run: rustup show active-toolchain || rustup toolchain install
       - run: make check
+      - run: make scale

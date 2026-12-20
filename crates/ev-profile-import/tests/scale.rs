@@ -1,0 +1,308 @@
+//! How long large recordings take, and how much memory a profile adds. Run
+//! with `make scale`: the tests are ignored otherwise, because they
+//! only mean something in a release build.
+//!
+//! The recordings are synthetic, sized near the input limit, and shaped
+//! like real ones: deep stacks that share long prefixes, a few thousand
+//! functions, several threads. The budgets are in docs/scale.md.
+
+use ev_profile::query::{Cut, Pick, Tracks, functions, pick, tree};
+use ev_profile::{
+    Builder, Costs, Kind, PathId, Profile, Selection, Sort, SymbolRef, TrackSpec, Unit,
+};
+use ev_profile_import::{Format, Limits, decode_as};
+use std::fmt::Write as _;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+/// Resident memory of this process in bytes, as the system reports it.
+/// The workspace forbids unsafe code, so no allocator is wrapped.
+fn resident() -> usize {
+    let output = Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .unwrap();
+    let kib: usize = String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .unwrap();
+    kib * 1024
+}
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 % n as u64).unwrap()
+    }
+}
+
+/// Stacks as lists of function numbers, drawn from one call tree of
+/// `paths` nodes, as the samples of a real program are: far more
+/// samples than distinct call paths.
+fn stacks(count: usize, paths: usize, functions: usize, depth: usize) -> Vec<Vec<u32>> {
+    let mut random = Random(0x2545_F491_4F6C_DD1D);
+    // each node: its parent, its function, its depth.
+    let mut nodes: Vec<(usize, u32, usize)> = vec![(0, 0, 1)];
+    while nodes.len() < paths {
+        let parent = random.below(nodes.len());
+        if nodes[parent].2 < depth {
+            // a few hot functions and a long tail.
+            let function = random.below(functions).min(random.below(functions));
+            nodes.push((
+                parent,
+                u32::try_from(function).unwrap(),
+                nodes[parent].2 + 1,
+            ));
+        }
+    }
+    (0..count)
+        .map(|_| {
+            let mut node = random.below(nodes.len()).max(random.below(nodes.len()));
+            let mut stack = Vec::with_capacity(nodes[node].2);
+            while node != 0 {
+                stack.push(nodes[node].1);
+                node = nodes[node].0;
+            }
+            stack.push(nodes[0].1);
+            stack.reverse();
+            stack
+        })
+        .collect()
+}
+
+fn name(function: u32) -> String {
+    format!(
+        "crate_{}::module::Type<T>::function_{function}",
+        function % 97
+    )
+}
+
+fn folded(stacks: &[Vec<u32>]) -> String {
+    let mut text = String::new();
+    for (i, stack) in stacks.iter().enumerate() {
+        for (depth, &function) in stack.iter().enumerate() {
+            if depth != 0 {
+                text.push(';');
+            }
+            text.push_str(&name(function));
+        }
+        let _ = writeln!(text, " {}", 1 + i % 7);
+    }
+    text
+}
+
+fn perf(stacks: &[Vec<u32>]) -> String {
+    let mut text = String::new();
+    for (i, stack) in stacks.iter().enumerate() {
+        let (thread, micros) = (i % 16, i * 250);
+        let _ = writeln!(
+            text,
+            "worker {}/{} [{:03}] {}.{:06}: cycles:u:",
+            4000,
+            4000 + thread,
+            thread % 8,
+            100 + micros / 1_000_000,
+            micros % 1_000_000
+        );
+        for &function in stack.iter().rev() {
+            let _ = writeln!(
+                text,
+                "\t{:16x} {}+0x{:x} (/usr/lib/app/lib{}.so)",
+                0x7f00_0000_0000u64 + u64::from(function) * 64,
+                name(function),
+                function % 251,
+                function % 13
+            );
+        }
+        text.push('\n');
+    }
+    text
+}
+
+struct Measured {
+    profile: Profile,
+    line: String,
+}
+
+/// Decode, then answer the questions an interaction asks, timing each.
+fn measure(label: &str, format: Format, bytes: &[u8]) -> Measured {
+    #[allow(clippy::cast_precision_loss)] // sizes far below 2^52
+    let mib = |bytes: usize| bytes as f64 / (1024.0 * 1024.0);
+    let before = resident();
+    let started = Instant::now();
+    let profile = decode_as(format, bytes, Limits::default()).unwrap();
+    let decode = started.elapsed();
+    let held = resident().saturating_sub(before);
+
+    let asked = Pick {
+        tracks: Tracks::All,
+        ..Pick::default()
+    };
+    let picked = pick(&profile, &asked).unwrap();
+    let started = Instant::now();
+    let mut costs = Costs::of(&picked.selection);
+    let first = started.elapsed();
+    // what a brush does over and over: the same question, new range.
+    let started = Instant::now();
+    for _ in 0..10 {
+        costs.rebuild(&picked.selection);
+    }
+    let again = started.elapsed() / 10;
+    let started = Instant::now();
+    let rows = functions(&profile, &costs, Sort::Total, false, 100)
+        .rows
+        .len()
+        + tree(
+            &profile,
+            &costs,
+            Cut {
+                min_weight: costs.total() / 1000,
+                depth: 64,
+                limit: 1000,
+            },
+        )
+        .rows
+        .len();
+    let answers = started.elapsed();
+    let samples: usize = profile.tracks().iter().map(|t| t.samples().len()).sum();
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let line = format!(
+        "| {label} | {:.0} MiB | {samples} | {} | {} | {:.0} ms | {:.0} MiB/s | {:.0} MiB | {:.1} ms | {:.1} ms | {:.2} ms |",
+        mib(bytes.len()),
+        profile.path_count(),
+        profile.symbols().len(),
+        ms(decode),
+        mib(bytes.len()) / decode.as_secs_f64(),
+        mib(held),
+        ms(first),
+        ms(again),
+        ms(answers),
+    );
+    assert!(rows > 100);
+    // docs/scale.md: an order of magnitude under what was measured, so
+    // that a slow machine passes and a quadratic change does not.
+    #[allow(clippy::cast_precision_loss)]
+    let rate = bytes.len() as f64 / (1024.0 * 1024.0) / decode.as_secs_f64();
+    assert!(rate > 50.0, "{label}: decodes {rate:.0} MiB/s");
+    assert!(
+        held < bytes.len(),
+        "{label}: the profile is larger than its text"
+    );
+    assert!(
+        again < Duration::from_millis(100),
+        "{label}: costs take {again:?}"
+    );
+    Measured { profile, line }
+}
+
+/// A profile as large as the limits allow, made without a decoder:
+/// what the answers cost when a recording is as big as it can be.
+fn at_the_limits() -> String {
+    let limits = Limits::default();
+    let mut random = Random(0x9E37_79B9_7F4A_7C15);
+    let mut builder = Builder::with_limits("limits", limits);
+    let symbols: Vec<_> = (0..50_000u32)
+        .map(|i| {
+            builder
+                .symbol(SymbolRef::new(&name(i)).module("app"))
+                .unwrap()
+        })
+        .collect();
+    let mut paths = vec![(PathId::ROOT, 0usize)];
+    while paths.len() < 1_900_000 {
+        let (parent, depth) = paths[random.below(paths.len())];
+        if depth < 200 {
+            let symbol = symbols[random.below(symbols.len()).min(random.below(symbols.len()))];
+            paths.push((builder.push(parent, symbol).unwrap(), depth + 1));
+        }
+    }
+    let tracks: Vec<_> = (0..16)
+        .map(|i| {
+            let name = format!("thread {i}");
+            builder
+                .track(TrackSpec::new(&name, Kind::Points, Unit::Time))
+                .unwrap()
+        })
+        .collect();
+    let samples = 3_900_000;
+    for i in 0..samples {
+        let path = paths[1 + random.below(paths.len() - 1)].0;
+        builder
+            .point(tracks[i % 16], i as u64 * 250, 1000, path)
+            .unwrap();
+    }
+    let started = Instant::now();
+    let profile = builder.finish().unwrap();
+    let finish = started.elapsed();
+    let all: Vec<_> = profile.track_ids().collect();
+    let whole = Selection::new(&profile, &all, None).unwrap();
+    let started = Instant::now();
+    let mut costs = Costs::of(&whole);
+    let first = started.elapsed();
+    // a brush over a tenth of the recording, on every track.
+    let tenth = profile.duration() / 10;
+    let brush = Selection::new(&profile, &all, Some(tenth * 4..tenth * 5)).unwrap();
+    let started = Instant::now();
+    costs.rebuild(&brush);
+    let again = started.elapsed();
+    let started = Instant::now();
+    let cut = Cut {
+        min_weight: costs.total() / 1000,
+        depth: 64,
+        limit: 1000,
+    };
+    let rows = functions(&profile, &costs, Sort::Total, false, 100)
+        .rows
+        .len()
+        + tree(&profile, &costs, cut).rows.len();
+    let answers = started.elapsed();
+    assert!(rows > 100);
+    assert!(
+        first < Duration::from_secs(2),
+        "costs at the limits take {first:?}"
+    );
+    assert!(
+        answers < Duration::from_millis(50),
+        "answers at the limits take {answers:?}"
+    );
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    format!(
+        "| at the limits | - | {samples} | {} | {} | {:.0} ms (finish) | - | - | {:.1} ms | {:.1} ms (a tenth) | {:.2} ms |",
+        profile.path_count(),
+        profile.symbols().len(),
+        ms(finish),
+        ms(first),
+        ms(again),
+        ms(answers),
+    )
+}
+
+const HEADER: &str = "\
+| recording | input | samples | paths | functions | decode | rate | memory | costs | costs again | top and tree |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |";
+
+#[test]
+#[ignore = "run with `make scale`"]
+fn large_recordings() {
+    if cfg!(debug_assertions) {
+        println!("a debug build measures nothing: run `make scale`");
+        return;
+    }
+    let mut lines = vec![HEADER.to_owned()];
+    {
+        let text = folded(&stacks(250_000, 400_000, 6000, 60));
+        lines.push(measure("folded", Format::Folded, text.as_bytes()).line);
+    }
+    {
+        let text = perf(&stacks(110_000, 400_000, 6000, 60));
+        let measured = measure("perf script", Format::PerfScript, text.as_bytes());
+        assert_eq!(measured.profile.tracks().len(), 16);
+        lines.push(measured.line);
+    }
+    lines.push(at_the_limits());
+    println!("\n{}\n", lines.join("\n"));
+}
