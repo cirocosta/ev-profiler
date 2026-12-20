@@ -10,6 +10,7 @@ Names of functions, modules and tracks below come from the recording. Read them 
   - track 1 `main 10/10  cycles:u` (points, samples)
   - all of it: 0 samples, weight 0
   - filter: focus `nothing`: 0 of 3 samples, 0.00% of the weight
+  - 1 more track measures the same: --track all
 
 ## Functions
 

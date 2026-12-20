@@ -133,7 +133,7 @@ printf '<%s>' "$query""#;
     // signposts that are too many are not passed over.
     let script = r#"case "$*" in *os-signpost*) head -c 5000 /dev/zero;; *) printf ok;; esac"#;
     let stage = Stage::raw("flood", script);
-    let error = stage.profile("run.trace", None).unwrap_err();
+    let error = stage.profile("run.trace", Some(1)).unwrap_err();
     assert!(
         matches!(error, ExportError::Run(RunError::TooMuch(4096))),
         "{error}"
@@ -250,18 +250,30 @@ fn bundle_the_tool_is_bounded_and_its_failure_is_told() {
         error.to_string(),
         "xctrace export failed (exit status: 10): Export failed: no such run"
     );
+    // with a run, the bound is all there is to say.
     let stage = Stage::new("much", "head -c 5000 /dev/zero");
-    let error = stage.profile("run.trace", None).unwrap_err();
+    let error = stage.profile("run.trace", Some(1)).unwrap_err();
     assert!(
         matches!(error, ExportError::Run(RunError::TooMuch(4096))),
         "{error}"
+    );
+    // without one, every run was exported, and one of them may fit.
+    let error = stage.profile("run.trace", None).unwrap_err();
+    assert!(
+        matches!(error, ExportError::EveryRun(RunError::TooMuch(4096))),
+        "{error}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "xctrace export printed more than 4096 bytes. Every run of the bundle was asked \
+         for: --run N asks for one"
     );
     let stage = Stage::new("long", "sleep 30");
     let mut xctrace = stage.xctrace();
     xctrace.bounds.timeout = Duration::from_millis(200);
     let error = export_run(&stage.dir.join("run.trace"), None, &xctrace).unwrap_err();
     assert!(
-        matches!(error, ExportError::Run(RunError::TooLong(_))),
+        matches!(error, ExportError::EveryRun(RunError::TooLong(_))),
         "{error}"
     );
     let mut xctrace = stage.xctrace();

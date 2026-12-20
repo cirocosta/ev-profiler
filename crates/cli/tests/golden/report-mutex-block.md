@@ -1,6 +1,6 @@
 # Profile of `block.pprof` against `mutex.pprof`
 
-The largest change in own cost is `runtime.chanrecv1`: +88.11 ms (+59.47pp).
+The largest change in own cost, by weight, is `runtime.chanrecv1`: +88.11 ms (+59.47pp).
 
 Names of functions, modules and tracks below come from the recording. Read them before you share this.
 

@@ -1,9 +1,8 @@
 # Architecture
 
-How the workspace is cut into crates, and why. The charter says what
-the project is; the specs say what each part does. This says where
-code lives, which crate may depend on which, and what the cut costs
-to build.
+How the workspace is cut into crates, and why: where code lives, which
+crate may depend on which, and what the cut costs to build. What the
+tool is for and how a change is checked is in [design.md](design.md).
 
 ## The crates
 
@@ -72,55 +71,49 @@ ev-ui, and on nothing that reads a file or writes JSON.
 
 ## Build
 
-Measured on one machine (12 cores, other work running on it), with
-`cargo build --timings` and `time`. "Before" is one core crate, one
-crate of decoders, the recorder and the binary.
+Measured on one machine (12 cores, other work running on it) with
+`cargo build --timings` and `time`.
 
-A clean build before, debug, 3.3 s. The workspace's own code ran last
-and in a line:
+| | Time until everything is built |
+| --- | --- |
+| Clean, debug | 2.7 to 3.0 s |
+| Clean, release | 4.3 s |
+| Tests, after an edit to the model | 2.0 to 2.7 s |
+| Tests, after an edit to the analysis | 1.9 to 2.2 s |
+| Tests, after an edit to a decoder | 1.0 to 1.5 s |
+| Tests, after an edit to the chart | 0.8 to 1.0 s |
+| Tests, after an edit to a query | 1.2 s |
+| Tests, after an edit to the command line | 0.3 s |
 
-| Step | Starts | Takes |
-| --- | --- | --- |
-| `proc-macro2`, `quote`, `syn`, `serde_derive`, `serde` | 0.1 s | until 2.0 s |
-| the core (model, analysis, queries) | 2.0 s | 0.5 s |
-| every decoder | 2.3 s | 0.7 s |
-| the binary | 3.0 s | 0.3 s |
-
-The core derived `Serialize` on enums of the model, so the model, and
-every decoder behind it, waited two seconds for a procedural macro
-that only the JSON output needs. Rule 2 removes that wait: model,
-analysis, chart and import now build while `syn` does, and only the
-queries and the binary come after `serde`.
-
-Time until everything is built, before and now:
-
-| | Before | Now |
-| --- | --- | --- |
-| Clean, debug | 3.3 s | 2.7 to 3.0 s |
-| Clean, release | 5.1 to 5.3 s | 4.3 s |
-| Tests, after an edit to the model | 1.4 to 1.7 s | 2.0 to 2.7 s |
-| Tests, after an edit to the analysis | 1.5 to 1.9 s | 1.9 to 2.2 s |
-| Tests, after an edit to a decoder | 1.1 to 1.3 s | 1.0 to 1.5 s |
-| Tests, after an edit to the chart | 1.6 to 1.8 s | 0.8 to 1.0 s |
-| Tests, after an edit to a query | 2.0 to 2.4 s | 1.2 s |
-
-An edit low in the core got slower: three crates now sit above the
-model where there was one. Everything else got faster.
+A clean build is bounded by the chain `proc-macro2`, `quote`, `syn`,
+`serde_derive`, `serde`, which ends about two seconds in. Rule 2 is
+what keeps the rest off that chain: model, analysis, chart and import
+build while `syn` does, and only the queries and the binary come after
+`serde`.
 
 ### What a crate costs
 
-A split does not only add parallelism. On this machine each crate
-that is rebuilt costs about 0.2 s of system time whatever its size,
-and each test executable about 0.4 s to link. For tests a crate is
-compiled twice, with and without `cfg(test)`.
+A crate is not free parallelism. On this machine each crate that is
+rebuilt costs about 0.2 s of system time whatever its size, and each
+test executable about 0.4 s to link. For tests a crate is compiled
+twice, with and without `cfg(test)`.
 
-We tried one crate for each family of decoders (eight crates under a
-facade). The same code then took 1.6 to 2.6 s to rebuild for tests
-after an edit to one decoder, and 3.6 to 5.3 s after an edit to the
-model, with system time more than doubled. A clean build gained
-nothing: the decoders finish before `serde_derive` either way. That
-split was taken back, and twenty integration test binaries became
-seven.
+Two other cuts of the same code were measured against this one:
+
+| | Clean, debug | Tests after a decoder edit | Tests after a model edit |
+| --- | --- | --- | --- |
+| Seven crates (this layout) | 2.7 to 3.0 s | 1.0 to 1.5 s | 2.0 to 2.7 s |
+| One crate for model, analysis, chart and queries | 3.3 s | 1.1 to 1.3 s | 1.4 to 1.7 s |
+| One crate for each family of decoders (fifteen in all) | 2.8 s | 1.6 to 2.6 s | 3.6 to 5.3 s |
+
+With one core crate the model derives `Serialize`, so it and every
+decoder wait for the procedural macro, and a viewer would link the
+queries to draw a flame graph. An edit to the model is quicker there
+because nothing sits above it; that is the price of this layout.
+
+With a crate for each family of decoders a clean build gains nothing,
+since the decoders finish before `serde_derive` either way, and every
+rebuild pays the fixed cost eight more times.
 
 So, before cutting a crate out:
 
@@ -129,9 +122,11 @@ So, before cutting a crate out:
   viewer and ev-ui);
 - do not cut to make small things build in parallel. They already
   build faster than they link;
+- keep one integration test binary for each crate (rule 5): linking is
+  most of what a rebuild costs;
 - measure the edit loop, not only the clean build:
   `touch` a file, then `time cargo test --workspace --no-run`.
 
-Run-time cost of the boundaries: none measured. The small accessors
-that cross crates in loops are `#[inline]`, and `make scale` gives the
-same numbers as before the cut (see `docs/scale.md`). There is no LTO.
+The boundaries cost nothing at run time that `make scale` can see. The
+small accessors that cross crates in loops are `#[inline]`. There is
+no LTO.

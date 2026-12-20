@@ -82,7 +82,8 @@ impl<'a> SelectionSummary<'a> {
         let numbers = |ids: &[TrackId]| ids.iter().map(|id| id.number()).collect();
         let range = selection.range();
         // several tracks without a clock have no common range.
-        let end = if range.end == u64::MAX {
+        let unclocked = selection.kind() == Kind::Aggregate && selection.track_ids().len() > 1;
+        let end = if unclocked {
             costs.unfiltered().weight
         } else {
             range.end

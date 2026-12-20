@@ -249,6 +249,10 @@ impl Track {
     #[inline]
     pub fn samples_in(&self, range: &Range<u64>) -> Range<usize> {
         let end = self.samples.partition_point(|s| s.at < range.end);
+        // a sample that spans a range without length does not touch it.
+        if range.is_empty() {
+            return end..end;
+        }
         let start = self.samples[..end].partition_point(|s| self.end(*s) <= range.start);
         start..end
     }
@@ -257,6 +261,30 @@ impl Track {
     pub fn marks_in(&self, range: &Range<u64>) -> Range<usize> {
         let start = self.marks.partition_point(|m| m.at < range.start);
         start..self.marks.partition_point(|m| m.at < range.end)
+    }
+
+    /// [`Track::samples_in`] for one range after another. `from` is
+    /// where the answer for an earlier range started, or 0, and the
+    /// range starts at or after that one. The search goes forward from
+    /// `from`, so a thousand windows cost what lies between them and
+    /// not a thousand searches of the whole track.
+    #[inline]
+    pub fn samples_from(&self, from: usize, range: &Range<u64>) -> Range<usize> {
+        let from = from.min(self.samples.len());
+        let start = from + ahead(&self.samples[from..], |s| self.end(*s) <= range.start);
+        if range.is_empty() {
+            return start..start;
+        }
+        start..start + ahead(&self.samples[start..], |s| s.at < range.end)
+    }
+
+    /// [`Track::marks_in`], forward from `from` as
+    /// [`Track::samples_from`] goes.
+    #[inline]
+    pub fn marks_from(&self, from: usize, range: &Range<u64>) -> Range<usize> {
+        let from = from.min(self.marks.len());
+        let start = from + ahead(&self.marks[from..], |m| m.at < range.start);
+        start..start + ahead(&self.marks[start..], |m| m.at < range.end)
     }
 
     /// how much of a sample's weight lies inside a range.
@@ -275,4 +303,19 @@ impl Track {
                 .saturating_sub(sample.at.max(range.start)),
         }
     }
+}
+
+/// How many of `items` at its front `before` holds for, where it holds
+/// for a prefix and for nothing after it. The step doubles from the
+/// front and then the last step is bisected: the work follows how far
+/// the answer is, and what is read lies side by side in memory.
+#[inline]
+fn ahead<T>(items: &[T], before: impl Fn(&T) -> bool) -> usize {
+    let mut far = 1;
+    while far <= items.len() && before(&items[far - 1]) {
+        far *= 2;
+    }
+    // `before` holds for the first `far / 2` and not at `far - 1`.
+    let near = far / 2;
+    near + items[near..(far - 1).min(items.len())].partition_point(before)
 }

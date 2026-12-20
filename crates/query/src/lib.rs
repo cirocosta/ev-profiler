@@ -7,6 +7,7 @@
 
 mod diff;
 mod functions;
+mod inert;
 mod pick;
 mod recording;
 mod selection;
@@ -17,6 +18,7 @@ mod tree;
 
 pub use diff::*;
 pub use functions::*;
+pub use inert::{REPLACEMENT, unsafe_to_print};
 pub use pick::*;
 pub use recording::*;
 pub use selection::*;

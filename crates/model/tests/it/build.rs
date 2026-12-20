@@ -528,3 +528,70 @@ fn the_preferred_track_survives_dropped_neighbours() {
     assert_eq!(build(0), None);
     assert_eq!(build(2), None);
 }
+
+#[test]
+fn a_search_from_window_to_window_finds_what_a_search_of_the_track_finds() {
+    // a generator of numbers that is the same on every run.
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut below = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    for round in 0..200 {
+        let kind = if round % 2 == 0 {
+            Kind::Points
+        } else {
+            Kind::Intervals
+        };
+        let mut b = Builder::new("test");
+        let f = b.symbol(SymbolRef::new("f")).unwrap();
+        let path = b.path(&[f]).unwrap();
+        let t = b.track(TrackSpec::new("t", kind, Unit::Time)).unwrap();
+        // samples with gaps, runs that touch, and marks among them.
+        let mut at = below(5);
+        for _ in 0..below(40) {
+            let weight = 1 + below(6);
+            match kind {
+                Kind::Points => b.point(t, at, weight, path).unwrap(),
+                _ => b.interval(t, at..at + weight, path).unwrap(),
+            }
+            if below(3) == 0 {
+                b.mark(t, at, f).unwrap();
+            }
+            at += if kind == Kind::Points { 0 } else { weight } + below(4) * below(4);
+        }
+        b.mark(t, at + below(9), f).unwrap();
+        let p = b.finish().unwrap();
+        let track = &p.tracks()[0];
+        // windows in order: apart, touching, without length, and past
+        // the end of everything.
+        let (mut samples_from, mut marks_from) = (0, 0);
+        let mut start = below(4);
+        for _ in 0..30 {
+            let window = start..start + below(7);
+            let found = track.samples_from(samples_from, &window);
+            let whole = track.samples_in(&window);
+            if whole.is_empty() {
+                assert!(found.is_empty(), "{window:?}: {found:?}");
+            } else {
+                assert_eq!(found, whole, "{kind:?} {window:?}");
+            }
+            samples_from = found.start;
+            let found = track.marks_from(marks_from, &window);
+            let whole = track.marks_in(&window);
+            if whole.is_empty() {
+                assert!(found.is_empty(), "{window:?}: {found:?}");
+            } else {
+                assert_eq!(found, whole, "marks in {window:?}");
+            }
+            marks_from = found.end;
+            start = window.end + below(3) * below(5);
+        }
+        // a start past the end of the track finds nothing and stays in it.
+        let past = track.samples().len() + 7;
+        assert!(track.samples_from(past, &(0..u64::MAX)).is_empty());
+        assert!(track.marks_from(past, &(0..u64::MAX)).is_empty());
+    }
+}

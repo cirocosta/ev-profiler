@@ -163,12 +163,22 @@ impl Flame {
     /// bars after the last drawn one are hidden. The work follows the
     /// bars drawn, not the bars in the row.
     pub fn draw(&self, row: usize, shown: &Range<u64>, width: u32, out: &mut Vec<Drawn>) -> u32 {
+        // a range that is turned around shows nothing.
+        if shown.end < shown.start {
+            out.clear();
+            return 0;
+        }
         draw(self.bars_in(row, shown), shown, width, out)
     }
 }
 
 fn draw(bars: &[Bar], shown: &Range<u64>, width: u32, out: &mut Vec<Drawn>) -> u32 {
     out.clear();
+    // without a pixel column no bar is drawn, and no edge tells how far
+    // to skip: the loop below would visit each bar.
+    if width == 0 {
+        return u32::try_from(bars.len()).unwrap_or(u32::MAX);
+    }
     let (mut i, mut hidden) = (0, 0usize);
     while let Some(&bar) = bars.get(i) {
         let left = edge(shown, width, bar.offset);

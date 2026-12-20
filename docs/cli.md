@@ -1,0 +1,399 @@
+# The command line
+
+`ev-profiler` opens a recording of a program (a CPU, allocation or lock
+profile in one of nine formats), selects a part of it and answers one
+question about that part. It prints text for a person, JSON for a
+program (`--json`, see [json.md](json.md)) and Markdown for a pull
+request (`report`). Text and JSON render the same answer: text rounds
+and shortens, JSON is exact.
+
+```
+ev-profiler [COMMAND] [OPTIONS] FILE...
+```
+
+| Command | Files | Answers |
+| --- | --- | --- |
+| `summary` | 1 | what the recording holds, what is selected, the hottest functions |
+| `top` | 1 | which functions, modules or files cost the most |
+| `tree` | 1 | where the cost goes, from the outermost callers down |
+| `callers` | 1 | which chains of callers lead to the hot functions |
+| `stacks` | 1 | which whole call stacks cost the most |
+| `spans` | 1 | which spans the recording has; with `--during`, the occurrences of one |
+| `diff` | 2 | what changed from BEFORE to AFTER |
+| `report` | 1 or 2 | the same as Markdown: one recording, or what changed between two |
+| `folded` | 1 | the selection as folded stacks, for other tools |
+| `formats` | 0 | the names of the input formats |
+| `help` | 0 | the usage text |
+
+The first argument names the command. When it is not a command name the
+command is `summary` and the argument is its file: `ev-profiler FILE`.
+A file named like a command is written `./top` or `summary top`. Two
+files without a command are a command that was mistyped, and the
+message says so.
+Options stand before, between or after the files. `--name value` and
+`--name=value` are the same, and `--` ends the options. An option that
+the command does not take is an error, and so is an option given twice
+(`--alias` excepted). `-h`, `--help` and `--version` win wherever they
+stand before `--`. The files of the examples are under
+`crates/import/tests/fixtures/`, and `...` marks lines cut from an
+output.
+
+## Reading a recording
+
+FILE is a path, or `-` for standard input (one file per command at
+most). The format is detected; `--format NAME` reads every FILE as that
+format instead. `ev-profiler formats` prints the names: `pprof`,
+`folded`, `sample`, `perf-script`, `chrome-trace`, `cpuprofile`,
+`firefox`, `speedscope`, `instruments`. Gzip is read as it is, from a
+file or a pipe. A recording larger than 256 MiB, compressed or expanded,
+is refused. [formats.md](formats.md) says what each format gives.
+
+A FILE that is a directory is an Instruments `.trace` bundle, and its
+name must end in `.trace`. `ev-profiler` does not open the bundle: it
+runs `xctrace export` for the time profile and the signposts of one run,
+so a bundle needs macOS with Xcode. A bundle of several runs needs
+`--run N`, counted from 1; without it the command fails and lists the
+runs. With two files, `--run` goes to the files that are bundles, and
+`--before-run N` replaces it for BEFORE. `--run` without a bundle fails
+with `run N was asked for, but only a .trace bundle has runs`. When the
+signposts cannot be exported and the time profile can, the command goes
+on and first writes `ev-profiler: warning: ...` to standard error. What
+`xctrace` exports has one format, so `--format` with a bundle takes
+`instruments` and nothing else.
+
+## Selecting
+
+Every command that reads a recording computes its answer from one
+selection: some tracks, a stretch of the clock, optionally the
+occurrences of a span, optionally a filter on stacks. They apply in that
+order. [model.md](model.md) defines tracks, spans and costs.
+
+**Tracks: `--track LIST`.** LIST is track numbers joined by commas, or
+`all`. Numbers start at 1 and are the `#` column of the tracks table.
+Without `--track`, one track is selected: the one the format prefers
+(the `cpu` time of a Go CPU profile, not its sample count), and
+otherwise the track with the most samples, then the most marks, then
+the lowest number. This matters because every share is a share of the
+selection: in a recording of many threads the default answer is about
+one thread. The text says so with a line such as
+`1 more track measures the same: --track all`. `--track all` selects
+that default track and every track of the same kind, unit and event. The
+tracks of a list must agree in those three, or the command fails with
+`tracks 1 and 2 differ in kind, unit or event and cannot be added`.
+
+**Range: `--range START..END`.** The range is on the recording clock,
+where 0 is the first tick of the recording. A bound is a decimal number
+with a unit `ns`, `us`, `ms` or `s`; without a unit it is milliseconds.
+Fractions go down to one nanosecond (`1.5ms`, not `1.5ns`). A bound may
+be left out: `..2s` starts at 0 and `250ms..` runs to the end. START is
+inside the range and END is not: a sample at exactly END is left out.
+An interval that crosses a bound counts with the part of its weight
+that is inside. An END past the end of the recording is cut to it, and
+a range with nothing inside fails with
+`the range is outside the recording, which is LENGTH ns long`. A START
+that is not below END is a mistake on the command line. A range needs a
+clock: without `--track` only tracks with timestamps are considered, and
+a recording of weights alone, such as a pprof profile, fails with
+`a range needs a clock. No track of this recording has timestamps`.
+
+**Spans: `--during NAME`.** The selection is narrowed to the windows in
+which a span named exactly NAME was open: a frame, a phase, a signpost
+interval. Costs add up over all its occurrences. Three options choose
+among them: `--longer TIME` keeps those at least this long (`4ms`; no
+unit is milliseconds), `--nth LIST` those with these numbers, as
+`spans --during NAME` prints them, and `--labelled TEXT` those whose
+label is exactly TEXT. An occurrence must pass all that are given.
+`--slowest N` then keeps the N longest of what is left, wherever it
+stands on the line. A choice that keeps nothing fails, and so does a
+number that no occurrence has. With `--range`, an occurrence is cut to
+the range, and one outside it is counted as outside.
+
+Spans and samples go together by thread: two tracks are of one thread
+when both state a thread id and their thread and process ids are equal.
+Without `--track`, a `points` track of a thread that has the span is
+selected when there is one. When a selected track is of such a thread,
+only that thread's occurrences are used and numbered. Otherwise those of
+every track that has the span are used, so the samples of a worker can
+be asked what ran during the frames of the UI thread.
+
+**Spans of another recording: `--spans FILE --anchor THERE=HERE`.** The
+spans are taken from FILE alone, for a sampler and a log of spans that
+recorded the same run. Each option needs the other and `--during`. The
+anchor is one instant that both recorded: THERE as the clock of FILE
+writes it, HERE as the clock of the recording writes it. Both are times
+of the files' own clocks, not offsets from their start, and a time
+without a unit is milliseconds. Files that share a clock say so with
+`--anchor 0=0`. The format of FILE is always detected. `diff` and
+`report` with two files do not take the two options.
+
+Nothing checks the anchor, and a wrong one gives an answer that looks
+right. The `Coverage` line is the check. `frames.spans.json` is a log of
+the run that `frames.xml.gz` sampled, and with `--during paint
+--longer 4ms --spans frames.spans.json` the anchor
+`94977036182750ns=702864000ns` gives a coverage of 99.98%. A HERE that
+is 2 ms later gives 77.77%.
+
+**Filter: `--focus TEXT`, `--ignore TEXT`.** `--focus` keeps the stacks
+with a function whose name contains TEXT, and `--ignore` drops them.
+TEXT is plain text, case-sensitive, matched anywhere in the name. It is
+not a pattern, and the module and the file are not looked at. Empty text
+is an error. With both options, a stack must pass both.
+
+## Reading the text form
+
+```
+$ ev-profiler frames.xml.gz --during paint --slowest 3 --limit 2
+frames.xml.gz: instruments, 1.56 s recorded, 2 tracks, 34 functions
+
+     #  kind       unit  samples     weight  name
+  >  1  points     time      394  394.00 ms  Main Thread (0x2dd581) (frames, pid: 18170)
+     2  intervals  time      593  390.34 ms  signposts · Main Thread (0x2dd581) (frames, pid: 18170)
+
+Selection: track 1, 3 windows (27.01 ms): 27 samples, 27.00 ms
+During: 3 of 120 occurrences of "paint" on track 2: the 3 longest
+Coverage: 3 of 3 windows hold samples; the samples weigh 99.98% of the windows' time
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (2 of 2)
+       own    own%     total   total%  function
+  24.00 ms  88.89%  27.00 ms  100.00%  spin  frames frames.c
+   3.00 ms  11.11%   3.00 ms   11.11%  mach_absolute_time  libsystem_kernel.dylib
+...
+```
+
+| Line | Says |
+| --- | --- |
+| the first line | the path as given (`stdin` for `-`), the format, the length of the recording clock when a track has one, the number of tracks and of distinct functions |
+| the tracks table | `>` marks the selected tracks. `samples` and `weight` are of the whole track, whatever is selected. Past 12 tracks, only `summary` and `spans` without `--during` list them all; the others list the selected ones and say how many more there are |
+| `Selection:` | the tracks; `all of it`, or `from START to END` with `--range`; `N windows (TIME)` when `--during` narrowed it; then what it holds: samples on a `points` track, intervals on an `intervals` track, stacks on an `aggregate` one, marks when there are any, and the weight. This weight is the whole of every share below |
+| `During:` | the chosen and the found occurrences, the tracks they are on, the file with `--spans`, and the choice |
+| `Anchor:` | with `--spans`, the two times of the anchor in nanoseconds |
+| `Coverage:` | how many windows hold a sample; then how many hold none, how many lie before the first or after the last of the samples, and how many more lie outside the range, each when it is not 0. For a `points` track of unit time it ends with the weight of the samples as a share of the windows' time, which short windows can push past 100% |
+| `Filter:` | what `--focus` and `--ignore` kept: `Filter: focus "paint": 20 of 28 samples, 71.43% of the weight` |
+| `Time is the statistical weight ...` | the selection is of `points` tracks of unit time |
+| a heading such as `Functions by own cost (2 of 2)` | how many rows are shown of how many there are. Rows are never cut without a count |
+
+A weight prints in the unit of its track. Time is `N ns` below 1,000 ns,
+then `N.NN us`, `N.NN ms` and `N.NN s`; seconds are the largest unit.
+Bytes are `N B`, then `N.NN KiB`, `N.NN MiB` and `N.NN GiB`, in steps
+of 1,024. Samples and counts are whole numbers, and the selection line
+puts the word `weight` before them. Decimals are rounded half up. A
+share is `part * 100 / whole` with two decimals. A share that is not
+zero never prints as `0.00%` but as `<0.01%`, and one below the whole
+prints as `99.99%`, never `100.00%`. A share of an empty whole prints
+as `-`. In `tree` and `diff` a cost of zero prints as `-`.
+
+A function prints its name, then two spaces and the module and source
+when known (`workload main.go:80`). The source shows the file name and
+any known start line. In the function tables of `summary`, `top` and
+`report`, rows with the same name, module, file name and line show just
+enough parent directories to tell them apart. Only visible rows count.
+Trees, callers and stacks keep the file name alone. JSON retains full paths.
+
+In names that come from a recording, each control
+character, the line and paragraph separators (U+2028, U+2029) and each
+mark that sets the direction of text (U+061C, U+200E, U+200F, U+202A to
+U+202E, U+2066 to U+2069) prints as U+FFFD, so a name cannot break a
+line, color a terminal or reorder what it shows. A message about a
+recording on standard error and the frames of `folded` get the same
+treatment, and `report` writes these characters as escapes. Only
+`--json` carries the raw name.
+
+## The commands
+
+| Option | Commands | Meaning | Default |
+| --- | --- | --- | --- |
+| `--json` | all but `folded`, `report`, `help` | print [the machine form](json.md) | text |
+| `--limit N` | all that read, but `folded` | at most N rows; `0` is no limit | 20; `tree`, `callers` 60; `spans` 40; `stacks`, `report` 10 |
+| `--sort KEY` | `top` | `own`, `total` or `name` | `own` |
+| `--by KEY` | `top` | add up by `function`, `module` or `file` | `function` |
+| `--min PERCENT` | `tree`, `callers` | leave out rows below this share of the selection; 0 to 100, at most 4 decimals | `1` |
+| `--depth N` | `tree`, `callers`, `stacks` | at most N levels, from 1 | 64; `callers` 8; `stacks` 12 |
+| `--function TEXT` | `callers` | start at functions whose name contains TEXT | all with own cost |
+
+**`summary`** lists every track, then the functions with a cost of their
+own, by own cost, then the notes of the recording as `Note:` lines. No
+other command prints the notes. The example above is a summary. The
+examples below leave out the head of the output, down to the selection.
+
+**`top`** lists every function with a cost, also those that only call
+others. With `--by module` or `--by file` a row is the functions of one
+module or file together. Its total counts a stack once, however many of
+those functions are on it. Functions of no known module or file share
+the row `(unknown)`.
+
+```
+$ ev-profiler top cpu.pprof --by file --sort total --limit 2
+Files by total cost (2 of 23)
+        own   own%   total  total%  functions  file
+       0 ns  0.00%  1.73 s  98.86%          5  runtime/proc.go
+  140.00 ms  8.00%  1.71 s  97.71%          4  example.com/workload/main.go
+```
+
+**`tree`** prints the call tree depth first, the heaviest child first. A
+path is a row when its total is at least `--min` of the selection, it is
+within `--depth` levels and `--limit` is not reached. `(N more, WEIGHT)`
+stands for the children left out under a row. It is printed when their
+sum reaches `--min`; the JSON form always has it.
+
+```
+$ ev-profiler tree cpu.pprof --min 30 --depth 2
+Call tree (2 of 91 paths, down to 30% of the selection)
+   total   total%  own  function
+  1.75 s  100.00%    -  (all)
+  1.71 s   97.71%    -    runtime.main  workload proc.go:153
+  1.71 s   97.71%    -      main.main  workload main.go:80
+                              (3 more, 1.71 s)
+```
+
+**`callers`** starts at each function with a cost of its own and prints
+the chains of callers under it, the nearest caller first. A row's cost
+is the own cost of the starting function that was observed under that
+chain. `--min`, `--depth` and `--limit` cut it as they cut `tree`.
+
+```
+$ ev-profiler callers cpu.pprof --function blockSHA2 --depth 2
+Callers (bottom-up, down to 1% of the selection)
+        own    own%  function
+  410.00 ms  23.43%  crypto/internal/fips140/sha256.blockSHA2  workload sha256block_arm64.s:15
+  410.00 ms  23.43%    crypto/internal/fips140/sha256.block  workload sha256block_arm64.go:23
+                         (1 more, 410.00 ms)
+```
+
+**`stacks`** prints the call paths with the largest own cost: the leaf
+with the cost, then its callers outward, `--depth` frames at most.
+
+```
+$ ev-profiler stacks cpu.pprof --limit 1 --depth 2
+Heaviest stacks (1 of 38, leaf first)
+        own    own%  function
+  410.00 ms  23.43%  crypto/internal/fips140/sha256.blockSHA2  workload sha256block_arm64.s:15
+                       crypto/internal/fips140/sha256.block  workload sha256block_arm64.go:23
+                       (7 more frames)
+```
+
+**`spans`** without `--during` lists the span names of the whole
+recording, the one with the most time first. It makes no selection, so
+it does not take `--track`, `--range`, `--focus` or `--ignore`. With
+`--during` it lists the chosen occurrences in order of start, each with
+the samples and the weight that the selected tracks hold of it, before
+the filter. The `#` column is the number that `--nth` takes.
+
+```
+$ ev-profiler spans frames.xml.gz --limit 2
+Spans by time (2 of 3)
+  occurrences       time  shortest   longest  tracks  name
+          120  390.34 ms   2.50 ms  10.01 ms       2  frame
+          120  270.13 ms   1.50 ms   9.00 ms       2  paint
+$ ev-profiler spans frames.xml.gz --during frame --slowest 2
+Occurrences in order of start (2 of 2)
+    #  track      start    length  samples    weight  label
+   60      2  758.06 ms  10.01 ms       10  10.00 ms  serial=60
+  110      2     1.41 s  10.01 ms       10  10.00 ms  serial=110
+```
+
+**`folded`** prints one line for each call path with a cost of its own:
+the frames from the root, joined by `;`, a space, and the exact weight.
+In a frame `;` prints as `:`, a run of whitespace as one space, and a
+character that is not safe to print as U+FFFD. It prints nothing else,
+so its output reads back as format `folded`:
+`main.contend.func1;sync.(*Mutex).Unlock 38324111` is the first line of
+`ev-profiler folded mutex.pprof`.
+
+## Comparing two recordings
+
+`diff BEFORE AFTER` selects on each side by the rules above. The options
+that select apply to both sides; `--before-track` and `--before-range`
+replace `--track` and `--range` for BEFORE. The two selections must have
+the same unit and, when both state an event, the same event. Kinds may
+differ. A function is matched by its name and its module. File and line
+are not part of the match, so a function that moved in its file still
+matches itself. `--alias OLD=NEW` reads module OLD of BEFORE as NEW, for
+a module whose name changed. It may be repeated, and an OLD that no
+function of the BEFORE selection is in fails.
+
+```
+$ ev-profiler diff mutex.pprof block.pprof --limit 3
+...
+The selections differ in weight (38.34 ms, 148.16 ms): share shows the mix, change shows the cost.
+
+Change in own cost, by share (3 of 5 changed; 25 unchanged)
+    before     after     change     share  function
+  38.32 ms         -  -38.32 ms  -99.96pp  sync.(*Mutex).Unlock  workload  (gone)
+         -  88.11 ms  +88.11 ms  +59.47pp  runtime.chanrecv1  workload  (new)
+         -  38.25 ms  +38.25 ms  +25.82pp  sync.(*Mutex).Lock  workload  (new)
+```
+
+With `b` and `a` the cost of a function before and after, and `B` and
+`A` the weights of the two selections, `change` is `a - b` and `share`
+is `a/A - b/B` in percentage points. A share change that is not zero
+and rounds to zero prints as `+<0.01pp` or `-<0.01pp`. `--sort share`,
+the default, orders by the size of the share change; `--sort weight` by
+the size of `a - b`. Ties go by name, then module. A function that did
+not change in the measure of `--sort` is not a row; it is counted as
+unchanged. `(new)` and `(gone)` mark a function with no cost at all,
+own or total, on one side. The first line of the example is printed
+when the two weights differ by more than a tenth of the larger.
+
+`--cost own`, the default, compares what each function cost in its own
+frames. `--cost total` compares its total, with everything it called. A
+compiler that inlines a function moves its own cost into the caller, and
+the total stays where it was. Totals overlap: one change shows in every
+function above it on the stack, and the rows do not add up to the
+change of the selection. The output says so before the table.
+
+`diff` fails when the units or the events differ
+(`the selections measure different things: time before, bytes after`),
+and with `--sort share` when a selection is empty
+(`the selection of BEFORE holds no samples: there is no share to
+compare. --sort weight compares the weights`). `--sort weight` still
+compares, and the shares print as `-`.
+
+## The report
+
+`report` writes Markdown to standard output. It takes the options that
+read and select, and `--limit`; with two files also `--sort`, `--cost`,
+`--alias` and the `--before-` options. Text from a recording is written
+as inline code with its backticks, bars, backslashes and control
+characters escaped.
+
+```
+$ ev-profiler report mutex.pprof
+# Profile of `mutex.pprof`
+
+`sync.(*Mutex).Unlock` accounts for **99.96%** of the own cost (38.32 ms of 38.34 ms).
+The top 2 functions account for **100.00%** of it.
+...
+```
+
+After these lines, the report of one file holds `## Selection`, a list
+of what the text form says in its first lines; `## Functions`, a table
+of `--limit` rows by own cost; `## Heaviest stacks`, the five heaviest
+call paths with six frames at most; and `## Notes`. For two files the
+title is `# Profile of AFTER against BEFORE`, and the document holds the
+largest change, both selections, the table of `diff` under a heading
+such as `## Change in own cost, by share`, the function tables of AFTER
+and of BEFORE, and the notes of both.
+
+## Exit status and errors
+
+Status 0 means the answer is on standard output. Status 1 means that a
+recording cannot be read, a selection cannot be made, two selections do
+not compare, or the answer could not be written (a full disk; a reader
+that went away, such as `head`, is not a failure). Status 2 means that
+the command line is wrong. On a failure to read, select or compare,
+nothing is written to standard output. Standard error gets one
+line, `ev-profiler: MESSAGE`, which starts with the path when it is
+about a file. A usage error adds a second line. An empty selection is
+not a failure: `summary`, `top`, `tree`, `callers` and `stacks` print
+`The selection holds no samples.` in place of their table and exit 0.
+
+```
+$ ev-profiler top nope.pprof
+ev-profiler: nope.pprof: cannot read the recording (No such file or directory (os error 2))
+$ ev-profiler top frames.xml.gz --during paint --nth 500
+ev-profiler: frames.xml.gz: no occurrence of "paint" has the number 500: there are 120. The spans command lists them
+$ ev-profiler top cpu.pprof --min 2
+ev-profiler: top does not take --min
+Try: ev-profiler help
+```

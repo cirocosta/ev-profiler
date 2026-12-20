@@ -3,12 +3,13 @@
 //! computes nothing itself.
 
 use crate::text::{
-    TOTALS_OVERLAP, count, narrowed, places, points, record_noun, share, time, weight,
+    TOTALS_OVERLAP, caveats, count, differ_in_weight, narrowed, places, points, record_noun, share,
+    time, weight,
 };
 use evp_model::Unit;
 use evp_query::{
     Diff, DiffCost, DiffSort, Functions, Recording, SelectionSummary, ShareChange, Stacks, Status,
-    share_change,
+    share_change, unsafe_to_print,
 };
 use std::fmt::Write as _;
 
@@ -27,16 +28,7 @@ pub fn code(text: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            '\u{061C}'
-            | '\u{200E}'
-            | '\u{200F}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}' => {
-                let _ = write!(out, "\\u{{{:x}}}", u32::from(c));
-            }
-            c if c.is_control() => {
+            c if unsafe_to_print(c) => {
                 let _ = write!(out, "\\u{{{:x}}}", u32::from(c));
             }
             c => out.push(c),
@@ -140,6 +132,9 @@ fn selection(out: &mut String, label: &str, part: &Part<'_>) {
             share(selected.weight, filter.weight)
         );
     }
+    for line in caveats(selected) {
+        let _ = writeln!(out, "  - {line}");
+    }
 }
 
 /// The table of the functions with the largest own cost, and under it
@@ -222,7 +217,7 @@ fn lead(out: &mut String, part: &Part<'_>) {
         let own: u64 = list.rows[..top].iter().map(|row| row.own).sum();
         let _ = writeln!(
             out,
-            "The top {top} functions account for **{}**.",
+            "The top {top} functions account for **{}** of it.",
             share(own, selected.weight)
         );
     }
@@ -300,17 +295,18 @@ fn changes(out: &mut String, diff: &Diff<'_>, change: &Change) {
         DiffSort::Weight => "weight",
     };
     let _ = write!(out, "\n## Change in {} cost, by {measure}\n\n", cost.name());
-    if cost == DiffCost::Total {
-        let _ = write!(out, "{TOTALS_OVERLAP}\n\n");
-    }
+    // the two notes come in the order of the text form.
     let (whole_b, whole_a) = (change.whole_before, change.whole_after);
-    if whole_b.abs_diff(whole_a) > whole_b.max(whole_a) / 10 {
+    if differ_in_weight(whole_b, whole_a) {
         let _ = write!(
             out,
             "The selections differ in weight ({}, {}): share shows the mix, change shows the cost.\n\n",
             weight(change.unit, whole_b),
             weight(change.unit, whole_a)
         );
+    }
+    if cost == DiffCost::Total {
+        let _ = write!(out, "{TOTALS_OVERLAP}\n\n");
     }
     if !diff.rows.is_empty() {
         out.push_str(
@@ -366,13 +362,23 @@ pub fn comparison(before: &Part<'_>, after: &Part<'_>, diff: &Diff<'_>) -> Strin
     let cost = diff.cost;
     if let Some(row) = diff.rows.first() {
         let (b, a) = (cost.of(row.before), cost.of(row.after));
+        // the first row is the largest in the measure of the order,
+        // and that measure is the number the sentence leads with.
+        let (measure, first, second) = match diff.sort {
+            DiffSort::Share => ("share", change.share(b, a), change.weight(b, a)),
+            DiffSort::Weight => ("weight", change.weight(b, a), change.share(b, a)),
+        };
+        // a selection that holds nothing has no share to put in brackets.
+        let second = if second == "-" {
+            String::new()
+        } else {
+            format!(" ({second})")
+        };
         let _ = writeln!(
             out,
-            "The largest change in {} cost is {}: {} ({}).",
+            "The largest change in {} cost, by {measure}, is {}: {first}{second}.",
             cost.name(),
             code(row.name),
-            change.weight(b, a),
-            change.share(b, a)
         );
     } else {
         let _ = writeln!(out, "No function changed in {} cost.", cost.name());

@@ -353,6 +353,22 @@ fn spans_of_another_file_lined_up_by_an_anchor() {
         functions(&run(&anchored).out),
         functions(&run(&with(&[])).out)
     );
+    // spans that come through a pipe are named as every other pipe is.
+    let piped = with(&["--spans", "-", "--anchor", ANCHOR]);
+    let spans = std::fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../import/tests/fixtures/instruments/frames.spans.json"),
+    )
+    .unwrap();
+    let ran = run_with(&piped, &spans);
+    assert_eq!(ran.status, 0, "{}", ran.err);
+    assert!(
+        ran.out
+            .contains("on track 1 of \"stdin\": at least 4.00 ms\n")
+            && ran.out.contains("on the clock of \"stdin\" is"),
+        "{}",
+        ran.out
+    );
     // an anchor that is 2 ms off shows in the coverage.
     let off = with(&["--spans", SPANS, "--anchor", "94977036182750ns=704864000ns"]);
     let ran = run(&off);
@@ -433,6 +449,77 @@ fn tracks_that_are_not_listed_are_counted_with_the_right_noun() {
     assert!(
         ran.out
             .contains("\n  (12 more tracks; ev-profiler summary lists them)\n"),
+        "{}",
+        ran.out
+    );
+    // every track is selected and listed: there is no other to count.
+    let ran = run(&["top", path, "--track", "all"]);
+    assert_eq!(ran.status, 0, "{}", ran.err);
+    assert!(!ran.out.contains("more track"), "{}", ran.out);
+}
+
+#[test]
+fn a_comparison_with_nothing_on_one_side_says_which_and_what_to_do() {
+    let empty = [
+        "diff",
+        "cpu.pprof",
+        "cpu.pprof",
+        "--focus",
+        "no such function",
+    ];
+    let ran = run(&empty);
+    assert_eq!(
+        (ran.status, ran.out.as_str(), ran.err.as_str()),
+        (
+            1,
+            "",
+            "ev-profiler: neither selection holds samples: there is no share to compare. \
+             --sort weight compares the weights\n"
+        )
+    );
+    // by weight there is an answer, and it says nothing of shares.
+    let mut by_weight = empty.to_vec();
+    by_weight.extend(["--sort", "weight"]);
+    let ran = run(&by_weight);
+    assert_eq!(ran.status, 0, "{}", ran.err);
+    assert!(!ran.out.contains("share shows the mix"), "{}", ran.out);
+    // one side holds nothing: the lead sentence has no share to add.
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let (before, after) = (dir.join("side-a.folded"), dir.join("side-b.folded"));
+    std::fs::write(&before, "main;a 5\n").unwrap();
+    std::fs::write(&after, "main;b 5\n").unwrap();
+    let (before, after) = (before.to_str().unwrap(), after.to_str().unwrap());
+    let ran = run(&["diff", before, after, "--focus", "b"]);
+    assert_eq!(
+        (ran.status, ran.err.as_str()),
+        (
+            1,
+            "ev-profiler: the selection of BEFORE holds no samples: there is no share to \
+             compare. --sort weight compares the weights\n"
+        )
+    );
+    let ran = run(&["report", before, after, "--focus", "b", "--sort", "weight"]);
+    assert_eq!(ran.status, 0, "{}", ran.err);
+    assert!(
+        ran.out
+            .contains("\nThe largest change in own cost, by weight, is `b`: +5.\n"),
+        "{}",
+        ran.out
+    );
+    assert!(!ran.out.contains("share shows the mix"), "{}", ran.out);
+}
+
+#[test]
+fn the_verb_of_the_coverage_follows_the_count() {
+    let ran = run(&["top", FRAMES, "--during", "paint", "--nth", "1"]);
+    assert!(
+        ran.out.contains("\nCoverage: 1 of 1 window holds samples;"),
+        "{}",
+        ran.out
+    );
+    let ran = run(&["top", FRAMES, "--during", "paint", "--nth", "1,2"]);
+    assert!(
+        ran.out.contains("\nCoverage: 2 of 2 windows hold samples;"),
         "{}",
         ran.out
     );
@@ -603,7 +690,7 @@ fn failures_say_one_line_and_print_nothing() {
         (
             &["cpu.pprof", "--track", "3"],
             1,
-            "ev-profiler: cpu.pprof: track 3 is not in 1..=2\n",
+            "ev-profiler: cpu.pprof: there is no track 3: the recording has tracks 1 to 2\n",
         ),
         (
             &["cpu.pprof", "--track", "1,2"],
@@ -618,7 +705,12 @@ fn failures_say_one_line_and_print_nothing() {
         (
             &["cpu.pprof", "--format", "folded"],
             1,
-            "ev-profiler: cpu.pprof: expected a UTF-8 text recording or a gzip of one\n",
+            "ev-profiler: cpu.pprof: folded is a text format, and the recording is not text in UTF-8\n",
+        ),
+        (
+            &["top", ".", "--format", "pprof"],
+            1,
+            "ev-profiler: .: a directory is read as an Instruments .trace bundle, not as pprof\n",
         ),
         (
             &["diff", "cpu.pprof", "block.pprof"],
@@ -643,7 +735,7 @@ fn failures_say_one_line_and_print_nothing() {
         (ran.status, ran.err.as_str()),
         (
             1,
-            "ev-profiler: stdin: the range is outside the recording (0..3000001 ns)\n"
+            "ev-profiler: stdin: the range is outside the recording, which is 3000001 ns long\n"
         )
     );
     let ran = run_with(&["-"], b"not a profile");
@@ -829,4 +921,163 @@ fn run_is_for_the_bundles_of_two_files() {
     let (status, line) = failure(&["diff", "cpu.pprof", "cpu.pprof", "--before-run", "2"]);
     assert_eq!(status, 1);
     assert!(line.ends_with("only a .trace bundle has runs"), "{line}");
+}
+
+// a write that fails needs a shell to arrange: a limit on the size of
+// a file, with the signal for it ignored so that the write returns.
+#[cfg(unix)]
+#[test]
+fn an_answer_that_cannot_be_written_is_a_failure_and_a_reader_that_left_is_not() {
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../import/tests/fixtures/pprof");
+    let cut = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cut-short.json");
+    let ran = Command::new("sh")
+        .arg("-c")
+        .arg(
+            "trap '' XFSZ; ulimit -f 8; \
+             exec \"$0\" tree cpu.pprof --limit 0 --min 0 --json > \"$1\"",
+        )
+        .arg(env!("CARGO_BIN_EXE_ev-profiler"))
+        .arg(&cut)
+        .current_dir(&fixtures)
+        .output()
+        .unwrap();
+    let err = String::from_utf8(ran.stderr).unwrap();
+    assert_eq!(ran.status.code(), Some(1), "{err}");
+    assert!(
+        err.starts_with("ev-profiler: cannot write the answer (") && err.ends_with(")\n"),
+        "{err}"
+    );
+    // `ev-profiler tree FILE | head -1`: the reader leaves early.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ev-profiler"))
+        .args(["tree", "cpu.pprof", "--limit", "0", "--min", "0"])
+        .current_dir(&fixtures)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let ran = child.wait_with_output().unwrap();
+    assert_eq!(
+        (ran.status.code(), String::from_utf8(ran.stderr).unwrap()),
+        (Some(0), String::new())
+    );
+}
+
+/// The command of an example as its arguments and what it reads from
+/// standard input: `ev-profiler ARGS`, or `printf 'TEXT' | ev-profiler
+/// ARGS`. Quotes group, as in a shell, and nothing else of a shell is
+/// understood.
+fn example(command: &str) -> (Vec<String>, Vec<u8>) {
+    let (stdin, command) = match command.strip_prefix("printf '") {
+        Some(rest) => {
+            let (text, command) = rest.split_once("' | ").expect("printf 'TEXT' | COMMAND");
+            (text.replace("\\n", "\n").replace("\\t", "\t"), command)
+        }
+        None => (String::new(), command),
+    };
+    let rest = command
+        .strip_prefix("ev-profiler")
+        .unwrap_or_else(|| panic!("an example runs ev-profiler: {command}"));
+    let (mut args, mut word, mut quote) = (Vec::new(), None::<String>, None);
+    for c in rest.chars() {
+        match (c, quote) {
+            (c, Some(open)) if c == open => quote = None,
+            ('"' | '\'', None) => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            (c, None) if c.is_whitespace() => args.extend(word.take()),
+            (c, _) => word.get_or_insert_default().push(c),
+        }
+    }
+    args.extend(word);
+    (args, stdin.into_bytes())
+}
+
+/// What a document shows of the tool is what the tool prints: every
+/// line under a `$ ev-profiler ...` in a fenced block is a line of the
+/// output of that command, and the lines come in that order. A
+/// document may leave lines out, with `...` or without.
+///
+/// The commands run where every fixture is found by its name. A fence
+/// that is opened with a second word, as in `json NAME`, holds the
+/// file of that name.
+#[test]
+fn the_examples_in_the_documents_are_what_the_tool_prints() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("documents");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let fixtures = root.join("crates/import/tests/fixtures");
+    for format in std::fs::read_dir(fixtures).unwrap() {
+        for file in std::fs::read_dir(format.unwrap().path()).unwrap() {
+            let file = file.unwrap().path();
+            if file.is_file() {
+                std::fs::copy(&file, dir.join(file.file_name().unwrap())).unwrap();
+            }
+        }
+    }
+    let mut examples = 0;
+    for document in [
+        "README.md",
+        "docs/cli.md",
+        "docs/json.md",
+        "docs/model.md",
+        "docs/formats.md",
+    ] {
+        let text = std::fs::read_to_string(root.join(document)).unwrap();
+        // the blocks: what follows the fence, and the lines inside.
+        let mut blocks = Vec::<(&str, Vec<&str>)>::new();
+        let mut open = false;
+        for line in text.lines() {
+            match (line.strip_prefix("```"), open) {
+                (Some(info), false) => {
+                    blocks.push((info, Vec::new()));
+                    open = true;
+                }
+                (Some(_), true) => open = false,
+                (None, true) => blocks.last_mut().unwrap().1.push(line),
+                (None, false) => {}
+            }
+        }
+        for (info, lines) in blocks {
+            if let Some((_, name)) = info.split_once(' ') {
+                std::fs::write(dir.join(name), lines.join("\n") + "\n").unwrap();
+                continue;
+            }
+            let mut lines = lines.into_iter().peekable();
+            while let Some(line) = lines.next() {
+                let Some(command) = line.strip_prefix("$ ") else {
+                    continue;
+                };
+                let (args, stdin) = example(command);
+                let mut child = Command::new(env!("CARGO_BIN_EXE_ev-profiler"))
+                    .args(&args)
+                    .current_dir(&dir)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                child.stdin.take().unwrap().write_all(&stdin).unwrap();
+                let output = child.wait_with_output().unwrap();
+                let printed = String::from_utf8(output.stdout).unwrap()
+                    + &String::from_utf8(output.stderr).unwrap();
+                let mut printed_lines = printed.lines();
+                while let Some(shown) = lines.next_if(|line| !line.starts_with("$ ")) {
+                    if shown.is_empty() || shown == "..." {
+                        continue;
+                    }
+                    assert!(
+                        printed_lines.any(|line| line.trim_end() == shown.trim_end()),
+                        "{document}: `{command}` does not print this line, or not in this \
+                         order:\n{shown}\n\nIt prints:\n{printed}"
+                    );
+                }
+                examples += 1;
+            }
+        }
+    }
+    // a document that lost its fences would pass with nothing checked.
+    assert!(examples >= 20, "{examples} examples were found");
 }

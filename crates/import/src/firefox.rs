@@ -385,9 +385,9 @@ impl Meta {
     }
 }
 
-/// the strings of a `stringArray`. An entry may be very long (profiles
-/// keep screenshots there), so only a string that is used as a label is
-/// held against a limit on its length.
+/// the strings of a `stringArray`. An entry may be very long, and the
+/// table holds more than names, so only a string that is used as a
+/// label is held against a limit on its length.
 fn read_strings(json: Json<'_>) -> Result<Vec<Cow<'_, str>>, Flaw> {
     let mut json = json.named("Firefox strings");
     let mut strings = Vec::new();

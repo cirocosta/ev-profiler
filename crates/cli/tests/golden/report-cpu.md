@@ -1,7 +1,7 @@
 # Profile of `cpu.pprof`
 
 `slices.partitionOrdered[go.shape.int]` accounts for **28.00%** of the own cost (490.00 ms of 1.75 s).
-The top 5 functions account for **74.29%**.
+The top 5 functions account for **74.29%** of it.
 
 Names of functions, modules and tracks below come from the recording. Read them before you share this.
 

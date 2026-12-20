@@ -1196,7 +1196,7 @@ fn xml_what_the_document_may_hold() {
             b"<trace-query-result>\xff",
             Limits::default()
         ),
-        Err(ImportError::NotText)
+        Err(ImportError::NotText { .. })
     ));
     // comments and processing instructions anywhere, and an
     // empty-element tag for an element with an end tag.
@@ -1845,6 +1845,21 @@ fn signpost_intervals_become_spans_that_nest() {
         ["Signposts appear as spans on the tracks named signposts (3 intervals)."]
     );
     assert_eq!(p.preferred(), None);
+}
+
+#[test]
+fn signposts_that_are_all_events_are_noted_as_marks() {
+    let rows = [
+        post(5, MAIN, "Event", 0, "tick", ""),
+        post(9, MAIN, "Event", 0, "tick", ""),
+    ];
+    let p = read(&signposts(&rows)).unwrap();
+    assert_eq!(marks(&p, &p.tracks()[0]), [(0, "tick"), (4, "tick")]);
+    // no interval was read, so no span is promised.
+    assert_eq!(
+        p.notes(),
+        ["Signposts appear as marks on the tracks named signposts (2 events)."]
+    );
 }
 
 #[test]

@@ -233,6 +233,16 @@ fn callers_that_every_stack_shares_are_skipped() {
     // one shared caller is not worth a skip.
     let (_, short) = self::flame(&gap(), Some(0..12));
     assert_eq!(short.first_row(), 0);
+    // a row is shared when its widest bar is above 98 parts in 100. at
+    // 98 it is not.
+    for (widest, first_row) in [(98, 1), (99, 2)] {
+        let mut f = Fixture::aggregate();
+        f.sample("r > s > t > a", widest);
+        f.sample("r > s > t", 100 - widest);
+        let p = f.builder.finish().unwrap();
+        let (_, edge) = self::flame(&p, None);
+        assert_eq!(edge.first_row(), first_row, "{widest} of 100");
+    }
 }
 
 #[test]
@@ -278,4 +288,34 @@ fn an_empty_layout_answers_everything() {
     let p = gap();
     assert_eq!(flame.locate(&p, PathId::ROOT), None);
     assert_eq!(Costs::default().site(symbol(&p, "a")), None);
+}
+
+#[test]
+fn costs_that_were_never_built_lay_out_as_nothing() {
+    let flame = Flame::of(&Costs::default());
+    assert_eq!(flame.rows(), 0);
+    let mut out = Vec::new();
+    assert_eq!(flame.draw(0, &(0..10), 100, &mut out), 0);
+    assert_eq!(out, []);
+}
+
+#[test]
+fn a_range_or_a_width_that_holds_nothing_draws_nothing() {
+    let (_, flame) = flame(&gap(), None);
+    let bars = u32::try_from(flame.row(1).len()).unwrap();
+    assert!(bars > 1);
+    let whole = 0..flame.total();
+    let mut out = Vec::new();
+    // no pixel columns: every bar is hidden.
+    assert_eq!(flame.draw(1, &whole, 0, &mut out), bars);
+    assert_eq!(out, []);
+    // a range that is turned around shows nothing, in the middle of a
+    // bar as anywhere.
+    for row in 0..flame.rows() {
+        #[allow(clippy::reversed_empty_ranges)]
+        for reversed in [10..2, 6..4, 22..0, 13..12] {
+            assert_eq!(flame.draw(row, &reversed, 100, &mut out), 0);
+            assert_eq!(out, []);
+        }
+    }
 }

@@ -1,6 +1,6 @@
 # Profile of `block.pprof` against `mutex.pprof`
 
-The largest change in total cost is `sync.(*Mutex).Unlock`: -38.32 ms (-99.96pp).
+The largest change in total cost, by share, is `sync.(*Mutex).Unlock`: -99.96pp (-38.32 ms).
 
 Names of functions, modules and tracks below come from the recording. Read them before you share this.
 
@@ -15,9 +15,9 @@ Names of functions, modules and tracks below come from the recording. Read them 
 
 ## Change in total cost, by share
 
-Total cost includes callees: one change shows in every function above it; rows do not add up.
-
 The selections differ in weight (38.34 ms, 148.16 ms): share shows the mix, change shows the cost.
+
+Total cost includes callees: one change shows in every function above it; rows do not add up.
 
 | # | Function | Module | Before | After | Change | Share | |
 | ---: | --- | --- | ---: | ---: | ---: | ---: | --- |

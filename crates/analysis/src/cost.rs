@@ -96,9 +96,15 @@ impl Costs {
         // window, added up over the windows.
         for track in selection.tracks() {
             let mut counted = 0;
+            // the windows are in order and apart, so each is looked for
+            // from where the one before it was found.
+            let (mut marks_from, mut samples_from) = (0, 0);
             for window in selection.windows() {
-                self.marks += track.marks_in(window).len();
-                let inside = track.samples_in(window);
+                let marks = track.marks_from(marks_from, window);
+                marks_from = marks.end;
+                self.marks += marks.len();
+                let inside = track.samples_from(samples_from, window);
+                samples_from = inside.start;
                 // a sample that reaches into two windows is one sample.
                 let again = seen_before(&mut counted, &inside);
                 self.unfiltered.samples += inside.len() - again;
@@ -285,15 +291,19 @@ impl Costs {
         self.depth
     }
 
+    /// The cost of a path. A path that these costs do not know, as
+    /// every path is before the first rebuild, has none.
     #[inline]
     pub fn path(&self, path: PathId) -> Cost {
-        self.paths[path.index()]
+        self.paths.get(path.index()).copied().unwrap_or_default()
     }
 
     /// the callees of a path that have a cost, heaviest first.
     #[inline]
     pub fn children(&self, path: PathId) -> &[PathId] {
-        let (start, count) = self.kids[path.index()];
+        let Some(&(start, count)) = self.kids.get(path.index()) else {
+            return &[];
+        };
         &self.children[start as usize..][..count as usize]
     }
 
@@ -310,9 +320,13 @@ impl Costs {
             .filter(|&path| self.path(path).own != 0)
     }
 
+    /// The cost of a function, with the same answer as [`Costs::path`]
+    /// for one that is not known.
     #[inline]
     pub fn function(&self, symbol: SymbolId) -> Cost {
-        self.symbols[symbol.index()].cost
+        self.symbols
+            .get(symbol.index())
+            .map_or(Cost::default(), |function| function.cost)
     }
 
     /// where "go to this function" leads: of the paths that

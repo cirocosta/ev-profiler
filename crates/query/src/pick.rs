@@ -138,7 +138,13 @@ impl PickError {
 impl fmt::Display for PickError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Track { number, count } => write!(f, "track {number} is not in 1..={count}"),
+            Self::Track { number, count: 1 } => {
+                write!(f, "there is no track {number}: the recording has one track")
+            }
+            Self::Track { number, count } => write!(
+                f,
+                "there is no track {number}: the recording has tracks 1 to {count}"
+            ),
             Self::NoSpan { name } => write!(
                 f,
                 "no span is named {name:?}. The spans command lists the names"
@@ -170,7 +176,10 @@ impl fmt::Display for PickError {
                 needs.noun()
             ),
             Self::Outside { duration } => {
-                write!(f, "the range is outside the recording (0..{duration} ns)")
+                write!(
+                    f,
+                    "the range is outside the recording, which is {duration} ns long"
+                )
             }
             Self::Select(error) => error.fmt(f),
         }

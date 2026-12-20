@@ -421,3 +421,97 @@ fn function_costs_agree_with_a_walk_of_the_tree() {
         assert_eq!(listed.len(), costed);
     }
 }
+
+#[test]
+fn a_stretch_without_length_holds_nothing() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(sym("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let t = b.track(track("t", Kind::Intervals, Unit::Time)).unwrap();
+    b.interval(t, 0..10, path).unwrap();
+    let p = b.finish().unwrap();
+    let selection = Selection::track(&p, t);
+    let held = selection.held(&(5..5));
+    assert_eq!((held.samples, held.weight), (0, 0));
+    let held = selection.held(&(5..6));
+    assert_eq!((held.samples, held.weight), (1, 1));
+}
+
+#[test]
+fn the_time_of_a_span_name_on_many_tracks_stops_at_the_largest_number() {
+    let mut b = Builder::new("test");
+    let paint = b.symbol(sym("paint")).unwrap();
+    for name in ["a", "b", "c"] {
+        let t = b.track(track(name, Kind::Intervals, Unit::Time)).unwrap();
+        b.span(t, 0..u64::MAX / 2, paint, None).unwrap();
+    }
+    let p = b.finish().unwrap();
+    let names = evp_analysis::spans::names(&p);
+    assert_eq!((names[0].occurrences, names[0].ticks), (3, u64::MAX));
+}
+
+#[test]
+fn windows_outside_add_up_over_every_narrowing() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(sym("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let t = b.track(track("t", Kind::Points, Unit::Time)).unwrap();
+    for at in 0..100 {
+        b.point(t, at, 1, path).unwrap();
+    }
+    let p = b.finish().unwrap();
+    // one window past the end of the clock.
+    let once = Selection::track(&p, t).within(&[0..10, 200..210]).unwrap();
+    assert_eq!(once.coverage().outside, 1);
+    // and then one that the first narrowing left out.
+    let twice = once.within(&[0..5, 50..60]).unwrap();
+    let kept = twice.windows();
+    assert_eq!((kept.len(), kept[0].clone()), (1, 0..5));
+    assert_eq!(twice.coverage().outside, 2);
+}
+
+#[test]
+fn functions_of_one_name_go_by_their_module() {
+    let mut b = Builder::new("test");
+    // stored in the other order than their modules sort.
+    let late = b.symbol(sym("f").module("zlib")).unwrap();
+    let early = b.symbol(sym("f").module("app")).unwrap();
+    let t = b.track(track("t", Kind::Aggregate, Unit::Samples)).unwrap();
+    for symbol in [late, early] {
+        let path = b.path(&[symbol]).unwrap();
+        b.add(t, 1, path).unwrap();
+    }
+    let p = b.finish().unwrap();
+    let costs = Costs::of(&Selection::track(&p, t));
+    assert_eq!(costs.functions_by(&p, Sort::Name), [early, late]);
+    assert_eq!(
+        costs.function_prefix(&p, Sort::Name, costs.functions(), 1),
+        [early]
+    );
+}
+
+#[test]
+fn a_selection_prints_what_was_selected_and_not_the_recording() {
+    let mut b = Builder::new("test");
+    let t = b.track(track("t", Kind::Points, Unit::Time)).unwrap();
+    let mut path = PathId::ROOT;
+    for i in 0..5000u32 {
+        let f = b.symbol(sym(&format!("f{}", i % 300))).unwrap();
+        path = if i % 50 == 0 {
+            b.path(&[f]).unwrap()
+        } else {
+            b.push(path, f).unwrap()
+        };
+        b.point(t, u64::from(i), 1, path).unwrap();
+    }
+    let p = b.finish().unwrap();
+    let selection = Selection::track(&p, t)
+        .within(&[10..20, 40..50])
+        .unwrap()
+        .focus(|symbol| &*symbol.name == "f7");
+    assert_eq!(
+        format!("{selection:?}"),
+        "Selection { tracks: [TrackId(0)], range: 0..5000, windows: Some(2), outside: 0, \
+         filtered: true, .. }"
+    );
+}

@@ -1,6 +1,6 @@
 //! Whole call paths by their own cost, as rows and as folded stacks.
 
-use super::{Function, RowLimit};
+use super::{Function, REPLACEMENT, RowLimit, unsafe_to_print};
 use evp_analysis::Costs;
 use evp_model::Profile;
 use serde::Serialize;
@@ -76,12 +76,17 @@ pub fn folded(profile: &Profile, costs: &Costs, out: &mut impl io::Write) -> io:
             if i != 0 {
                 line.push(';');
             }
-            // a frame must not split the line where the format does.
-            let mut words = profile.symbol(symbol).name.split_whitespace();
-            line.extend(words.next().map(|word| word.replace(';', ":")));
-            for word in words {
-                line.push(' ');
-                line.push_str(&word.replace(';', ":"));
+            // a frame must not split the line where the format does,
+            // and must not reach a terminal with what would redraw it.
+            for (word_index, word) in profile.symbol(symbol).name.split_whitespace().enumerate() {
+                if word_index != 0 {
+                    line.push(' ');
+                }
+                line.extend(word.chars().map(|c| match c {
+                    ';' => ':',
+                    c if unsafe_to_print(c) => REPLACEMENT,
+                    c => c,
+                }));
             }
         }
         writeln!(out, "{line} {own}")?;

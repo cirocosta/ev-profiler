@@ -127,6 +127,11 @@ pub fn decode(name: &str, bytes: &[u8], options: &Options) -> Result<Profile, Im
 }
 
 fn payload(name: &str, bytes: &[u8], options: &Options) -> Result<Profile, ImportError> {
+    // one layer of gzip was removed. a second is not text and is no
+    // profile message, and "not text" would not say what to do.
+    if bytes.starts_with(&[0x1f, 0x8b]) {
+        return Err(ImportError::Compressed("gzip twice"));
+    }
     let bytes = detect::strip_bom(bytes);
     let (format, bytes) = match options.format {
         Some(format) => (format, bytes),
@@ -139,7 +144,11 @@ fn payload(name: &str, bytes: &[u8], options: &Options) -> Result<Profile, Impor
 /// content itself: not compressed, and without a byte order mark.
 pub fn decode_as(format: Format, bytes: &[u8], limits: Limits) -> Result<Profile, ImportError> {
     // every format but pprof is text.
-    let text = || std::str::from_utf8(bytes).map_err(|_| ImportError::NotText);
+    let text = || {
+        std::str::from_utf8(bytes).map_err(|_| ImportError::NotText {
+            format: Some(format.name()),
+        })
+    };
     match format {
         Format::Pprof => pprof::read(bytes, limits),
         Format::Folded => folded::read(text()?, limits),
@@ -187,6 +196,32 @@ mod tests {
         // a name that two formats share would hide the second one.
         for format in Format::ALL {
             assert_eq!(Format::from_name(format.name()), Some(format));
+        }
+    }
+
+    #[test]
+    fn a_gzip_of_a_gzip_is_named_as_that() {
+        use std::io::Write;
+        let gzip = |content: &[u8]| {
+            let mut writer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            writer.write_all(content).unwrap();
+            writer.finish().unwrap()
+        };
+        let once = gzip(b"main;work 3\n");
+        assert!(decode("", &once, &Options::default()).is_ok());
+        let twice = gzip(&once);
+        // with a format and without: no decoder reads a gzip.
+        for format in [None, Some(Format::Folded), Some(Format::Pprof)] {
+            let options = Options {
+                format,
+                ..Options::default()
+            };
+            let error = decode("", &twice, &options).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "the recording is compressed with gzip twice. Decompress it first; one layer \
+                 of gzip is read"
+            );
         }
     }
 }

@@ -228,8 +228,7 @@ impl Opt {
     }
 }
 
-/// bounds on the recording clock in nanoseconds.
-
+/// What was asked for on the command line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Args {
     pub command: Command,
@@ -362,7 +361,8 @@ Reading:
   --run N                the run of an Instruments .trace bundle to read
 
 Selecting:
-  --track LIST           track numbers joined by commas, or all
+  --track LIST           track numbers joined by commas, or all: every track
+                         that measures what the first one does
   --range START..END     part of the recording clock: 1.5s..2s, 250ms.., ..40
                          (a bound without a unit is milliseconds)
   --during NAME          only while a span named NAME was open: a frame, a
@@ -381,13 +381,15 @@ Selecting:
 
 Output:
   --json                 exact integers and raw names, for programs
-  --limit N              at most N rows; 0 is no limit
-  --sort KEY             top: own, total, name. diff, report: share, weight
-  --cost KEY             diff, report: compare the own cost of each function,
-                         or its total with what it calls (own)
+  --limit N              at most N rows; 0 is no limit (20; tree, callers 60;
+                         spans 40; stacks, report 10)
+  --sort KEY             top: own, total, name (own).
+                         diff, report of two files: share, weight (share)
+  --cost KEY             diff, report of two files: compare the own cost of
+                         each function, or its total with what it calls (own)
   --by KEY               top: add up by function, module or file (function)
   --min PERCENT          tree, callers: leave out rows below this share (1)
-  --depth N              tree, callers, stacks: at most N levels
+  --depth N              tree, callers, stacks: at most N levels (64, 8, 12)
   --function TEXT        callers: start at functions whose name contains TEXT
 
 Comparing:
@@ -398,6 +400,11 @@ Comparing:
 
   -h, --help             this text
   --version              the version
+
+An option is --name VALUE or --name=VALUE. After -- every argument is a file.
+
+Exit status: 0 an answer was printed. 1 a recording could not be read or a
+selection could not be made. 2 the command line was not understood.
 ";
 
 /// One bound of a range: a decimal number and a unit, as nanoseconds.
@@ -437,12 +444,13 @@ fn parse_decimal(text: &str, below: u32) -> Option<u64> {
         .checked_add(fraction * 10u64.pow(below - places))
 }
 
-fn parse_range(text: &str) -> Result<AskedRange, UsageError> {
+fn parse_range(option: &str, text: &str) -> Result<AskedRange, UsageError> {
     let bound = |part: &str| match part {
         "" => Some(None),
         part => parse_time(part).map(Some),
     };
-    text.split_once("..")
+    let range = text
+        .split_once("..")
         .and_then(|(start, end)| {
             Some(AskedRange {
                 start: bound(start)?,
@@ -451,18 +459,26 @@ fn parse_range(text: &str) -> Result<AskedRange, UsageError> {
         })
         .ok_or_else(|| {
             UsageError(format!(
-                "--range takes START..END with units ns, us, ms or s, such as 1.5s..2s: {text}"
+                "--{option} takes START..END with units ns, us, ms or s, such as 1.5s..2s: {text}"
             ))
-        })
+        })?;
+    // a range that is turned around is a slip of the hand, whatever the
+    // recording holds.
+    if let (Some(start), Some(end)) = (range.start, range.end)
+        && start >= end
+    {
+        return usage(format!("--{option}: START must be below END: {text}"));
+    }
+    Ok(range)
 }
 
-fn parse_tracks(text: &str) -> Result<Tracks, UsageError> {
+fn parse_tracks(option: &str, text: &str) -> Result<Tracks, UsageError> {
     if text == "all" {
         return Ok(Tracks::All);
     }
     parse_numbers(text).map(Tracks::Numbers).ok_or_else(|| {
         UsageError(format!(
-            "--track takes numbers from 1 joined by commas, or all: {text}"
+            "--{option} takes numbers from 1 joined by commas, or all: {text}"
         ))
     })
 }
@@ -523,10 +539,10 @@ impl Args {
             }
             Opt::Run => self.run = Some(parse_run(name, &value)?),
             Opt::BeforeRun => self.before_run = Some(parse_run(name, &value)?),
-            Opt::Track => self.track = parse_tracks(&value)?,
-            Opt::BeforeTrack => self.before_track = Some(parse_tracks(&value)?),
-            Opt::Range => self.range = Some(parse_range(&value)?),
-            Opt::BeforeRange => self.before_range = Some(parse_range(&value)?),
+            Opt::Track => self.track = parse_tracks(opt.name(), &value)?,
+            Opt::BeforeTrack => self.before_track = Some(parse_tracks(opt.name(), &value)?),
+            Opt::Range => self.range = Some(parse_range(opt.name(), &value)?),
+            Opt::BeforeRange => self.before_range = Some(parse_range(opt.name(), &value)?),
             Opt::During => self.during = Some(value),
             Opt::Longer => {
                 self.choice.longer = Some(parse_time(&value).ok_or_else(|| {
@@ -752,13 +768,42 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, UsageEr
             (_, Some(value)) => value,
             (_, None) => rest
                 .next()
-                .and_then(|value| value.into_string().ok())
-                .ok_or_else(|| UsageError(format!("--{name} needs a value")))?,
+                .ok_or_else(|| UsageError(format!("--{name} needs a value")))?
+                .into_string()
+                .map_err(|_| UsageError(format!("--{name} takes text in UTF-8")))?,
         };
         out.set(opt, value)?;
     }
+    // without a command there is one file. two are a command that was
+    // mistyped or that does not come first.
+    if named.is_none() && out.files.len() > 1 {
+        let is_command = |file: &PathBuf| {
+            Command::ALL
+                .into_iter()
+                .find(|c| file.as_os_str() == c.name())
+        };
+        return usage(match out.files.iter().find_map(is_command) {
+            Some(command) => format!(
+                "the command comes first: ev-profiler {} ...",
+                command.name()
+            ),
+            None => format!(
+                "{} is not a command, and without a command there is one file",
+                out.files[0].display()
+            ),
+        });
+    }
     out.validate(&given)?;
     if command == Command::Help {
+        // `help top` is the help. `help tpo` is a slip.
+        let known = |file: &PathBuf| {
+            Command::ALL
+                .into_iter()
+                .any(|c| file.as_os_str() == c.name())
+        };
+        if let Some(unknown) = out.files.iter().find(|file| !known(file)) {
+            return usage(format!("{} is not a command", unknown.display()));
+        }
         return Ok(Parsed::Help);
     }
     Ok(Parsed::Run(Box::new(out)))
@@ -774,6 +819,19 @@ mod tests {
             Ok(other) => Err(format!("{other:?}")),
             Err(UsageError(message)) => Err(message),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_value_that_is_not_utf8_is_named_as_that() {
+        use std::os::unix::ffi::OsStringExt;
+        let args = ["top", "x", "--focus"].map(OsString::from);
+        let bytes = OsString::from_vec(vec![0xff]);
+        let Err(UsageError(message)) = parse(args.into_iter().chain([bytes])) else {
+            panic!("bytes that are not text were taken");
+        };
+        assert_eq!(message, "--focus takes text in UTF-8");
+        assert_eq!(run("help top"), Err("Help".to_owned()));
     }
 
     #[test]
@@ -812,6 +870,39 @@ mod tests {
         assert_eq!(parsed("top --version x"), Ok(Parsed::Version));
         // after `--` they are files.
         assert_eq!(run("-- --help").unwrap().files, [PathBuf::from("--help")]);
+    }
+
+    #[test]
+    fn a_slip_is_answered_with_what_was_typed() {
+        for (line, message) in [
+            // a message names the option that was given.
+            (
+                "diff a b --before-track 0",
+                "--before-track takes numbers from 1 joined by commas, or all: 0",
+            ),
+            (
+                "diff a b --before-range 5",
+                "--before-range takes START..END with units ns, us, ms or s, such as \
+                 1.5s..2s: 5",
+            ),
+            (
+                "top x --range 2s..1s",
+                "--range: START must be below END: 2s..1s",
+            ),
+            (
+                "top x --range 1s..1s",
+                "--range: START must be below END: 1s..1s",
+            ),
+            // a command that is mistyped, or that does not come first.
+            (
+                "tpo x",
+                "tpo is not a command, and without a command there is one file",
+            ),
+            ("x top", "the command comes first: ev-profiler top ..."),
+            ("help tpo", "tpo is not a command"),
+        ] {
+            assert_eq!(run(line), Err(message.to_owned()), "{line}");
+        }
     }
 
     #[test]
@@ -997,7 +1088,11 @@ mod tests {
             ),
         ] {
             let (start, end) = expected;
-            assert_eq!(parse_range(text), Ok(AskedRange { start, end }), "{text}");
+            assert_eq!(
+                parse_range("range", text),
+                Ok(AskedRange { start, end }),
+                "{text}"
+            );
         }
         for bad in [
             "",
@@ -1017,7 +1112,7 @@ mod tests {
             ".5ms..1",
             "0..1.ms",
         ] {
-            assert!(parse_range(bad).is_err(), "{bad}");
+            assert!(parse_range("range", bad).is_err(), "{bad}");
         }
     }
 }

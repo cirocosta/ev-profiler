@@ -10,6 +10,7 @@ Names of functions, modules and tracks below come from the recording. Read them 
   - track 1 `main 10/10  cycles:u` (points, samples)
   - from 1.00 ms to 3.00 ms: 2 samples, weight 2
   - filter: focus `main`: 2 of 2 samples, 100.00% of the weight
+  - 1 more track measures the same: --track all
 
 ## Functions
 

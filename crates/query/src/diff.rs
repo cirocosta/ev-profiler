@@ -60,7 +60,15 @@ pub enum DiffError {
     /// no function of the first selection is in this module.
     NoModule(String),
     /// a selection that holds nothing has no shares to order by.
-    Empty,
+    Empty(EmptySide),
+}
+
+/// Which of the two selections of a comparison holds nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmptySide {
+    Before,
+    After,
+    Both,
 }
 
 impl fmt::Display for DiffError {
@@ -75,7 +83,14 @@ impl fmt::Display for DiffError {
                 "the selections count different events: {before} before, {after} after"
             ),
             Self::NoModule(module) => write!(f, "no function is in module {module}"),
-            Self::Empty => f.write_str("one selection holds no samples"),
+            Self::Empty(side) => {
+                f.write_str(match side {
+                    EmptySide::Before => "the selection of BEFORE holds no samples",
+                    EmptySide::After => "the selection of AFTER holds no samples",
+                    EmptySide::Both => "neither selection holds samples",
+                })?;
+                f.write_str(": there is no share to compare. --sort weight compares the weights")
+            }
         }
     }
 }
@@ -168,7 +183,11 @@ fn comparable(before: Side<'_>, after: Side<'_>, sort: DiffSort) -> Result<(u64,
     }
     let (whole_b, whole_a) = (before.costs.total(), after.costs.total());
     if sort == DiffSort::Share && (whole_b == 0 || whole_a == 0) {
-        return Err(DiffError::Empty);
+        return Err(DiffError::Empty(match (whole_b, whole_a) {
+            (0, 0) => EmptySide::Both,
+            (0, _) => EmptySide::Before,
+            _ => EmptySide::After,
+        }));
     }
     Ok((whole_b, whole_a))
 }

@@ -110,7 +110,8 @@ pub fn names(profile: &Profile) -> Vec<NameSummary<'_>> {
             }
             summary.inside_until = span.end;
             summary.occurrences += 1;
-            summary.ticks += span.ticks();
+            // the builder bounds one clock, not the sum over the tracks.
+            summary.ticks = summary.ticks.saturating_add(span.ticks());
             summary.shortest = summary.shortest.min(span.ticks());
             summary.longest = summary.longest.max(span.ticks());
         }

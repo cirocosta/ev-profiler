@@ -6,9 +6,9 @@ use evp_analysis::{Cost, Costs, SelectError, Sort};
 use evp_model::{Builder, Kind, Profile, SymbolRef, TrackSpec, Unit};
 use evp_query::RowLimit;
 use evp_query::{
-    AskedRange, ClockFor, Cut, DiffCost, DiffError, DiffSort, Omitted, Pick, PickError, Picked,
-    Recording, SelectionSummary, Side, Status, Tracks, callers, default_track, diff, folded,
-    functions, pick, share_change, tree,
+    AskedRange, ClockFor, Cut, DiffCost, DiffError, DiffSort, EmptySide, Omitted, Pick, PickError,
+    Picked, Recording, SelectionSummary, Side, Status, Tracks, callers, default_track, diff,
+    folded, functions, pick, share_change, tree,
 };
 
 fn track(name: &str, kind: Kind, unit: Unit) -> TrackSpec<'_> {
@@ -101,7 +101,10 @@ fn tracks_by_default_by_number_and_all() {
     for number in [0, 5] {
         let error = pick(&p, &with(Tracks::Numbers(vec![1, number]))).unwrap_err();
         assert_eq!(error, PickError::Track { number, count: 4 });
-        assert_eq!(error.to_string(), format!("track {number} is not in 1..=4"));
+        assert_eq!(
+            error.to_string(),
+            format!("there is no track {number}: the recording has tracks 1 to 4")
+        );
     }
     // the model refuses tracks that do not add up.
     let error = pick(&p, &with(Tracks::Numbers(vec![1, 3]))).unwrap_err();
@@ -583,6 +586,21 @@ fn folded_output_reads_back_as_folded_stacks() {
     };
     assert_eq!(text(&p), "main 2\nmain;a b;x;y 7\ntab bed name 1\n");
     assert_eq!(text(&q), "semi:colon 9\n");
+    // the output goes to a terminal as often as to a file: a name must
+    // not color it, move the cursor or turn the line around.
+    let mut b = Builder::new("test");
+    let hostile = b
+        .symbol(SymbolRef::new(
+            "esc\u{1b}[31m\u{9b}x\u{7f}\u{202e}y\u{2066}z",
+        ))
+        .unwrap();
+    let path = b.path(&[hostile]).unwrap();
+    let t = b.track(track("t", Kind::Aggregate, Unit::Count)).unwrap();
+    b.add(t, 1, path).unwrap();
+    assert_eq!(
+        text(&b.finish().unwrap()),
+        "esc\u{fffd}[31m\u{fffd}x\u{fffd}\u{fffd}y\u{fffd}z 1\n"
+    );
 }
 
 fn side<'a>(picked: &'a Picked<'a>, costs: &'a Costs) -> Side<'a> {
@@ -911,7 +929,13 @@ fn diff_what_cannot_be_compared() {
             RowLimit::new(0),
         )
     };
-    assert_eq!(run(DiffSort::Share).unwrap_err(), DiffError::Empty);
+    let error = run(DiffSort::Share).unwrap_err();
+    assert_eq!(error, DiffError::Empty(EmptySide::Before));
+    assert_eq!(
+        error.to_string(),
+        "the selection of BEFORE holds no samples: there is no share to compare. \
+         --sort weight compares the weights"
+    );
     assert_eq!(run(DiffSort::Weight).unwrap().changed, 2);
 }
 
@@ -942,4 +966,109 @@ fn limited_functions_match_prefix_of_full_order_with_ties() {
             }
         }
     }
+}
+
+#[test]
+fn the_range_of_a_clock_that_ends_at_the_last_tick_is_that_range() {
+    // only several tracks without a clock have no range in common. a
+    // clock may end at the largest number too.
+    let mut b = Builder::new("test");
+    let f = b.symbol(SymbolRef::new("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let t = b.track(track("t", Kind::Points, Unit::Samples)).unwrap();
+    b.point(t, 0, 3, path).unwrap();
+    b.point(t, u64::MAX - 1, 4, path).unwrap();
+    let p = b.finish().unwrap();
+    let asked = Pick::default();
+    let picked = pick(&p, &asked).unwrap();
+    let costs = Costs::of(&picked.selection);
+    let summary = SelectionSummary::of(&picked, &asked, &costs);
+    assert_eq!(summary.range, [0, u64::MAX]);
+}
+
+#[test]
+fn diff_a_function_is_new_only_when_it_had_no_cost_at_all() {
+    // `f` only called others before, and has a cost of its own after.
+    // by own cost it went from nothing to something, and it is not new.
+    let before = stacks(&[("main;f;g", 5), ("main;h", 5)]);
+    let after = stacks(&[("main;f;g", 2), ("main;f", 3), ("main;h", 5)]);
+    let (pb, pa) = (
+        pick(&before, &Pick::default()).unwrap(),
+        pick(&after, &Pick::default()).unwrap(),
+    );
+    let (cb, ca) = (Costs::of(&pb.selection), Costs::of(&pa.selection));
+    let out = diff(
+        side(&pb, &cb),
+        side(&pa, &ca),
+        &[],
+        DiffSort::Weight,
+        DiffCost::Own,
+        RowLimit::new(0),
+    )
+    .unwrap();
+    let rows: Vec<_> = out
+        .rows
+        .iter()
+        .map(|r| (r.name, r.before.own, r.after.own, r.status))
+        .collect();
+    assert_eq!(
+        rows,
+        [("f", 0, 3, Status::Changed), ("g", 5, 2, Status::Changed)]
+    );
+}
+
+#[test]
+fn diff_rows_that_tie_go_by_name_and_then_by_module() {
+    let before = stacks(&[("a@zlib", 1), ("b@app", 1), ("b@zlib", 1), ("rest", 7)]);
+    let after = stacks(&[("a@zlib", 2), ("b@app", 2), ("b@zlib", 2), ("rest", 4)]);
+    let (pb, pa) = (
+        pick(&before, &Pick::default()).unwrap(),
+        pick(&after, &Pick::default()).unwrap(),
+    );
+    let (cb, ca) = (Costs::of(&pb.selection), Costs::of(&pa.selection));
+    let out = diff(
+        side(&pb, &cb),
+        side(&pa, &ca),
+        &[],
+        DiffSort::Share,
+        DiffCost::Own,
+        RowLimit::new(0),
+    )
+    .unwrap();
+    let rows: Vec<_> = out.rows.iter().map(|r| (r.name, r.module)).collect();
+    assert_eq!(
+        rows,
+        [("rest", ""), ("a", "zlib"), ("b", "app"), ("b", "zlib")]
+    );
+}
+
+#[test]
+fn diff_an_alias_renames_a_module_of_the_first_side_only() {
+    // after the rename another function lives in a module that has
+    // the old name. it is not the function of before.
+    let before = stacks(&[("work@old", 10)]);
+    let after = stacks(&[("work@old", 10), ("work@new", 10)]);
+    let (pb, pa) = (
+        pick(&before, &Pick::default()).unwrap(),
+        pick(&after, &Pick::default()).unwrap(),
+    );
+    let (cb, ca) = (Costs::of(&pb.selection), Costs::of(&pa.selection));
+    let aliases = [("old".to_owned(), "new".to_owned())];
+    let out = diff(
+        side(&pb, &cb),
+        side(&pa, &ca),
+        &aliases,
+        DiffSort::Weight,
+        DiffCost::Own,
+        RowLimit::new(0),
+    )
+    .unwrap();
+    let rows: Vec<_> = out
+        .rows
+        .iter()
+        .map(|r| (r.name, r.module, r.before.own, r.after.own, r.status))
+        .collect();
+    // `work` of `new` is the one of before and did not change.
+    assert_eq!(rows, [("work", "old", 0, 10, Status::New)]);
+    assert_eq!((out.changed, out.unchanged), (1, 1));
 }

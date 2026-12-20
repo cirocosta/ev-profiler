@@ -539,7 +539,7 @@ fn perf_the_three_formats_are_told_apart() {
     // a forced text decoder still needs text.
     assert!(matches!(
         decode("x.folded", b"\xff\xfe", &Options::default()),
-        Err(ImportError::NotText)
+        Err(ImportError::NotText { .. })
     ));
     // a named format skips sniffing altogether.
     let options = Options {
@@ -583,4 +583,24 @@ fn messages_hold_no_text_of_the_input() {
         assert!(!message.contains("s3cret"), "{format:?}");
         assert!(message.len() < 400, "{format:?}: {}", message.len());
     }
+}
+
+#[test]
+fn folded_stacks_that_start_as_json_or_xml_does_are_stacks() {
+    // the outermost frame of a kernel stack is `[kernel]`, and a runtime
+    // may call its entry `<main>`. neither is an array or a document.
+    for text in [
+        "[kernel];idle 1\n[kernel];work 2\n",
+        "<main>;run 1\n<main>;stop 2\n",
+        "\n\n[unknown];f;g 3\n",
+    ] {
+        let p = evp_import::decode("", text.as_bytes(), &evp_import::Options::default())
+            .unwrap_or_else(|error| panic!("{text:?}: {error}"));
+        let weight: u64 = p.tracks()[0].samples().iter().map(|s| s.weight).sum();
+        assert_eq!((p.format(), weight), ("folded", 3), "{text:?}");
+    }
+    // an array of events and a document are still what they were.
+    let events = r#"[{"ph":"X","ts":1,"dur":2,"pid":1,"tid":1,"name":"a;b"}]"#;
+    let p = evp_import::decode("", events.as_bytes(), &evp_import::Options::default()).unwrap();
+    assert_eq!(p.format(), "chrome-trace");
 }

@@ -12,8 +12,12 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// How much of a tool's standard error is kept for a message.
-const MAX_COMPLAINT: u64 = 64 * 1024;
+/// How much of the end of a tool's standard error is kept for a
+/// message. A tool gives its reason last, after whatever it logged.
+const MAX_COMPLAINT: usize = 64 * 1024;
+
+/// How many characters of that reason are told.
+const MAX_REASON: usize = 400;
 
 /// How often the exit of a tool is asked for once its output ended.
 const EXIT_POLL: Duration = Duration::from_millis(2);
@@ -108,11 +112,32 @@ fn read(mut from: impl Read, max: u64) -> io::Result<Output> {
     Ok(Output { bytes, truncated })
 }
 
-/// The last line of `text` that is not blank.
+/// The last line of `text` that is not blank, cut to a length that a
+/// message can carry.
 fn last_line(text: &[u8]) -> String {
     let text = String::from_utf8_lossy(text);
     let line = text.lines().rev().find(|line| !line.trim().is_empty());
-    line.unwrap_or_default().trim().to_owned()
+    let line = line.unwrap_or_default().trim();
+    match line.char_indices().nth(MAX_REASON) {
+        Some((cut, _)) => format!("{}...", &line[..cut]),
+        None => line.to_owned(),
+    }
+}
+
+/// Read `stream` to its end and give the last [`MAX_COMPLAINT`] bytes.
+fn tail(mut stream: impl Read) -> Vec<u8> {
+    let mut text = Vec::new();
+    let mut chunk = [0; 8192];
+    while let Ok(read @ 1..) = stream.read(&mut chunk) {
+        text.extend_from_slice(&chunk[..read]);
+        // twice the bound is held before the older half goes, so that
+        // the bytes are moved once for every bound that is read.
+        if text.len() >= 2 * MAX_COMPLAINT {
+            text.drain(..text.len() - MAX_COMPLAINT);
+        }
+    }
+    text.drain(..text.len().saturating_sub(MAX_COMPLAINT));
+    text
 }
 
 /// Run `command` with no standard input and give its standard output.
@@ -137,12 +162,7 @@ pub fn capture(command: &mut Command, bounds: Bounds) -> Result<Vec<u8>, RunErro
     });
     let (said, complaint) = mpsc::channel();
     thread::spawn(move || {
-        let mut text = Vec::new();
-        let mut stderr = stderr;
-        let _ = stderr.by_ref().take(MAX_COMPLAINT).read_to_end(&mut text);
-        let _ = said.send(text);
-        // what is past the bound is read and dropped.
-        let _ = io::copy(&mut stderr, &mut io::sink());
+        let _ = said.send(tail(stderr));
     });
     let left = || deadline.saturating_duration_since(Instant::now());
     let Ok(output) = output.recv_timeout(left()) else {
@@ -242,6 +262,19 @@ mod tests {
         assert_eq!(
             sh("exit 1", LONG, 64).unwrap_err().to_string(),
             "failed (exit status: 1)"
+        );
+        // a tool that says much before it fails: the reason comes last.
+        let noisy =
+            "head -c 300000 /dev/zero | tr '\\0' x >&2; echo >&2; echo 'the reason' >&2; exit 4";
+        assert_eq!(
+            sh(noisy, LONG, 64).unwrap_err().to_string(),
+            "failed (exit status: 4): the reason"
+        );
+        // and a reason without an end is cut.
+        let endless = "head -c 300000 /dev/zero | tr '\\0' x >&2; exit 4";
+        assert_eq!(
+            sh(endless, LONG, 64).unwrap_err().to_string(),
+            format!("failed (exit status: 4): {}...", "x".repeat(400))
         );
         // a child left behind with standard error open delays nothing.
         let started = Instant::now();

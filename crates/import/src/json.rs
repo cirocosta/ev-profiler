@@ -433,7 +433,7 @@ impl<'a> Json<'a> {
 /// the exponent.
 struct Decimal<'a> {
     negative: bool,
-    /// digits of the whole part and of the fraction, joined.
+    /// the digits before the point, and those after it.
     whole: &'a [u8],
     fraction: &'a [u8],
     exponent: i64,

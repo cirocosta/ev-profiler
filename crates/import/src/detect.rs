@@ -57,8 +57,11 @@ pub(crate) fn detect<'a>(name: &str, bytes: &'a [u8]) -> Result<(Format, &'a [u8
         _ => {}
     }
     // every decoder from here on reads text.
-    let text = std::str::from_utf8(payload).map_err(|_| ImportError::NotText)?;
+    let text = std::str::from_utf8(payload).map_err(|_| ImportError::NotText { format: None })?;
     match payload[0] {
+        b'<' | b'[' if folded::starts_with_a_stack(text) => {
+            return Ok((Format::Folded, payload));
+        }
         b'<' => return Ok((Format::Instruments, payload)),
         b'{' | b'[' => {
             let format = json(text).map_err(|flaw| flaw.in_format("json"))?;
@@ -196,7 +199,7 @@ mod tests {
         }
         assert!(matches!(
             detect("capture", b"\xff"),
-            Err(ImportError::NotText)
+            Err(ImportError::NotText { format: None })
         ));
         assert!(matches!(
             detect("capture", b"plain text"),
