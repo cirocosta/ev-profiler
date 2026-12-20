@@ -2,12 +2,12 @@
 //! issue. Rules are MD-n in docs/spec/cli.md. Like the text form it
 //! renders values of `ev_profile::query` and computes nothing itself.
 
-use crate::text::{count, place, points, share, time, weight};
+use crate::text::{count, narrowed, place, points, record_noun, share, time, weight};
+use ev_profile::Unit;
 use ev_profile::query::{
     Diff, DiffSort, Functions, Recording, SelectionSummary, ShareChange, Stacks, Status,
     share_change,
 };
-use ev_profile::{Kind, Unit};
 use std::fmt::Write as _;
 
 /// MD-2: text from a recording as one code span that cannot start a
@@ -85,11 +85,7 @@ fn selection(out: &mut String, label: &str, part: &Part<'_>) {
             track.unit
         );
     }
-    let noun = match selected.kind {
-        Kind::Points => "sample",
-        Kind::Intervals => "interval",
-        Kind::Aggregate => "stack",
-    };
+    let noun = record_noun(selected.kind);
     let mut range = if selected.explicit {
         let [start, end] = selected.range;
         format!("from {} to {}", time(start), time(end))
@@ -120,10 +116,9 @@ fn selection(out: &mut String, label: &str, part: &Part<'_>) {
         "  - {range}: {}, {total}",
         count(selected.samples, noun)
     );
-    for line in crate::text::narrowed(selected, code) {
-        // MD-8: the lines of the text form, as list items.
-        let (label, rest) = line.split_once(": ").unwrap_or(("", &line));
-        let _ = writeln!(out, "  - {}: {rest}", label.to_lowercase());
+    // MD-8: the lines of the text form, as list items.
+    for line in narrowed(selected, code) {
+        let _ = writeln!(out, "  - {}: {}", line.label.to_lowercase(), line.text);
     }
     if let Some(filter) = &selected.filter {
         let mut parts = Vec::new();

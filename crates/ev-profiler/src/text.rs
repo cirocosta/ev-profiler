@@ -203,10 +203,37 @@ pub fn recording(out: &mut String, recording: &Recording<'_>, selected: &[usize]
     }
 }
 
+/// TEXT-6: what one record of a track of this kind is called.
+pub fn record_noun(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Points => "sample",
+        Kind::Intervals => "interval",
+        Kind::Aggregate => "stack",
+    }
+}
+
+/// TEXT-19: what the windows of a track of this kind hold.
+fn held_noun(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Points => "samples",
+        Kind::Intervals | Kind::Aggregate => "intervals",
+    }
+}
+
+/// TEXT-19: one line about what narrowed a selection: `Label: text`.
+pub struct NarrowedLine {
+    pub label: &'static str,
+    pub text: String,
+}
+
 /// TEXT-19: what narrowed a selection and what its windows hold, one
 /// line each. `quote` renders a name from the recording or the user.
-pub fn narrowed(selected: &SelectionSummary<'_>, quote: impl Fn(&str) -> String) -> Vec<String> {
+pub fn narrowed(
+    selected: &SelectionSummary<'_>,
+    quote: impl Fn(&str) -> String,
+) -> Vec<NarrowedLine> {
     let mut lines = Vec::new();
+    let mut line = |label, text| lines.push(NarrowedLine { label, text });
     if let Some(during) = &selected.during {
         let mut choice = Vec::new();
         if let Some(numbers) = &during.numbers {
@@ -231,52 +258,51 @@ pub fn narrowed(selected: &SelectionSummary<'_>, quote: impl Fn(&str) -> String)
         let file = during
             .file
             .map_or(String::new(), |file| format!(" of {}", quote(file)));
-        lines.push(format!(
-            "During: {} of {} of {} on {}{file}{choice}",
+        let text = format!(
+            "{} of {} of {} on {}{file}{choice}",
             during.chosen,
             count(during.occurrences, "occurrence"),
             quote(during.name),
             numbers(&during.tracks),
-        ));
+        );
+        line("During", text);
         if let (Some(file), Some([there, here])) = (during.file, during.anchor_ns) {
-            lines.push(format!(
-                "Anchor: {there} ns on the clock of {} is {here} ns on the clock of this recording",
+            let text = format!(
+                "{there} ns on the clock of {} is {here} ns on the clock of this recording",
                 quote(file)
-            ));
+            );
+            line("Anchor", text);
         }
     }
     if let Some(windows) = &selected.windows {
-        let noun = match selected.kind {
-            Kind::Points => "samples",
-            Kind::Intervals | Kind::Aggregate => "intervals",
-        };
-        let mut line = format!(
-            "Coverage: {} of {} hold {noun}",
+        let noun = held_noun(selected.kind);
+        let mut text = format!(
+            "{} of {} hold {noun}",
             windows.sampled,
             count(windows.count, "window"),
         );
         if windows.empty != 0 {
-            let _ = write!(line, ", {} hold none", windows.empty);
+            let _ = write!(text, ", {} hold none", windows.empty);
         }
         if windows.unrecorded != 0 {
             let _ = write!(
-                line,
+                text,
                 ", {} lie before the first or after the last of the {noun}",
                 windows.unrecorded
             );
         }
         if windows.outside != 0 {
-            let _ = write!(line, ", {} more lie outside the range", windows.outside);
+            let _ = write!(text, ", {} more lie outside the range", windows.outside);
         }
         // COVER-4: only a weight in time compares with the clock.
         if selected.kind == Kind::Points && selected.unit == Unit::Time {
             let _ = write!(
-                line,
+                text,
                 "; the samples weigh {} of the windows' time",
                 share(windows.weight, windows.time_ns)
             );
         }
-        lines.push(line);
+        line("Coverage", text);
     }
     lines
 }
@@ -344,10 +370,7 @@ pub fn occurrences(out: &mut String, list: &SpanRows, selected: &SelectionSummar
         list.rows.len(),
         list.total
     );
-    let noun = match selected.kind {
-        Kind::Points => "samples",
-        Kind::Intervals | Kind::Aggregate => "intervals",
-    };
+    let noun = held_noun(selected.kind);
     let mut table = Table::new(
         &[true; 6],
         &["#", "track", "start", "length", noun, "weight", "label"],
@@ -387,11 +410,7 @@ pub fn selection(out: &mut String, selected: &SelectionSummary<'_>) {
         None if selected.explicit => {}
         None => out.push_str(", all of it"),
     }
-    let noun = match selected.kind {
-        Kind::Points => "sample",
-        Kind::Intervals => "interval",
-        Kind::Aggregate => "stack",
-    };
+    let noun = record_noun(selected.kind);
     let _ = write!(out, ": {}", count(selected.samples, noun));
     if selected.marks != 0 {
         let _ = write!(out, ", {}", count(selected.marks, "mark"));
@@ -402,7 +421,7 @@ pub fn selection(out: &mut String, selected: &SelectionSummary<'_>) {
         Unit::Samples | Unit::Count => writeln!(out, ", weight {total}"),
     };
     for line in narrowed(selected, |name| format!("\"{}\"", sanitize(name))) {
-        let _ = writeln!(out, "{line}");
+        let _ = writeln!(out, "{}: {}", line.label, line.text);
     }
     if let Some(filter) = &selected.filter {
         let mut parts = Vec::new();
