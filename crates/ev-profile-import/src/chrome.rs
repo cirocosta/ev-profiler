@@ -9,7 +9,7 @@
 use crate::cpuprofile::{Cpu, Stats, aside, micros};
 use crate::demangle::demangle;
 use crate::error::Flaw;
-use crate::json::{Json, Kind as Value, scaled_sum};
+use crate::json::{Json, ValueKind, scaled_sum};
 use ev_profile::{
     BuildError, Builder, Kind, Limits, Profile, SymbolId, SymbolRef, TrackId, TrackSpec, Unit,
 };
@@ -44,7 +44,7 @@ enum Field<T> {
 /// value of the right kind that still does not fit.
 fn member<'a, T>(
     json: &mut Json<'a>,
-    kind: Value,
+    kind: ValueKind,
     read: impl FnOnce(&mut Json<'a>) -> Result<Option<T>, Flaw>,
 ) -> Result<Field<T>, Flaw> {
     let found = json.peek()?;
@@ -52,7 +52,7 @@ fn member<'a, T>(
         return Ok(read(json)?.map_or(Field::Wrong, Field::Is));
     }
     json.skip()?;
-    Ok(if found == Value::Null {
+    Ok(if found == ValueKind::Null {
         Field::Absent
     } else {
         Field::Wrong
@@ -60,17 +60,19 @@ fn member<'a, T>(
 }
 
 fn string<'a>(json: &mut Json<'a>) -> Result<Field<Cow<'a, str>>, Flaw> {
-    member(json, Value::String, |json| json.string().map(Some))
+    member(json, ValueKind::String, |json| json.string().map(Some))
 }
 
 /// A time as written. It is converted when a rule needs it (TRACE-7).
 fn number<'a>(json: &mut Json<'a>) -> Result<Field<&'a str>, Flaw> {
-    member(json, Value::Number, |json| json.number().map(Some))
+    member(json, ValueKind::Number, |json| json.number().map(Some))
 }
 
 /// TRACE-6: a process or thread id is a signed integer of 64 bits.
 fn integer(json: &mut Json<'_>) -> Result<Field<i64>, Flaw> {
-    member(json, Value::Number, |json| Ok(json.number()?.parse().ok()))
+    member(json, ValueKind::Number, |json| {
+        Ok(json.number()?.parse().ok())
+    })
 }
 
 /// TRACE-30, TRACE-31: the id of a CPU profile as its raw text, which
@@ -78,15 +80,15 @@ fn integer(json: &mut Json<'_>) -> Result<Field<i64>, Flaw> {
 fn id<'a>(json: &mut Json<'a>, text: &'a str) -> Result<Field<&'a str>, Flaw> {
     let kind = json.peek()?;
     let start = json.offset();
-    let fits = if kind == Value::Number {
+    let fits = if kind == ValueKind::Number {
         json.number()?.parse::<u64>().is_ok()
     } else {
         json.skip()?;
-        kind == Value::String
+        kind == ValueKind::String
     };
     let raw = &text[start..json.offset()];
     Ok(match kind {
-        Value::Null => Field::Absent,
+        ValueKind::Null => Field::Absent,
         _ if fits && raw.len() <= MAX_ID_BYTES => Field::Is(raw),
         _ => Field::Wrong,
     })
@@ -165,7 +167,7 @@ impl<'a> Event<'a> {
             match &*key {
                 // TRACE-8: exactly one character.
                 "ph" => {
-                    event.ph = member(json, Value::String, |json| {
+                    event.ph = member(json, ValueKind::String, |json| {
                         let ph = json.string()?;
                         let mut chars = ph.chars();
                         Ok(chars.next().filter(|_| chars.next().is_none()))
@@ -429,7 +431,7 @@ impl<'a> Trace<'a> {
     fn event(&mut self, json: &mut Json<'a>) -> Result<(), Flaw> {
         let kind = json.peek()?;
         let at = json.offset();
-        let outcome = if kind == Value::Object {
+        let outcome = if kind == ValueKind::Object {
             let event = Event::read(json, self.text)?;
             self.apply(&event)
         } else {
@@ -493,7 +495,7 @@ impl<'a> Trace<'a> {
         // TRACE-44: nothing here can fail, since `args` is known to be
         // well formed from when it was set aside.
         let mut args = args.clone();
-        if args.peek()? != Value::Object {
+        if args.peek()? != ValueKind::Object {
             return Err(Skip::Shape);
         }
         let mut name = Field::Absent;
@@ -927,7 +929,7 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
 fn decode(text: &str, limits: Limits, max_events: u32) -> Result<Profile, Flaw> {
     let mut json = Json::new(text, EVENTS);
     // TRACE-1
-    if json.peek()? == Value::Array {
+    if json.peek()? == ValueKind::Array {
         let mut trace = Trace::new(text, limits, max_events);
         trace.events(&mut json, false)?;
         // JSON-14

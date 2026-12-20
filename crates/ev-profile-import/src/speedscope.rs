@@ -10,7 +10,7 @@
 
 use crate::demangle::demangle;
 use crate::error::Flaw;
-use crate::json::{Json, Kind as Token, Wide, scaled_wide};
+use crate::json::{Json, ValueKind, Wide, scaled_wide};
 use ev_profile::{
     Builder, Kind, Limits, PathId, Profile, SymbolId, SymbolRef, TrackId, TrackSpec, Unit,
 };
@@ -176,7 +176,7 @@ fn member<'a>(json: &mut Json<'a>, what: &'static str) -> Result<Option<Json<'a>
 /// SPEEDSCOPE-43: an index that names a profile. Anything else is a
 /// hint that cannot be followed, and no reason to refuse the file.
 fn hint(json: &mut Json<'_>) -> Result<Option<usize>, Flaw> {
-    if json.peek()? == Token::Number {
+    if json.peek()? == ValueKind::Number {
         return Ok(json.number()?.parse().ok());
     }
     json.skip()?;

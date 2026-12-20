@@ -3,7 +3,7 @@
 //! docs/spec/import-detect.md.
 
 use crate::error::Flaw;
-use crate::json::{Json, Kind};
+use crate::json::{Json, ValueKind};
 use crate::{Format, ImportError, folded, perf, pprof, sample};
 
 /// DETECT-15, DETECT-16: the extension of a file name, lowercased, with
@@ -81,7 +81,7 @@ pub(crate) fn detect<'a>(name: &str, bytes: &'a [u8]) -> Result<(Format, &'a [u8
 /// to its end (JSON-15).
 fn json(text: &str) -> Result<Format, Flaw> {
     let mut json = Json::new(text, "profile JSON");
-    if json.peek()? == Kind::Array {
+    if json.peek()? == ValueKind::Array {
         return Ok(Format::ChromeTrace);
     }
     let mut seen = [false; NAMES.len()];

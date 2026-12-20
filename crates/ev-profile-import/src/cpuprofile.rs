@@ -7,7 +7,7 @@
 
 use crate::demangle::demangle;
 use crate::error::Flaw;
-use crate::json::{Json, Kind as Value, scaled, whole};
+use crate::json::{Json, ValueKind, scaled, whole};
 use ev_profile::{
     BuildError, Builder, Kind, Limits, PathId, Profile, SymbolId, SymbolRef, TrackSpec, Unit,
 };
@@ -129,7 +129,7 @@ impl<'a> Members<'a> {
             let Some(mut json) = member.clone() else {
                 return Ok(None);
             };
-            if json.peek()? != Value::Number {
+            if json.peek()? != ValueKind::Number {
                 return Err(Flaw::from(TIME));
             }
             micros(json.number()?).map(Some).ok_or(Flaw::from(TIME))
@@ -255,8 +255,8 @@ impl Cpu {
             && let Some(mut script) = script
         {
             let id = match script.peek()? {
-                Value::String => script.string()?,
-                Value::Number => script.number()?.into(),
+                ValueKind::String => script.string()?,
+                ValueKind::Number => script.number()?.into(),
                 _ => "".into(),
             };
             if !matches!(&*id, "" | "0") {

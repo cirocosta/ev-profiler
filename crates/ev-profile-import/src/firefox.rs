@@ -9,7 +9,7 @@
 
 use crate::demangle::demangle;
 use crate::error::Flaw;
-use crate::json::{self, Json, Kind as Value};
+use crate::json::{self, Json, ValueKind};
 use crate::text::count;
 use ev_profile::{
     Builder, Kind, Limits, PathId, Profile, SymbolId, SymbolRef, ThreadCpu, TrackId, TrackSpec,
@@ -122,7 +122,7 @@ fn fine_of(text: &str) -> Result<i128, Flaw> {
 
 /// FIREFOX-35: a time or a duration. Only a JSON number is one.
 fn fine(json: &mut Json<'_>) -> Result<i128, Flaw> {
-    if json.peek()? != Value::Number {
+    if json.peek()? != ValueKind::Number {
         return Err(BAD_TIME.into());
     }
     fine_of(json.number()?)
@@ -255,7 +255,7 @@ impl<'a> Document<'a> {
             return Err("expected a Firefox profile with meta and threads".into());
         };
         let counters = counters.is_some_and(|mut json| {
-            matches!(json.peek(), Ok(Value::Array))
+            matches!(json.peek(), Ok(ValueKind::Array))
                 && json.array().is_ok()
                 && matches!(json.element(), Ok(true))
         });
@@ -874,11 +874,11 @@ impl<'a> Id<'a> {
     fn read(json: &mut Json<'a>) -> Result<Option<Self>, Flaw> {
         json.about("Firefox thread ID");
         let id = match json.peek()? {
-            Value::Null => {
+            ValueKind::Null => {
                 json.null()?;
                 None
             }
-            Value::String => Some(Self::Text(json.string()?)),
+            ValueKind::String => Some(Self::Text(json.string()?)),
             _ => Some(Self::Number(json.integer()?)),
         };
         json.about("Firefox thread");
@@ -1035,7 +1035,7 @@ impl Weigh {
     fn amount(self, json: &mut Json<'_>) -> Result<i128, Flaw> {
         let whole = "expected whole Firefox sample or byte weight";
         let text = match (json.peek()?, self) {
-            (Value::Number, _) => json.number()?,
+            (ValueKind::Number, _) => json.number()?,
             (_, Self::Tracing) => return Err(BAD_TIME.into()),
             (_, Self::Samples | Self::Bytes) => return Err(whole.into()),
         };

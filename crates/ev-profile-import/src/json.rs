@@ -13,7 +13,7 @@ use std::borrow::Cow;
 pub(crate) const MAX_DEPTH: u32 = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
+pub(crate) enum ValueKind {
     Object,
     Array,
     String,
@@ -95,15 +95,15 @@ impl<'a> Json<'a> {
     }
 
     /// What kind of value comes next. Nothing is consumed but whitespace.
-    pub fn peek(&mut self) -> Result<Kind, Flaw> {
+    pub fn peek(&mut self) -> Result<ValueKind, Flaw> {
         self.space();
         match self.byte() {
-            Some(b'{') => Ok(Kind::Object),
-            Some(b'[') => Ok(Kind::Array),
-            Some(b'"') => Ok(Kind::String),
-            Some(b'-' | b'0'..=b'9') => Ok(Kind::Number),
-            Some(b't' | b'f') => Ok(Kind::Bool),
-            Some(b'n') => Ok(Kind::Null),
+            Some(b'{') => Ok(ValueKind::Object),
+            Some(b'[') => Ok(ValueKind::Array),
+            Some(b'"') => Ok(ValueKind::String),
+            Some(b'-' | b'0'..=b'9') => Ok(ValueKind::Number),
+            Some(b't' | b'f') => Ok(ValueKind::Bool),
+            Some(b'n') => Ok(ValueKind::Null),
             _ => Err(self.invalid()),
         }
     }
@@ -134,7 +134,7 @@ impl<'a> Json<'a> {
 
     /// Consume a `null` if that is what comes next.
     pub fn null(&mut self) -> Result<bool, Flaw> {
-        if self.peek()? != Kind::Null {
+        if self.peek()? != ValueKind::Null {
             return Ok(false);
         }
         self.literal("null")?;
@@ -370,24 +370,24 @@ impl<'a> Json<'a> {
         let mut objects = 0u128;
         loop {
             match self.peek()? {
-                Kind::Object => {
+                ValueKind::Object => {
                     self.object()?;
                     objects |= 1 << (self.depth - 1);
                 }
-                Kind::Array => {
+                ValueKind::Array => {
                     self.array()?;
                     objects &= !(1 << (self.depth - 1));
                 }
-                Kind::String => {
+                ValueKind::String => {
                     self.text(false)?;
                 }
-                Kind::Number => {
+                ValueKind::Number => {
                     self.number()?;
                 }
-                Kind::Bool => {
+                ValueKind::Bool => {
                     self.boolean()?;
                 }
-                Kind::Null => self.literal("null")?,
+                ValueKind::Null => self.literal("null")?,
             }
             loop {
                 if self.depth == floor {
