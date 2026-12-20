@@ -1,0 +1,364 @@
+//! Selections and their costs. Rule ids are from docs/spec/model.md.
+// fixtures name a builder, a track, a profile and symbols with one letter.
+#![allow(clippy::many_single_char_names)]
+
+use ev_profile::{
+    Builder, Cost, Costs, Kind, PathId, Profile, SelectError, Selection, Sort, SymbolId, SymbolRef,
+    TrackId, TrackSpec, Unit,
+};
+use std::ops::Range;
+
+fn sym(name: &str) -> SymbolRef<'_> {
+    SymbolRef::new(name)
+}
+
+fn track(name: &str, kind: Kind, unit: Unit) -> TrackSpec<'_> {
+    TrackSpec::new(name, kind, unit)
+}
+
+fn ids(p: &Profile) -> Vec<TrackId> {
+    p.track_ids().collect()
+}
+
+fn costs(p: &Profile, track: usize, range: Range<u64>) -> Costs {
+    Costs::of(&Selection::new(p, &[ids(p)[track]], Some(range)).unwrap())
+}
+
+/// Three exclusive spans: `a > a` on [0, 15), `a > z` on [15, 21) and
+/// `z > a` on [31, 47), after rebasing on tick 10.
+fn recursive() -> (Profile, [SymbolId; 2], [PathId; 3]) {
+    let mut b = Builder::new("test");
+    let a = b.symbol(sym("a")).unwrap();
+    let z = b.symbol(sym("z")).unwrap();
+    let aa = b.path(&[a, a]).unwrap();
+    let az = b.path(&[a, z]).unwrap();
+    let za = b.path(&[z, a]).unwrap();
+    let t = b.track(track("work", Kind::Intervals, Unit::Time)).unwrap();
+    b.span(t, 10..25, aa).unwrap();
+    b.span(t, 25..31, az).unwrap();
+    b.span(t, 41..57, za).unwrap();
+    (b.finish().unwrap(), [a, z], [aa, az, za])
+}
+
+#[test]
+fn cost_1_to_7_recursion_and_a_partial_range() {
+    let (p, [a, z], [aa, az, za]) = recursive();
+    assert_eq!(p.tracks()[0].extent(), 0..47);
+    let c = costs(&p, 0, 5..32);
+    assert_eq!(c.total(), 17);
+    assert_eq!(c.depth(), 2);
+    assert_eq!(c.samples(), 3);
+    assert_eq!(c.hot(), [a, z]);
+    assert_eq!(c.functions(), [a, z]);
+    // COST-6: `a > a` counts once for a.
+    assert_eq!(c.function(a), Cost { own: 11, total: 17 });
+    assert_eq!(c.function(z), Cost { own: 6, total: 7 });
+    // COST-4: heaviest first.
+    let roots = c.children(PathId::ROOT);
+    assert_eq!(roots.len(), 2);
+    assert_eq!(c.children(roots[0]), [aa, az]);
+    assert_eq!(c.children(roots[1]), [za]);
+    assert_eq!(c.path(roots[0]), Cost { own: 0, total: 16 });
+    assert_eq!(c.path(roots[1]), Cost { own: 0, total: 1 });
+    assert_eq!(c.path(aa), Cost { own: 10, total: 10 });
+    assert_eq!(c.path_count(), 5);
+    assert_eq!(c.leaves().collect::<Vec<_>>(), [aa, az, za]);
+}
+
+#[test]
+fn sel_6_cost_3_8_every_range_sums_to_the_ticks_it_covers() {
+    let (p, ..) = recursive();
+    assert_eq!(costs(&p, 0, 21..31).total(), 0);
+    for start in 0..47 {
+        for end in start + 1..=47 {
+            let c = costs(&p, 0, start..end);
+            let covered = (start..end).filter(|tick| !(21..31).contains(tick)).count() as u64;
+            assert_eq!(c.total(), covered, "{start}..{end}");
+            let own: u64 = c.hot().iter().map(|&f| c.function(f).own).sum();
+            assert_eq!(own, covered, "{start}..{end}");
+            let leaves: u64 = c.leaves().map(|path| c.path(path).own).sum();
+            assert_eq!(leaves, covered, "{start}..{end}");
+        }
+    }
+}
+
+#[test]
+fn sel_5_7_a_point_counts_whole_and_only_at_its_tick() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(sym("frame")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let t = b.track(track("samples", Kind::Points, Unit::Time)).unwrap();
+    b.point(t, 100, 5000, path).unwrap();
+    b.point(t, 110, 3000, path).unwrap();
+    b.point(t, 110, 4000, path).unwrap();
+    let p = b.finish().unwrap();
+    assert_eq!(p.tracks()[0].extent(), 0..11);
+    assert_eq!(costs(&p, 0, 0..10).total(), 5000);
+    let boundary = costs(&p, 0, 10..11);
+    assert_eq!((boundary.total(), boundary.samples()), (7000, 2));
+    assert_eq!(costs(&p, 0, 1..10).total(), 0);
+}
+
+#[test]
+fn sel_2_3_4_ranges_lie_on_one_clock_and_never_come_from_a_weight() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(sym("leaf")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let cpu = b.track(track("cpu", Kind::Points, Unit::Time)).unwrap();
+    let wall = b.track(track("wall", Kind::Intervals, Unit::Time)).unwrap();
+    let folded = b
+        .track(track("folded", Kind::Aggregate, Unit::Time))
+        .unwrap();
+    b.point(cpu, 112, 92, path).unwrap();
+    b.span(wall, 100..110, path).unwrap();
+    b.mark(wall, 110, f).unwrap();
+    b.mark(wall, 120, f).unwrap();
+    b.add(folded, 100_000, path).unwrap();
+    let p = b.finish().unwrap();
+    let [cpu, wall, folded] = ids(&p)[..] else {
+        panic!()
+    };
+    assert_eq!(p.origin(), 100);
+    // SEL-2: the whole clock, also for a track that starts late.
+    assert_eq!(Selection::track(&p, cpu).range(), &(0..21));
+    assert_eq!(Selection::track(&p, wall).range(), &(0..21));
+    assert_eq!(Selection::track(&p, folded).range(), &(0..100_000));
+    // SEL-3: clipped at the end, refused when nothing is left.
+    let clipped = Selection::new(&p, &[cpu], Some(11..100)).unwrap();
+    assert_eq!(clipped.range(), &(11..21));
+    assert_eq!(
+        Selection::new(&p, &[wall], Some(21..30)).unwrap_err(),
+        SelectError::Outside { end: 21 }
+    );
+    #[allow(clippy::reversed_empty_ranges)]
+    let reversed = 9..3;
+    assert!(Selection::new(&p, &[wall], Some(reversed)).is_err());
+    assert!(Selection::new(&p, &[wall], Some(4..4)).is_err());
+    // the point's 92 ns of weight do not stretch it over [12, 104).
+    let before = costs(&p, 0, 5..12);
+    assert_eq!(
+        (before.samples(), before.marks(), before.total()),
+        (0, 0, 0)
+    );
+    let at = costs(&p, 0, 12..13);
+    assert_eq!((at.samples(), at.marks(), at.total()), (1, 0, 92));
+    let spans = costs(&p, 1, 5..12);
+    assert_eq!((spans.samples(), spans.marks(), spans.total()), (1, 1, 5));
+    // SEL-4: an aggregate's range is in weight.
+    let part = Selection::new(&p, &[folded], Some(50..200_000)).unwrap();
+    assert_eq!(part.range(), &(50..100_000));
+    assert_eq!(Costs::of(&part).total(), 99_950);
+}
+
+#[test]
+fn sel_1_8_several_tracks_add_up_when_they_measure_the_same_thing() {
+    let mut b = Builder::new("test");
+    let run = b.symbol(sym("run")).unwrap();
+    let rank = b.symbol(sym("rank")).unwrap();
+    let sort = b.symbol(sym("sort")).unwrap();
+    let ranked = b.path(&[run, rank]).unwrap();
+    let sorted = b.path(&[run, sort]).unwrap();
+    let second = b.track(track("second", Kind::Points, Unit::Time)).unwrap();
+    let first = b.track(track("first", Kind::Points, Unit::Time)).unwrap();
+    b.clock(100);
+    b.point(first, 103, 500, ranked).unwrap();
+    b.point(first, 110, 7, ranked).unwrap();
+    b.mark(first, 111, run).unwrap();
+    b.point(second, 111, 19, sorted).unwrap();
+    b.point(second, 140, 300, ranked).unwrap();
+    // the two overlap in time. that is fine.
+    b.point(second, 105, 1, sorted).unwrap();
+    let p = b.finish().unwrap();
+    let [second, first] = ids(&p)[..] else {
+        panic!()
+    };
+    let both = Selection::new(&p, &[first, second], None).unwrap();
+    assert_eq!(both.range(), &(0..41));
+    assert_eq!(
+        (both.kind(), both.unit(), both.event()),
+        (Kind::Points, Unit::Time, None)
+    );
+    let c = Costs::of(&both);
+    assert_eq!((c.total(), c.samples(), c.marks()), (827, 5, 1));
+    assert_eq!(c.function(rank).own, 807);
+    assert_eq!(c.function(sort).own, 20);
+    assert_eq!(c.function(run), Cost { own: 0, total: 827 });
+    // order of the tracks does not matter.
+    let swapped = Costs::of(&Selection::new(&p, &[second, first], None).unwrap());
+    assert_eq!(swapped.total(), 827);
+    let part = Costs::of(&Selection::new(&p, &[first, second], Some(10..40)).unwrap());
+    assert_eq!((part.total(), part.samples(), part.marks()), (26, 2, 1));
+}
+
+#[test]
+fn sel_1_4_8_what_cannot_be_selected_together() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(sym("run")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let perf = |name, event| track(name, Kind::Points, Unit::Samples).event(event);
+    let a = b.track(perf("a", "cycles:u")).unwrap();
+    b.point(a, 0, 1, path).unwrap();
+    let same = b.track(perf("b", "cycles:u")).unwrap();
+    b.point(same, 5, 1, path).unwrap();
+    let kernel = b.track(perf("c", "cycles:k")).unwrap();
+    b.point(kernel, 6, 1, path).unwrap();
+    let huge = b.track(perf("d", "cycles:u")).unwrap();
+    b.point(huge, 7, u64::MAX, path).unwrap();
+    let plain = b.track(track("e", Kind::Points, Unit::Samples)).unwrap();
+    b.point(plain, 8, 1, path).unwrap();
+    let bytes = b.track(track("f", Kind::Points, Unit::Bytes)).unwrap();
+    b.point(bytes, 9, 1, path).unwrap();
+    let spans = b.track(track("g", Kind::Intervals, Unit::Time)).unwrap();
+    b.span(spans, 10..11, path).unwrap();
+    let folded = b.track(track("h", Kind::Aggregate, Unit::Samples)).unwrap();
+    b.add(folded, 3, path).unwrap();
+    let more = b.track(track("i", Kind::Aggregate, Unit::Samples)).unwrap();
+    b.add(more, 4, path).unwrap();
+    let p = b.finish().unwrap();
+    let t = ids(&p);
+    let select = |tracks: &[usize], range| {
+        let tracks: Vec<_> = tracks.iter().map(|&i| t[i]).collect();
+        Selection::new(&p, &tracks, range)
+    };
+    assert_eq!(select(&[], None).unwrap_err(), SelectError::NoTracks);
+    assert_eq!(Costs::of(&select(&[0, 1], None).unwrap()).total(), 2);
+    for other in [2, 4, 5, 6, 7] {
+        assert_eq!(
+            select(&[0, other], None).unwrap_err(),
+            SelectError::Incompatible { first: 0, other },
+            "{other}"
+        );
+    }
+    assert_eq!(select(&[0, 3], None).unwrap_err(), SelectError::Overflow);
+    assert_eq!(
+        select(&[1, 0, 1], None).unwrap_err(),
+        SelectError::Repeated { index: 1 }
+    );
+    // SEL-4: aggregates add up in full, and only in full.
+    assert_eq!(Costs::of(&select(&[7, 8], None).unwrap()).total(), 7);
+    assert_eq!(
+        select(&[7, 8], Some(0..2)).unwrap_err(),
+        SelectError::RangeOverAggregates
+    );
+    let other = {
+        let mut b = Builder::new("other");
+        let f = b.symbol(sym("f")).unwrap();
+        let path = b.path(&[f]).unwrap();
+        for i in 0..12 {
+            let t = b
+                .track(track(&i.to_string(), Kind::Aggregate, Unit::Count))
+                .unwrap();
+            b.add(t, 1, path).unwrap();
+        }
+        b.finish().unwrap()
+    };
+    let stranger = other.track_ids().last().unwrap();
+    assert_eq!(
+        Selection::new(&p, &[stranger], None).unwrap_err(),
+        SelectError::UnknownTrack {
+            index: 11,
+            count: 9
+        }
+    );
+    assert_eq!(
+        SelectError::UnknownTrack {
+            index: 11,
+            count: 9
+        }
+        .to_string(),
+        "no track 12: the recording has 9"
+    );
+}
+
+/// Six sites over five functions, one sample each at ticks 0 to 5.
+fn mixed() -> (Profile, [SymbolId; 5], [PathId; 6]) {
+    let mut b = Builder::new("mixed");
+    let t = b.track(track("ui", Kind::Points, Unit::Time)).unwrap();
+    let symbols = ["A", "B", "C", "F", "G"].map(|name| b.symbol(sym(name)).unwrap());
+    let [a, b_, c, f, g] = symbols;
+    let sites = [
+        b.path(&[a, b_, f]).unwrap(),
+        b.path(&[c, b_, f]).unwrap(),
+        b.path(&[a, b_, f, f]).unwrap(),
+        b.path(&[a, b_, f, g]).unwrap(),
+        b.path(&[c, f]).unwrap(),
+        b.path(&[f]).unwrap(),
+    ];
+    for (at, (site, weight)) in sites.into_iter().zip([10, 6, 4, 11, 9, 2]).enumerate() {
+        b.point(t, at as u64, weight, site).unwrap();
+    }
+    (b.finish().unwrap(), symbols, sites)
+}
+
+#[test]
+fn cost_7_9_the_function_list_and_its_orders() {
+    let (p, [a, b, c, f, g], _) = mixed();
+    let all = costs(&p, 0, 0..6);
+    assert_eq!(all.function(f), Cost { own: 31, total: 42 });
+    assert_eq!(all.functions(), [f, g, b, a, c]);
+    assert_eq!(all.hot(), [f, g]);
+    assert_eq!(all.functions_by(&p, Sort::Own), [f, g, b, a, c]);
+    assert_eq!(all.functions_by(&p, Sort::Total), [f, b, a, c, g]);
+    assert_eq!(all.functions_by(&p, Sort::Name), [a, b, c, f, g]);
+    let cut = costs(&p, 0, 1..2);
+    assert_eq!(cut.functions_by(&p, Sort::Name), [b, c, f]);
+    assert_eq!(cut.hot(), [f]);
+}
+
+#[test]
+fn filt_1_2_focus_and_ignore_narrow_a_selection_by_its_paths() {
+    let (p, [a, b, c, f, g], _) = mixed();
+    let track = ids(&p)[0];
+    let all = || Selection::track(&p, track);
+    assert!(!all().filtered());
+    let named = |name: &'static str| move |s: &ev_profile::Symbol| &*s.name == name;
+
+    let through_b = Costs::of(&all().focus(named("B")));
+    assert_eq!((through_b.total(), through_b.samples()), (31, 4));
+    assert_eq!(through_b.unfiltered().weight, 42);
+    assert_eq!(through_b.unfiltered().samples, 6);
+    assert_eq!(through_b.function(c), Cost { own: 0, total: 6 });
+    assert_eq!(through_b.function(f), Cost { own: 20, total: 31 });
+
+    let without_b = Costs::of(&all().ignore(named("B")));
+    assert_eq!((without_b.total(), without_b.samples()), (11, 2));
+    assert_eq!(without_b.function(b), Cost::default());
+    assert_eq!(without_b.functions(), [f, c]);
+
+    // a leaf matches as well as a caller.
+    let leaf = Costs::of(&all().focus(named("G")));
+    assert_eq!(leaf.total(), 11);
+    assert_eq!(leaf.function(a), Cost { own: 0, total: 11 });
+
+    // both together: through A, but not into G.
+    let both = all().focus(named("A")).ignore(named("G"));
+    assert!(both.filtered());
+    let both = Costs::of(&both);
+    assert_eq!((both.total(), both.samples()), (14, 2));
+    assert_eq!(both.function(g), Cost::default());
+
+    let none = Costs::of(&all().focus(named("missing")));
+    assert_eq!((none.total(), none.samples(), none.path_count()), (0, 0, 0));
+    assert_eq!(none.functions(), []);
+    assert_eq!(none.unfiltered().weight, 42);
+}
+
+#[test]
+fn rebuilding_gives_the_same_answer_as_a_fresh_computation() {
+    let (p, ..) = mixed();
+    let (q, ..) = recursive();
+    let mut reused = Costs::default();
+    for (profile, range) in [(&p, 0..6), (&q, 5..32), (&p, 1..2), (&q, 0..47), (&p, 0..6)] {
+        let selection = Selection::new(profile, &[ids(profile)[0]], Some(range)).unwrap();
+        reused.rebuild(&selection);
+        let fresh = Costs::of(&selection);
+        assert_eq!(reused.total(), fresh.total());
+        assert_eq!(reused.functions(), fresh.functions());
+        assert_eq!(reused.hot(), fresh.hot());
+        assert_eq!(reused.depth(), fresh.depth());
+        for path in std::iter::once(PathId::ROOT).chain(profile.path_ids()) {
+            assert_eq!(reused.path(path), fresh.path(path));
+            assert_eq!(reused.children(path), fresh.children(path));
+        }
+    }
+}

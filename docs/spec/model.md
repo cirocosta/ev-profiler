@@ -132,9 +132,10 @@ A selection is what every question is asked of: some tracks and a range.
   for a track that starts late or ends early.
 - **SEL-3** A requested range is clipped to the clock at its end. A range
   that is empty after clipping is an error.
-- **SEL-4** On an `aggregate` track the range is in units of weight. A
-  time range on an aggregate track is an error. A selection of several
-  aggregate tracks covers each in full.
+- **SEL-4** On an `aggregate` track the range is in units of weight,
+  along that track's own axis, and is clipped the same way. A selection
+  of several aggregate tracks covers each in full and takes no range. A
+  caller that speaks in time refuses a time range for such a track.
 - **SEL-5** A point belongs to the range that contains its tick. At a
   shared boundary it belongs only to the range on its right.
 - **SEL-6** An interval or an aggregate sample contributes only the part
@@ -142,7 +143,9 @@ A selection is what every question is asked of: some tracks and a range.
 - **SEL-7** A point contributes all of its weight or none. Its weight
   never widens or narrows its position.
 - **SEL-8** Selecting several tracks adds their contributions. Positions
-  stay on the shared clock. No order or disjointness is required.
+  stay on the shared clock. No order or disjointness is required. A
+  track cannot be named twice, and the tracks' totals together must fit
+  64 bits.
 - **SEL-9** A track's extent is where its own content lies: from its
   first sample or mark to the end of its last (tick + 1 for points and
   marks). It is reported, not used as the default range.
@@ -167,6 +170,8 @@ A selection is what every question is asked of: some tracks and a range.
   largest first, then id.
 - **COST-8** The sum of all functions' self costs equals the selection
   total.
+- **COST-9** The function list can also be ordered by total (then self,
+  then id) or by name (then module, file, line and id).
 
 ## Callers
 
