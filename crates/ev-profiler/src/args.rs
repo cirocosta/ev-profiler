@@ -330,7 +330,7 @@ fn usage<T>(message: impl Into<String>) -> Result<T, UsageError> {
 pub const HELP: &str = "\
 ev-profiler: read, query and compare profiles
 
-UsageError: ev-profiler [COMMAND] [OPTIONS] FILE...
+Usage: ev-profiler [COMMAND] [OPTIONS] FILE...
 
 Commands:
   summary FILE        the recording, the selection and the hottest functions

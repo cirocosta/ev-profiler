@@ -507,12 +507,9 @@ fn cmd_4_pick_5_to_7_a_clocked_recording_from_standard_input() {
 
 #[test]
 fn cmd_3_json_out_10_help_version_and_formats() {
+    // the whole text is pinned: a rename in the code once reached it.
+    golden("help.txt", &["--help"], b"");
     let help = run(&["--help"]);
-    assert_eq!((help.status, help.err.as_str()), (0, ""));
-    assert!(
-        help.out
-            .starts_with("ev-profiler: read, query and compare profiles\n")
-    );
     assert_eq!(run(&["help"]).out, help.out);
     assert_eq!(run(&["top", "cpu.pprof", "-h"]).out, help.out);
     // every option the parser knows is in the help.

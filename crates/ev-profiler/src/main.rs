@@ -19,7 +19,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 /// CMD-6: what went wrong, as the one line that is printed. the
-/// message may quote the recording, so it is made sanitize where it is
+/// message may quote the recording, so it is made safe where it is
 /// printed and nowhere else.
 struct Failure(String);
 

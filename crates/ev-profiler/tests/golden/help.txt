@@ -1,0 +1,60 @@
+ev-profiler: read, query and compare profiles
+
+Usage: ev-profiler [COMMAND] [OPTIONS] FILE...
+
+Commands:
+  summary FILE        the recording, the selection and the hottest functions
+                      (the default when no command is named)
+  top FILE            functions by cost
+  tree FILE           the call tree, heaviest first
+  callers FILE        hot functions and the chains of callers that lead to them
+  stacks FILE         the call stacks with the largest own cost
+  spans FILE          the names of the spans; with --during, its occurrences
+  diff BEFORE AFTER   what changed between two recordings
+  report FILE         a Markdown document about one recording,
+  report BEFORE AFTER   or about what changed between two
+  folded FILE         the selection as folded stacks
+  formats             the names of the input formats
+  help                this text
+
+A FILE of - is standard input. Gzip is read as is.
+
+Reading:
+  --format NAME          read the files as this format instead of detecting it
+  --run N                the run of an Instruments .trace bundle to read
+
+Selecting:
+  --track LIST           track numbers joined by commas, or all
+  --range START..END     part of the recording clock: 1.5s..2s, 250ms.., ..40
+                         (a bound without a unit is milliseconds)
+  --during NAME          only while a span named NAME was open: a frame, a
+                         phase, a signpost interval. costs add up over all
+                         of its occurrences
+  --longer TIME          of its occurrences, the ones at least this long
+  --nth LIST             and with these numbers, as the spans command counts them
+  --labelled TEXT        and whose label is TEXT
+  --slowest N            of what those three leave, the N longest
+  --spans FILE           take the spans of --during from another recording
+  --anchor THERE=HERE    with --spans: one instant, as a time on the clock of
+                         the spans and on the clock of FILE, each as its
+                         file writes it
+  --focus TEXT           keep stacks with a function whose name contains TEXT
+  --ignore TEXT          drop stacks with a function whose name contains TEXT
+
+Output:
+  --json                 exact integers and raw names, for programs
+  --limit N              at most N rows; 0 is no limit
+  --sort KEY             top: own, total, name. diff, report: share, weight
+  --by KEY               top: add up by function, module or file (function)
+  --min PERCENT          tree, callers: leave out rows below this share (1)
+  --depth N              tree, callers, stacks: at most N levels
+  --function TEXT        callers: start at functions whose name contains TEXT
+
+Comparing:
+  --before-track LIST    tracks of BEFORE, where they differ from --track
+  --before-run N         the run of BEFORE, where it differs from --run
+  --before-range A..B    range of BEFORE, where it differs from --range
+  --alias OLD=NEW        read module OLD of BEFORE as NEW; may be repeated
+
+  -h, --help             this text
+  --version              the version

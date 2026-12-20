@@ -10,7 +10,7 @@ use ev_profile::query::{
 use ev_profile::{Kind, Sort, Unit};
 use std::fmt::Write as _;
 
-/// TEXT-2: a name from a recording, made sanitize to print on one line.
+/// TEXT-2: a name from a recording, made safe to print on one line.
 pub fn sanitize(name: &str) -> String {
     name.chars()
         .map(|c| match c {
