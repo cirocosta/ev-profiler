@@ -3,22 +3,15 @@ name = "evp-import"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-description = "read a recording in any format: detection, gzip, limits, and one decoder per format"
+description = "profile import: one decoder per format, detection, gzip"
 
 [lib]
 doctest = false
 
 [dependencies]
 evp-model.workspace = true
-evp-import-base.workspace = true
-evp-import-json.workspace = true
-evp-import-stacks.workspace = true
-evp-import-pprof.workspace = true
-evp-import-instruments.workspace = true
-evp-import-chrome.workspace = true
-evp-import-firefox.workspace = true
-evp-import-speedscope.workspace = true
 flate2 = "1"
+rustc-demangle = "0.1"
 
 [dev-dependencies]
 evp-analysis.workspace = true

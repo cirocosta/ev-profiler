@@ -2,8 +2,7 @@
 //! docs/spec/import-stacks.md.
 
 /// STACKS-3: ASCII digits and nothing else, within 64 bits.
-#[inline]
-pub fn count(text: &str) -> Option<u64> {
+pub(crate) fn count(text: &str) -> Option<u64> {
     if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -11,14 +10,12 @@ pub fn count(text: &str) -> Option<u64> {
 }
 
 /// STACKS-1, STACKS-2: lines with their 1-based numbers.
-#[inline]
-pub fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+pub(crate) fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
     text.lines().enumerate().map(|(i, line)| (i + 1, line))
 }
 
 /// The last component of a path, for a module name.
-#[inline]
-pub fn file_name(path: &str) -> &str {
+pub(crate) fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 

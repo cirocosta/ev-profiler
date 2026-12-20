@@ -2,10 +2,9 @@
 //! its error is final (DETECT-3). Rules are in
 //! docs/spec/import-detect.md.
 
-use crate::{Format, ImportError};
-use evp_import_base::Flaw;
-use evp_import_json::{Json, ValueKind};
-use evp_import_stacks::{folded, perf, sample};
+use crate::error::Flaw;
+use crate::json::{Json, ValueKind};
+use crate::{Format, ImportError, folded, perf, pprof, sample};
 
 /// DETECT-15, DETECT-16: the extension of a file name, lowercased, with
 /// one trailing `.gz` set aside.
@@ -33,9 +32,7 @@ pub(crate) fn detect<'a>(name: &str, bytes: &'a [u8]) -> Result<(Format, &'a [u8
     let binary = bytes
         .chunks(4096)
         .any(|block| block.iter().fold(0, |found, &b| found | u8::from(b < 0x09)) != 0);
-    if matches!(extension, Some("pprof" | "prof" | "pb"))
-        || (binary && evp_import_pprof::looks_like(bytes))
-    {
+    if matches!(extension, Some("pprof" | "prof" | "pb")) || (binary && pprof::looks_like(bytes)) {
         return Ok((Format::Pprof, bytes));
     }
     // DETECT-19
@@ -65,7 +62,7 @@ pub(crate) fn detect<'a>(name: &str, bytes: &'a [u8]) -> Result<(Format, &'a [u8
         b'<' => return Ok((Format::Instruments, payload)),
         // DETECT-26
         b'{' | b'[' => {
-            let format = json(text).map_err(|flaw| ImportError::in_format("json", flaw))?;
+            let format = json(text).map_err(|flaw| flaw.in_format("json"))?;
             return Ok((format, payload));
         }
         _ => {}

@@ -4,17 +4,16 @@
 //! A writer may put the string table last, so the message is first cut
 //! into its tables and only then resolved.
 
-mod proto;
-
-use evp_import_base::{Flaw, demangle};
+use crate::demangle::demangle;
+use crate::error::Flaw;
+use crate::proto::{Fields, Value};
 use evp_model::{
     Builder, Kind, Limits, PathId, Profile, SymbolId, SymbolRef, TrackId, TrackSpec, Unit,
 };
-use proto::{Fields, Value};
 use std::collections::HashMap;
 use std::ops::Range;
 
-pub const FORMAT: &str = "pprof";
+pub(crate) const FORMAT: &str = "pprof";
 
 #[derive(Default)]
 struct Function {
@@ -209,7 +208,7 @@ impl<'a> Tables<'a> {
 
 /// PPROF-1: the cheapest look that tells a profile message from other
 /// bytes: it parses, and has sample types and strings.
-pub fn looks_like(bytes: &[u8]) -> bool {
+pub(crate) fn looks_like(bytes: &[u8]) -> bool {
     let mut fields = Fields::new(bytes);
     let (mut types, mut strings) = (false, false);
     loop {
@@ -383,7 +382,7 @@ fn notes(
     Ok(())
 }
 
-pub fn read(bytes: &[u8], limits: Limits) -> Result<Profile, Flaw> {
+pub(crate) fn read(bytes: &[u8], limits: Limits) -> Result<Profile, Flaw> {
     let tables = Tables::read(bytes)?;
     if tables.sample_types.is_empty() {
         return Err("the profile has no sample types".into());

@@ -6,11 +6,11 @@
 //! ends: metadata names a thread wherever it stands, begin and end
 //! events pair up by time, and the chunks of a profile apply by time.
 
+use crate::budget::Budget;
 use crate::cpuprofile::{CpuProfile, Stats, micros_to_nanos};
-use evp_import_base::Budget;
-use evp_import_base::Flaw;
-use evp_import_base::demangle;
-use evp_import_json::{Json, ValueKind, scaled_sum};
+use crate::demangle::demangle;
+use crate::error::Flaw;
+use crate::json::{Json, ValueKind, scaled_sum};
 use evp_model::{
     BuildError, Builder, Kind, Limits, Profile, SymbolId, SymbolRef, TrackId, TrackSpec, Unit,
 };
@@ -19,7 +19,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
 use std::mem::take;
 
-pub const FORMAT: &str = "chrome-trace";
+pub(crate) const FORMAT: &str = "chrome-trace";
 
 /// JSON-27: the part that positional errors name.
 const EVENTS: &str = "Chrome trace events";
@@ -925,7 +925,7 @@ fn pair(lane: &mut Lane, open: &mut Vec<Edge>, zero: &mut Vec<(u64, SymbolId)>) 
     unpaired + open.len() as u64
 }
 
-pub fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
+pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     decode(text, limits, MAX_EVENTS)
 }
 

@@ -7,12 +7,12 @@
 //! The columns of samples and markers are read side by side, a row at a
 //! time, and are never stored.
 
-use evp_import_base::Budget;
-use evp_import_base::Flaw;
-use evp_import_base::Index;
-use evp_import_base::demangle;
-use evp_import_base::text::count;
-use evp_import_json::{self as json, Json, ValueKind};
+use crate::budget::Budget;
+use crate::demangle::demangle;
+use crate::error::Flaw;
+use crate::index::Index;
+use crate::json::{self, Json, ValueKind};
+use crate::text::count;
 use evp_model::{
     Builder, Kind, Limits, PathId, Profile, SymbolId, SymbolRef, ThreadCpu, TrackId, TrackSpec,
     Unit,
@@ -21,7 +21,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-pub const FORMAT: &str = "firefox";
+pub(crate) const FORMAT: &str = "firefox";
 
 // FIREFOX-58
 const MAX_ROWS: usize = 4_000_000;
@@ -1605,7 +1605,7 @@ impl Decoder {
     }
 }
 
-pub fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
+pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     let document = Document::find(text)?;
     // FIREFOX-77: the builder counts ticks from zero up, and a file may
     // hold times below its own zero. such a file is read once to find

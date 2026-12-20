@@ -6,10 +6,10 @@
 //! What stays in memory besides the profile is the id table: the export
 //! writes each value once and refers to it afterwards (XML-17, XML-18).
 
-use evp_import_base::Budget;
-use evp_import_base::Flaw;
-use evp_import_base::demangle;
-use evp_import_base::text::{count, file_name};
+use crate::budget::Budget;
+use crate::demangle::demangle;
+use crate::error::Flaw;
+use crate::text::{count, file_name};
 use evp_model::{
     BuildError, Builder, Limit, Limits, PathId, Profile, SymbolId, SymbolRef, TrackId, TrackSpec,
     Unit,
@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use xml::{Attribute, Event, Reader};
 
-pub const FORMAT: &str = "instruments";
+pub(crate) const FORMAT: &str = "instruments";
 
 /// XML-39
 const EXPORT: &str = "xcrun xctrace export --input FILE.trace --xpath \
@@ -67,8 +67,8 @@ const UNRESOLVED: &str = "a ref to an id that is not defined, or that another el
 /// expand (XML-9). Nothing recurses and at most `MAX_DEPTH` names are
 /// held (XML-10).
 mod xml {
-    use evp_import_base::Flaw;
-    use evp_import_base::Position;
+    use crate::error::Flaw;
+    use crate::position::Position;
 
     /// XML-10: how many elements may be open at once.
     pub(super) const MAX_DEPTH: usize = 32;
@@ -2090,7 +2090,7 @@ fn decode(text: &str, limits: Limits, bounds: Bounds) -> Result<Profile, Flaw> {
     decoder.finish()
 }
 
-pub fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
+pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     decode(text, limits, BOUNDS)
 }
 
@@ -2100,10 +2100,8 @@ mod tests {
     use super::*;
     use std::fmt::Write;
 
-    // by value: it is what `map_err` is given.
-    #[allow(clippy::needless_pass_by_value)]
     fn message(flaw: Flaw) -> String {
-        format!("{FORMAT}: {flaw}")
+        flaw.in_format(FORMAT).to_string()
     }
 
     /// Every event of a document, one string each: `<name a=1`, `/`,

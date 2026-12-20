@@ -1,22 +1,22 @@
 //! Folded stacks: one call path and a weight per line. Rules are
 //! FOLDED-n in docs/spec/import-stacks.md.
 
-use evp_import_base::demangle;
-use evp_import_base::text::{count, lines};
-use evp_import_base::{AtLine, Flaw};
+use crate::demangle::demangle;
+use crate::error::{AtLine, Flaw};
+use crate::text::{count, lines};
 use evp_model::{Builder, Kind, Limits, PathId, Profile, SymbolRef, TrackSpec, Unit};
 
-pub const FORMAT: &str = "folded";
+pub(crate) const FORMAT: &str = "folded";
 
 /// DETECT-30: the first line that carries a stack has a `;`.
-pub fn looks_like(text: &str) -> bool {
+pub(crate) fn looks_like(text: &str) -> bool {
     text.lines()
         .map(str::trim_start)
         .find(|line| !line.is_empty() && !line.starts_with('#'))
         .is_some_and(|line| line.contains(';'))
 }
 
-pub fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
+pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     let mut builder = Builder::with_limits(FORMAT, limits);
     // FOLDED-7: the format does not say what the weight measures.
     let track = builder.track(TrackSpec::new("All stacks", Kind::Aggregate, Unit::Count))?;

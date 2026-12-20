@@ -5,7 +5,7 @@ use std::fmt;
 /// JSON-27, XML-41: a line and a column in it, both from 1. Messages of
 /// every decoder that reads a document give a place in this one form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Position {
+pub(crate) struct Position {
     pub line: usize,
     pub column: usize,
 }

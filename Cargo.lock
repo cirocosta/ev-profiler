@@ -57,84 +57,10 @@ version = "0.1.0"
 dependencies = [
  "evp-analysis",
  "evp-chart",
- "evp-import-base",
- "evp-import-chrome",
- "evp-import-firefox",
- "evp-import-instruments",
- "evp-import-json",
- "evp-import-pprof",
- "evp-import-speedscope",
- "evp-import-stacks",
  "evp-model",
  "evp-query",
  "flate2",
-]
-
-[[package]]
-name = "evp-import-base"
-version = "0.1.0"
-dependencies = [
- "evp-model",
  "rustc-demangle",
-]
-
-[[package]]
-name = "evp-import-chrome"
-version = "0.1.0"
-dependencies = [
- "evp-import-base",
- "evp-import-json",
- "evp-model",
-]
-
-[[package]]
-name = "evp-import-firefox"
-version = "0.1.0"
-dependencies = [
- "evp-import-base",
- "evp-import-json",
- "evp-model",
-]
-
-[[package]]
-name = "evp-import-instruments"
-version = "0.1.0"
-dependencies = [
- "evp-import-base",
- "evp-model",
-]
-
-[[package]]
-name = "evp-import-json"
-version = "0.1.0"
-dependencies = [
- "evp-import-base",
- "evp-model",
-]
-
-[[package]]
-name = "evp-import-pprof"
-version = "0.1.0"
-dependencies = [
- "evp-import-base",
- "evp-model",
-]
-
-[[package]]
-name = "evp-import-speedscope"
-version = "0.1.0"
-dependencies = [
- "evp-import-base",
- "evp-import-json",
- "evp-model",
-]
-
-[[package]]
-name = "evp-import-stacks"
-version = "0.1.0"
-dependencies = [
- "evp-import-base",
- "evp-model",
 ]
 
 [[package]]

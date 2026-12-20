@@ -6,15 +6,15 @@
 //! what the file holds. A value can be set aside with [`Json::raw`] and
 //! read later; positions in errors stay positions in the whole document.
 
-use evp_import_base::Flaw;
-use evp_import_base::Position;
+use crate::error::Flaw;
+use crate::position::Position;
 use std::borrow::Cow;
 
 /// JSON-33: how deep arrays and objects may nest.
-pub const MAX_DEPTH: u32 = 128;
+pub(crate) const MAX_DEPTH: u32 = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ValueKind {
+pub(crate) enum ValueKind {
     Object,
     Array,
     String,
@@ -24,7 +24,7 @@ pub enum ValueKind {
 }
 
 #[derive(Clone)]
-pub struct Json<'a> {
+pub(crate) struct Json<'a> {
     doc: &'a str,
     at: usize,
     /// the part being decoded, for messages (JSON-27).
@@ -52,14 +52,12 @@ impl<'a> Json<'a> {
     }
 
     /// The same reader under another name, for a value set aside.
-    #[must_use]
     pub fn named(mut self, what: &'static str) -> Self {
         self.what = what;
         self
     }
 
     /// The byte offset of the next unread byte.
-    #[inline]
     pub fn offset(&self) -> usize {
         self.at
     }
@@ -91,7 +89,6 @@ impl<'a> Json<'a> {
     }
 
     /// What kind of value comes next. Nothing is consumed but whitespace.
-    #[inline]
     pub fn peek(&mut self) -> Result<ValueKind, Flaw> {
         self.space();
         match self.byte() {
@@ -106,7 +103,6 @@ impl<'a> Json<'a> {
     }
 
     /// Only whitespace is left.
-    #[inline]
     pub fn ended(&mut self) -> bool {
         self.space();
         self.at == self.doc.len()
@@ -131,7 +127,6 @@ impl<'a> Json<'a> {
     }
 
     /// Consume a `null` if that is what comes next.
-    #[inline]
     pub fn null(&mut self) -> Result<bool, Flaw> {
         if self.peek()? != ValueKind::Null {
             return Ok(false);
@@ -159,7 +154,6 @@ impl<'a> Json<'a> {
         self.nullable(Self::raw)
     }
 
-    #[inline]
     pub fn boolean(&mut self) -> Result<bool, Flaw> {
         self.space();
         let value = self.byte() == Some(b't');
@@ -213,7 +207,6 @@ impl<'a> Json<'a> {
 
     /// A number written as an integer: no fraction and no exponent, even
     /// when the value would be whole.
-    #[inline]
     pub fn integer(&mut self) -> Result<i64, Flaw> {
         self.space();
         let start = self.at;
@@ -222,7 +215,6 @@ impl<'a> Json<'a> {
     }
 
     /// An integer that is not negative. `-0` is refused too (JSON-24).
-    #[inline]
     pub fn unsigned(&mut self) -> Result<u64, Flaw> {
         self.space();
         let start = self.at;
@@ -349,14 +341,12 @@ impl<'a> Json<'a> {
     }
 
     /// Enter an object. Follow with [`Json::key`] until it gives `None`.
-    #[inline]
     pub fn object(&mut self) -> Result<(), Flaw> {
         self.open(b'{')
     }
 
     /// The name of the next member, whose value must then be read or
     /// skipped. `None` when the object is closed.
-    #[inline]
     pub fn key(&mut self) -> Result<Option<Cow<'a, str>>, Flaw> {
         self.member(true)
     }
@@ -375,14 +365,12 @@ impl<'a> Json<'a> {
     }
 
     /// Enter an array. Follow with [`Json::element`] until it is false.
-    #[inline]
     pub fn array(&mut self) -> Result<(), Flaw> {
         self.open(b'[')
     }
 
     /// Whether another element follows, which must then be read or
     /// skipped. False when the array is closed.
-    #[inline]
     pub fn element(&mut self) -> Result<bool, Flaw> {
         self.next(b']')
     }
@@ -539,22 +527,20 @@ fn widen(value: u64, power: u32) -> Option<u128> {
 /// JSON-22: the value times ten to `power`, rounded half up on the
 /// magnitude. Gives the sign and the magnitude, or `None` when the text
 /// is not a number or the result does not fit (JSON-25).
-#[inline]
-pub fn scaled(text: &str, power: u32) -> Option<(bool, u64)> {
+pub(crate) fn scaled(text: &str, power: u32) -> Option<(bool, u64)> {
     let wide = scaled_wide(text, power)?;
     Some((wide.negative, u64::try_from(wide.magnitude).ok()?))
 }
 
 /// JSON-23: a value that must be whole, in any spelling.
-#[inline]
-pub fn whole(text: &str) -> Option<(bool, u64)> {
+pub(crate) fn whole(text: &str) -> Option<(bool, u64)> {
     let wide = scaled_wide(text, 0).filter(|wide| wide.exact)?;
     Some((wide.negative, u64::try_from(wide.magnitude).ok()?))
 }
 
 /// A number converted by [`scaled_wide`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Wide {
+pub(crate) struct Wide {
     pub negative: bool,
     pub magnitude: u128,
     /// no digit but zero was dropped below the last place kept.
@@ -566,8 +552,7 @@ pub struct Wide {
 /// rounding dropped anything, which tells a whole value (JSON-23) and
 /// tells zero from a value too small to keep. The work follows the
 /// length of the text, never the size of the exponent.
-#[inline]
-pub fn scaled_wide(text: &str, power: u32) -> Option<Wide> {
+pub(crate) fn scaled_wide(text: &str, power: u32) -> Option<Wide> {
     if let Some(value) = plain(text) {
         return Some(Wide {
             negative: false,
@@ -591,8 +576,7 @@ pub fn scaled_wide(text: &str, power: u32) -> Option<Wide> {
 /// TRACE-15: the sum of two values that are not negative, times ten to
 /// `power`, rounded half up once. The sum is exact: the digits below the
 /// units place are added column by column and never rounded apart.
-#[inline]
-pub fn scaled_sum(a: &str, b: &str, power: u32) -> Option<u64> {
+pub(crate) fn scaled_sum(a: &str, b: &str, power: u32) -> Option<u64> {
     if let (Some(a), Some(b)) = (plain(a), plain(b)) {
         // both are below ten to the 18th: the sum fits.
         return u64::try_from(widen(a + b, power)?).ok();
@@ -627,8 +611,7 @@ pub fn scaled_sum(a: &str, b: &str, power: u32) -> Option<u64> {
 /// half up on the magnitude. Terms can then be added before anything is
 /// rounded to a whole unit. Gives the sign, the whole part and the
 /// fraction, which is below ten to `digits`.
-#[inline]
-pub fn split(text: &str, power: u32, digits: u32) -> Option<(bool, u64, u64)> {
+pub(crate) fn split(text: &str, power: u32, digits: u32) -> Option<(bool, u64, u64)> {
     let wide = scaled_wide(text, power.checked_add(digits)?)?;
     let unit = 10u128.checked_pow(digits)?;
     let whole = u64::try_from(wide.magnitude / unit).ok()?;

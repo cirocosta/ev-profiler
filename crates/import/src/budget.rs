@@ -4,7 +4,7 @@
 /// keeps what it read, so no input makes a table larger than its bound
 /// (charter principle 4). The message is the same wherever a budget
 /// runs out: `more than MAX WHAT`.
-pub struct Budget {
+pub(crate) struct Budget {
     left: usize,
     max: usize,
     what: &'static str,
@@ -18,7 +18,6 @@ impl Budget {
 
     /// Take `count` more. The error is the message, to which a decoder
     /// that knows where it stands adds the place.
-    #[inline]
     pub fn take(&mut self, count: usize) -> Result<(), String> {
         match self.left.checked_sub(count) {
             Some(left) => {
@@ -30,7 +29,6 @@ impl Budget {
     }
 
     /// How many were taken so far.
-    #[inline]
     pub fn taken(&self) -> usize {
         self.max - self.left
     }

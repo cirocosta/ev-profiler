@@ -7,16 +7,14 @@ use std::num::NonZeroU32;
 /// `Option<Index>` is as small as the number alone: no number has to
 /// stand for "none".
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Index(NonZeroU32);
+pub(crate) struct Index(NonZeroU32);
 
 impl Index {
     /// `None` for `u32::MAX`, which the bounds of every table rule out.
-    #[inline]
     pub fn new(row: u32) -> Option<Self> {
         row.checked_add(1).and_then(NonZeroU32::new).map(Self)
     }
 
-    #[inline]
     pub fn get(self) -> usize {
         (self.0.get() - 1) as usize
     }

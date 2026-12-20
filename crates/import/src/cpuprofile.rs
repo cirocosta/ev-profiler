@@ -2,22 +2,22 @@
 //! Rules are CPUPROFILE-n in docs/spec/import-chrome.md.
 //!
 //! A profile is a tree of call frames and a list of samples that name
-//! tree nodes. A trace delivers it in chunks, so `CpuProfile` collects
+//! tree nodes. A trace delivers it in chunks, so [`CpuProfile`] collects
 //! nodes and samples first and checks the tree only when all of them are
 //! in.
 
-use evp_import_base::Budget;
-use evp_import_base::Flaw;
-use evp_import_base::Index;
-use evp_import_base::demangle;
-use evp_import_json::{Json, ValueKind, scaled, whole};
+use crate::budget::Budget;
+use crate::demangle::demangle;
+use crate::error::Flaw;
+use crate::index::Index;
+use crate::json::{Json, ValueKind, scaled, whole};
 use evp_model::{
     BuildError, Builder, Kind, Limits, PathId, Profile, SymbolId, SymbolRef, TrackSpec, Unit,
 };
 use std::collections::HashMap;
 use std::mem::take;
 
-pub const FORMAT: &str = "cpuprofile";
+pub(crate) const FORMAT: &str = "cpuprofile";
 
 /// CPUPROFILE-21: the parts that positional errors name.
 const PROFILE: &str = "CPU profile";
@@ -594,7 +594,7 @@ impl CpuProfile {
     }
 }
 
-pub fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
+pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     decode(text, limits, MAX_NODES)
 }
 

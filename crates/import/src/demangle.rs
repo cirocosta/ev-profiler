@@ -3,8 +3,7 @@
 use std::borrow::Cow;
 
 /// A Rust symbol without its hash. Anything else comes back unchanged.
-#[inline]
-pub fn demangle(name: &str) -> Cow<'_, str> {
+pub(crate) fn demangle(name: &str) -> Cow<'_, str> {
     // a mangled name starts with `_ZN` or `_R`, with one underscore
     // more or less. most names are not mangled, and the library
     // searches the whole of each before it looks at its start.

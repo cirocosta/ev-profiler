@@ -1,18 +1,15 @@
 //! The text that `perf script` prints for a capture. Rules are PERF-n in
 //! docs/spec/import-stacks.md.
 
-use evp_import_base::demangle;
-use evp_import_base::text::{count, file_name, lines};
-use evp_import_base::{AtLine, Flaw};
+use crate::PERF_EXPORT;
+use crate::demangle::demangle;
+use crate::error::{AtLine, Flaw};
+use crate::text::{count, file_name, lines};
 use evp_model::{Builder, Kind, Limits, PathId, Profile, SymbolRef, TrackId, TrackSpec, Unit};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-pub const FORMAT: &str = "perf-script";
-
-/// DETECT-21: how to turn a raw perf capture into text that can be read.
-pub const PERF_EXPORT: &str =
-    "perf script --ns -i perf.data -F comm,pid,tid,cpu,time,event,ip,sym,dso > perf.txt";
+pub(crate) const FORMAT: &str = "perf-script";
 
 /// PERF-6
 const MAX_HEADER_TEXT: usize = 128 * 1024;
@@ -158,7 +155,7 @@ fn module(image: &str) -> &str {
 }
 
 /// DETECT-29
-pub fn looks_like(text: &str) -> bool {
+pub(crate) fn looks_like(text: &str) -> bool {
     text.lines()
         .map(str::trim)
         .find(|line| !line.is_empty() && !line.starts_with('#'))
@@ -174,7 +171,7 @@ fn not_an_event(line_number: usize) -> Flaw {
     .into()
 }
 
-pub fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
+pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     let mut builder = Builder::with_limits(FORMAT, limits);
     // PERF-17
     let mut tracks = HashMap::<(&str, &str, Option<u64>, &str), TrackId>::new();

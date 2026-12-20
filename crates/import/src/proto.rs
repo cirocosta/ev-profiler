@@ -2,7 +2,7 @@
 //! field by field, without a schema compiler. Every read is checked
 //! against the bytes that remain.
 
-use evp_import_base::Flaw;
+use crate::error::Flaw;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Value<'a> {

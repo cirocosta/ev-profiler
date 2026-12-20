@@ -1,14 +1,14 @@
 //! The call graph of a macOS `sample` report. Rules are SAMPLE-n in
 //! docs/spec/import-stacks.md.
 
-use evp_import_base::demangle;
-use evp_import_base::text::{count, lines};
-use evp_import_base::{AtLine, Flaw};
+use crate::demangle::demangle;
+use crate::error::{AtLine, Flaw};
+use crate::text::{count, lines};
 use evp_model::{
     Builder, Kind, Limits, PathId, Profile, SymbolId, SymbolRef, TrackId, TrackSpec, Unit,
 };
 
-pub const FORMAT: &str = "sample";
+pub(crate) const FORMAT: &str = "sample";
 
 const START: &str = "Call graph:";
 const END: [&str; 3] = [
@@ -21,7 +21,7 @@ const MAX_IMAGE_TEXT: usize = 128 * 1024;
 const MAX_DEPTH: usize = 1024;
 
 /// DETECT-28
-pub fn looks_like(text: &str) -> bool {
+pub(crate) fn looks_like(text: &str) -> bool {
     text.starts_with("Analysis of sampling ") || text.lines().any(|line| line.trim() == START)
 }
 
@@ -166,7 +166,7 @@ impl Reader {
     }
 }
 
-pub fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
+pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     let mut rows = lines(text).skip_while(|(_, line)| line.trim() != START);
     // SAMPLE-2
     if rows.next().is_none() {

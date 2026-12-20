@@ -8,14 +8,14 @@
 //! profile leaves nothing in memory but its header: `samples` and
 //! `weights` are read side by side.
 
-use evp_import_base::Flaw;
-use evp_import_base::demangle;
-use evp_import_json::{Json, ValueKind, Wide, scaled_wide};
+use crate::demangle::demangle;
+use crate::error::Flaw;
+use crate::json::{Json, ValueKind, Wide, scaled_wide};
 use evp_model::{
     Builder, Kind, Limits, PathId, Profile, SymbolId, SymbolRef, TrackId, TrackSpec, Unit,
 };
 
-pub const FORMAT: &str = "speedscope";
+pub(crate) const FORMAT: &str = "speedscope";
 
 /// SPEEDSCOPE-35
 const MAX_FRAMES: usize = 500_000;
@@ -621,7 +621,7 @@ impl Reader {
     }
 }
 
-pub fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
+pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     // SPEEDSCOPE-40: a caller can ask for this decoder by name, so it
     // finds its members itself and checks the document to its end.
     let mut json = Json::new(text, "speedscope file");
