@@ -38,6 +38,41 @@ stand before `--`. The files of the examples are under
 `crates/import/tests/fixtures/`, and `...` marks lines cut from an
 output.
 
+## Recording a command on Linux
+
+```
+ev-profiler record before -- ./app input.txt
+ev-profiler top before/samples.perf --track all
+ev-profiler tree before/samples.perf --track all
+ev-profiler record after -- ./app input.txt
+ev-profiler diff before/samples.perf after/samples.perf --track all
+```
+
+Install the system `perf` and use an account allowed to record its
+own processes. The command needs a new directory and a literal `--`.
+The directory is private. Captures can contain stack memory, paths
+and arguments. Check them before sharing.
+
+The program inherits the working directory and streams. The recorder
+passes arguments directly to `perf record`, without a shell. It waits
+for the program to exit. Use short runs and check disk space. Raw data
+has no size limit. The default is `cpu-clock:u` at 199 Hz with 32 KiB
+DWARF stacks, about 6 MiB per busy CPU per second. Stack unwinding can
+stop early. Keep symbols in release builds to get useful names.
+
+On success, the directory holds the original `perf.data` and a
+validated `samples.perf` from `perf script`. The sample count on
+standard error covers every track. `top` by itself selects one track.
+The export uses nanosecond times and includes CPU IDs. It leaves Rust
+demangling to the reader and skips inline expansion.
+
+A nonzero recorder or workload status stops the command before
+export. An export that fails, exceeds 120 seconds or 256 MiB, contains
+no samples or fails to decode also gives exit status 1. Any raw file
+stays in the recording directory. Inspect it with `perf report` or
+try a narrower [manual export](formats.md#perf-script). The command
+never retries the workload.
+
 ## Reading a recording
 
 FILE is a path, or `-` for standard input (one file per command at
@@ -377,7 +412,7 @@ and of BEFORE, and the notes of both.
 
 ## Exit status and errors
 
-Status 0 means the answer is on standard output. Status 1 means that a
+For queries, status 0 means the answer is on standard output. Status 1 means that a
 recording cannot be read, a selection cannot be made, two selections do
 not compare, or the answer could not be written (a full disk; a reader
 that went away, such as `head`, is not a failure). Status 2 means that

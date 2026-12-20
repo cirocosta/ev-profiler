@@ -499,6 +499,53 @@ fn compare(args: &Args, before: &Loaded, after: &Loaded) -> Result<String, Failu
     Ok(out)
 }
 
+#[cfg(target_os = "linux")]
+fn record(
+    dir: &Path,
+    program: &std::ffi::OsStr,
+    args: &[std::ffi::OsString],
+) -> Result<Vec<u8>, Failure> {
+    use evp_record::perf::{self, RecordError};
+    use evp_record::run::Bounds;
+    use std::time::Duration;
+
+    let raw = dir.join("perf.data");
+    let export = dir.join("samples.perf");
+    let bounds = Bounds {
+        timeout: Duration::from_secs(120),
+        max_bytes: MAX_BYTES,
+    };
+    let bytes = perf::record(dir, program, args, bounds).map_err(|e| match e {
+        RecordError::Directory(_) | RecordError::Start(_) => at(dir, e),
+        _ if raw.is_file() => at(&raw, e),
+        _ => at(dir, e),
+    })?;
+    let profile = evp_import::decode_as(Format::PerfScript, &bytes, evp_import::Limits::default())
+        .map_err(|e| at(&raw, e))?;
+    let n = profile
+        .tracks()
+        .iter()
+        .map(|t| t.samples().len())
+        .sum::<usize>();
+    std::fs::File::create_new(&export)
+        .and_then(|mut file| file.write_all(&bytes))
+        .map_err(|e| at(&export, format!("cannot write the export ({e})")))?;
+
+    // stdout belongs to the program. Recordings include every thread.
+    eprintln!(
+        "ev-profiler: {} across all tracks in {} (raw capture in {})",
+        text::count(n, "sample"),
+        text::sanitize(&export.to_string_lossy()),
+        text::sanitize(&raw.to_string_lossy())
+    );
+    Ok(Vec::new())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn record(_: &Path, _: &std::ffi::OsStr, _: &[std::ffi::OsString]) -> Result<Vec<u8>, Failure> {
+    Err(Failure("record needs Linux and perf".to_owned()))
+}
+
 fn main() -> ExitCode {
     let parsed = match args::parse(std::env::args_os().skip(1)) {
         Ok(parsed) => parsed,
@@ -511,6 +558,7 @@ fn main() -> ExitCode {
         Parsed::Help => Ok(args::HELP.as_bytes().to_vec()),
         Parsed::Version => Ok(format!("ev-profiler {}\n", env!("CARGO_PKG_VERSION")).into_bytes()),
         Parsed::Run(args) => run(&args),
+        Parsed::Record { dir, program, args } => record(&dir, &program, &args),
     };
     match out {
         Ok(bytes) => {

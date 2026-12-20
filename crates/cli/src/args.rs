@@ -321,6 +321,11 @@ impl Args {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Parsed {
     Run(Box<Args>),
+    Record {
+        dir: PathBuf,
+        program: OsString,
+        args: Vec<OsString>,
+    },
     /// `-h` or `--help` stood somewhere among the arguments.
     Help,
     Version,
@@ -338,6 +343,7 @@ pub const HELP: &str = "\
 ev-profiler: read, query and compare profiles
 
 Usage: ev-profiler [COMMAND] [OPTIONS] FILE...
+       ev-profiler record DIR -- PROGRAM [ARG...]  (Linux)
 
 Commands:
   summary FILE        the recording, the selection and the hottest functions
@@ -351,6 +357,8 @@ Commands:
   report FILE         a Markdown document about one recording,
   report BEFORE AFTER   or about what changed between two
   folded FILE         the selection as folded stacks
+  record              run with perf, keep perf.data and samples.perf
+                      in a new directory
   formats             the names of the input formats
   help                this text
 
@@ -711,6 +719,23 @@ fn help_or_version(args: &[OsString]) -> Option<Parsed> {
         })
 }
 
+// Nothing after the separator belongs to our option parser.
+fn parse_record(args: &[OsString]) -> Result<Parsed, UsageError> {
+    if let [dir, separator, program, rest @ ..] = args
+        && !dir.is_empty()
+        && !dir.as_encoded_bytes().starts_with(b"-")
+        && separator == "--"
+        && !program.is_empty()
+    {
+        return Ok(Parsed::Record {
+            dir: dir.into(),
+            program: program.clone(),
+            args: rest.to_vec(),
+        });
+    }
+    usage("expected record DIR -- PROGRAM [ARG...]")
+}
+
 /// Read `COMMAND [OPTIONS] [FILE...]`, with the options before,
 /// between or after the files. `args` are the arguments after the
 /// program name.
@@ -718,6 +743,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, UsageEr
     let args: Vec<OsString> = args.into_iter().collect();
     if let Some(parsed) = help_or_version(&args) {
         return Ok(parsed);
+    }
+    if args.first().is_some_and(|s| s == "record") {
+        return parse_record(&args[1..]);
     }
     // a first argument that is no command name is the file of
     // `summary`.

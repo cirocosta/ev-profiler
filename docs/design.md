@@ -80,8 +80,8 @@ What the tests are made of:
 
 ## Planned
 
-- **Recorders.** `record` as a front end over `xctrace` and `perf`:
-  launch or attach, a duration, and failures that keep what was saved.
+- **Recorders.** Extend Linux command recording to `xctrace`, attach
+  and timed recordings. Keep captures when a later step fails.
 - **Frame recording.** A format any ev-ui application can emit that says
   where each frame's time went and whether it reached the display.
 - **A viewer** on [ev-ui]: flame graph and timeline as components that

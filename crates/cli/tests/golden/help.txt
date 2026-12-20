@@ -1,6 +1,7 @@
 ev-profiler: read, query and compare profiles
 
 Usage: ev-profiler [COMMAND] [OPTIONS] FILE...
+       ev-profiler record DIR -- PROGRAM [ARG...]  (Linux)
 
 Commands:
   summary FILE        the recording, the selection and the hottest functions
@@ -14,6 +15,8 @@ Commands:
   report FILE         a Markdown document about one recording,
   report BEFORE AFTER   or about what changed between two
   folded FILE         the selection as folded stacks
+  record              run with perf, keep perf.data and samples.perf
+                      in a new directory
   formats             the names of the input formats
   help                this text
 

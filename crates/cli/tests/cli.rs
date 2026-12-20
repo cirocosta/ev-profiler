@@ -633,6 +633,111 @@ fn a_clocked_recording_from_standard_input() {
 }
 
 #[test]
+fn recording_requires_an_explicit_launch_boundary() {
+    for args in [
+        &["record"][..],
+        &["record", "dir", "program"],
+        &["record", "dir", "--"],
+        &["record", "--json", "--", "program"],
+        &["record", "dir", "--", ""],
+    ] {
+        assert_eq!(run(args).status, 2, "{args:?}");
+    }
+    assert_eq!(run(&["record", "--help"]).out, run(&["help"]).out);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn record_launches_once_and_keeps_the_raw_capture_on_failure() {
+    use std::ffi::OsStr;
+    use std::fs;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    let dir = std::env::temp_dir().join(format!("ev-cli-perf-{}", std::process::id()));
+    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let launch = |dest: &str, mode: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ev-profiler"))
+            .current_dir(&dir)
+            .env("PATH", &dir)
+            .env("MODE", mode)
+            .args(["record", dest, "--", "my program", "--help", "$HOME;false"])
+            .arg(OsStr::from_bytes(b"\xff"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = child.stdin.take().unwrap().write_all(b"input\n");
+        child.wait_with_output().unwrap()
+    };
+    let missing = launch("missing", "");
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("cannot start perf record"));
+
+    let tool = dir.join("perf");
+    fs::write(&tool, r#"#!/bin/sh
+set -eu
+if [ "$1" = record ]; then
+    while [ "$1" != -o ]; do shift; done
+    printf raw > "$2"
+    shift 2
+    test "$1" = --
+    shift
+    printf '%s\n' "$@"
+    /bin/cat
+    case "$MODE" in
+        denied) echo 'permission denied' >&2; exit 1 ;;
+        signal) kill -TERM $$ ;;
+    esac
+    exit 0
+fi
+test "$1" = script
+case "$MODE" in
+    empty) exit 0 ;;
+    malformed) echo invalid ;;
+    *) printf 'one 1/2 [000] 1.0: cpu-clock:u:\n  1 a (/bin/app)\n\ntwo 1/3 [001] 2.0: cpu-clock:u:\n  2 b (/bin/app)\n' ;;
+esac
+"#).unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+    let ok = launch("my run", "");
+    let stderr = String::from_utf8(ok.stderr).unwrap();
+    assert!(ok.status.success(), "{stderr}");
+    assert_eq!(ok.stdout, b"my program\n--help\n$HOME;false\n\xff\ninput\n");
+    assert!(stderr.contains("2 samples"), "{stderr}");
+    let folder = dir.join("my run");
+    assert_eq!(
+        fs::metadata(&folder).unwrap().permissions().mode() & 0o077,
+        0
+    );
+    assert_eq!(fs::read(folder.join("perf.data")).unwrap(), b"raw");
+    let file = folder.join("samples.perf");
+    let top = run(&["top", file.to_str().unwrap(), "--track", "all"]);
+    assert!(top.out.contains("2 samples"), "{}", top.out);
+    let again = launch("my run", "");
+    assert_eq!(again.status.code(), Some(1));
+    assert_eq!(again.stdout, b"");
+    assert!(!folder.join("perf.data.old").exists());
+    for (mode, reason) in [
+        ("denied", "permission denied"),
+        ("signal", "perf record or its command failed"),
+        ("empty", "exported no samples"),
+        ("malformed", "expected a timestamped perf event"),
+    ] {
+        let failure = launch(mode, mode);
+        let message = String::from_utf8(failure.stderr).unwrap();
+        assert_eq!(failure.status.code(), Some(1), "{message}");
+        assert!(
+            message.contains(reason) && message.contains("perf.data"),
+            "{message}"
+        );
+        assert_eq!(fs::read(dir.join(mode).join("perf.data")).unwrap(), b"raw");
+        assert!(!dir.join(mode).join("samples.perf").exists());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn help_version_and_formats() {
     // the whole text is pinned: a rename in the code once reached it.
     golden("help.txt", &["--help"], b"");
