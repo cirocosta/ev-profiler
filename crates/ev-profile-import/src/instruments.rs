@@ -433,7 +433,7 @@ mod xml {
 
 /// XML-14, XML-46, XML-47: the elements of a row that mean something.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+enum ElementKind {
     SampleTime,
     Weight,
     Tid,
@@ -457,7 +457,7 @@ enum Kind {
     Other,
 }
 
-impl Kind {
+impl ElementKind {
     fn of(name: &str) -> Self {
         match name {
             "sample-time" => Self::SampleTime,
@@ -483,7 +483,7 @@ impl Kind {
     }
 
     /// XML-15: the elements whose text is a number.
-    fn number(self) -> Option<&'static str> {
+    fn number_name(self) -> Option<&'static str> {
         match self {
             Self::SampleTime => Some("sample-time"),
             Self::Weight => Some("weight"),
@@ -497,7 +497,8 @@ impl Kind {
 
     /// Whether the text of the element is read.
     fn has_text(self) -> bool {
-        matches!(self, Self::Path | Self::EventType | Self::SignpostName) || self.number().is_some()
+        matches!(self, Self::Path | Self::EventType | Self::SignpostName)
+            || self.number_name().is_some()
     }
 }
 
@@ -507,7 +508,7 @@ type Stack = Option<PathId>;
 /// XML-17: what an id stands for. It is small because a large export
 /// registers millions of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Value {
+enum ElementValue {
     SampleTime(u64),
     Weight(u64),
     Tid(u64),
@@ -540,27 +541,27 @@ enum Phase {
     Event,
 }
 
-impl Value {
-    fn kind(self) -> Kind {
+impl ElementValue {
+    fn kind(self) -> ElementKind {
         match self {
-            Self::SampleTime(_) => Kind::SampleTime,
-            Self::Weight(_) => Kind::Weight,
-            Self::Tid(_) => Kind::Tid,
-            Self::Pid(_) => Kind::Pid,
-            Self::Process(_) => Kind::Process,
-            Self::Thread(_) => Kind::Thread,
-            Self::Binary(_) => Kind::Binary,
-            Self::Path(_) => Kind::Path,
-            Self::Source(_) => Kind::Source,
-            Self::Frame(_) => Kind::Frame,
-            Self::Backtrace(_) => Kind::Backtrace,
-            Self::Tagged(_) => Kind::Tagged,
-            Self::Sentinel => Kind::Sentinel,
-            Self::EventTime(_) => Kind::EventTime,
-            Self::EventType(_) => Kind::EventType,
-            Self::SignpostId(_) => Kind::SignpostId,
-            Self::SignpostName(_) => Kind::SignpostName,
-            Self::Message(_) => Kind::Message,
+            Self::SampleTime(_) => ElementKind::SampleTime,
+            Self::Weight(_) => ElementKind::Weight,
+            Self::Tid(_) => ElementKind::Tid,
+            Self::Pid(_) => ElementKind::Pid,
+            Self::Process(_) => ElementKind::Process,
+            Self::Thread(_) => ElementKind::Thread,
+            Self::Binary(_) => ElementKind::Binary,
+            Self::Path(_) => ElementKind::Path,
+            Self::Source(_) => ElementKind::Source,
+            Self::Frame(_) => ElementKind::Frame,
+            Self::Backtrace(_) => ElementKind::Backtrace,
+            Self::Tagged(_) => ElementKind::Tagged,
+            Self::Sentinel => ElementKind::Sentinel,
+            Self::EventTime(_) => ElementKind::EventTime,
+            Self::EventType(_) => ElementKind::EventType,
+            Self::SignpostId(_) => ElementKind::SignpostId,
+            Self::SignpostName(_) => ElementKind::SignpostName,
+            Self::Message(_) => ElementKind::Message,
         }
     }
 }
@@ -571,8 +572,8 @@ impl Value {
 /// cannot ask for a large table.
 #[derive(Default)]
 struct Ids {
-    dense: Vec<Option<Value>>,
-    sparse: HashMap<u32, Value>,
+    dense: Vec<Option<ElementValue>>,
+    sparse: HashMap<u32, ElementValue>,
     count: usize,
 }
 
@@ -580,7 +581,7 @@ impl Ids {
     /// ids this far past twice the count still index the table.
     const SLACK: usize = 1024;
 
-    fn get(&self, id: u32) -> Option<Value> {
+    fn get(&self, id: u32) -> Option<ElementValue> {
         match self.dense.get(id as usize) {
             Some(&Some(value)) => Some(value),
             _ if self.sparse.is_empty() => None,
@@ -589,7 +590,7 @@ impl Ids {
     }
 
     /// False when the id is taken.
-    fn insert(&mut self, id: u32, value: Value) -> bool {
+    fn insert(&mut self, id: u32, value: ElementValue) -> bool {
         if self.get(id).is_some() {
             return false;
         }
@@ -705,7 +706,7 @@ impl Labels {
 #[derive(Clone, Copy)]
 enum Element {
     /// an element without children that are read.
-    Leaf(Kind),
+    Leaf(ElementKind),
     Process {
         pid: Option<u64>,
     },
@@ -730,36 +731,36 @@ enum Element {
 }
 
 impl Element {
-    fn new(kind: Kind) -> Self {
+    fn new(kind: ElementKind) -> Self {
         match kind {
-            Kind::Process => Self::Process { pid: None },
-            Kind::Thread => Self::Thread {
+            ElementKind::Process => Self::Process { pid: None },
+            ElementKind::Thread => Self::Thread {
                 tid: None,
                 process: None,
             },
-            Kind::Source => Self::Source {
+            ElementKind::Source => Self::Source {
                 path: None,
                 extra: false,
             },
-            Kind::Frame => Self::Frame {
+            ElementKind::Frame => Self::Frame {
                 binary: None,
                 source: None,
             },
-            Kind::Backtrace => Self::Backtrace,
-            Kind::Tagged => Self::Tagged { nested: None },
+            ElementKind::Backtrace => Self::Backtrace,
+            ElementKind::Tagged => Self::Tagged { nested: None },
             _ => Self::Leaf(kind),
         }
     }
 
-    fn kind(self) -> Kind {
+    fn kind(self) -> ElementKind {
         match self {
             Self::Leaf(kind) => kind,
-            Self::Process { .. } => Kind::Process,
-            Self::Thread { .. } => Kind::Thread,
-            Self::Source { .. } => Kind::Source,
-            Self::Frame { .. } => Kind::Frame,
-            Self::Backtrace => Kind::Backtrace,
-            Self::Tagged { .. } => Kind::Tagged,
+            Self::Process { .. } => ElementKind::Process,
+            Self::Thread { .. } => ElementKind::Thread,
+            Self::Source { .. } => ElementKind::Source,
+            Self::Frame { .. } => ElementKind::Frame,
+            Self::Backtrace => ElementKind::Backtrace,
+            Self::Tagged { .. } => ElementKind::Tagged,
         }
     }
 }
@@ -771,11 +772,11 @@ enum Role {
     /// the value the reference stands for. XML-45: a reference that
     /// does not resolve holds none, and fails only where its value is
     /// needed.
-    Reference(Option<Value>),
+    Reference(Option<ElementValue>),
 }
 
 /// An open element inside a row.
-struct Open {
+struct OpenElement {
     element: Element,
     /// where its tag starts, for messages.
     at: usize,
@@ -825,7 +826,7 @@ struct Texts {
 impl Texts {
     /// The id of `text`, or `None` when the texts together would be
     /// more than `max_bytes`.
-    fn id(&mut self, text: &str, max_bytes: usize) -> Option<TextId> {
+    fn intern(&mut self, text: &str, max_bytes: usize) -> Option<TextId> {
         if let Some(&id) = self.ids.get(text) {
             return Some(id);
         }
@@ -1040,7 +1041,7 @@ struct Decoder<'a> {
     in_row: Option<RowKind>,
     row: Row,
     /// the open elements below the row. XML-10 bounds it.
-    open: Vec<Open>,
+    open: Vec<OpenElement>,
     /// labels and text of the open elements, innermost last. one buffer
     /// for the whole document, so a row allocates nothing.
     scratch: String,
@@ -1076,7 +1077,7 @@ fn stack(builder: &mut Builder, frames: &[SymbolId]) -> Result<Stack, BuildError
 }
 
 /// XML-3
-fn expected() -> Flaw {
+fn not_an_export() -> Flaw {
     format!("expected an xctrace XML export of a Time Profiler table. Export one with: {EXPORT}")
         .into()
 }
@@ -1122,7 +1123,7 @@ impl<'a> Decoder<'a> {
             }
         }
         if self.roots == 0 {
-            return Err(expected());
+            return Err(not_an_export());
         }
         // XML-8, SIGNPOST-1
         if self.tables == 0 && self.signpost_tables == 0 {
@@ -1140,7 +1141,7 @@ impl<'a> Decoder<'a> {
             // XML-3
             1 => {
                 if name != "trace-query-result" {
-                    return Err(expected());
+                    return Err(not_an_export());
                 }
                 // XML-56: another export of the same run. its ids are
                 // its own.
@@ -1176,7 +1177,7 @@ impl<'a> Decoder<'a> {
             },
             // XML-5
             _ if matches!(name, "schema" | "row") => return Err(self.reader.flaw(INVALID, at)),
-            _ if self.in_row.is_some() => self.enter(name, at)?,
+            _ if self.in_row.is_some() => self.open_element(name, at)?,
             _ => {}
         }
         Ok(())
@@ -1244,11 +1245,11 @@ impl<'a> Decoder<'a> {
                 RowKind::Sample => self.sample(),
             };
         }
-        self.leave()
+        self.close_element()
     }
 
     /// XML-16: an `id` or a `ref`.
-    fn index(&self, attribute: Attribute<'_>) -> Result<u32, Flaw> {
+    fn id_or_ref(&self, attribute: Attribute<'_>) -> Result<u32, Flaw> {
         let number = if attribute.raw.contains('&') {
             let mut text = String::new();
             xml::unescape(attribute.raw, &mut text)
@@ -1266,12 +1267,12 @@ impl<'a> Decoder<'a> {
     }
 
     /// An element opened inside a row.
-    fn enter(&mut self, name: &str, at: usize) -> Result<(), Flaw> {
+    fn open_element(&mut self, name: &str, at: usize) -> Result<(), Flaw> {
         // XML-18: a reference holds nothing.
-        if let Some(Role::Reference(_)) = self.open.last().map(|up| up.role) {
+        if let Some(Role::Reference(_)) = self.open.last().map(|parent| parent.role) {
             return Err(self.reader.flaw(CONFLICT, at));
         }
-        let kind = Kind::of(name);
+        let kind = ElementKind::of(name);
         let (mut id, mut reference) = (None, None);
         let (mut label, mut addr) = (None, None);
         let (mut attributes, mut seen) = (0, 0u8);
@@ -1287,7 +1288,7 @@ impl<'a> Decoder<'a> {
                 return Err(self.reader.flaw(&what, attribute.at));
             }
             // XML-44: nothing of an unknown element is read.
-            if kind == Kind::Other {
+            if kind == ElementKind::Other {
                 continue;
             }
             // XML-16: the attributes that are read.
@@ -1305,13 +1306,13 @@ impl<'a> Decoder<'a> {
             }
             seen |= bit;
             match (attribute.name, kind) {
-                ("id", _) => id = Some(self.index(attribute)?),
-                ("ref", _) => reference = Some(self.index(attribute)?),
-                ("name", Kind::Frame | Kind::Binary)
-                | ("fmt", Kind::Thread | Kind::Process | Kind::Message) => {
+                ("id", _) => id = Some(self.id_or_ref(attribute)?),
+                ("ref", _) => reference = Some(self.id_or_ref(attribute)?),
+                ("name", ElementKind::Frame | ElementKind::Binary)
+                | ("fmt", ElementKind::Thread | ElementKind::Process | ElementKind::Message) => {
                     label = Some(attribute);
                 }
-                ("addr", Kind::Frame) => addr = Some(attribute),
+                ("addr", ElementKind::Frame) => addr = Some(attribute),
                 _ => {}
             }
         }
@@ -1332,7 +1333,7 @@ impl<'a> Decoder<'a> {
                 Role::Definition
             }
         };
-        self.open.push(Open {
+        self.open.push(OpenElement {
             element: Element::new(kind),
             at,
             id,
@@ -1372,7 +1373,7 @@ impl<'a> Decoder<'a> {
     }
 
     /// An element of a row closed.
-    fn leave(&mut self) -> Result<(), Flaw> {
+    fn close_element(&mut self) -> Result<(), Flaw> {
         let Some(open) = self.open.pop() else {
             return Ok(());
         };
@@ -1384,7 +1385,7 @@ impl<'a> Decoder<'a> {
         self.frames.truncate(open.frames);
         let kind = open.element.kind();
         // XML-44: an unknown element gives nothing and registers nothing.
-        if kind == Kind::Other {
+        if kind == ElementKind::Other {
             return Ok(());
         }
         // XML-17
@@ -1403,7 +1404,7 @@ impl<'a> Decoder<'a> {
     /// The value of a definition, from its label or text and from what
     /// its children gave.
     #[allow(clippy::too_many_lines)] // one arm per element
-    fn define(&mut self, open: &Open) -> Result<Option<Value>, Flaw> {
+    fn define(&mut self, open: &OpenElement) -> Result<Option<ElementValue>, Flaw> {
         let text = &self.scratch[open.mark..];
         let frames = &self.frames[open.frames..];
         let reader = &self.reader;
@@ -1419,35 +1420,35 @@ impl<'a> Decoder<'a> {
             })
         };
         Ok(Some(match open.element {
-            Element::Leaf(Kind::Other) => return Ok(None),
-            Element::Leaf(Kind::Path) => {
+            Element::Leaf(ElementKind::Other) => return Ok(None),
+            Element::Leaf(ElementKind::Path) => {
                 // XML-31
                 let path = text.trim_matches([' ', '\t', '\n', '\r']);
                 if file_name(path).len() > MAX_LABEL {
                     let what = format!("a source file name of more than {MAX_LABEL} bytes");
                     return Err(flaw(&what));
                 }
-                Value::Path(self.labels.path(path).map_err(|what| flaw(&what))?)
+                ElementValue::Path(self.labels.path(path).map_err(|what| flaw(&what))?)
             }
-            Element::Leaf(Kind::Binary) => {
+            Element::Leaf(ElementKind::Binary) => {
                 // XML-31: the image without its directories.
                 let name = file_name(text);
                 if name.len() > MAX_LABEL {
                     let what = format!("a binary name of more than {MAX_LABEL} bytes");
                     return Err(flaw(&what));
                 }
-                Value::Binary(self.labels.module(name).map_err(|what| flaw(&what))?)
+                ElementValue::Binary(self.labels.module(name).map_err(|what| flaw(&what))?)
             }
             // SIGNPOST-3
-            Element::Leaf(Kind::EventType) => {
-                Value::EventType(match text.trim_matches([' ', '\t', '\n', '\r']) {
+            Element::Leaf(ElementKind::EventType) => {
+                ElementValue::EventType(match text.trim_matches([' ', '\t', '\n', '\r']) {
                     "Begin" => Phase::Begin,
                     "End" => Phase::End,
                     "Event" => Phase::Event,
                     _ => return Err(flaw("an event-type that is not Begin, End or Event")),
                 })
             }
-            Element::Leaf(Kind::SignpostName) => {
+            Element::Leaf(ElementKind::SignpostName) => {
                 let name = text.trim_matches([' ', '\t', '\n', '\r']);
                 if name.len() > MAX_LABEL {
                     let what = format!("a signpost name of more than {MAX_LABEL} bytes");
@@ -1455,27 +1456,27 @@ impl<'a> Decoder<'a> {
                 }
                 // SIGNPOST-7
                 let name = if name.is_empty() { "[no name]" } else { name };
-                let id = self.texts.id(name, self.max_text_bytes);
-                Value::SignpostName(id.ok_or_else(too_much_text)?)
+                let id = self.texts.intern(name, self.max_text_bytes);
+                ElementValue::SignpostName(id.ok_or_else(too_much_text)?)
             }
             // SIGNPOST-8: the message as the export formats it.
-            Element::Leaf(Kind::Message) => {
+            Element::Leaf(ElementKind::Message) => {
                 if text.len() > MAX_LABEL {
                     let what = format!("a signpost message of more than {MAX_LABEL} bytes");
                     return Err(flaw(&what));
                 }
                 let text = text.trim();
-                Value::Message(if text.is_empty() {
+                ElementValue::Message(if text.is_empty() {
                     None
                 } else {
-                    let id = self.texts.id(text, self.max_text_bytes);
+                    let id = self.texts.intern(text, self.max_text_bytes);
                     Some(id.ok_or_else(too_much_text)?)
                 })
             }
             Element::Leaf(kind) => {
                 // the leaf that is left has no content: a sentinel.
-                let Some(name) = kind.number() else {
-                    return Ok(Some(Value::Sentinel));
+                let Some(name) = kind.number_name() else {
+                    return Ok(Some(ElementValue::Sentinel));
                 };
                 // XML-15: digits only, so never through floating point.
                 let number =
@@ -1483,12 +1484,12 @@ impl<'a> Decoder<'a> {
                         flaw(&format!("a {name} that is not an unsigned 64-bit integer"))
                     })?;
                 match kind {
-                    Kind::SampleTime => Value::SampleTime(number),
-                    Kind::Weight => Value::Weight(number),
-                    Kind::Tid => Value::Tid(number),
-                    Kind::EventTime => Value::EventTime(number),
-                    Kind::SignpostId => Value::SignpostId(number),
-                    _ => Value::Pid(number),
+                    ElementKind::SampleTime => ElementValue::SampleTime(number),
+                    ElementKind::Weight => ElementValue::Weight(number),
+                    ElementKind::Tid => ElementValue::Tid(number),
+                    ElementKind::EventTime => ElementValue::EventTime(number),
+                    ElementKind::SignpostId => ElementValue::SignpostId(number),
+                    _ => ElementValue::Pid(number),
                 }
             }
             Element::Process { pid } => {
@@ -1496,7 +1497,7 @@ impl<'a> Decoder<'a> {
                     let what = format!("a process label of more than {MAX_LABEL} bytes");
                     return Err(flaw(&what));
                 }
-                Value::Process(self.labels.process(text, pid).map_err(|what| flaw(&what))?)
+                ElementValue::Process(self.labels.process(text, pid).map_err(|what| flaw(&what))?)
             }
             Element::Thread { tid, process } => {
                 let process = process.and_then(|i| self.labels.processes.get(i as usize));
@@ -1537,10 +1538,10 @@ impl<'a> Decoder<'a> {
                     self.thread_of.resize(track.index() + 1, u32::MAX);
                 }
                 self.thread_of[track.index()] = slot;
-                Value::Thread(track)
+                ElementValue::Thread(track)
             }
             Element::Source { path, extra } => match path {
-                Some(path) if !extra => Value::Source(path),
+                Some(path) if !extra => ElementValue::Source(path),
                 // XML-33
                 _ => return Err(flaw("a source that does not hold exactly one path")),
             },
@@ -1559,12 +1560,12 @@ impl<'a> Decoder<'a> {
                     .module(module)
                     .file(file.map_or("", |(file, _)| file), 0);
                 let slot = file.map(|(_, slot)| slot);
-                Value::Frame(self.builder.symbol_in(symbol, slot).map_err(refused)?)
+                ElementValue::Frame(self.builder.symbol_in(symbol, slot).map_err(refused)?)
             }
             Element::Backtrace => {
-                Value::Backtrace(stack(&mut self.builder, frames).map_err(refused)?)
+                ElementValue::Backtrace(stack(&mut self.builder, frames).map_err(refused)?)
             }
-            Element::Tagged { nested } => Value::Tagged(match nested {
+            Element::Tagged { nested } => ElementValue::Tagged(match nested {
                 // XML-47
                 Some(_) if !frames.is_empty() => {
                     return Err(flaw("a tagged-backtrace with frames beside its backtrace"));
@@ -1577,16 +1578,21 @@ impl<'a> Decoder<'a> {
 
     /// Hand the value of a closed element to its parent. XML-45: a
     /// reference that did not resolve fails here, where it is needed.
-    fn give(&mut self, kind: Kind, value: Option<Value>, at: usize) -> Result<(), Flaw> {
+    fn give(
+        &mut self,
+        kind: ElementKind,
+        value: Option<ElementValue>,
+        at: usize,
+    ) -> Result<(), Flaw> {
         let reader = &self.reader;
         let unresolved = || reader.flaw(UNRESOLVED, at);
-        let Some(up) = self.open.last_mut() else {
+        let Some(parent) = self.open.last_mut() else {
             return self.column(kind, value, at);
         };
-        match (&mut up.element, kind) {
+        match (&mut parent.element, kind) {
             // XML-51
-            (Element::Process { pid }, Kind::Pid) => {
-                let Some(Value::Pid(number)) = value else {
+            (Element::Process { pid }, ElementKind::Pid) => {
+                let Some(ElementValue::Pid(number)) = value else {
                     return Err(unresolved());
                 };
                 if pid.replace(number).is_some() {
@@ -1594,16 +1600,16 @@ impl<'a> Decoder<'a> {
                 }
             }
             // XML-29
-            (Element::Thread { tid, .. }, Kind::Tid) => {
-                let Some(Value::Tid(number)) = value else {
+            (Element::Thread { tid, .. }, ElementKind::Tid) => {
+                let Some(ElementValue::Tid(number)) = value else {
                     return Err(unresolved());
                 };
                 if tid.replace(number).is_some() {
                     return Err(reader.flaw("a thread with two tids", at));
                 }
             }
-            (Element::Thread { process, .. }, Kind::Process) => {
-                let Some(Value::Process(index)) = value else {
+            (Element::Thread { process, .. }, ElementKind::Process) => {
+                let Some(ElementValue::Process(index)) = value else {
                     return Err(unresolved());
                 };
                 if process.replace(index).is_some() {
@@ -1611,37 +1617,37 @@ impl<'a> Decoder<'a> {
                 }
             }
             // XML-33
-            (Element::Source { path, extra }, Kind::Path) => {
-                let Some(Value::Path(slot)) = value else {
+            (Element::Source { path, extra }, ElementKind::Path) => {
+                let Some(ElementValue::Path(slot)) = value else {
                     return Err(unresolved());
                 };
                 *extra |= path.replace(slot).is_some();
             }
             (Element::Source { extra, .. }, _) => *extra = true,
-            (Element::Frame { binary, .. }, Kind::Binary) => {
-                let Some(Value::Binary(index)) = value else {
+            (Element::Frame { binary, .. }, ElementKind::Binary) => {
+                let Some(ElementValue::Binary(index)) = value else {
                     return Err(unresolved());
                 };
                 if binary.replace(index).is_some() {
                     return Err(reader.flaw("a frame with two binaries", at));
                 }
             }
-            (Element::Frame { source, .. }, Kind::Source) => {
-                let Some(Value::Source(slot)) = value else {
+            (Element::Frame { source, .. }, ElementKind::Source) => {
+                let Some(ElementValue::Source(slot)) = value else {
                     return Err(unresolved());
                 };
                 if source.replace(slot).is_some() {
                     return Err(reader.flaw("a frame with two sources", at));
                 }
             }
-            (Element::Backtrace | Element::Tagged { .. }, Kind::Frame) => {
-                let Some(Value::Frame(symbol)) = value else {
+            (Element::Backtrace | Element::Tagged { .. }, ElementKind::Frame) => {
+                let Some(ElementValue::Frame(symbol)) = value else {
                     return Err(unresolved());
                 };
                 // XML-24: the model would refuse the path. refuse the
                 // frames before they pile up.
                 let depth = self.builder.limits().depth;
-                if self.frames.len() - up.frames >= usize::from(depth) {
+                if self.frames.len() - parent.frames >= usize::from(depth) {
                     let error = BuildError::Limit {
                         limit: Limit::Depth,
                         max: depth.into(),
@@ -1651,8 +1657,8 @@ impl<'a> Decoder<'a> {
                 self.frames.push(symbol);
             }
             // XML-47
-            (Element::Tagged { nested }, Kind::Backtrace) => {
-                let Some(Value::Backtrace(stack)) = value else {
+            (Element::Tagged { nested }, ElementKind::Backtrace) => {
+                let Some(ElementValue::Backtrace(stack)) = value else {
                     return Err(unresolved());
                 };
                 if nested.replace(stack).is_some() {
@@ -1666,41 +1672,46 @@ impl<'a> Decoder<'a> {
     }
 
     /// XML-20: a direct child of the row.
-    fn column(&mut self, kind: Kind, value: Option<Value>, at: usize) -> Result<(), Flaw> {
+    fn column(
+        &mut self,
+        kind: ElementKind,
+        value: Option<ElementValue>,
+        at: usize,
+    ) -> Result<(), Flaw> {
         let row = &mut self.row;
         let twice = match (kind, value) {
             // SIGNPOST-3: a signpost has its time under another name.
-            (_, Some(Value::SampleTime(time) | Value::EventTime(time))) => {
+            (_, Some(ElementValue::SampleTime(time) | ElementValue::EventTime(time))) => {
                 row.time.replace(time).is_some()
             }
-            (_, Some(Value::Weight(weight))) => row.weight.replace(weight).is_some(),
-            (_, Some(Value::Thread(track))) => row.track.replace(track).is_some(),
+            (_, Some(ElementValue::Weight(weight))) => row.weight.replace(weight).is_some(),
+            (_, Some(ElementValue::Thread(track))) => row.track.replace(track).is_some(),
             // XML-47: either element is the stack of the row.
-            (_, Some(Value::Backtrace(stack) | Value::Tagged(stack))) => {
+            (_, Some(ElementValue::Backtrace(stack) | ElementValue::Tagged(stack))) => {
                 row.stack.replace(stack).is_some()
             }
             // SIGNPOST-3
-            (_, Some(Value::EventType(phase))) => row.phase.replace(phase).is_some(),
-            (_, Some(Value::SignpostId(ident))) => row.ident.replace(ident).is_some(),
-            (_, Some(Value::SignpostName(name))) => row.name.replace(name).is_some(),
-            (_, Some(Value::Message(message))) => {
+            (_, Some(ElementValue::EventType(phase))) => row.phase.replace(phase).is_some(),
+            (_, Some(ElementValue::SignpostId(ident))) => row.ident.replace(ident).is_some(),
+            (_, Some(ElementValue::SignpostName(name))) => row.name.replace(name).is_some(),
+            (_, Some(ElementValue::Message(message))) => {
                 row.message = message;
                 false
             }
             (
-                Kind::SampleTime
-                | Kind::Weight
-                | Kind::Thread
-                | Kind::Backtrace
-                | Kind::Tagged
-                | Kind::EventTime
-                | Kind::EventType
-                | Kind::SignpostName,
+                ElementKind::SampleTime
+                | ElementKind::Weight
+                | ElementKind::Thread
+                | ElementKind::Backtrace
+                | ElementKind::Tagged
+                | ElementKind::EventTime
+                | ElementKind::EventType
+                | ElementKind::SignpostName,
                 _,
             ) => {
                 return Err(self.reader.flaw(UNRESOLVED, at));
             }
-            (Kind::Sentinel, _) => {
+            (ElementKind::Sentinel, _) => {
                 row.sentinel = true;
                 false
             }
@@ -1714,7 +1725,7 @@ impl<'a> Decoder<'a> {
     }
 
     /// XML-25: the path of a sample that has no frames.
-    fn bare(&mut self, at: usize) -> Result<PathId, Flaw> {
+    fn no_stack_path(&mut self, at: usize) -> Result<PathId, Flaw> {
         self.stackless += 1;
         if let Some(path) = self.no_stack {
             return Ok(path);
@@ -1740,7 +1751,7 @@ impl<'a> Decoder<'a> {
             None if !row.sentinel => {
                 return Err(self.reader.flaw("a sample without a backtrace", row.at));
             }
-            _ => self.bare(row.at)?,
+            _ => self.no_stack_path(row.at)?,
         };
         // XML-22: the model refuses a weight of zero.
         self.builder
@@ -2267,28 +2278,28 @@ mod tests {
     #[test]
     fn xml_16_17_ids_index_a_table_and_far_ids_go_to_a_map() {
         // millions of ids are held, so one must stay small.
-        assert!(size_of::<Option<Value>>() <= 16);
+        assert!(size_of::<Option<ElementValue>>() <= 16);
         let mut ids = Ids::default();
         for id in [1, 2, 3, 0, 1024, u32::MAX, 5_000_000] {
-            assert!(ids.insert(id, Value::Tid(u64::from(id))), "{id}");
-            assert!(!ids.insert(id, Value::Sentinel), "{id}");
+            assert!(ids.insert(id, ElementValue::Tid(u64::from(id))), "{id}");
+            assert!(!ids.insert(id, ElementValue::Sentinel), "{id}");
         }
         for id in [1, 2, 3, 0, 1024, u32::MAX, 5_000_000] {
-            assert_eq!(ids.get(id), Some(Value::Tid(u64::from(id))), "{id}");
+            assert_eq!(ids.get(id), Some(ElementValue::Tid(u64::from(id))), "{id}");
         }
         assert_eq!((ids.get(4), ids.get(4_999_999)), (None, None));
         // the far ids did not grow the table.
         assert_eq!((ids.dense.len(), ids.sparse.len(), ids.count), (1025, 2, 7));
         // an id that the table has grown past is still found in the map.
         let mut ids = Ids::default();
-        assert!(ids.insert(3000, Value::Sentinel));
+        assert!(ids.insert(3000, ElementValue::Sentinel));
         for id in 0..2000 {
-            assert!(ids.insert(id, Value::Sentinel));
+            assert!(ids.insert(id, ElementValue::Sentinel));
         }
-        assert!(ids.insert(3001, Value::Sentinel));
+        assert!(ids.insert(3001, ElementValue::Sentinel));
         assert!(ids.dense.len() > 3000 && ids.sparse.len() == 1);
-        assert!(!ids.insert(3000, Value::Sentinel));
-        assert_eq!(ids.get(3000), Some(Value::Sentinel));
+        assert!(!ids.insert(3000, ElementValue::Sentinel));
+        assert_eq!(ids.get(3000), Some(ElementValue::Sentinel));
     }
 
     const SAMPLE: &str = "<sample-time>1</sample-time><thread fmt=\"t\"/><weight>1</weight>";
