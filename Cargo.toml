@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# `cargo run -- FILE` at the root runs the tool.
+default-members = ["crates/cli"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,7 +15,7 @@ evp-analysis = { path = "crates/analysis" }
 evp-chart = { path = "crates/chart" }
 evp-query = { path = "crates/query" }
 ev-profile-import = { path = "crates/ev-profile-import" }
-ev-profile-record = { path = "crates/ev-profile-record" }
+evp-record = { path = "crates/record" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

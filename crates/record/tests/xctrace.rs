@@ -2,8 +2,8 @@
 //! The real tool needs Xcode and a recording, which a test run has not.
 #![cfg(target_os = "macos")]
 
-use ev_profile_record::run::{Bounds, RunError};
-use ev_profile_record::xctrace::{ExportError, Exported, Signposts, Xctrace, export_run};
+use evp_record::run::{Bounds, RunError};
+use evp_record::xctrace::{ExportError, Exported, Signposts, Xctrace, export_run};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;

@@ -7,7 +7,6 @@ mod text;
 
 use args::{Args, Command, Parsed, UsageError};
 use ev_profile_import::{Format, MAX_BYTES, Options};
-use ev_profile_record::xctrace::{self, Signposts};
 use evp_analysis::{Costs, Sort};
 use evp_model::Profile;
 use evp_query as query;
@@ -15,6 +14,7 @@ use evp_query::{
     AskedRange, CallerRows, Cut, Diff, Functions, Pick, Recording, RowLimit, SCHEMA,
     SelectionSummary, Side, SpanNames, SpanRows, SpanSource, Stacks, Tracks, Tree,
 };
+use evp_record::xctrace::{self, Signposts};
 use serde::Serialize;
 use std::io::{self, Read, Write};
 use std::path::Path;
