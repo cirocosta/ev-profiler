@@ -852,3 +852,61 @@ compares the two strings, so advice and practice cannot drift apart.
     `import-detect.md`.
 12. **Demangling depends on perf.** With `--no-demangle`, C++ names stay
     mangled, because the model only handles Rust.
+
+## Changes in the rewrite
+
+The rules above record the old behavior. The new decoders keep them
+except where a rule below says otherwise. These rules win.
+
+**STACKS-7.** A symbol has a name, a module and a source file instead of
+a name and a free-form detail (`model.md`, SYM-1 to SYM-3):
+
+| Format | Module | File |
+| --- | --- | --- |
+| Folded stacks | empty | empty |
+| macOS `sample` | IMAGE | the source file of the location, if any |
+| `perf script` | PERF-27 | empty |
+
+**STACKS-8.** Each decoder demangles symbol names before they are
+interned (SYM-5), so two mangled names that print the same are one
+symbol.
+
+**STACKS-9.** When the model refuses something while a line is being
+read (a limit, an overflowing total), the error carries that line's
+number. This answers folded weakness 7.
+
+**STACKS-10.** The profile's format names are `folded`, `sample` and
+`perf-script`. A caller uses the same names to force a decoder
+(DETECT-33).
+
+**SAMPLE-27.** Replaces the detail of SAMPLE-20 and SAMPLE-21. The
+location is reduced to its source file: an offset prefix (`+`, digits
+and commas) is removed only when the candidate starts with `+`,
+surrounding parentheses are removed, and a trailing `:LINE` is removed.
+The line is where the sample was taken, not where the function is
+defined, so it is not part of the symbol: all samples of one function
+are one symbol. A file name that starts with a digit keeps it
+(`2d_render.c`). Both layouts of the location give the same file.
+
+**SAMPLE-28.** A thread header's id becomes the track's thread id when
+it is a number that fits 64 bits.
+
+**SAMPLE-29.** The messages of SAMPLE-22 carry the line number, and a
+blank image and an oversized one have separate messages.
+
+**PERF-27.** Replaces the detail of PERF-14. The module is the last path
+component of IMAGE, without a trailing ` (deleted)`. A bracketed name
+such as `[kernel.kallsyms]` is kept as written.
+
+**PERF-28.** Replaces the surprise of PERF-7 row 3. `(inlined)` is not
+an image. An inlined frame takes the module of the nearest caller frame
+in the same call chain that has an image, or an empty module when there
+is none.
+
+**PERF-29.** A track records the PID and TID of its header.
+
+**PERF-30.** The depth message of PERF-11 states the limit and the line.
+
+Still open from the weaknesses above: weighting samples by period,
+skipping events that carry a payload instead of a call chain, and
+merging equal folded stacks.
