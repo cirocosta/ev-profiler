@@ -417,6 +417,9 @@ fn read_libraries(json: Json<'_>) -> Result<Vec<Cow<'_, str>>, Flaw> {
                 json.skip()?;
             }
         }
+        // a blank name is no name. it is decided here, once: every
+        // frame of the library asks.
+        let name = name.filter(|name| !name.trim().is_empty());
         libraries.push(name.unwrap_or_default());
     }
     Ok(libraries)
@@ -506,7 +509,7 @@ const RESOURCES: &str = "Firefox resources or sources";
 fn has_name(libraries: &[Cow<'_, str>], library: u32) -> bool {
     libraries
         .get(library as usize)
-        .is_some_and(|name| !name.trim().is_empty())
+        .is_some_and(|name| !name.is_empty())
 }
 
 /// one column of bits, 0 to 255 each.

@@ -1,8 +1,8 @@
 //! How many of something a decoder may still keep.
 
 /// At most `max` of `what`. A decoder takes from the budget before it
-/// keeps what it read, so no input makes a table larger than its bound
-/// (charter principle 4). The message is the same wherever a budget
+/// keeps what it read, so no input makes a table larger than its bound.
+/// The message is the same wherever a budget
 /// runs out: `more than MAX WHAT`.
 pub(crate) struct Budget {
     left: usize,

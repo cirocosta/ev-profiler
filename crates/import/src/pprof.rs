@@ -1,18 +1,31 @@
 //! pprof: the profile message of Go's runtime and of the pprof tool.
 //!
 //! A writer may put the string table last, so the message is first cut
-//! into its tables and only then resolved.
+//! into its tables and only then resolved. The samples are read in a
+//! second pass over the message and are not kept.
 
+use crate::budget::Budget;
 use crate::demangle::demangle;
 use crate::error::Flaw;
 use crate::proto::{Fields, Value};
 use evp_model::{
-    Builder, Kind, Limits, PathId, Profile, SymbolId, SymbolRef, TrackId, TrackSpec, Unit,
+    BuildError, Builder, Kind, Limit, Limits, PathId, Profile, SymbolId, SymbolRef, TrackId,
+    TrackSpec, Unit,
 };
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 
 pub(crate) const FORMAT: &str = "pprof";
+
+// bounds on the tables, taken before a row is kept. an empty field is
+// two bytes of the file and 8 to 40 bytes as a row, so without them the
+// largest file that is read would take gigabytes.
+const MAX_ROWS: usize = 2_000_000;
+const MAX_LINES: usize = 4_000_000;
+const MAX_STRINGS: usize = 4_000_000;
+/// how many leaps are remembered (`Reader::leaps`).
+const MAX_LEAPS: usize = 2_000_000;
 
 #[derive(Default)]
 struct Function {
@@ -37,22 +50,24 @@ struct Table<T> {
     rows: Vec<T>,
     ids: Vec<u64>,
     index: Option<HashMap<u64, usize>>,
+    budget: Budget,
 }
 
-impl<T> Default for Table<T> {
-    fn default() -> Self {
+impl<T> Table<T> {
+    fn new(what: &'static str) -> Self {
         Self {
             rows: Vec::new(),
             ids: Vec::new(),
             index: None,
+            budget: Budget::new(MAX_ROWS, what),
         }
     }
-}
 
-impl<T> Table<T> {
-    fn push(&mut self, id: u64, row: T) {
+    fn push(&mut self, id: u64, row: T) -> Result<(), Flaw> {
+        self.budget.take(1)?;
         self.ids.push(id);
         self.rows.push(row);
+        Ok(())
     }
 
     /// an id may be defined only once.
@@ -80,13 +95,12 @@ impl<T> Table<T> {
     }
 }
 
-#[derive(Default)]
 struct Tables<'a> {
     sample_types: Vec<(i64, i64)>,
-    samples: Vec<&'a [u8]>,
     mappings: Table<i64>,
     locations: Table<Location>,
     lines: Vec<u64>,
+    line_budget: Budget,
     functions: Table<Function>,
     strings: Vec<&'a [u8]>,
     duration_nanos: i64,
@@ -109,17 +123,45 @@ fn value_type(bytes: &[u8]) -> Result<(i64, i64), Flaw> {
 }
 
 impl<'a> Tables<'a> {
-    fn read(bytes: &'a [u8]) -> Result<Self, Flaw> {
-        let mut tables = Self::default();
+    /// Everything but the samples.
+    fn read(bytes: &'a [u8], limits: &Limits) -> Result<Self, Flaw> {
+        let mut tables = Self {
+            sample_types: Vec::new(),
+            mappings: Table::new("pprof mappings"),
+            locations: Table::new("pprof locations"),
+            lines: Vec::new(),
+            line_budget: Budget::new(MAX_LINES, "pprof lines"),
+            functions: Table::new("pprof functions"),
+            strings: Vec::new(),
+            duration_nanos: 0,
+            period_type: None,
+            period: 0,
+            default_sample_type: 0,
+        };
+        let mut strings = Budget::new(MAX_STRINGS, "pprof strings");
         let mut fields = Fields::new(bytes);
         while let Some((field, value)) = fields.next()? {
             match field {
-                1 => tables.sample_types.push(value_type(value.bytes()?)?),
-                2 => tables.samples.push(value.bytes()?),
+                1 => {
+                    // each is a track, which the model bounds, but only
+                    // once all of them are here.
+                    if tables.sample_types.len() == limits.tracks {
+                        let max = u64::try_from(limits.tracks).unwrap_or(u64::MAX);
+                        let limit = Limit::Tracks;
+                        return Err(BuildError::Limit { limit, max }.into());
+                    }
+                    tables.sample_types.push(value_type(value.bytes()?)?);
+                }
+                2 => {
+                    value.bytes()?;
+                }
                 3 => tables.mapping(value.bytes()?)?,
                 4 => tables.location(value.bytes()?)?,
                 5 => tables.function(value.bytes()?)?,
-                6 => tables.strings.push(value.bytes()?),
+                6 => {
+                    strings.take(1)?;
+                    tables.strings.push(value.bytes()?);
+                }
                 10 => tables.duration_nanos = value.signed()?,
                 11 => tables.period_type = Some(value_type(value.bytes()?)?),
                 12 => tables.period = value.signed()?,
@@ -143,8 +185,7 @@ impl<'a> Tables<'a> {
                 _ => {}
             }
         }
-        self.mappings.push(id, filename);
-        Ok(())
+        self.mappings.push(id, filename)
     }
 
     fn location(&mut self, bytes: &[u8]) -> Result<(), Flaw> {
@@ -167,14 +208,14 @@ impl<'a> Tables<'a> {
                             function = value.number()?;
                         }
                     }
+                    self.line_budget.take(1)?;
                     self.lines.push(function);
                     location.lines.end += 1;
                 }
                 _ => {}
             }
         }
-        self.locations.push(id, location);
-        Ok(())
+        self.locations.push(id, location)
     }
 
     fn function(&mut self, bytes: &[u8]) -> Result<(), Flaw> {
@@ -191,19 +232,34 @@ impl<'a> Tables<'a> {
                 _ => {}
             }
         }
-        self.functions.push(id, function);
-        Ok(())
+        self.functions.push(id, function)
+    }
+
+    /// The bytes of the string at `index`. An index that is negative or
+    /// past the table is an error.
+    fn raw(&self, index: i64) -> Result<&'a [u8], Flaw> {
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| self.strings.get(i).copied())
+            .ok_or_else(|| format!("string {index} is not in the string table").into())
     }
 
     /// The string at `index`. Bytes that are not UTF-8 are read with
-    /// replacement characters. An index that is negative or past the table
-    /// is an error.
-    fn string(&self, index: i64) -> Result<std::borrow::Cow<'a, str>, Flaw> {
-        usize::try_from(index)
-            .ok()
-            .and_then(|i| self.strings.get(i))
-            .map(|bytes| String::from_utf8_lossy(bytes))
-            .ok_or_else(|| format!("string {index} is not in the string table").into())
+    /// replacement characters.
+    fn string(&self, index: i64) -> Result<Cow<'a, str>, Flaw> {
+        self.raw(index).map(String::from_utf8_lossy)
+    }
+
+    /// The module that the mapping in row `at` names: the last part of
+    /// its file name. Only that part is read. Many locations name one
+    /// mapping, and the path before the name can be long.
+    fn module(&self, at: usize) -> Result<Cow<'a, str>, Flaw> {
+        let path = self.raw(self.mappings.rows[at])?;
+        let name = match path.iter().rposition(|&byte| matches!(byte, b'/' | b'\\')) {
+            Some(separator) => &path[separator + 1..],
+            None => path,
+        };
+        Ok(String::from_utf8_lossy(name))
     }
 }
 
@@ -230,17 +286,35 @@ pub(crate) fn looks_like(bytes: &[u8]) -> bool {
 /// The unit of a track and the factor that scales its values to it, from
 /// the unit string of the sample type. A count is in samples only when the
 /// type says so, and a unit that is not known is a plain count.
-fn scale(kind: &str, unit: &str) -> (Unit, u64) {
-    match unit.to_ascii_lowercase().as_str() {
-        "nanoseconds" | "ns" => (Unit::Time, 1),
-        "microseconds" | "us" => (Unit::Time, 1_000),
-        "milliseconds" | "ms" => (Unit::Time, 1_000_000),
-        "seconds" | "s" => (Unit::Time, 1_000_000_000),
-        "bytes" | "byte" | "b" => (Unit::Bytes, 1),
-        "kilobytes" | "kb" => (Unit::Bytes, 1 << 10),
-        "megabytes" | "mb" => (Unit::Bytes, 1 << 20),
-        "count" if matches!(kind, "samples" | "sample") => (Unit::Samples, 1),
-        _ => (Unit::Count, 1),
+///
+/// The unit is compared as bytes and is not copied: many sample types
+/// may name one unit, of any length.
+fn scale(kind: &[u8], unit: &[u8]) -> (Unit, u64) {
+    const UNITS: [(&str, Unit, u64); 16] = [
+        ("nanoseconds", Unit::Time, 1),
+        ("ns", Unit::Time, 1),
+        ("microseconds", Unit::Time, 1_000),
+        ("us", Unit::Time, 1_000),
+        ("milliseconds", Unit::Time, 1_000_000),
+        ("ms", Unit::Time, 1_000_000),
+        ("seconds", Unit::Time, 1_000_000_000),
+        ("s", Unit::Time, 1_000_000_000),
+        ("bytes", Unit::Bytes, 1),
+        ("byte", Unit::Bytes, 1),
+        ("b", Unit::Bytes, 1),
+        ("kilobytes", Unit::Bytes, 1 << 10),
+        ("kb", Unit::Bytes, 1 << 10),
+        ("megabytes", Unit::Bytes, 1 << 20),
+        ("mb", Unit::Bytes, 1 << 20),
+        ("count", Unit::Samples, 1),
+    ];
+    let known = UNITS
+        .iter()
+        .find(|(name, ..)| unit.eq_ignore_ascii_case(name.as_bytes()));
+    match known {
+        Some(&(_, Unit::Samples, _)) if !matches!(kind, b"samples" | b"sample") => (Unit::Count, 1),
+        Some(&(_, unit, factor)) => (unit, factor),
+        None => (Unit::Count, 1),
     }
 }
 
@@ -250,29 +324,35 @@ struct Reader<'a> {
     // per location row: its frames in `frames`, outermost first.
     resolved: Vec<Option<Range<usize>>>,
     frames: Vec<SymbolId>,
+    /// Where a location of several frames leads from a path, by the
+    /// path and the row of the location. A sample names such a location
+    /// in a byte or two; without this every naming walks all of its
+    /// frames again.
+    leaps: HashMap<(PathId, usize), PathId>,
     no_stack: Option<SymbolId>,
 }
 
 impl Reader<'_> {
-    /// The frames of location `id`, outermost first. A location with
-    /// several lines holds inlined calls, written innermost first. One
-    /// without lines is not symbolized and is named by its address. A
-    /// function goes by its name, else its system name, else the address.
-    fn location(&mut self, id: u64) -> Result<Range<usize>, Flaw> {
+    /// The row of location `id` and its frames, outermost first. A
+    /// location with several lines holds inlined calls, written
+    /// innermost first. One without lines is not symbolized and is named
+    /// by its address. A function goes by its name, else its system
+    /// name, else the address.
+    fn location(&mut self, id: u64) -> Result<(usize, Range<usize>), Flaw> {
         let tables = &self.tables;
         let at = tables
             .locations
             .find(id)
             .ok_or_else(|| format!("location {id} is not defined"))?;
         if let Some(range) = &self.resolved[at] {
-            return Ok(range.clone());
+            return Ok((at, range.clone()));
         }
         let location = &tables.locations.rows[at];
         let module = match tables.mappings.find(location.mapping) {
-            Some(mapping) => tables.string(tables.mappings.rows[mapping])?,
+            Some(mapping) => tables.module(mapping)?,
             None => "".into(),
         };
-        let module = module.rsplit(['/', '\\']).next().unwrap_or_default();
+        let module = &*module;
         let address = format!("0x{:x}", location.address);
         let start = self.frames.len();
         for &function in tables.lines[location.lines.clone()].iter().rev() {
@@ -301,7 +381,7 @@ impl Reader<'_> {
         }
         let range = start..self.frames.len();
         self.resolved[at] = Some(range.clone());
-        Ok(range)
+        Ok((at, range))
     }
 
     /// The path of a sample. Its first location is the leaf, so the path
@@ -310,8 +390,19 @@ impl Reader<'_> {
     fn path(&mut self, locations: &[u64]) -> Result<PathId, Flaw> {
         let mut path = PathId::ROOT;
         for &id in locations.iter().rev() {
-            for at in self.location(id)? {
+            let (row, frames) = self.location(id)?;
+            let leap = (frames.len() > 1).then_some((path, row));
+            if let Some(&end) = leap.and_then(|leap| self.leaps.get(&leap)) {
+                path = end;
+                continue;
+            }
+            for at in frames {
                 path = self.builder.push(path, self.frames[at])?;
+            }
+            if let Some(leap) = leap
+                && self.leaps.len() < MAX_LEAPS
+            {
+                self.leaps.insert(leap, path);
             }
         }
         if path == PathId::ROOT {
@@ -332,10 +423,16 @@ impl Reader<'_> {
     fn tracks(&mut self) -> Result<Vec<(TrackId, u64)>, Flaw> {
         let mut tracks = Vec::new();
         let mut preferred = None;
+        // the preferred track is the one that `default_sample_type`
+        // names, else the last, as the pprof tool does.
+        let chosen = match self.tables.default_sample_type {
+            index @ 1.. => Some(self.tables.raw(index)?),
+            _ => None,
+        };
         for (i, &(kind, unit)) in self.tables.sample_types.iter().enumerate() {
-            let kind = self.tables.string(kind)?;
-            let unit = self.tables.string(unit)?;
-            let (unit, factor) = scale(&kind, &unit);
+            let named = self.tables.raw(kind)?;
+            let (unit, factor) = scale(named, self.tables.raw(unit)?);
+            let kind = String::from_utf8_lossy(named);
             let fallback = format!("value {}", i + 1);
             let name = if kind.trim().is_empty() {
                 &fallback
@@ -346,10 +443,7 @@ impl Reader<'_> {
                 .builder
                 // two value types of one unit do not add up.
                 .track(TrackSpec::new(name, Kind::Aggregate, unit).event(name))?;
-            // the preferred track is the one that `default_sample_type`
-            // names, else the last, as the pprof tool does.
-            let chosen = self.tables.default_sample_type;
-            if chosen > 0 && *kind == *self.tables.string(chosen)? {
+            if chosen == Some(named) {
                 preferred = Some(track);
             }
             tracks.push((track, factor));
@@ -392,7 +486,7 @@ fn notes(
 }
 
 pub(crate) fn read(bytes: &[u8], limits: Limits) -> Result<Profile, Flaw> {
-    let tables = Tables::read(bytes)?;
+    let tables = Tables::read(bytes, &limits)?;
     if tables.sample_types.is_empty() {
         return Err("the profile has no sample types".into());
     }
@@ -404,17 +498,24 @@ pub(crate) fn read(bytes: &[u8], limits: Limits) -> Result<Profile, Flaw> {
         tables,
         builder: Builder::with_limits(FORMAT, limits),
         frames: Vec::new(),
+        leaps: HashMap::new(),
         no_stack: None,
     };
     let tracks = reader.tracks()?;
 
     let (mut locations, mut values) = (Vec::new(), Vec::new());
     let (mut negative, mut labelled) = (0u64, 0u64);
-    for i in 0..reader.tables.samples.len() {
+    // the message once more, for its samples. it was read to its end
+    // above, so what fails here is inside a sample.
+    let mut message = Fields::new(bytes);
+    while let Some((field, value)) = message.next()? {
+        if field != 2 {
+            continue;
+        }
         locations.clear();
         values.clear();
         let mut labels = false;
-        let mut fields = Fields::new(reader.tables.samples[i]);
+        let mut fields = Fields::new(value.bytes()?);
         while let Some((field, value)) = fields.next()? {
             match field {
                 1 => value.numbers(|id| locations.push(id))?,

@@ -469,3 +469,120 @@ fn the_models_limits_apply() {
     let error = decode_as(Format::Pprof, &cpu().0, limits).unwrap_err();
     assert_eq!(error.to_string(), "pprof: the recording exceeds 2 symbols");
 }
+
+/// The message of a profile that reads well, without its samples: two
+/// strings more than `STRINGS` may follow.
+fn one_function() -> Message {
+    strings(Message::default().message(1, &value_type(1, 2))).message(5, &function(1, 5, 8, 10))
+}
+
+#[test]
+fn a_flood_of_empty_rows_is_refused_by_its_count() {
+    // an empty field is two bytes of the file. kept as a row it is 16
+    // to 40 bytes, and a file of the largest size would hold 128 million.
+    for (field, flood, what) in [
+        (3, 2_000_001, "more than 2000000 pprof mappings"),
+        (4, 2_000_001, "more than 2000000 pprof locations"),
+        (5, 2_000_001, "more than 2000000 pprof functions"),
+        (6, 4_000_001, "more than 4000000 pprof strings"),
+    ] {
+        let mut m = one_function();
+        for _ in 0..flood {
+            m.0.extend_from_slice(&[field << 3 | 2, 0]);
+        }
+        assert_eq!(flaw(&m), what);
+    }
+    // the lines of one location.
+    let mut location = Message::default().number(1, 1);
+    for _ in 0..4_000_001 {
+        location.0.extend_from_slice(&[4 << 3 | 2, 0]);
+    }
+    let m = one_function().message(4, &location);
+    assert_eq!(flaw(&m), "more than 4000000 pprof lines");
+    // a sample type is a track, and the limit on tracks is the model's.
+    let mut m = one_function();
+    for _ in 0..8192 {
+        m.0.extend_from_slice(&[1 << 3 | 2, 0]);
+    }
+    assert_eq!(
+        read(&m).unwrap_err().to_string(),
+        "pprof: the recording exceeds 8192 tracks"
+    );
+    // samples are not kept: a flood of them is read one at a time, and
+    // the first is wrong.
+    let mut m = one_function();
+    for _ in 0..1_000_000 {
+        m.0.extend_from_slice(&[2 << 3 | 2, 0]);
+    }
+    assert_eq!(flaw(&m), "a sample has 0 values for 1 sample types");
+}
+
+/// How long `m` takes to read. A quadratic reading of these inputs takes
+/// minutes; the bound is far from both.
+fn read_in_time(m: &Message) -> Profile {
+    let started = std::time::Instant::now();
+    let profile = read(m).unwrap_or_else(|error| panic!("{error}"));
+    let elapsed = started.elapsed();
+    assert!(elapsed.as_secs() < 5, "{elapsed:?}");
+    profile
+}
+
+#[test]
+fn a_long_mapping_name_is_not_read_again_for_every_location() {
+    // 4 MB of directories, then the name of the module.
+    let mut name = vec![b'a'; 4_000_000];
+    name.extend_from_slice(b"/app");
+    let mut m = one_function()
+        .bytes(6, &name)
+        .message(3, &Message::default().number(1, 1).number(5, 12));
+    for id in 1..=20_000 {
+        m = m
+            .message(4, &location(id, 1, 0x1000 + id, &[1]))
+            .message(2, &sample(&[id], &[1]));
+    }
+    let p = read_in_time(&m);
+    assert_eq!(p.symbols().len(), 1);
+    assert_eq!(&*p.symbols()[0].module, "app");
+    assert_eq!(p.tracks()[0].samples().len(), 20_000);
+}
+
+#[test]
+fn a_long_unit_is_not_read_again_for_every_sample_type() {
+    // 8,000 sample types of one unit that is 8 MB long and no unit
+    // that is known.
+    let mut m = Message::default();
+    for _ in 0..8000 {
+        m = m.message(1, &value_type(1, 12));
+    }
+    let m = strings(m)
+        .bytes(6, &vec![b'u'; 8_000_000])
+        .message(5, &function(1, 5, 8, 10))
+        .message(4, &location(1, 0, 0x1000, &[1]))
+        .message(2, &sample(&[1], &vec![1; 8000]))
+        // the type that the file prefers is named by a string as long.
+        .signed(14, 12);
+    let p = read_in_time(&m);
+    assert_eq!(p.tracks().len(), 8000);
+    assert!(p.tracks().iter().all(|t| t.unit() == Unit::Count));
+}
+
+#[test]
+fn a_location_of_many_frames_is_walked_once_from_each_path() {
+    // one location that holds 1,000 inlined calls, and 500,000 samples
+    // that name it in one byte each.
+    let m = one_function().message(4, &location(1, 0, 0x1000, &[1; 1000]));
+    let mut m = m.message(4, &location(2, 0, 0x2000, &[1]));
+    for i in 0..500_000 {
+        let stack: &[u64] = if i % 2 == 0 { &[1] } else { &[2, 1] };
+        m = m.message(2, &sample(stack, &[1]));
+    }
+    let p = read_in_time(&m);
+    assert_eq!(p.path_count(), 1002);
+    let [t] = p.tracks() else { panic!() };
+    assert_eq!(t.samples().len(), 500_000);
+    let depths: Vec<_> = t.samples()[..2]
+        .iter()
+        .map(|s| p.frames(s.path).len())
+        .collect();
+    assert_eq!(depths, [1000, 1001]);
+}

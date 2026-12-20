@@ -2370,3 +2370,27 @@ fn firefox_a_large_profile_is_read_in_linear_time() {
     eprintln!("read {} bytes in {elapsed:?}", doc.len());
     assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
 }
+
+#[test]
+fn a_blank_library_name_is_not_read_again_for_every_frame() {
+    // a name of 200,000 spaces, and 100,000 frames that name the
+    // library: a file of 600 KB.
+    let zeros = vec!["0"; 100_000].join(",");
+    let doc = format!(
+        r#"{{"meta":{{"preprocessedProfileVersion":49}},"libs":[{{"name":"{}"}}],
+ "threads":[{{"name":"main","pid":13,"tid":2,
+   "stringArray":["root"],
+   "stackTable":{{"length":1,"frame":[0],"prefix":[null]}},
+   "frameTable":{{"length":100000,"func":[{zeros}],"lib":[{zeros}]}},
+   "funcTable":{{"length":1,"name":[0]}},
+   "samples":{{"length":1,"stack":[0],"time":[1],"weight":[1]}}}}]}}"#,
+        " ".repeat(200_000)
+    );
+    let start = Instant::now();
+    let p = read(&doc).unwrap();
+    let elapsed = start.elapsed();
+    // a library without a name names nothing.
+    assert_eq!(&*p.symbols()[0].module, "");
+    // read again for every frame it takes minutes.
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+}
