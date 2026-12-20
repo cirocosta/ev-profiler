@@ -55,9 +55,9 @@ Selection: track 2, all of it: 108 stacks, 1.75 s
 Call tree (60 of 91 paths, down to 1% of the selection)
       total   total%        own  function
      1.75 s  100.00%          -  (all)
-     1.71 s   97.71%          -    runtime.main  workload
-     1.71 s   97.71%          -      main.main  workload
-     1.01 s   57.71%   30.00 ms        main.hash  workload
+     1.71 s   97.71%          -    runtime.main  workload proc.go:153
+     1.71 s   97.71%          -      main.main  workload main.go:80
+     1.01 s   57.71%   30.00 ms        main.hash  workload main.go:26
 ```
 
 Every answer starts with what was read and what was selected, so no
@@ -92,7 +92,7 @@ Coverage: 12 of 12 windows hold samples; the samples weigh 99.99% of the windows
 
 Functions by own cost (6 of 6)
         own    own%      total   total%  function
-  100.00 ms  92.59%  108.00 ms  100.00%  spin  frames
+  100.00 ms  92.59%  108.00 ms  100.00%  spin  frames frames.c
 ```
 
 Choose the occurrences with `--longer 4ms`, `--slowest 20`,

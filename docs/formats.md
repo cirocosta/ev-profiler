@@ -146,7 +146,9 @@ A frame without a name is shown by its address (`0x7ff0`).
   Module from the mapping's file name. File and `start_line` of the
   function: where the function starts, not the line that was sampled.
   Inlined lines become frames. A sample without locations is
-  `[no stack]`.
+  `[no stack]`. A note counts distinct locations that use an address
+  for a missing name in at least one frame. Only locations in samples
+  with positive weight count, once across all tracks.
 - **Not read.** Labels (a note counts the samples that carry them),
   `time_nanos`, comments. `duration_nanos` and the period appear only
   in notes.

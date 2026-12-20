@@ -3,7 +3,7 @@
 //! computes nothing itself.
 
 use crate::text::{
-    TOTALS_OVERLAP, caveats, count, differ_in_weight, narrowed, place, points, record_noun, share,
+    TOTALS_OVERLAP, caveats, count, differ_in_weight, narrowed, places, points, record_noun, share,
     time, weight,
 };
 use evp_model::Unit;
@@ -149,13 +149,13 @@ fn functions(out: &mut String, part: &Part<'_>) {
         "| # | Function | In | Own | Own share | Total | Total share |\n\
          | ---: | --- | --- | ---: | ---: | ---: | ---: |\n",
     );
-    for (i, row) in list.rows.iter().enumerate() {
+    for (i, (row, place)) in list.rows.iter().zip(places(list)).enumerate() {
         let _ = writeln!(
             out,
             "| {} | {} | {} | {} | {} | {} | {} |",
             i + 1,
             code(row.function.name),
-            place(&row.function).map_or_else(String::new, |place| code(&place)),
+            place.map_or_else(String::new, |place| code(&place)),
             weight(selected.unit, row.own),
             share(row.own, selected.weight),
             weight(selected.unit, row.total),

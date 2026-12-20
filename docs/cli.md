@@ -156,7 +156,7 @@ Time is the statistical weight of samples, not a measured duration.
 
 Functions by own cost (2 of 2)
        own    own%     total   total%  function
-  24.00 ms  88.89%  27.00 ms  100.00%  spin  frames
+  24.00 ms  88.89%  27.00 ms  100.00%  spin  frames frames.c
    3.00 ms  11.11%   3.00 ms   11.11%  mach_absolute_time  libsystem_kernel.dylib
 ...
 ```
@@ -183,9 +183,14 @@ zero never prints as `0.00%` but as `<0.01%`, and one below the whole
 prints as `99.99%`, never `100.00%`. A share of an empty whole prints
 as `-`. In `tree` and `diff` a cost of zero prints as `-`.
 
-A function prints as its name, two spaces, and where it lives: its
-module, or else the last part of its file path with the line
-(`workload.js:16`). In names that come from a recording, each control
+A function prints its name, then two spaces and the module and source
+when known (`workload main.go:80`). The source shows the file name and
+any known start line. In the function tables of `summary`, `top` and
+`report`, rows with the same name, module, file name and line show just
+enough parent directories to tell them apart. Only visible rows count.
+Trees, callers and stacks keep the file name alone. JSON retains full paths.
+
+In names that come from a recording, each control
 character, the line and paragraph separators (U+2028, U+2029) and each
 mark that sets the direction of text (U+061C, U+200E, U+200F, U+202A to
 U+202E, U+2066 to U+2069) prints as U+FFFD, so a name cannot break a
@@ -236,8 +241,8 @@ $ ev-profiler tree cpu.pprof --min 30 --depth 2
 Call tree (2 of 91 paths, down to 30% of the selection)
    total   total%  own  function
   1.75 s  100.00%    -  (all)
-  1.71 s   97.71%    -    runtime.main  workload
-  1.71 s   97.71%    -      main.main  workload
+  1.71 s   97.71%    -    runtime.main  workload proc.go:153
+  1.71 s   97.71%    -      main.main  workload main.go:80
                               (3 more, 1.71 s)
 ```
 
@@ -250,8 +255,8 @@ chain. `--min`, `--depth` and `--limit` cut it as they cut `tree`.
 $ ev-profiler callers cpu.pprof --function blockSHA2 --depth 2
 Callers (bottom-up, down to 1% of the selection)
         own    own%  function
-  410.00 ms  23.43%  crypto/internal/fips140/sha256.blockSHA2  workload
-  410.00 ms  23.43%    crypto/internal/fips140/sha256.block  workload
+  410.00 ms  23.43%  crypto/internal/fips140/sha256.blockSHA2  workload sha256block_arm64.s:15
+  410.00 ms  23.43%    crypto/internal/fips140/sha256.block  workload sha256block_arm64.go:23
                          (1 more, 410.00 ms)
 ```
 
@@ -262,8 +267,8 @@ with the cost, then its callers outward, `--depth` frames at most.
 $ ev-profiler stacks cpu.pprof --limit 1 --depth 2
 Heaviest stacks (1 of 38, leaf first)
         own    own%  function
-  410.00 ms  23.43%  crypto/internal/fips140/sha256.blockSHA2  workload
-                       crypto/internal/fips140/sha256.block  workload
+  410.00 ms  23.43%  crypto/internal/fips140/sha256.blockSHA2  workload sha256block_arm64.s:15
+                       crypto/internal/fips140/sha256.block  workload sha256block_arm64.go:23
                        (7 more frames)
 ```
 

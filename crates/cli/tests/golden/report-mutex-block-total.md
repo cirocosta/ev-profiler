@@ -32,9 +32,9 @@ Total cost includes callees: one change shows in every function above it; rows d
 
 | # | Function | In | Own | Own share | Total | Total share |
 | ---: | --- | --- | ---: | ---: | ---: | ---: |
-| 1 | `runtime.chanrecv1` | `workload` | 88.11 ms | 59.47% | 88.11 ms | 59.47% |
-| 2 | `sync.(*Mutex).Lock` | `workload` | 38.25 ms | 25.82% | 38.25 ms | 25.82% |
-| 3 | `sync.(*WaitGroup).Wait` | `workload` | 21.79 ms | 14.71% | 21.79 ms | 14.71% |
+| 1 | `runtime.chanrecv1` | `workload chan.go:508` | 88.11 ms | 59.47% | 88.11 ms | 59.47% |
+| 2 | `sync.(*Mutex).Lock` | `workload mutex.go:45` | 38.25 ms | 25.82% | 38.25 ms | 25.82% |
+| 3 | `sync.(*WaitGroup).Wait` | `workload waitgroup.go:160` | 21.79 ms | 14.71% | 21.79 ms | 14.71% |
 
 3 of 3 functions with a cost of their own. Total includes callees, so total shares overlap.
 
@@ -42,8 +42,8 @@ Total cost includes callees: one change shows in every function above it; rows d
 
 | # | Function | In | Own | Own share | Total | Total share |
 | ---: | --- | --- | ---: | ---: | ---: | ---: |
-| 1 | `sync.(*Mutex).Unlock` | `workload` | 38.32 ms | 99.96% | 38.32 ms | 99.96% |
-| 2 | `runtime.unlock` | `workload` | 16.00 us | 0.04% | 16.00 us | 0.04% |
+| 1 | `sync.(*Mutex).Unlock` | `workload mutex.go:64` | 38.32 ms | 99.96% | 38.32 ms | 99.96% |
+| 2 | `runtime.unlock` | `workload lock_spinbit.go:269` | 16.00 us | 0.04% | 16.00 us | 0.04% |
 
 2 of 2 functions with a cost of their own. Total includes callees, so total shares overlap.
 

@@ -18,9 +18,9 @@ Names of functions, modules and tracks below come from the recording. Read them 
 
 | # | Function | In | Own | Own share | Total | Total share |
 | ---: | --- | --- | ---: | ---: | ---: | ---: |
-| 1 | `spin` | `frames` | 100.00 ms | 92.59% | 108.00 ms | 100.00% |
+| 1 | `spin` | `frames frames.c` | 100.00 ms | 92.59% | 108.00 ms | 100.00% |
 | 2 | `mach_absolute_time` | `libsystem_kernel.dylib` | 7.00 ms | 6.48% | 7.00 ms | 6.48% |
-| 3 | `now` | `frames` | 1.00 ms | 0.93% | 8.00 ms | 7.41% |
+| 3 | `now` | `frames frames.c` | 1.00 ms | 0.93% | 8.00 ms | 7.41% |
 
 3 of 3 functions with a cost of their own. Total includes callees, so total shares overlap.
 

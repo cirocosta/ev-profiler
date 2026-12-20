@@ -8,8 +8,8 @@ Selection: track 2, all of it: 108 stacks, 1.75 s
 
 Callers (bottom-up, down to 1% of the selection)
         own    own%  function
-  410.00 ms  23.43%  crypto/internal/fips140/sha256.blockSHA2  workload
-  410.00 ms  23.43%    crypto/internal/fips140/sha256.block  workload
-  410.00 ms  23.43%      crypto/internal/fips140/sha256.(*Digest).Write  workload
-  410.00 ms  23.43%        crypto/internal/fips140/sha256.(*Digest).checkSum  workload
+  410.00 ms  23.43%  crypto/internal/fips140/sha256.blockSHA2  workload sha256block_arm64.s:15
+  410.00 ms  23.43%    crypto/internal/fips140/sha256.block  workload sha256block_arm64.go:23
+  410.00 ms  23.43%      crypto/internal/fips140/sha256.(*Digest).Write  workload sha256.go:172
+  410.00 ms  23.43%        crypto/internal/fips140/sha256.(*Digest).checkSum  workload sha256.go:211
                              (1 more, 410.00 ms)

@@ -323,6 +323,31 @@ fn unsymbolized_and_empty_stacks_still_have_a_name() {
     assert_eq!(&*p.symbol(p.leaf(raw.path).unwrap()).module, "app");
     assert_eq!(names(&p, none.path), ["[no stack]"]);
     assert_eq!(names(&p, unnamed.path), ["0x42"]);
+    assert_eq!(
+        p.notes(),
+        ["Locations using addresses for missing function names: 2."]
+    );
+}
+
+#[test]
+fn address_fallback_counts_each_used_location_once() {
+    let m = Message::default()
+        .message(1, &value_type(1, 2))
+        .message(1, &value_type(3, 4))
+        .message(2, &sample(&[1, 2], &[1, 2]))
+        .message(2, &sample(&[1], &[3, 0]))
+        .message(2, &sample(&[3], &[0, u64::MAX]))
+        .message(4, &location(1, 0, 0x10, &[1, 1]))
+        .message(4, &location(2, 0, 0x20, &[2]))
+        .message(4, &location(3, 0, 0x30, &[]))
+        .message(4, &location(4, 0, 0x40, &[]))
+        .message(5, &function(1, 0, 0, 0))
+        .message(5, &function(2, 0, 0, 0).number(3, 5));
+    let p = read(&strings(m)).unwrap();
+    assert_eq!(
+        p.notes().last().unwrap(),
+        "Locations using addresses for missing function names: 1."
+    );
 }
 
 #[test]
@@ -438,7 +463,13 @@ fn labels_are_counted_and_not_used() {
         .message(2, &sample(&[1], &[1]))
         .message(4, &location(1, 0, 0x10, &[]));
     let p = read(&strings(m)).unwrap();
-    assert_eq!(p.notes(), ["1 samples carry labels. Labels are not used."]);
+    assert_eq!(
+        p.notes(),
+        [
+            "1 samples carry labels. Labels are not used.",
+            "Locations using addresses for missing function names: 1."
+        ]
+    );
 }
 
 #[test]

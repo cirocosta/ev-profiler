@@ -10,9 +10,9 @@ Selection: track 4, all of it: 10 stacks, 7.87 MiB
 
 Functions by total cost (6 of 37)
         own    own%      total  total%  function
-   7.83 MiB  99.45%   7.83 MiB  99.45%  main.allocate  workload
-        0 B   0.00%   7.83 MiB  99.45%  runtime.main  workload
-        0 B   0.00%   7.83 MiB  99.45%  main.main  workload
-  40.62 KiB   0.50%  44.63 KiB   0.55%  runtime.mallocgc  workload
-        0 B   0.00%  32.03 KiB   0.40%  runtime.newobject  workload
-        0 B   0.00%  19.83 KiB   0.25%  runtime.wakep  workload
+   7.83 MiB  99.45%   7.83 MiB  99.45%  main.allocate  workload main.go:45
+        0 B   0.00%   7.83 MiB  99.45%  runtime.main  workload proc.go:153
+        0 B   0.00%   7.83 MiB  99.45%  main.main  workload main.go:80
+  40.62 KiB   0.50%  44.63 KiB   0.55%  runtime.mallocgc  workload malloc.go:1067
+        0 B   0.00%  32.03 KiB   0.40%  runtime.newobject  workload malloc.go:2140
+        0 B   0.00%  19.83 KiB   0.25%  runtime.wakep  workload proc.go:3227
