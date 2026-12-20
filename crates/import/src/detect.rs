@@ -1,6 +1,5 @@
 //! From content to a decoder. The first decoder chosen owns the input:
-//! its error is final (DETECT-3). Rules are in
-//! docs/spec/import-detect.md.
+//! its error is final, and no other decoder is tried after it.
 
 use crate::error::Flaw;
 use crate::json::{Json, ValueKind};
@@ -25,8 +24,8 @@ pub(crate) fn strip_bom(bytes: &[u8]) -> &[u8] {
 pub(crate) fn detect<'a>(name: &str, bytes: &'a [u8]) -> Result<(Format, &'a [u8]), ImportError> {
     let extension = extension(name);
     let extension = extension.as_deref();
-    // before whitespace goes. a profile message starts with
-    // a line feed byte more often than not.
+    // pprof is looked for before leading whitespace is removed: a
+    // profile message starts with a line feed byte more often than not.
     // in blocks, and a block without an early exit: the compiler then
     // takes many bytes at once, and the whole of a text is read here.
     let binary = bytes
@@ -35,16 +34,18 @@ pub(crate) fn detect<'a>(name: &str, bytes: &'a [u8]) -> Result<(Format, &'a [u8
     if matches!(extension, Some("pprof" | "prof" | "pb")) || (binary && pprof::looks_like(bytes)) {
         return Ok((Format::Pprof, bytes));
     }
-    // DETECT-19
+    // leading whitespace is not content. the tests below do not see it,
+    // and neither does the decoder.
     let payload = bytes.trim_ascii_start();
-    // DETECT-38
+    // a raw `perf.data` file, by its magic alone: a text export that is
+    // named `perf.data` is read as text.
     if [&b"PERFILE2"[..], b"2ELIFREP", b"PERFFILE"]
         .iter()
         .any(|magic| payload.starts_with(magic))
     {
         return Err(ImportError::RawPerf);
     }
-    // DETECT-22
+    // a file of only whitespace is empty too.
     if payload.is_empty() {
         return Err(ImportError::Empty);
     }
@@ -55,19 +56,18 @@ pub(crate) fn detect<'a>(name: &str, bytes: &'a [u8]) -> Result<(Format, &'a [u8
         Some("perf" | "perf-script") => return Ok((Format::PerfScript, payload)),
         _ => {}
     }
-    // DETECT-27
+    // every decoder from here on reads text.
     let text = std::str::from_utf8(payload).map_err(|_| ImportError::NotText)?;
     match payload[0] {
-        // DETECT-25
         b'<' => return Ok((Format::Instruments, payload)),
-        // DETECT-26
         b'{' | b'[' => {
             let format = json(text).map_err(|flaw| flaw.in_format("json"))?;
             return Ok((format, payload));
         }
         _ => {}
     }
-    // DETECT-28 to DETECT-30, in this order.
+    // in this order. folded stacks come last: their test is the loosest,
+    // a `;` in one line.
     let sniffed = if sample::looks_like(text) {
         Format::Sample
     } else if perf::looks_like(text) {
@@ -81,8 +81,8 @@ pub(crate) fn detect<'a>(name: &str, bytes: &'a [u8]) -> Result<(Format, &'a [u8
 }
 
 /// Which JSON format a document is, from the members of its outer
-/// object (JSON-4 to JSON-12, JSON-36). An object is checked for syntax
-/// to its end (JSON-15).
+/// object. An array is a list of trace events. An object is checked for
+/// syntax to its end, also inside the members that no decoder reads.
 fn json(text: &str) -> Result<Format, Flaw> {
     let mut json = Json::new(text, "profile JSON");
     if json.peek()? == ValueKind::Array {
@@ -109,7 +109,7 @@ fn json(text: &str) -> Result<Format, Flaw> {
         schema,
         snapshot,
     ] = seen;
-    // JSON-9
+    // the first test that holds decides.
     Ok(if events {
         Format::ChromeTrace
     } else if nodes && !snapshot {
@@ -121,14 +121,14 @@ fn json(text: &str) -> Result<Format, Flaw> {
     } else if snapshot {
         return Err("a V8 heap snapshot holds no samples of time. Record a CPU profile".into());
     } else if head {
-        // JSON-11
+        // the legacy layout of a CPU profile and a sampling heap profile
+        // both have `head`.
         return Err(
             "a CPU profile in the legacy layout, or a sampling heap profile. \
              Export a .cpuprofile that has nodes and samples"
                 .into(),
         );
     } else {
-        // JSON-12
         return Err(
             "expected Chrome traceEvents, an event array, a .cpuprofile with nodes, \
              speedscope or processed Firefox JSON"
@@ -252,7 +252,7 @@ mod tests {
     }
 
     #[test]
-    fn json_the_outer_members_choose_the_decoder() {
+    fn the_outer_members_choose_the_decoder() {
         let chosen = |doc: &str| match detect("capture", doc.as_bytes()) {
             Ok((format, _)) => Ok(format),
             Err(error) => Err(error.to_string()),

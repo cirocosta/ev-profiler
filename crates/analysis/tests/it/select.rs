@@ -1,4 +1,4 @@
-//! Selections and their costs. Rule ids are from docs/spec/model.md.
+//! Selections and their costs.
 // fixtures name a builder, a track, a profile and symbols with one letter.
 #![allow(clippy::many_single_char_names)]
 
@@ -39,7 +39,7 @@ fn recursive() -> (Profile, [SymbolId; 2], [PathId; 3]) {
 }
 
 #[test]
-fn cost_recursion_and_a_partial_range() {
+fn recursion_and_a_partial_range() {
     let (p, [a, z], [aa, az, za]) = recursive();
     assert_eq!(p.tracks()[0].extent(), 0..47);
     let c = costs(&p, 0, 5..32);
@@ -64,7 +64,7 @@ fn cost_recursion_and_a_partial_range() {
 }
 
 #[test]
-fn sel_every_range_sums_to_the_ticks_it_covers() {
+fn every_range_sums_to_the_ticks_it_covers() {
     let (p, ..) = recursive();
     assert_eq!(costs(&p, 0, 21..31).total(), 0);
     for start in 0..47 {
@@ -81,7 +81,7 @@ fn sel_every_range_sums_to_the_ticks_it_covers() {
 }
 
 #[test]
-fn sel_a_point_counts_whole_and_only_at_its_tick() {
+fn a_point_counts_whole_and_only_at_its_tick() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("frame")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -98,7 +98,7 @@ fn sel_a_point_counts_whole_and_only_at_its_tick() {
 }
 
 #[test]
-fn sel_ranges_lie_on_one_clock_and_never_come_from_a_weight() {
+fn ranges_lie_on_one_clock_and_never_come_from_a_weight() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("leaf")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -149,7 +149,7 @@ fn sel_ranges_lie_on_one_clock_and_never_come_from_a_weight() {
 }
 
 #[test]
-fn sel_several_tracks_add_up_when_they_measure_the_same_thing() {
+fn several_tracks_add_up_when_they_measure_the_same_thing() {
     let mut b = Builder::new("test");
     let run = b.symbol(sym("run")).unwrap();
     let rank = b.symbol(sym("rank")).unwrap();
@@ -189,7 +189,7 @@ fn sel_several_tracks_add_up_when_they_measure_the_same_thing() {
 }
 
 #[test]
-fn sel_what_cannot_be_selected_together() {
+fn what_cannot_be_selected_together() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("run")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -289,7 +289,7 @@ fn mixed() -> (Profile, [SymbolId; 5], [PathId; 6]) {
 }
 
 #[test]
-fn cost_the_function_list_and_its_orders() {
+fn the_function_list_and_its_orders() {
     let (p, [a, b, c, f, g], _) = mixed();
     let all = costs(&p, 0, 0..6);
     assert_eq!(all.function(f), Cost { own: 31, total: 42 });
@@ -304,7 +304,7 @@ fn cost_the_function_list_and_its_orders() {
 }
 
 #[test]
-fn filt_focus_and_ignore_narrow_a_selection_by_its_paths() {
+fn focus_and_ignore_narrow_a_selection_by_its_paths() {
     let (p, [a, b, c, f, g], _) = mixed();
     let track = ids(&p)[0];
     let all = || Selection::track(&p, track);
@@ -374,7 +374,7 @@ impl Random {
 }
 
 #[test]
-fn cost_function_costs_agree_with_a_walk_of_the_tree() {
+fn function_costs_agree_with_a_walk_of_the_tree() {
     // few functions and deep paths, so most paths recurse somewhere.
     let mut random = Random(0x9E37_79B9_7F4A_7C15);
     let mut b = Builder::new("test");
@@ -401,7 +401,7 @@ fn cost_function_costs_agree_with_a_walk_of_the_tree() {
     for range in [0..20_000, 0..1, 500..9000, 19_990..20_000] {
         costs.rebuild(&Selection::new(&p, &ids(&p), Some(range.clone())).unwrap());
         let direct: Vec<_> = p.symbol_ids().map(|f| costs.function(f)).collect();
-        // COST-10 walks the costed tree; the function costs do not.
+        // `by_group` walks the costed tree; the function costs do not.
         assert_eq!(direct, costs.by_group(&p, &identity, 12));
         // the slowest way: every sample, every frame of its path.
         let mut slow = vec![Cost::default(); 12];

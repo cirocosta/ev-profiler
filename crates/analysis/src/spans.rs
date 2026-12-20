@@ -1,6 +1,6 @@
 //! Occurrences: the times a named span was open on an intervals track.
 //! They are what a selection is narrowed to when the question is "what
-//! ran during X". Rules are OCCUR-n in docs/spec/model.md.
+//! ran during X".
 
 use evp_model::{LabelId, Profile, TrackId};
 use std::cmp::Reverse;

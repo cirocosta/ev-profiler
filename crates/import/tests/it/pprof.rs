@@ -1,5 +1,4 @@
-//! pprof messages built by hand. Rule ids are from
-//! docs/spec/import-pprof.md.
+//! pprof messages built by hand.
 // fixtures name a profile and tracks with one letter.
 #![allow(clippy::many_single_char_names)]
 

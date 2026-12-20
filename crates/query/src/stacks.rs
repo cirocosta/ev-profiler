@@ -7,7 +7,7 @@ use serde::Serialize;
 use std::cmp::Reverse;
 use std::io;
 
-/// JSON-OUT-11
+/// What `stacks` answers: the call paths with the largest own cost.
 #[derive(Clone, Debug, Serialize)]
 pub struct Stacks<'a> {
     /// how many call paths have a cost of their own.

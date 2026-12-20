@@ -1,5 +1,4 @@
-//! What the line formats share. Rules are STACKS-n in
-//! docs/spec/import-stacks.md.
+//! What the line formats share: counts, numbered lines and file names.
 
 /// ASCII digits and nothing else, within 64 bits.
 pub(crate) fn count(text: &str) -> Option<u64> {
@@ -24,7 +23,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stacks_a_count_is_digits_within_64_bits() {
+    fn a_count_is_digits_within_64_bits() {
         assert_eq!(count("0"), Some(0));
         assert_eq!(count("007"), Some(7));
         assert_eq!(count("18446744073709551615"), Some(u64::MAX));
@@ -44,7 +43,7 @@ mod tests {
     }
 
     #[test]
-    fn stacks_lines_end_at_a_line_feed_with_or_without_a_return() {
+    fn lines_end_at_a_line_feed_with_or_without_a_return() {
         let rows: Vec<_> = lines("a\r\nb\n\nc").collect();
         assert_eq!(rows, [(1, "a"), (2, "b"), (3, ""), (4, "c")]);
         assert_eq!(file_name("/usr/lib/libc.so.6"), "libc.so.6");

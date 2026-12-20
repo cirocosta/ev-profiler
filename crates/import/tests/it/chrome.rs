@@ -1,5 +1,4 @@
-//! Trace Event JSON. Rule ids are from docs/spec/import-chrome.md and
-//! docs/spec/import-json.md.
+//! Trace Event JSON.
 // fixtures name a profile and tracks with one letter.
 #![allow(clippy::many_single_char_names)]
 
@@ -51,7 +50,8 @@ fn track_names(p: &Profile) -> Vec<&str> {
     p.tracks().iter().map(Track::name).collect()
 }
 
-/// SPANS example 1.
+/// spans that nest on one thread, written out of order, from `X` events
+/// and a `B` and `E` pair. Another process has a span of its own.
 const NESTED: &str = r#"{"displayTimeUnit":"ns","traceEvents":[
  {"pid":1,"tid":2,"ph":"E","ts":109},
  {"pid":1,"tid":2,"ph":"X","name":"paint","ts":104,"dur":3,"cat":"ui"},
@@ -61,7 +61,8 @@ const NESTED: &str = r#"{"displayTimeUnit":"ns","traceEvents":[
  {"pid":1,"tid":2,"ph":"M","name":"thread_name","args":{"name":"Main"}},
  {"pid":1,"ph":"M","name":"process_name","args":{"name":"Renderer"}}]}"#;
 
-/// SPANS example 2.
+/// two spans with the same start and end, which nest in file order, and
+/// a span that crosses them and takes its child to another track.
 const CROSSING: &str = r#"[{"ph":"B","ts":1,"name":"outer"},
  {"ph":"B","ts":1,"name":"inner"},
  {"ph":"E","ts":11},
@@ -70,7 +71,9 @@ const CROSSING: &str = r#"[{"ph":"B","ts":1,"name":"outer"},
  {"ph":"X","name":"child","ts":12,"dur":1},
  {"ph":"X","name":"later","ts":30,"dur":5}]"#;
 
-/// TRACE-38
+/// marks from the instant phases and from an `X` of no length, and what
+/// each note counts: a `B` and an `E` without a partner, phases that are
+/// not read, and a chunk whose profile has no header.
 const MARKS: &str = r#"[{"ph":"i","ts":1700000000123456.001,"name":"first"},
  {"ph":"I","ts":1700000000123456.002,"name":"next","args":{"data":3}},
  {"ph":"X","ts":1700000000123456.003,"name":"zero","dur":0},
@@ -80,7 +83,8 @@ const MARKS: &str = r#"[{"ph":"i","ts":1700000000123456.001,"name":"first"},
  {"ph":"b","ts":1},{"ph":"e","ts":2},{"ph":"C","ts":5},
  {"ph":"P","name":"ProfileChunk","id":"0x5","ts":1,"args":{"data":{}}}]"#;
 
-/// TRACE-37
+/// a chunked profile: chunks out of order and from other threads, a
+/// negative delta, and two processes that use one id.
 const CHUNKED: &str = r#"[{"ph":"X","pid":7,"tid":1,"ts":100,"dur":100,"name":"task"},
  {"ph":"M","pid":7,"tid":1,"name":"thread_name","args":{"name":"Main"}},
  {"ph":"P","pid":7,"tid":9,"id":"0x1","ts":250,"name":"ProfileChunk",
@@ -100,7 +104,7 @@ const CHUNKED: &str = r#"[{"ph":"X","pid":7,"tid":1,"ts":100,"dur":100,"name":"t
     {"id":1,"callFrame":{"functionName":"worker"}}],"samples":[1]},
     "timeDeltas":[1]}}}]"#;
 
-/// TRACE-36
+/// a whole CPU profile in one event.
 const SINGLE: &str = r#"[{"ph":"I","name":"record","ts":0},
  {"ph":"X","name":"CpuProfile","ts":20,"dur":30,"args":{"data":{"cpuProfile":{
    "nodes":[{"id":1,"callFrame":{"functionName":"inner"}}],
@@ -146,9 +150,9 @@ fn trace_a_forced_decoder_finds_the_events_itself() {
     let wants = "expected an array of trace events, or an object with traceEvents";
     assert_eq!(flaw("{}"), wants);
     assert_eq!(flaw(r#"{"nodes":[]}"#), wants);
-    // JSON-6
+    // null is absent.
     assert_eq!(flaw(r#"{"traceEvents":null}"#), wants);
-    // TRACE-4, JSON-38
+    // `traceEvents` is an array, and the document an array or an object.
     assert_eq!(
         flaw(r#"{"traceEvents":7}"#),
         "invalid Chrome trace events at line 1, column 16"
@@ -182,7 +186,7 @@ fn trace_a_forced_decoder_finds_the_events_itself() {
         "invalid Chrome trace events at line 2, column 8"
     );
     assert_eq!(flaw("{"), "invalid Chrome trace events at line 1, column 2");
-    // JSON-14
+    // after the document only whitespace may follow.
     for text in [
         format!("{good} {{}}"),
         format!("{good}]"),
@@ -262,7 +266,7 @@ fn trace_an_event_that_cannot_be_used_alone_rejects_the_file() {
     let missing = "Skipped events without a ts, dur, id or args that they need (1)";
     let shape = "Skipped events that are not objects or have a member of the wrong type (1)";
     for (event, cause) in [
-        // TRACE-16
+        // a time that is negative, too large or not a number.
         (r#"{"ph":"I","ts":-1}"#, time),
         (r#"{"ph":"I","ts":-0}"#, time),
         (r#"{"ph":"I","ts":1e200}"#, time),
@@ -270,7 +274,7 @@ fn trace_an_event_that_cannot_be_used_alone_rejects_the_file() {
         (r#"{"ph":"X","ts":18446744073709551,"dur":1}"#, time),
         (r#"{"ph":"X","ts":1,"dur":"1"}"#, time),
         (r#"{"ph":"B","ts":true}"#, time),
-        // TRACE-22, TRACE-23, TRACE-25
+        // a `ts` or a `dur` that the phase needs is absent.
         (r#"{"ph":"X","dur":1}"#, missing),
         (r#"{"ph":"X","ts":1}"#, missing),
         (r#"{"ph":"B"}"#, missing),
@@ -279,7 +283,7 @@ fn trace_an_event_that_cannot_be_used_alone_rejects_the_file() {
         // the thread clock does not stand in.
         (r#"{"ph":"X","ts":1,"tdur":1}"#, missing),
         (r#"{"ph":"I","tts":1}"#, missing),
-        // TRACE-8
+        // no `ph` of one character, or no object at all.
         (r#"{"ts":1}"#, shape),
         (r#"{"ph":"XX","ts":1,"dur":1}"#, shape),
         (r#"["X",1,2,"name"]"#, shape),
@@ -301,7 +305,7 @@ fn trace_an_event_that_cannot_be_used_alone_rejects_the_file() {
 }
 
 #[test]
-fn trace_members_are_judged_only_where_a_rule_reads_them() {
+fn trace_members_are_judged_only_where_a_phase_reads_them() {
     // null is absent, in every member.
     let p = read(
         r#"[{"ph":"X","pid":null,"tid":null,"name":null,"cat":null,"ts":1,"dur":1,
@@ -312,8 +316,8 @@ fn trace_members_are_judged_only_where_a_rule_reads_them() {
     assert_eq!(t.name(), "Thread 0 · Process 0");
     assert_eq!(rows(&p, t), [(0, 1000, vec!["(unnamed)"])]);
     quiet(&p);
-    // an event that no rule reads may hold anything, and so may the
-    // members that the rule for a phase does not read.
+    // an event of a phase that is not read may hold anything, and so
+    // may the members that a phase does not use.
     let p = read(
         r#"[{"ph":"C","pid":"0x1","tid":{},"name":7,"cat":[],"ts":"soon","dur":-1},
             {"ph":"E","ts":4,"name":7,"cat":7,"args":7,"dur":"x","id":{}},
@@ -354,7 +358,7 @@ fn trace_members_are_judged_only_where_a_rule_reads_them() {
 }
 
 #[test]
-fn trace_the_phase_and_the_name_choose_the_rule() {
+fn trace_the_phase_and_the_name_say_what_an_event_is() {
     let p = read(
         r#"[{"ph":"i","ts":1,"name":"CpuProfile"},
             {"ph":"R","ts":2,"name":"Profile"},
@@ -373,7 +377,7 @@ fn trace_the_phase_and_the_name_choose_the_rule() {
     let [t] = p.tracks() else { panic!() };
     assert_eq!(marks(&p, t), [(0, "CpuProfile"), (1000, "Profile")]);
     assert_eq!(rows(&p, t), [(2000, 1000, vec!["ProfileChunk"])]);
-    // TRACE-9 row 1: other metadata is not counted. TRACE-10: the rest is.
+    // other metadata is not counted. the rest is.
     assert_eq!(p.notes(), ["Skipped events with unsupported phases (23)"]);
 }
 
@@ -428,7 +432,8 @@ fn trace_metadata_names_threads_and_processes() {
         labels(&format!("{},{process}", thread(r#"{"name":"Main"}"#))).0,
         "Main 2 · Renderer 1"
     );
-    // a later name replaces an earlier one, and JSON-37.
+    // a later name replaces an earlier one, in the file and inside one
+    // `args`.
     let later = format!(
         "{},{}",
         thread(r#"{"name":"a"}"#),
@@ -470,7 +475,7 @@ fn trace_metadata_names_threads_and_processes() {
         labels(r#"{"ph":"M","name":"process_name","pid":"1","args":{"name":"x"}}"#);
     assert_eq!(label, unnamed.0);
     assert!(notes[0].contains("wrong type (1)"));
-    // TRACE-21
+    // metadata alone makes no track.
     let alone = format!("[{}]", thread(r#"{"name":"Main"}"#));
     assert!(matches!(
         read(&alone),
@@ -1104,8 +1109,9 @@ fn spans_touching_spans_gaps_and_recursion() {
         [
             // the longer one is the parent, of itself too.
             (0, 4000, vec!["a", "a"]),
-            // `b` starts where the inner `a` ends, and SPANS-3:
-            // it ends with its parent. the parent has no time of its own.
+            // `b` starts where the inner `a` ends and ends with its
+            // parent, which still makes it a child. the parent has no
+            // time of its own.
             (4000, 6000, vec!["a", "b"]),
             // `c` starts where `a` ends and is a root.
             (10_000, 2000, vec!["c"]),
@@ -1266,7 +1272,7 @@ fn spans_many_spans_and_many_crossings_stay_fast() {
 }
 
 #[test]
-fn json_an_event_array_may_stop_without_its_bracket() {
+fn an_event_array_may_stop_without_its_bracket() {
     let note = "The event array has no closing bracket: the trace may be cut short";
     let events = r#"[{"ph":"I","ts":1,"name":"a"},{"ph":"X","ts":2,"dur":1,"name":"b"}"#;
     for tail in ["", ",", " ,\n", "\n\t ", ", \r\n"] {
@@ -1317,7 +1323,7 @@ fn json_an_event_array_may_stop_without_its_bracket() {
 }
 
 #[test]
-fn json_nesting_is_bounded_in_members_that_are_skipped() {
+fn nesting_is_bounded_in_members_that_are_skipped() {
     let event = r#"{"ph":"I","ts":1}"#;
     let nested = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
     // an event of an array stands at depth 1, and its members at 2.
@@ -1335,7 +1341,7 @@ fn json_nesting_is_bounded_in_members_that_are_skipped() {
 }
 
 #[test]
-fn json_messages_and_notes_hold_no_text_of_the_input() {
+fn messages_and_notes_hold_no_text_of_the_input() {
     let secret = "s3cret".repeat(20_000);
     let texts = [
         format!(r#"[{{"ph":"{secret}","ts":1,"name":"{secret}"}}]"#),

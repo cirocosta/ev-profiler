@@ -1,5 +1,4 @@
-//! V8 `.cpuprofile` files. Rule ids are from docs/spec/import-chrome.md
-//! and docs/spec/import-json.md.
+//! V8 `.cpuprofile` files.
 // fixtures name a profile and tracks with one letter.
 #![allow(clippy::many_single_char_names)]
 
@@ -64,7 +63,8 @@ const ROOTS: &str = "disconnected CPU profile nodes: more than one has no parent
 const OUTSIDE: &str =
     "CPU samples before startTime or after endTime (1). They are kept at their own times";
 
-/// CPUPROFILE-16
+/// a timed profile: samples with deltas, one of them negative, over
+/// sparse ids and a frame that calls itself.
 const TIMED: &str = r#"{"nodes":[
   {"id":999999999,"callFrame":{"functionName":"visit","url":"app.js","lineNumber":1,"columnNumber":0},"hitCount":1},
   {"id":30,"callFrame":{"functionName":"visit","url":"app.js","lineNumber":1,"columnNumber":0},"children":[999999999]},
@@ -72,7 +72,7 @@ const TIMED: &str = r#"{"nodes":[
  "startTime":1700000000123456,"endTime":1700000000123556,
  "samples":[4,30,999999999,30],"timeDeltas":[10,25,-5,5]}"#;
 
-/// CPUPROFILE-19
+/// no samples: the weight of a node is its `hitCount`.
 const HITS: &str = r#"{"nodes":[
   {"id":1,"callFrame":{"functionName":"A"},"children":[2],"hitCount":2},
   {"id":2,"callFrame":{"functionName":"","scriptId":"42"},"hitCount":3}],
@@ -102,7 +102,7 @@ fn a_file_is_one_track_named_javascript() {
         assert_eq!((t.thread().pid, t.thread().tid), (None, None));
         quiet(&p);
     }
-    // JSON-6, JSON-9
+    // a `traceEvents` that is null is absent, so `nodes` decides.
     let chosen = TIMED.replacen('{', r#"{"traceEvents":null,"#, 1);
     let p = decode("capture", chosen.as_bytes(), &Options::default()).unwrap();
     assert_eq!(p.format(), "cpuprofile");
@@ -524,7 +524,7 @@ fn what_the_document_samples_and_deltas_must_hold() {
             format!(r#"{{"nodes":[{N},]}}"#),
             "CPU profile at line 1, column 58",
         ),
-        // JSON-7, JSON-38
+        // `nodes`, or one of its elements, has the wrong type.
         (
             r#"{"nodes":7}"#.to_owned(),
             "CPU nodes at line 1, column 10",
@@ -541,12 +541,13 @@ fn what_the_document_samples_and_deltas_must_hold() {
             r#"{"nodes":[[1,{}]]}"#.to_owned(),
             "CPU nodes at line 1, column 11",
         ),
-        // CPUPROFILE-10
+        // `samples` is an array of node ids: integers of 32 bits without
+        // a sign.
         (after("7"), "CPU samples at line 1, column 69"),
         (after("[1,4294967296]"), "CPU samples at line 1, column 72"),
         (after("[1,-1]"), "CPU samples at line 1, column 72"),
         (after("[1,1.0]"), "CPU samples at line 1, column 72"),
-        // CPUPROFILE-11
+        // `timeDeltas` is an array of whole numbers of 64 bits with a sign.
         (deltas("{}"), "CPU timeDeltas at line 1, column 86"),
         (deltas("[0.5]"), "CPU timeDeltas at line 1, column 87"),
         (deltas(r#"["1"]"#), "CPU timeDeltas at line 1, column 87"),

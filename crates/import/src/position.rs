@@ -43,7 +43,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn json_a_position_counts_lines_and_characters_from_1() {
+    fn a_position_counts_lines_and_characters_from_1() {
         let doc = "ab\né x\n";
         for (at, line, column) in [
             (0, 1, 1),

@@ -1,5 +1,4 @@
 //! Which tracks and which stretch of the clock a question is asked of.
-//! Rules are PICK-n in docs/spec/cli.md.
 
 use evp_analysis::{SelectError, Selection};
 use evp_analysis::{spans::Choice, spans::occurrences};
@@ -11,10 +10,12 @@ use std::ops::Range;
 /// Which tracks a question is about, as a user names them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Tracks {
-    /// PICK-2
+    /// the track the format prefers, or else the one with the most
+    /// samples.
     #[default]
     Default,
-    /// PICK-3
+    /// every track that measures the same as that one: same kind,
+    /// unit and event.
     All,
     /// numbers from 1.
     Numbers(Vec<usize>),
@@ -104,7 +105,7 @@ pub enum PickError {
         number: usize,
         found: usize,
     },
-    /// PICK-1
+    /// a track number that is not in `1..=count`.
     Track {
         number: usize,
         count: usize,
@@ -115,7 +116,8 @@ pub enum PickError {
         needs: ClockFor,
         track: Option<usize>,
     },
-    /// PICK-7
+    /// the range is empty once its end is clipped to the recording,
+    /// or its start is not below its end.
     Outside {
         duration: u64,
     },
@@ -196,7 +198,7 @@ pub struct Picked<'p> {
     pub selection: Selection<'p>,
     /// tracks that were not selected and measure the same.
     pub compatible: Vec<TrackId>,
-    /// the selection is PICK-2's own choice.
+    /// no track was named: the selection is of the default track.
     pub default: bool,
     /// the occurrences that the selection was narrowed to.
     pub during: Option<Narrowed>,
@@ -213,8 +215,8 @@ pub struct Narrowed {
     /// how many of them the choice kept.
     pub chosen: usize,
     /// how many of the chosen do not reach into the selection: they
-    /// lie outside its range (PICK-10), or end before its clock begins
-    /// (PICK-13).
+    /// lie outside its range or, when the spans are of another
+    /// recording, end before its clock begins.
     pub outside: usize,
     /// the chosen that are on the clock of the selection, in order of
     /// start. one that ends before the clock begins is not among them.
@@ -353,7 +355,10 @@ fn narrow<'p>(
     Ok((selection, narrowed))
 }
 
-/// PICK-1 to PICK-13
+/// The selection that a user asks for. A track that is not named is
+/// the default one, chosen among the samples of a thread that has the
+/// span when one is asked for. Then come the range, the occurrences
+/// of the span, and the filter.
 pub fn pick<'p>(profile: &'p Profile, pick: &Pick<'_>) -> Result<Picked<'p>, PickError> {
     let count = profile.tracks().len();
     let clocked = pick.range.is_some() || pick.during.is_some();

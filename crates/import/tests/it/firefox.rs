@@ -1,5 +1,4 @@
-//! Firefox Profiler and Samply profiles written by hand. Rule ids are
-//! from docs/spec/import-firefox.md and docs/spec/import-json.md.
+//! Firefox Profiler and Samply profiles written by hand.
 // fixtures name a profile and tracks with one letter.
 #![allow(clippy::many_single_char_names)]
 
@@ -9,7 +8,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::time::{Duration, Instant};
 
-/// Section 12 of the spec: the shape that Samply writes.
+/// The shape that Samply writes: tables that the threads share.
 const EXAMPLE: &str = r#"{"meta":{"preprocessedProfileVersion":75,"symbolicated":false,
          "sampleUnits":{"time":"ms","threadCPUDelta":"µs"}},
  "shared":{
@@ -28,7 +27,7 @@ const EXAMPLE: &str = r#"{"meta":{"preprocessedProfileVersion":75,"symbolicated"
     "markers":{"length":4,"phase":[0,1,2,3],"name":[3,4,4,4],
                "startTime":[-1,1,5,0],"endTime":[null,4,0,6]}}]}"#;
 
-/// Section 12, second example: every table inside the thread.
+/// An older shape: every table inside the thread.
 const OLD: &str = r#"{"meta":{"preprocessedProfileVersion":49,"symbolicated":true},
  "threads":[{"name":"main","pid":13,"tid":2,
    "stringArray":["root","draw","index.js"],
@@ -156,7 +155,7 @@ const NO_NOTES: [&str; 0] = [];
 const UNSYMBOLICATED: &str =
     "Some frames may be unsymbolicated. Only embedded names are available.";
 
-// ---- the examples of the spec ----
+// ---- whole recordings ----
 
 #[test]
 fn the_samply_example_through_gzip() {
@@ -164,7 +163,6 @@ fn the_samply_example_through_gzip() {
     gzip.write_all(EXAMPLE.as_bytes()).unwrap();
     let bytes = gzip.finish().unwrap();
     let p = decode("profile.json.gz", &bytes, &Options::default()).unwrap();
-    // FIREFOX-61 replaces the label of FIREFOX-2.
     assert_eq!(p.format(), "firefox");
     let [app, worker, events] = p.tracks() else {
         panic!()
@@ -223,7 +221,8 @@ fn the_samply_example_through_gzip() {
             (7_000_000, "paint (end)"),
         ]
     );
-    // FIREFOX-68
+    // the ids as numbers and the name of the process. `44.1` is no
+    // number and stays in the name of the track only.
     let ids = |t: &Track| {
         (
             t.thread().pid,
@@ -261,11 +260,12 @@ fn per_thread_tables_and_shared_strings() {
             (Kind::Intervals, Unit::Time, 125_000)
         );
         assert_eq!((t.thread().pid, t.thread().tid), (Some(13), Some(2)));
-        // FIREFOX-39, FIREFOX-56
+        // one interval that starts at the time and is as long as the
+        // weight. the origin is its start.
         assert_eq!(rows(&p, t), [(0, vec!["root", "draw"], 125_000)]);
         assert_eq!((p.origin(), p.duration()), (4_123_456, 125_000));
-        // -1 and null both mean none. FIREFOX-63: the column
-        // has no place in a symbol.
+        // -1 and null both mean none. the column has no place in a
+        // symbol.
         assert_eq!(
             symbols(&p),
             [("root", "", "", 0), ("draw", "", "index.js", 8)]
@@ -333,8 +333,8 @@ fn sourced_functions_in_different_resources_stay_distinct() {
         "stackTable":{"length":6,"frame":[0,1,2,3,4,5],"prefix":[null,null,null,null,null,null]},
         "samples":{"length":6,"stack":[0,1,2,3,4,5],"time":[0,1,2,3,4,5]}}]}"#;
     let p = read(doc).unwrap();
-    // the third function equals the first. FIREFOX-19: a line
-    // without a file is dropped.
+    // the third function equals the first. a line without a file is
+    // dropped.
     assert_eq!(
         symbols(&p),
         [
@@ -388,7 +388,7 @@ fn missing_stacks_do_not_hide_invalid_weights() {
     let negative = "a Firefox sample weight is negative. Comparison profiles are not supported";
     let whole = "expected whole Firefox sample or byte weight";
     for kind in ["samples", "bytes"] {
-        // FIREFOX-78
+        // a negative weight has a message of its own, `-0` included.
         assert_eq!(weigh(kind, "-1"), negative);
         assert_eq!(weigh(kind, "-0"), negative);
         for weight in [
@@ -743,7 +743,7 @@ fn the_version_marks_a_processed_profile() {
         r#""meta":[]"#,
     );
     assert_eq!(flaw(&doc), position(&doc, "Firefox metadata", "[]"));
-    // FIREFOX-6
+    // `sampleUnits.time` is `ms` or absent.
     let units = |units: &str| {
         version(&format!(
             r#"{{"preprocessedProfileVersion":49,"sampleUnits":{units}}}"#
@@ -811,7 +811,7 @@ fn call_path_tables_must_fit_together() {
         (r#""lineNumber":[null,8]"#, r#""lineNumber":[]"#, length),
         (r#""frame":[0,1],"#, r#""frame":[0,1,1],"#, length),
         (r#""prefix":[null,0]"#, r#""prefix":[null]"#, length),
-        // FIREFOX-23
+        // exactly one of `prefix` and `prefixOffset`.
         (
             r#""prefix":[null,0]"#,
             r#""prefix":[null,0],"prefixOffset":[0,1]"#,
@@ -838,7 +838,8 @@ fn call_path_tables_must_fit_together() {
             r#""prefix":[0,0]"#,
             "invalid Firefox stack prefix",
         ),
-        // FIREFOX-25
+        // an offset is not null and reaches no further back than the
+        // first row.
         (
             r#""prefix":[null,0]"#,
             r#""prefixOffset":[0,null]"#,
@@ -1086,7 +1087,7 @@ fn flags_guard_the_optional_columns() {
             "{flags}"
         );
     }
-    // FIREFOX-18
+    // a function whose name is blank is `(unnamed)`.
     let doc = change(
         &table(""),
         r#""name":[0],"resource""#,
@@ -1125,7 +1126,7 @@ fn a_thread_is_a_track_named_after_its_ids() {
         let p = read(&marked(members)).unwrap();
         assert_eq!(p.tracks()[0].name(), expected);
     }
-    // FIREFOX-30
+    // an id is a string or an integer.
     for id in [
         r#"{"value":1}"#,
         "1.5",
@@ -1223,7 +1224,7 @@ fn the_weight_type_sets_kind_and_unit() {
         (p.tracks()[0].kind(), p.tracks()[0].unit()),
         (Kind::Points, Unit::Samples)
     );
-    // FIREFOX-33
+    // exactly one of `time` and `timeDeltas`.
     for times in [r#""time":[0],"timeDeltas":[0]"#, r#""eventDelay":[0]"#] {
         let doc = sampled(&format!(r#""length":1,"stack":[0],{times}"#));
         assert_eq!(flaw(&doc), "expected Firefox time or timeDeltas");
@@ -1261,7 +1262,7 @@ fn tracing_rows_round_their_absolute_ends() {
     let p = read(&doc).unwrap();
     assert_eq!(rows(&p, &p.tracks()[0]), [(0, vec!["a"], 2)]);
     // two rows have a weight that rounds away. the row with
-    // no weight at all is counted apart (FIREFOX-71).
+    // no weight at all is counted apart.
     assert_eq!(
         p.notes(),
         [
@@ -1650,11 +1651,11 @@ fn the_limits_of_the_caller_apply() {
     );
 }
 
-// ---- what the rewrite adds ----
+// ---- the document, symbols and notes ----
 
 #[test]
 fn the_decoder_finds_its_members_itself() {
-    // members in any order. JSON-37: the last of two counts.
+    // members in any order. the last of two counts.
     // a member that is null is absent.
     let doc = r#"{"threads":[{"markers":{"startTime":[0],"name":[0],"length":1},"name":"old",
             "stringArray":["m"],"name":"t"}],
@@ -1730,7 +1731,7 @@ fn the_decoder_finds_its_members_itself() {
         let doc = change(EXAMPLE, from, to);
         assert_eq!(flaw(&doc), position(&doc, what, bad), "{to}");
     }
-    // through detection the same file is found by its members (JSON-9).
+    // through detection the same file is found by its members.
     let p = decode("capture", OLD.as_bytes(), &Options::default()).unwrap();
     assert_eq!(p.format(), "firefox");
     assert_eq!(Format::from_name("firefox"), Some(Format::Firefox));
@@ -1874,7 +1875,7 @@ fn symbols_and_paths_are_made_when_a_sample_reaches_them() {
     assert_eq!(p.path_count(), 3);
     // the address that no sample reached raises no note.
     assert_eq!(p.notes(), NO_NOTES);
-    // an index is checked on every row all the same (FIREFOX-21).
+    // an index is checked on every row all the same.
     for (from, to, expected) in [
         (
             r#""name":[0,1,2,3]"#,
@@ -2223,7 +2224,7 @@ fn refused(secret: &str) -> Vec<String> {
 
 /// every way to be refused, and no message repeats the file.
 #[test]
-fn json_no_message_repeats_the_input() {
+fn no_message_repeats_the_input() {
     let secret = format!("secret{}", "s3cr3t".repeat(100));
     for (case, doc) in refused(&secret).iter().enumerate() {
         let Err(error) = read(doc) else {

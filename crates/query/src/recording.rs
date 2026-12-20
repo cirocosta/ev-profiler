@@ -3,7 +3,9 @@
 use evp_model::{Kind, Profile, Track, TrackId, Unit};
 use serde::Serialize;
 
-/// JSON-OUT-3
+/// A recording as every answer describes it. `origin_ns` is the tick of
+/// the input clock at time 0, as text because it can exceed 64 bits.
+/// `duration_ns` is 0 when no track has a clock.
 #[derive(Clone, Debug, Serialize)]
 pub struct Recording<'a> {
     pub path: &'a str,

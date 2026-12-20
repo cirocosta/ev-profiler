@@ -1,5 +1,4 @@
 //! Building a profile: symbols, paths, tracks, the clock and limits.
-//! Rule ids are from docs/spec/model.md.
 // fixtures name a builder, a track, a profile and symbols with one letter.
 #![allow(clippy::many_single_char_names)]
 
@@ -20,7 +19,7 @@ fn track(name: &str, kind: Kind, unit: Unit) -> TrackSpec<'_> {
 }
 
 #[test]
-fn sym_every_field_identifies_a_symbol() {
+fn every_field_identifies_a_symbol() {
     let mut b = Builder::new("test");
     let plain = b.symbol(sym("visit")).unwrap();
     let variants = [
@@ -40,7 +39,7 @@ fn sym_every_field_identifies_a_symbol() {
 }
 
 #[test]
-fn sym_a_name_is_required_and_the_rest_may_be_unknown() {
+fn a_name_is_required_and_the_rest_may_be_unknown() {
     let mut b = Builder::new("test");
     for name in ["", " ", "\t\n"] {
         assert_eq!(b.symbol(sym(name)), Err(BuildError::EmptyName));
@@ -58,7 +57,7 @@ fn sym_a_name_is_required_and_the_rest_may_be_unknown() {
 }
 
 #[test]
-fn sym_a_discriminator_separates_equal_symbols_within_one_import() {
+fn a_discriminator_separates_equal_symbols_within_one_import() {
     let mut b = Builder::new("test");
     let a = b.symbol_in(sym("run").file("main.rs", 1), Some(1)).unwrap();
     let z = b.symbol_in(sym("run").file("main.rs", 1), Some(2)).unwrap();
@@ -72,7 +71,7 @@ fn sym_a_discriminator_separates_equal_symbols_within_one_import() {
 }
 
 #[test]
-fn path_paths_are_interned_and_keep_recursion() {
+fn paths_are_interned_and_keep_recursion() {
     let mut b = Builder::new("test");
     let a = b.symbol(sym("a")).unwrap();
     let z = b.symbol(sym("z")).unwrap();
@@ -156,7 +155,7 @@ fn unknown_ids_are_refused() {
 }
 
 #[test]
-fn track_intervals_measure_time_and_tracks_have_names() {
+fn intervals_measure_time_and_tracks_have_names() {
     let mut b = Builder::new("test");
     for unit in [Unit::Samples, Unit::Bytes, Unit::Count] {
         assert_eq!(
@@ -171,7 +170,7 @@ fn track_intervals_measure_time_and_tracks_have_names() {
 }
 
 #[test]
-fn track_a_track_keeps_what_the_format_says_about_its_thread() {
+fn a_track_keeps_what_the_format_says_about_its_thread() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("f")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -190,7 +189,7 @@ fn track_a_track_keeps_what_the_format_says_about_its_thread() {
 }
 
 #[test]
-fn track_samples_need_a_path_a_weight_and_a_total_that_fits() {
+fn samples_need_a_path_a_weight_and_a_total_that_fits() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("f")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -214,7 +213,7 @@ fn track_samples_need_a_path_a_weight_and_a_total_that_fits() {
 }
 
 #[test]
-fn track_marks_need_a_clock() {
+fn marks_need_a_clock() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("f")).unwrap();
     let folded = b.track(track("n", Kind::Aggregate, Unit::Count)).unwrap();
@@ -222,7 +221,7 @@ fn track_marks_need_a_clock() {
 }
 
 #[test]
-fn track_thread_cpu_deltas_move_with_their_samples() {
+fn thread_cpu_deltas_move_with_their_samples() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("f")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -258,7 +257,7 @@ fn track_thread_cpu_deltas_move_with_their_samples() {
 }
 
 #[test]
-fn track_a_delta_column_must_match_its_samples() {
+fn a_delta_column_must_match_its_samples() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("f")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -269,7 +268,7 @@ fn track_a_delta_column_must_match_its_samples() {
 }
 
 #[test]
-fn track_empty_tracks_are_dropped_and_an_empty_profile_is_an_error() {
+fn empty_tracks_are_dropped_and_an_empty_profile_is_an_error() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("f")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -294,7 +293,7 @@ fn track_empty_tracks_are_dropped_and_an_empty_profile_is_an_error() {
 }
 
 #[test]
-fn clock_timed_tracks_share_a_rebased_clock() {
+fn timed_tracks_share_a_rebased_clock() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("f")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -334,7 +333,7 @@ fn clock_timed_tracks_share_a_rebased_clock() {
 }
 
 #[test]
-fn clock_equal_positions_keep_input_order() {
+fn equal_positions_keep_input_order() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("f")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -352,7 +351,7 @@ fn clock_equal_positions_keep_input_order() {
 }
 
 #[test]
-fn clock_a_declared_tick_extends_the_clock_without_a_cost() {
+fn a_declared_tick_extends_the_clock_without_a_cost() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("f")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -370,7 +369,7 @@ fn clock_a_declared_tick_extends_the_clock_without_a_cost() {
 }
 
 #[test]
-fn clock_intervals_on_one_track_do_not_overlap() {
+fn intervals_on_one_track_do_not_overlap() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("f")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -389,7 +388,7 @@ fn clock_intervals_on_one_track_do_not_overlap() {
 }
 
 #[test]
-fn clock_touching_intervals_are_not_an_overlap() {
+fn touching_intervals_are_not_an_overlap() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("f")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -402,7 +401,7 @@ fn clock_touching_intervals_are_not_an_overlap() {
 }
 
 #[test]
-fn clock_the_last_tick_is_a_valid_origin_but_not_a_valid_offset() {
+fn the_last_tick_is_a_valid_origin_but_not_a_valid_offset() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("f")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -436,7 +435,7 @@ fn clock_the_last_tick_is_a_valid_origin_but_not_a_valid_offset() {
 }
 
 #[test]
-fn limit_each_table_has_a_ceiling_that_names_itself() {
+fn each_table_has_a_ceiling_that_names_itself() {
     let limits = Limits {
         records: 3,
         spans: 2,
@@ -511,7 +510,7 @@ fn notes_past_the_limit_are_dropped() {
 }
 
 #[test]
-fn track_the_preferred_track_survives_dropped_neighbours() {
+fn the_preferred_track_survives_dropped_neighbours() {
     let build = |prefer: usize| {
         let mut b = Builder::new("test");
         let f = b.symbol(sym("f")).unwrap();

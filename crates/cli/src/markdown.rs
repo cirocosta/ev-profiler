@@ -1,6 +1,6 @@
 //! The report: a Markdown document to paste into a pull request or an
-//! issue. Rules are MD-n in docs/spec/cli.md. Like the text form it
-//! renders values of `evp_query` and computes nothing itself.
+//! issue. Like the text form it renders values of `evp_query` and
+//! computes nothing itself.
 
 use crate::text::{
     TOTALS_OVERLAP, count, narrowed, place, points, record_noun, share, time, weight,
@@ -96,7 +96,8 @@ fn selection(out: &mut String, label: &str, part: &Part<'_>) {
     } else {
         "all of it".to_owned()
     };
-    // MD-8
+    // a narrowed selection names its windows in place of `all of it`,
+    // as the text form does.
     if let Some(windows) = &selected.windows {
         if !range.is_empty() {
             range.push_str(", ");
@@ -141,7 +142,8 @@ fn selection(out: &mut String, label: &str, part: &Part<'_>) {
     }
 }
 
-/// MD-5
+/// The table of the functions with the largest own cost, and under it
+/// how many of how many are shown.
 fn functions(out: &mut String, part: &Part<'_>) {
     let (list, selected) = (&part.functions, &part.selected);
     if list.rows.is_empty() {
@@ -173,7 +175,8 @@ fn functions(out: &mut String, part: &Part<'_>) {
     );
 }
 
-/// MD-6
+/// The call paths with the largest own cost, each on one line from the
+/// leaf outward.
 fn stacks(out: &mut String, part: &Part<'_>) {
     let (list, selected) = (&part.stacks, &part.selected);
     for (i, row) in list.rows.iter().enumerate() {
@@ -255,7 +258,7 @@ pub fn report(part: &Part<'_>) -> String {
 }
 
 /// The change of a cost between two selections, as a weight and as
-/// a share (DIFF-5, DIFF-7).
+/// a share. A selection that holds nothing has no shares: `-`.
 struct Change {
     unit: Unit,
     whole_before: u64,
@@ -395,7 +398,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn md_recorded_text_is_one_inert_code_span() {
+    fn recorded_text_is_one_inert_code_span() {
         assert_eq!(code("plain λ"), "`plain λ`");
         assert_eq!(code(""), "(empty)");
         assert_eq!(code("a`b|c\\d"), "`a\\x60b\\|c\\\\d`");

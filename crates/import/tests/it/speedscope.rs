@@ -1,5 +1,4 @@
-//! speedscope files written by hand. Rule ids are from
-//! docs/spec/import-speedscope.md and docs/spec/import-json.md.
+//! speedscope files written by hand.
 // fixtures name a profile and tracks with one letter.
 #![allow(clippy::many_single_char_names)]
 
@@ -725,7 +724,7 @@ fn samples_and_weights_pair_up() {
             "speedscope sampled profile needs weights",
         ),
         ("", "speedscope sampled profile needs samples"),
-        // JSON-6
+        // a member that is null is absent.
         (
             r#","samples":null,"weights":[1]"#,
             "speedscope sampled profile needs samples",
@@ -1023,7 +1022,7 @@ fn what_an_event_must_hold() {
         r#"{"type":null,"frame":0,"at":0}"#,
         r#"{"type":"O","frame":null,"at":0}"#,
         r#"{"type":"O","frame":"0","at":0}"#,
-        // SPEEDSCOPE-46
+        // an `at` that is not a number.
         r#"{"type":"O","frame":0,"at":"0"}"#,
         r#"{"type":"O","frame":0,"at":null}"#,
         r#"{"type":"O","frame":0,"at":[0]}"#,
@@ -1461,7 +1460,7 @@ fn the_active_profile_is_the_preferred_track() {
     ] {
         assert_eq!(preferred(active), None, "{active}");
     }
-    // JSON-37
+    // when the member comes twice the last one counts.
     assert_eq!(preferred("1,\"activeProfileIndex\":2"), Some((1, 2)));
     assert_eq!(preferred("1,\"activeProfileIndex\":null"), None);
 }
@@ -1648,7 +1647,7 @@ fn evented_inputs_that_are_refused() {
 }
 
 #[test]
-fn json_messages_hold_no_text_of_the_input() {
+fn messages_hold_no_text_of_the_input() {
     let secret = "s3cret".repeat(20_000);
     let good = sampled("none", "0", "1", "[0]", "1");
     let event = |kind: &str, frame: &str, at: &str| {
@@ -1710,7 +1709,7 @@ fn json_messages_hold_no_text_of_the_input() {
 }
 
 #[test]
-fn json_a_position_is_counted_in_the_whole_document() {
+fn a_position_is_counted_in_the_whole_document() {
     let text = "{\n \"shared\": {\"frames\": [{\"name\": \"é\"}]},\n \"profiles\": [\n  \
                 {\"type\": \"sampled\", \"name\": \"é\", \"unit\": \"none\",\n   \
                 \"startValue\": 0, \"endValue\": 1,\n   \
@@ -1729,7 +1728,7 @@ fn json_a_position_is_counted_in_the_whole_document() {
 }
 
 #[test]
-fn json_nesting_is_bounded_and_the_last_member_counts() {
+fn nesting_is_bounded_and_the_last_member_counts() {
     let good = sampled("none", "0", "1", "[0]", "1");
     let nested = |depth: usize| {
         format!(

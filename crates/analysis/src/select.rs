@@ -131,8 +131,11 @@ pub struct Coverage {
 }
 
 impl<'p> Selection<'p> {
-    /// SEL-1 to SEL-4. Without a range the selection covers the whole
-    /// clock, or the whole of each track that has none.
+    /// Select tracks that agree in kind, unit and event. A range is
+    /// clipped to the end of the clock and must not be empty then; on
+    /// a track without a clock it is in units of weight. Without a
+    /// range the selection covers the whole clock, or the whole of
+    /// each track that has none.
     pub fn new(
         profile: &'p Profile,
         tracks: &[TrackId],
@@ -278,12 +281,14 @@ impl<'p> Selection<'p> {
         held
     }
 
-    /// COVER-1 to COVER-4
+    /// What the selected tracks recorded of the windows, counted
+    /// before the filter: a filter says which stacks are asked about,
+    /// not what was recorded.
     pub fn coverage(&self) -> Coverage {
         self.coverage_with_totals(None)
     }
 
-    /// COVER-1 to COVER-4, with the samples and the weight of the
+    /// [`Selection::coverage`], with the samples and the weight of the
     /// windows taken from costs of this same selection
     /// ([`Costs::unfiltered`]), which counted them before the filter,
     /// in place of counting them again.

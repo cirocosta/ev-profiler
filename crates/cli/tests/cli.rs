@@ -1,11 +1,10 @@
 //! The binary from the outside: exit status, the two streams, and the
-//! exact text and JSON for recordings in the repository. Rule ids are
-//! from docs/spec/cli.md.
+//! exact text and JSON for recordings in the repository.
 //!
 //! The expected outputs are files in tests/golden. To rewrite them
 //! after a deliberate change, run the tests with `UPDATE_GOLDEN=1`, read
-//! the diff, and remember JSON-OUT-2: a member that is removed, renamed
-//! or changes meaning raises `schema`.
+//! the diff, and remember that a member that is removed, renamed or
+//! changes meaning raises `schema`.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -46,7 +45,7 @@ fn run(args: &[&str]) -> Ran {
 fn golden(name: &str, args: &[&str], stdin: &[u8]) {
     let ran = run_with(args, stdin);
     assert_eq!((ran.status, ran.err.as_str()), (0, ""), "{args:?}");
-    // TEXT-1
+    // text ends with a line feed, and no line ends in a space.
     assert!(
         ran.out.ends_with('\n') && !ran.out.contains(" \n"),
         "{args:?}"
@@ -94,7 +93,7 @@ pool 10/11 [001] 5.003000000: 1 instructions:u:
 ";
 
 #[test]
-fn text_summary_of_a_go_cpu_profile() {
+fn summary_of_a_go_cpu_profile() {
     golden("summary-cpu.txt", &["cpu.pprof"], b"");
     golden(
         "summary-cpu.json",
@@ -104,7 +103,7 @@ fn text_summary_of_a_go_cpu_profile() {
 }
 
 #[test]
-fn text_top_in_another_order_on_another_track() {
+fn top_in_another_order_on_another_track() {
     let args = [
         "top",
         "allocs.pprof",
@@ -120,14 +119,14 @@ fn text_top_in_another_order_on_another_track() {
 }
 
 #[test]
-fn text_tree_cut_by_share_and_rows() {
+fn tree_cut_by_share_and_rows() {
     let args = ["tree", "cpu.pprof", "--min", "5", "--limit", "12"];
     golden("tree-cpu.txt", &args, b"");
     golden("tree-cpu.json", &[&args[..], &["--json"]].concat(), b"");
 }
 
 #[test]
-fn text_callers_of_one_function() {
+fn callers_of_one_function() {
     let args = [
         "callers",
         "cpu.pprof",
@@ -141,7 +140,7 @@ fn text_callers_of_one_function() {
 }
 
 #[test]
-fn text_functions_added_up_by_module_and_by_file() {
+fn functions_added_up_by_module_and_by_file() {
     // the perf sample has two modules and a deleted one.
     golden(
         "top-perf-by-module.txt",
@@ -167,7 +166,7 @@ fn text_functions_added_up_by_module_and_by_file() {
 }
 
 #[test]
-fn text_the_heaviest_stacks() {
+fn the_heaviest_stacks() {
     let args = ["stacks", "cpu.pprof", "--limit", "3", "--depth", "5"];
     golden("stacks-cpu.txt", &args, b"");
     golden("stacks-cpu.json", &[&args[..], &["--json"]].concat(), b"");
@@ -263,7 +262,7 @@ fn speedscope_is_found_by_its_content_and_puts_samples_on_the_clock() {
 const FRAMES: &str = "../instruments/frames.xml.gz";
 
 #[test]
-fn text_the_spans_of_a_recording_and_their_occurrences() {
+fn the_spans_of_a_recording_and_their_occurrences() {
     golden("spans-frames.txt", &["spans", FRAMES], b"");
     golden("spans-frames.json", &["spans", FRAMES, "--json"], b"");
     let slowest = ["spans", FRAMES, "--during", "frame", "--slowest", "4"];
@@ -281,7 +280,7 @@ fn text_the_spans_of_a_recording_and_their_occurrences() {
 }
 
 #[test]
-fn text_costs_during_the_slow_occurrences_of_a_span() {
+fn costs_during_the_slow_occurrences_of_a_span() {
     let slow = [
         "top", FRAMES, "--during", "paint", "--longer", "4ms", "--limit", "5",
     ];
@@ -331,7 +330,7 @@ fn text_costs_during_the_slow_occurrences_of_a_span() {
 }
 
 #[test]
-fn pick_spans_of_another_file_lined_up_by_an_anchor() {
+fn spans_of_another_file_lined_up_by_an_anchor() {
     // the workload's own log of its frames, on the uptime clock, and
     // the instant at which it read that clock and emitted a signpost:
     // 94977036182750 ns there, 702864000 ns into the trace.
@@ -388,9 +387,9 @@ fn pick_spans_of_another_file_lined_up_by_an_anchor() {
 }
 
 #[test]
-fn cmd_a_failure_is_one_safe_line_whatever_the_recording_says() {
-    // the name of an event is text of the recording, and DIFF-2 quotes
-    // it in its message.
+fn a_failure_is_one_safe_line_whatever_the_recording_says() {
+    // the name of an event is text of the recording, and the error for
+    // two different events quotes it in its message.
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     let perf = |event: &str| {
         format!("app 1 [000] 1.000000: 1 {event}: \n\t0000000000001000 main+0x0 (/bin/app)\n\n")
@@ -408,7 +407,7 @@ fn cmd_a_failure_is_one_safe_line_whatever_the_recording_says() {
 }
 
 #[test]
-fn text_tracks_that_are_not_listed_are_counted_with_the_right_noun() {
+fn tracks_that_are_not_listed_are_counted_with_the_right_noun() {
     // thirteen threads, so the listing is cut to the selected tracks.
     let threads: Vec<String> = (1..=13)
         .map(|thread| {
@@ -440,7 +439,7 @@ fn text_tracks_that_are_not_listed_are_counted_with_the_right_noun() {
 }
 
 #[test]
-fn cmd_no_limit_lists_every_span_and_every_occurrence() {
+fn no_limit_lists_every_span_and_every_occurrence() {
     let names = run(&["spans", FRAMES, "--limit", "0"]);
     assert_eq!(names.status, 0, "{}", names.err);
     assert!(
@@ -463,7 +462,7 @@ fn cmd_no_limit_lists_every_span_and_every_occurrence() {
 }
 
 #[test]
-fn md_reports_in_markdown() {
+fn reports_in_markdown() {
     golden(
         "report-cpu.md",
         &["report", "cpu.pprof", "--limit", "6"],
@@ -495,7 +494,7 @@ fn md_reports_in_markdown() {
 }
 
 #[test]
-fn text_folded_stacks_go_out_and_come_back_in() {
+fn folded_stacks_go_out_and_come_back_in() {
     golden("folded-mutex.txt", &["folded", "mutex.pprof"], b"");
     let folded = run(&["folded", "cpu.pprof"]).out;
     let direct = run(&["top", "cpu.pprof", "--json", "--limit", "0"]).out;
@@ -524,7 +523,7 @@ fn text_folded_stacks_go_out_and_come_back_in() {
 }
 
 #[test]
-fn cmd_a_clocked_recording_from_standard_input() {
+fn a_clocked_recording_from_standard_input() {
     golden("summary-perf.txt", &["-"], PERF.as_bytes());
     golden("summary-perf.json", &["-", "--json"], PERF.as_bytes());
     golden(
@@ -547,7 +546,7 @@ fn cmd_a_clocked_recording_from_standard_input() {
 }
 
 #[test]
-fn cmd_help_version_and_formats() {
+fn help_version_and_formats() {
     // the whole text is pinned: a rename in the code once reached it.
     golden("help.txt", &["--help"], b"");
     let help = run(&["--help"]);
@@ -584,7 +583,7 @@ fn cmd_help_version_and_formats() {
 }
 
 #[test]
-fn cmd_failures_say_one_line_and_print_nothing() {
+fn failures_say_one_line_and_print_nothing() {
     for (args, status, message) in [
         (
             &["top"][..],
@@ -686,7 +685,7 @@ fn failure(args: &[&str]) -> (i32, String) {
 }
 
 #[test]
-fn cmd_spans_without_during_takes_nothing_that_selects() {
+fn spans_without_during_takes_nothing_that_selects() {
     // the listing of names is of the whole recording: an option that
     // would narrow it is not passed over without a word.
     for (option, value) in [
@@ -712,7 +711,7 @@ fn cmd_spans_without_during_takes_nothing_that_selects() {
 }
 
 #[test]
-fn cmd_standard_input_is_read_once() {
+fn standard_input_is_read_once() {
     let (status, line) = failure(&[
         "top", "-", "--during", "paint", "--spans", "-", "--anchor", "1ns=1ns",
     ]);
@@ -723,7 +722,7 @@ fn cmd_standard_input_is_read_once() {
 }
 
 #[test]
-fn pick_a_failure_names_the_file_that_has_the_spans() {
+fn a_failure_names_the_file_that_has_the_spans() {
     let asked = |name: &'static str, more: &[&'static str]| {
         let mut args = vec![
             "top",
@@ -768,7 +767,7 @@ fn pick_a_failure_names_the_file_that_has_the_spans() {
 }
 
 #[test]
-fn pick_a_number_that_no_occurrence_has_is_an_error() {
+fn a_number_that_no_occurrence_has_is_an_error() {
     let (status, line) = failure(&["spans", FRAMES, "--during", "paint", "--nth", "10,500,20"]);
     assert_eq!(
         (status, line.as_str()),
@@ -781,7 +780,7 @@ fn pick_a_number_that_no_occurrence_has_is_an_error() {
 }
 
 #[test]
-fn pick_a_span_needs_a_clock_and_says_so() {
+fn a_span_needs_a_clock_and_says_so() {
     // weights without timestamps, and spans from another file.
     let (status, line) = failure(&[
         "top",
@@ -804,7 +803,7 @@ fn pick_a_span_needs_a_clock_and_says_so() {
 }
 
 #[test]
-fn cmd_run_is_for_the_bundles_of_two_files() {
+fn run_is_for_the_bundles_of_two_files() {
     // a directory named as a bundle, which no tool will export.
     let bundle = std::env::temp_dir().join(format!("ev-cli-{}.trace", std::process::id()));
     std::fs::create_dir_all(&bundle).unwrap();

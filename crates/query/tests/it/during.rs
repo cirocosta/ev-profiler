@@ -1,7 +1,5 @@
 //! Selections narrowed to windows, their coverage, and the occurrences
-//! of spans that windows come from. Rule ids are from
-//! docs/spec/model.md (SEL, COVER, OCCUR) and docs/spec/cli.md (PICK,
-//! TEXT, JSON-OUT).
+//! of spans that windows come from.
 // a list of windows that holds one window is what is meant.
 #![allow(clippy::single_range_in_vec_init)]
 
@@ -116,7 +114,7 @@ fn own(p: &Profile, costs: &Costs, name: &str) -> u64 {
 }
 
 #[test]
-fn occur_an_occurrence_is_a_span_of_the_name() {
+fn an_occurrence_is_a_span_of_the_name() {
     let p = frames();
     assert_eq!(
         ranges(&named(&p, &[1, 2, 3, 4, 5], "frame")),
@@ -145,7 +143,7 @@ fn occur_an_occurrence_is_a_span_of_the_name() {
 }
 
 #[test]
-fn occur_a_span_inside_one_of_its_name_is_not_an_occurrence() {
+fn a_span_inside_one_of_its_name_is_not_an_occurrence() {
     let mut b = Builder::new("test");
     let visit = b.symbol(SymbolRef::new("visit")).unwrap();
     // the same name from another module is the same name.
@@ -177,7 +175,8 @@ fn occur_a_span_inside_one_of_its_name_is_not_an_occurrence() {
         ranges(&named(&p, &[1], "leaf")),
         [(1, 1, 50..60), (2, 1, 200..210)]
     );
-    // TEXT-17 counts what OCCUR-1 finds: one row for the name.
+    // the list of names counts the same occurrences: one row for the
+    // name.
     let names = span_names(&p, RowLimit::NONE);
     let rows: Vec<_> = names
         .names
@@ -196,7 +195,7 @@ fn occur_a_span_inside_one_of_its_name_is_not_an_occurrence() {
 }
 
 #[test]
-fn occur_samples_that_name_a_span_on_their_paths_are_not_occurrences() {
+fn samples_that_name_a_span_on_their_paths_are_not_occurrences() {
     let mut b = Builder::new("test");
     let paint = b.symbol(SymbolRef::new("paint")).unwrap();
     let path = b.path(&[paint]).unwrap();
@@ -218,7 +217,7 @@ fn occur_samples_that_name_a_span_on_their_paths_are_not_occurrences() {
 }
 
 #[test]
-fn occur_the_label_of_an_occurrence_is_the_label_of_its_span() {
+fn the_label_of_an_occurrence_is_the_label_of_its_span() {
     let p = frames();
     let label = |o: &Occurrence| o.label.map(|label| p.label(label).to_owned());
     let frames: Vec<_> = named(&p, &[1], "frame").iter().map(label).collect();
@@ -233,7 +232,7 @@ fn occur_the_label_of_an_occurrence_is_the_label_of_its_span() {
 }
 
 #[test]
-fn occur_a_choice_keeps_by_number_length_label_and_rank() {
+fn a_choice_keeps_by_number_length_label_and_rank() {
     let p = frames();
     let chosen = |choice: Choice| -> Vec<usize> {
         let kept = choice.of(&p, named(&p, &[1, 4], "paint"));
@@ -288,7 +287,7 @@ fn occur_a_choice_keeps_by_number_length_label_and_rank() {
 }
 
 #[test]
-fn sel_windows_are_cut_ordered_and_merged_where_they_overlap() {
+fn windows_are_cut_ordered_and_merged_where_they_overlap() {
     let p = frames();
     let ui = id(&p, 2);
     let whole = || Selection::track(&p, ui);
@@ -319,7 +318,7 @@ fn sel_windows_are_cut_ordered_and_merged_where_they_overlap() {
 }
 
 #[test]
-fn sel_costs_add_up_over_the_windows() {
+fn costs_add_up_over_the_windows() {
     let p = frames();
     let paints: Vec<_> = named(&p, &[1], "paint")
         .into_iter()
@@ -344,7 +343,7 @@ fn sel_costs_add_up_over_the_windows() {
 }
 
 #[test]
-fn sel_an_interval_in_two_windows_is_one_sample() {
+fn an_interval_in_two_windows_is_one_sample() {
     let p = frames();
     let spans = Selection::track(&p, id(&p, 1));
     // build [100,130), paint [130,190) and the frame's own [190,200).
@@ -357,7 +356,7 @@ fn sel_an_interval_in_two_windows_is_one_sample() {
 }
 
 #[test]
-fn cover_what_the_tracks_hold_of_each_window() {
+fn what_the_tracks_hold_of_each_window() {
     let p = frames();
     let ui = Selection::track(&p, id(&p, 2));
     let held = |window| {
@@ -412,7 +411,7 @@ fn during(name: &str, tracks: Tracks, choice: Choice) -> Pick<'_> {
 }
 
 #[test]
-fn pick_the_spans_and_the_samples_of_one_thread() {
+fn the_spans_and_the_samples_of_one_thread() {
     let p = frames();
     let numbers = |ids: &[TrackId]| ids.iter().map(|id| id.index() + 1).collect::<Vec<_>>();
     let used = |picked: &evp_query::Picked<'_>| {
@@ -455,7 +454,7 @@ fn pick_the_spans_and_the_samples_of_one_thread() {
 }
 
 #[test]
-fn pick_the_choice_and_what_goes_wrong() {
+fn the_choice_and_what_goes_wrong() {
     let p = frames();
     let slowest = Choice {
         slowest: Some(1),
@@ -536,7 +535,7 @@ fn pick_the_choice_and_what_goes_wrong() {
 }
 
 #[test]
-fn json_out_the_selection_says_what_narrowed_it() {
+fn the_selection_says_what_narrowed_it() {
     let p = frames();
     let asked = during(
         "paint",
@@ -577,7 +576,7 @@ fn json_out_the_selection_says_what_narrowed_it() {
 }
 
 #[test]
-fn text_the_names_of_the_spans() {
+fn the_names_of_the_spans() {
     let p = frames();
     let names = span_names(&p, RowLimit::new(10));
     let rows: Vec<_> = names
@@ -603,7 +602,7 @@ fn text_the_names_of_the_spans() {
         ]
     );
     assert_eq!(names.total, 3);
-    // the same occurrences as OCCUR-1 finds for each name.
+    // the same occurrences as `named` finds for each name.
     for row in &names.names {
         let found = named(&p, &[1, 4], row.name);
         assert_eq!(found.len(), row.occurrences, "{}", row.name);
@@ -615,7 +614,7 @@ fn text_the_names_of_the_spans() {
 }
 
 #[test]
-fn text_the_occurrences_and_what_each_holds() {
+fn the_occurrences_and_what_each_holds() {
     let p = frames();
     let asked = during("frame", Tracks::Default, Choice::default());
     let picked = pick(&p, &asked).unwrap();
@@ -670,7 +669,7 @@ fn spans_alone() -> Profile {
 }
 
 #[test]
-fn pick_spans_of_another_recording_line_up_by_one_instant() {
+fn spans_of_another_recording_line_up_by_one_instant() {
     let p = frames();
     let other = spans_alone();
     // the first tick of the spans is 100, so its ticks count from there.
@@ -771,7 +770,7 @@ fn pick_spans_of_another_recording_line_up_by_one_instant() {
 }
 
 #[test]
-fn cover_a_mark_after_the_last_sample_is_not_recorded_time() {
+fn a_mark_after_the_last_sample_is_not_recorded_time() {
     let mut b = Builder::new("test");
     let work = b.symbol(SymbolRef::new("work")).unwrap();
     let path = b.path(&[work]).unwrap();
@@ -794,7 +793,7 @@ fn cover_a_mark_after_the_last_sample_is_not_recorded_time() {
 }
 
 #[test]
-fn cover_an_interval_in_two_windows_is_one_sample_held() {
+fn an_interval_in_two_windows_is_one_sample_held() {
     let mut b = Builder::new("test");
     let work = b.symbol(SymbolRef::new("work")).unwrap();
     let path = b.path(&[work]).unwrap();
@@ -815,7 +814,7 @@ fn cover_an_interval_in_two_windows_is_one_sample_held() {
 }
 
 #[test]
-fn pick_ties_among_the_threads_of_the_span_go_to_the_most_marks() {
+fn ties_among_the_threads_of_the_span_go_to_the_most_marks() {
     let mut b = Builder::new("test");
     let paint = b.symbol(SymbolRef::new("paint")).unwrap();
     let f = b.symbol(SymbolRef::new("f")).unwrap();
@@ -833,7 +832,7 @@ fn pick_ties_among_the_threads_of_the_span_go_to_the_most_marks() {
         b.span(track, 0..10, paint, None).unwrap();
     }
     let p = b.finish().unwrap();
-    // PICK-2 without a span, and the same order with one.
+    // the default track without a span, and the same order with one.
     let plain = pick(&p, &Pick::default()).unwrap();
     assert_eq!(plain.selection.track_ids()[0].index() + 1, 2);
     let asked = during("paint", Tracks::Default, Choice::default());
@@ -842,7 +841,7 @@ fn pick_ties_among_the_threads_of_the_span_go_to_the_most_marks() {
 }
 
 #[test]
-fn pick_occurrences_outside_the_range_are_counted_one_by_one() {
+fn occurrences_outside_the_range_are_counted_one_by_one() {
     let mut b = Builder::new("test");
     let paint = b.symbol(SymbolRef::new("paint")).unwrap();
     let f = b.symbol(SymbolRef::new("f")).unwrap();

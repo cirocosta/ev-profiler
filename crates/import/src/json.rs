@@ -1,5 +1,4 @@
-//! A pull reader over JSON text, and exact decimal conversion. Rules are
-//! JSON-n in docs/spec/import-json.md.
+//! A pull reader over JSON text, and exact decimal conversion.
 //!
 //! The reader never builds a tree. A decoder walks the members it knows
 //! and skips the rest, so memory follows what the decoder keeps and not
@@ -27,7 +26,7 @@ pub(crate) enum ValueKind {
 pub(crate) struct Json<'a> {
     doc: &'a str,
     at: usize,
-    /// the part being decoded, for messages (JSON-27).
+    /// the part being decoded, for messages.
     what: &'static str,
     depth: u32,
     /// nothing was read yet in the innermost open array or object.
@@ -108,7 +107,7 @@ impl<'a> Json<'a> {
         self.at == self.doc.len()
     }
 
-    /// JSON-14
+    /// Nothing but whitespace may follow the top-level value.
     pub fn end(&mut self) -> Result<(), Flaw> {
         if self.ended() {
             Ok(())
@@ -162,7 +161,8 @@ impl<'a> Json<'a> {
     }
 
     /// The text of a number, checked against the JSON grammar and not
-    /// converted (JSON-21).
+    /// converted. Conversion is decimal arithmetic on this text, so a
+    /// value never passes through floating point.
     pub fn number(&mut self) -> Result<&'a str, Flaw> {
         self.space();
         let bytes = self.doc.as_bytes();
@@ -214,7 +214,7 @@ impl<'a> Json<'a> {
         text.parse().map_err(|_| self.invalid_at(start))
     }
 
-    /// An integer that is not negative. `-0` is refused too (JSON-24).
+    /// An integer that is not negative. `-0` is refused too.
     pub fn unsigned(&mut self) -> Result<u64, Flaw> {
         self.space();
         let start = self.at;
@@ -222,7 +222,7 @@ impl<'a> Json<'a> {
         text.parse().map_err(|_| self.invalid_at(start))
     }
 
-    /// A string, with its escapes resolved (JSON-20).
+    /// A string, with its escapes resolved.
     pub fn string(&mut self) -> Result<Cow<'a, str>, Flaw> {
         self.text(true)
     }
@@ -375,7 +375,7 @@ impl<'a> Json<'a> {
         self.next(b']')
     }
 
-    /// Pass over one value of any kind, checking its syntax (JSON-18).
+    /// Pass over one value of any kind, checking its syntax.
     /// Nested values are walked in a loop, not by recursion.
     pub fn skip(&mut self) -> Result<(), Flaw> {
         let floor = self.depth;
@@ -419,7 +419,7 @@ impl<'a> Json<'a> {
     }
 
     /// Set one value aside: pass over it and give a reader that stands
-    /// at its start (JSON-17).
+    /// at its start.
     pub fn raw(&mut self) -> Result<Json<'a>, Flaw> {
         self.space();
         let mut value = self.clone();
@@ -526,7 +526,8 @@ fn widen(value: u64, power: u32) -> Option<u128> {
 
 /// the value times ten to `power`, rounded half up on the
 /// magnitude. Gives the sign and the magnitude, or `None` when the text
-/// is not a number or the result does not fit (JSON-25).
+/// is not a number or the result does not fit. Nothing wraps or
+/// saturates.
 pub(crate) fn scaled(text: &str, power: u32) -> Option<(bool, u64)> {
     let wide = scaled_wide(text, power)?;
     Some((wide.negative, u64::try_from(wide.magnitude).ok()?))
@@ -547,11 +548,11 @@ pub(crate) struct Wide {
     pub exact: bool,
 }
 
-/// JSON-22 at 128 bits, for a decoder that keeps digits below its unit
-/// and adds values up before it rounds them. It also says whether the
-/// rounding dropped anything, which tells a whole value (JSON-23) and
-/// tells zero from a value too small to keep. The work follows the
-/// length of the text, never the size of the exponent.
+/// [`scaled`] at 128 bits, for a decoder that keeps digits below its
+/// unit and adds values up before it rounds them. It also says whether
+/// the rounding dropped anything, which tells a whole value from one
+/// with a fraction, and zero from a value too small to keep. The work
+/// follows the length of the text, never the size of the exponent.
 pub(crate) fn scaled_wide(text: &str, power: u32) -> Option<Wide> {
     if let Some(value) = plain(text) {
         return Some(Wide {
@@ -606,9 +607,9 @@ pub(crate) fn scaled_sum(a: &str, b: &str, power: u32) -> Option<u64> {
     u64::try_from(sum).ok()
 }
 
-/// JSON-22 for a sum of fractions: the value times ten to `power` as a
-/// whole part and `digits` more decimal digits, the last of them rounded
-/// half up on the magnitude. Terms can then be added before anything is
+/// For a sum of fractions: the value times ten to `power` as a whole
+/// part and `digits` more decimal digits, the last of them rounded half
+/// up on the magnitude. Terms can then be added before anything is
 /// rounded to a whole unit. Gives the sign, the whole part and the
 /// fraction, which is below ten to `digits`.
 pub(crate) fn split(text: &str, power: u32, digits: u32) -> Option<(bool, u64, u64)> {

@@ -1,6 +1,6 @@
 //! Answers as plain values that can be printed. Every command of the
 //! command line is one of these, and its text and its JSON are two
-//! renderings of the same value. Rules are in docs/spec/cli.md.
+//! renderings of the same value.
 //!
 //! The values serialize to the JSON form as they are: field order is
 //! the order of the members, numbers are integers, names are raw.

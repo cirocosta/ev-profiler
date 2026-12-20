@@ -1,5 +1,4 @@
-//! The command line as a value. Rules are CMD-n and PICK-6 in
-//! docs/spec/cli.md. Nothing here reads a file.
+//! The command line as a value. Nothing here reads a file.
 
 use evp_analysis::Sort;
 use evp_analysis::spans::Choice;
@@ -323,7 +322,7 @@ impl Args {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Parsed {
     Run(Box<Args>),
-    /// CMD-3
+    /// `-h` or `--help` stood somewhere among the arguments.
     Help,
     Version,
 }
@@ -504,7 +503,8 @@ impl Args {
     /// set here.
     fn set(&mut self, opt: Opt, value: String) -> Result<(), UsageError> {
         let name = opt.name();
-        // CMD-12
+        // the text is looked for anywhere in a name, so empty text
+        // would match every name: it is a mistake.
         let needle = |value: String| {
             if value.is_empty() {
                 usage(format!("--{name} needs text to look for"))
@@ -620,8 +620,9 @@ impl Args {
         Ok(())
     }
 
-    /// What can be said only when every argument was read: CMD-1,
-    /// CMD-4, and the options that depend on the files or on each
+    /// What can be said only when every argument was read: how many
+    /// files the command takes, that at most one of them is standard
+    /// input, and the options that depend on the files or on each
     /// other. `given` are the options in the order they were written.
     fn validate(&self, given: &[Opt]) -> Result<(), UsageError> {
         let command = self.command;
@@ -694,13 +695,16 @@ fn help_or_version(args: &[OsString]) -> Option<Parsed> {
         })
 }
 
-/// CMD-1 to CMD-15. `args` are the arguments after the program name.
+/// Read `COMMAND [OPTIONS] [FILE...]`, with the options before,
+/// between or after the files. `args` are the arguments after the
+/// program name.
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, UsageError> {
     let args: Vec<OsString> = args.into_iter().collect();
     if let Some(parsed) = help_or_version(&args) {
         return Ok(parsed);
     }
-    // CMD-2
+    // a first argument that is no command name is the file of
+    // `summary`.
     let named = args
         .first()
         .and_then(|first| Command::ALL.into_iter().find(|c| first == c.name()));
@@ -773,7 +777,7 @@ mod tests {
     }
 
     #[test]
-    fn cmd_the_first_argument_names_the_command_or_is_the_file() {
+    fn the_first_argument_names_the_command_or_is_the_file() {
         let args = run("cpu.pprof").unwrap();
         assert_eq!(
             (args.command, &args.files),
@@ -793,7 +797,7 @@ mod tests {
     }
 
     #[test]
-    fn cmd_help_and_version_win_wherever_they_stand() {
+    fn help_and_version_win_wherever_they_stand() {
         let parsed = |line: &str| parse(line.split_whitespace().map(OsString::from));
         for line in [
             "-h",
@@ -811,7 +815,7 @@ mod tests {
     }
 
     #[test]
-    fn cmd_options_stand_anywhere_in_either_spelling() {
+    fn options_stand_anywhere_in_either_spelling() {
         let args = run("tree --min=2.5 - --depth 3 --json").unwrap();
         assert_eq!(args.files, [PathBuf::from("-")]);
         assert_eq!(
@@ -906,7 +910,7 @@ mod tests {
     }
 
     #[test]
-    fn cmd_values_are_checked() {
+    fn values_are_checked() {
         let args =
             run("top x --format folded --track 2,1 --focus a --ignore b --limit 0 --sort total")
                 .unwrap();
@@ -928,7 +932,7 @@ mod tests {
             (args.diff_sort, args.before_track),
             (DiffSort::Weight, Some(Tracks::Numbers(vec![3])))
         );
-        // DIFF-10
+        // own cost is compared unless total is asked for.
         assert_eq!(args.diff_cost, DiffCost::Own);
         assert_eq!(
             run("diff a b --cost total").unwrap().diff_cost,
@@ -978,7 +982,7 @@ mod tests {
     }
 
     #[test]
-    fn pick_a_range_has_units_and_open_ends() {
+    fn a_range_has_units_and_open_ends() {
         for (text, expected) in [
             ("5..12", (Some(5_000_000), Some(12_000_000))),
             ("1.5s..2s", (Some(1_500_000_000), Some(2_000_000_000))),

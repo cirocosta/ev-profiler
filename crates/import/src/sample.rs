@@ -1,5 +1,6 @@
-//! The call graph of a macOS `sample` report. Rules are SAMPLE-n in
-//! docs/spec/import-stacks.md.
+//! The call graph of a macOS `sample` report. Every thread is a tree of
+//! rows, indented two columns for each level. The count of a row includes
+//! those of the rows below it.
 
 use crate::demangle::demangle;
 use crate::error::{AtLine, Flaw};
@@ -16,11 +17,12 @@ const END: [&str; 3] = [
     "Sort by top of stack",
     "Binary Images:",
 ];
-/// SAMPLE-22
+/// The most bytes that may follow ` (in ` in a frame label.
 const MAX_IMAGE_TEXT: usize = 128 * 1024;
 const MAX_DEPTH: usize = 1024;
 
-/// DETECT-28
+/// The report starts with `Analysis of sampling `, or one of its lines
+/// is `Call graph:`.
 pub(crate) fn looks_like(text: &str) -> bool {
     text.starts_with("Analysis of sampling ") || text.lines().any(|line| line.trim() == START)
 }
@@ -54,7 +56,7 @@ fn thread_header(label: &str) -> Option<ThreadHeader> {
 
 /// The source file of a location such as `+ 7  (App.m:27)` or
 /// `App.m:27`. The line is where the sample was taken, not where the
-/// function is defined, so it is left out (SYM-3).
+/// function is defined, so it is left out.
 fn source_file(candidate: &str) -> &str {
     let mut text = candidate.trim();
     if let Some(offset) = text.strip_prefix('+') {
@@ -99,7 +101,9 @@ fn frame(label: &str, line_number: usize) -> Result<(&str, &str, &str), Flaw> {
     if image.is_empty() {
         return Err(format!("empty image name on line {line_number}").into());
     }
-    // SAMPLE-19
+    // an address in brackets names a frame that has no name. the
+    // location is after the address when that text has a `:`, and before
+    // it otherwise.
     let mut candidate = trailer;
     if let Some(open) = trailer.rfind('[')
         && let Some(len) = trailer[open..].find(']')
@@ -115,7 +119,8 @@ fn frame(label: &str, line_number: usize) -> Result<(&str, &str, &str), Flaw> {
             &trailer[..open]
         };
     }
-    // SAMPLE-20, SAMPLE-21
+    // only a candidate with a `:` is a location. an offset alone names
+    // no file.
     let file = if candidate.contains(':') {
         source_file(candidate)
     } else {
@@ -165,7 +170,8 @@ impl Reader {
 
 pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     let mut rows = lines(text).skip_while(|(_, line)| line.trim() != START);
-    // SAMPLE-2
+    // this takes the `Call graph:` line. what comes before it is not
+    // read.
     if rows.next().is_none() {
         return Err("the call graph is missing".into());
     }
@@ -178,7 +184,8 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     let mut margin = None;
     let mut last = 0;
     for (line_number, line) in rows {
-        // SAMPLE-3, SAMPLE-4
+        // the call graph ends at a line that starts, at column 0, with
+        // one of these.
         if END.iter().any(|end| line.starts_with(end)) {
             break;
         }
@@ -187,7 +194,8 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
             continue;
         }
         last = line_number;
-        // SAMPLE-5
+        // a row is guides, a count, whitespace and a label. a tab is not
+        // a guide.
         let body = line.trim_start_matches([' ', '+', '|', ':', '!']);
         let column = line.len() - body.len();
         let digits = body.len() - body.trim_start_matches(|c: char| c.is_ascii_digit()).len();
@@ -200,7 +208,8 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
         ) else {
             return Err(format!("expected a count and a frame on line {line_number}").into());
         };
-        // SAMPLE-6, SAMPLE-7
+        // the first row sets the margin. each level is two columns
+        // further in, and a row is at most one level below the row before.
         let margin = *margin.get_or_insert(column);
         let depth = column
             .checked_sub(margin)
@@ -211,18 +220,20 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
         while reader.open.len() > depth {
             reader.close_row(line_number)?;
         }
-        // SAMPLE-9
+        // a thread header is at depth 0, and nothing else is.
         let thread = thread_header(label);
         if thread.is_some() != (depth == 0) {
             return Err(format!("invalid thread or indentation on line {line_number}").into());
         }
         let path = if let Some(ThreadHeader { tid }) = thread {
-            // SAMPLE-10, SAMPLE-11
+            // every header starts a track of its own, also when two have
+            // the same label.
             let spec = TrackSpec::new(label, Kind::Aggregate, Unit::Samples).thread(None, tid);
             reader.track = Some(reader.builder.track(spec).at(line_number)?);
             PathId::ROOT
         } else {
-            // SAMPLE-13
+            // counts are inclusive, so the children of a row cannot sum
+            // to more than the row.
             let parent = &mut reader.open[depth - 1];
             parent.children = parent
                 .children
@@ -232,7 +243,6 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
                     format!("children exceed their parent's count on line {line_number}")
                 })?;
             let above = parent.path;
-            // SAMPLE-14
             let (name, image, file) = frame(label, line_number)?;
             let name = demangle(name);
             let symbol = SymbolRef::new(&name).module(image).file(file, 0);
@@ -245,14 +255,15 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
             path,
         });
     }
-    // SAMPLE-23
+    // without a track there was no row: the first row is always a thread.
     if reader.track.is_none() {
         return Err("the call graph is empty. Capture while the process is running".into());
     }
     while !reader.open.is_empty() {
         reader.close_row(last)?;
     }
-    // SAMPLE-24
+    // `sample` takes every thread at every tick, on a CPU or not, so the
+    // counts are not CPU time and the tracks do not add up.
     reader
         .builder
         .note("Samples include waiting threads. Each thread is counted independently.");

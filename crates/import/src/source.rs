@@ -1,6 +1,6 @@
 //! From a path to the bytes a decoder reads. A small gzip file can
 //! expand far beyond memory, so the same bound applies on both sides of
-//! the decompressor. Rules are in docs/spec/import-detect.md.
+//! the decompressor.
 
 use crate::ImportError;
 use flate2::read::MultiGzDecoder;
@@ -42,7 +42,7 @@ pub(crate) fn read(mut source: impl BufRead, limit: u64) -> Result<Vec<u8>, Impo
 }
 
 fn is_gzip(head: &[u8]) -> Result<bool, ImportError> {
-    // DETECT-37
+    // these are not read. the error names the compression.
     if head.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
         return Err(ImportError::Compressed("zstd"));
     }
@@ -107,7 +107,7 @@ mod tests {
     }
 
     #[test]
-    fn detect_gzip_is_decided_by_content_and_members_are_joined() {
+    fn gzip_is_decided_by_content_and_members_are_joined() {
         assert_eq!(read(&b"profile"[..], 64).unwrap(), b"profile");
         assert_eq!(read(&gzip(b"profile")[..], 64).unwrap(), b"profile");
         let two = [gzip(b"pro"), gzip(b"file")].concat();
@@ -116,7 +116,7 @@ mod tests {
     }
 
     #[test]
-    fn detect_the_same_bound_holds_on_both_sides_of_gzip() {
+    fn the_same_bound_holds_on_both_sides_of_gzip() {
         assert_eq!(read(&b"profile"[..], 7).unwrap(), b"profile");
         assert!(matches!(
             read(&b"profile"[..], 6),
@@ -138,7 +138,7 @@ mod tests {
     }
 
     #[test]
-    fn detect_damaged_gzip_is_an_error_and_one_layer_is_removed() {
+    fn damaged_gzip_is_an_error_and_one_layer_is_removed() {
         let whole = gzip(b"profile");
         assert!(matches!(
             read(&whole[..whole.len() - 1], 64),
@@ -149,7 +149,7 @@ mod tests {
     }
 
     #[test]
-    fn detect_other_compressions_are_named() {
+    fn other_compressions_are_named() {
         let zstd = [0x28, 0xb5, 0x2f, 0xfd, 0, 0];
         let xz = [0xfd, b'7', b'z', b'X', b'Z', 0, 0];
         assert!(matches!(
@@ -163,7 +163,7 @@ mod tests {
     }
 
     #[test]
-    fn detect_a_file_over_the_limit_is_refused_before_it_is_read() {
+    fn a_file_over_the_limit_is_refused_before_it_is_read() {
         let dir = std::env::temp_dir().join(format!("ev-profile-source-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("seven");

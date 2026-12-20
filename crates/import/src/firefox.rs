@@ -1,11 +1,12 @@
-//! Processed profiles of the Firefox Profiler and of Samply. Rules are
-//! FIREFOX-n in docs/spec/import-firefox.md.
+//! Processed profiles of the Firefox Profiler and of Samply. The format
+//! moved its tables several times, and the layout of a file is taken
+//! from the members it has, not from its version number.
 //!
 //! The document is walked once to its end to find the members that
-//! matter, which are set aside (JSON-15, JSON-17). The call path tables
-//! become compact vectors, because samples point into them at random.
-//! The columns of samples and markers are read side by side, a row at a
-//! time, and are never stored.
+//! matter, which are set aside. The call path tables become compact
+//! vectors, because samples point into them at random. The columns of
+//! samples and markers are read side by side, a row at a time, and are
+//! never stored.
 
 use crate::budget::Budget;
 use crate::demangle::demangle;
@@ -23,7 +24,9 @@ use std::fmt::Write as _;
 
 pub(crate) const FORMAT: &str = "firefox";
 
-// FIREFOX-58
+// samples and markers of all threads together, by the lengths that
+// the tables declare. the bounds after it are on one table each, and
+// the last is on the bytes of label text worked on over the whole file.
 const MAX_ROWS: usize = 4_000_000;
 const MAX_STRINGS: usize = 2_000_000;
 const MAX_STACKS: usize = 2_000_000;
@@ -35,7 +38,7 @@ const MAX_LABEL_WORK: usize = 256 * 1024 * 1024;
 /// reader was written. Versions 76 to 79 changed nothing that is read.
 const NEWEST: u32 = 79;
 
-/// FIREFOX-18
+/// the name of a function or a marker whose name is blank.
 const UNNAMED: &str = "(unnamed)";
 
 // bits of `funcTable.flags`.
@@ -197,8 +200,8 @@ impl<'a> Column<'a> {
     }
 }
 
-/// Read a whole column of `length` rows. LIMIT-1: `row` runs at most
-/// `length` times, and the length was held against its limit.
+/// Read a whole column of `length` rows. `row` runs at most `length`
+/// times, and the length was held against its limit.
 fn for_each_row<'a>(
     json: Json<'a>,
     length: usize,
@@ -211,7 +214,7 @@ fn for_each_row<'a>(
     column.close()
 }
 
-/// The top-level members this decoder reads (FIREFOX-61).
+/// The top-level members this decoder reads.
 struct Document<'a> {
     meta: Json<'a>,
     threads: Json<'a>,
@@ -260,7 +263,7 @@ impl<'a> Document<'a> {
     }
 }
 
-/// What `meta` says (FIREFOX-3).
+/// What `meta` says.
 struct Meta {
     version: u32,
     /// `symbolicated` is `false`.
@@ -346,7 +349,9 @@ impl Meta {
                 _ => json.skip()?,
             }
         }
-        // FIREFOX-4, FIREFOX-62
+        // `meta.preprocessedProfileVersion` is what marks a processed
+        // profile. a file with `meta.version` alone is the profile as
+        // the browser recorded it.
         let Some(version) = version.and_then(|version| u32::try_from(version).ok()) else {
             return Err(if gecko {
                 "this is an unprocessed Gecko profile: it has meta.version and no \
@@ -359,11 +364,12 @@ impl Meta {
             .into());
         };
         let (time, cpu) = units.unwrap_or_default();
-        // FIREFOX-6
+        // without a unit, times are milliseconds.
         if time.is_some_and(|unit| unit != "ms") {
             return Err("Firefox timeline must use milliseconds".into());
         }
-        // FIREFOX-44. FIREFOX-72: the micro sign and the Greek letter.
+        // files spell microseconds with the micro sign or with the
+        // Greek letter. any other unit is unknown.
         let scale = match cpu.as_deref() {
             Some("ns") => Some(1),
             Some("\u{b5}s" | "\u{3bc}s") => Some(1000),
@@ -379,7 +385,9 @@ impl Meta {
     }
 }
 
-/// FIREFOX-12
+/// the strings of a `stringArray`. An entry may be very long (profiles
+/// keep screenshots there), so only a string that is used as a label is
+/// held against a limit on its length.
 fn read_strings(json: Json<'_>) -> Result<Vec<Cow<'_, str>>, Flaw> {
     let mut json = json.named("Firefox strings");
     let mut strings = Vec::new();
@@ -451,7 +459,8 @@ enum Suffix {
     End,
 }
 
-/// The strings in use and what hangs off them (FIREFOX-7).
+/// The strings in use and what hangs off them. They are those of
+/// `shared` for every thread, or else each thread's own.
 #[derive(Default)]
 struct StringTable<'a> {
     strings: Vec<Cow<'a, str>>,
@@ -540,7 +549,8 @@ struct Resource {
     library: Option<Index>,
 }
 
-/// The four call path tables, where they sit together (FIREFOX-8).
+/// The four call path tables, where they sit together: in `shared` or
+/// in a thread.
 struct PathTables<'a> {
     stack: Json<'a>,
     frame: Option<Json<'a>>,
@@ -586,7 +596,8 @@ impl Stacks {
         // every length is checked before a column is read.
         let names = ["frame", "prefix", "prefixOffset"];
         let stack = Table::read(&mut tables.stack.named(what), names, MAX_STACKS, STACKS)?;
-        // FIREFOX-10
+        // a stack table needs a frame table and a function table
+        // beside it.
         let frame = tables.frame.ok_or("missing Firefox frame table")?;
         let names = ["func", "flags", "category", "lib"];
         let frame = Table::read(&mut frame.named(what), names, MAX_STACKS, STACKS)?;
@@ -626,7 +637,9 @@ impl Stacks {
         Ok(stacks)
     }
 
-    /// FIREFOX-13, FIREFOX-64
+    /// the name of each resource and, where the table has a `lib`
+    /// column, its library. Newer files name the library in the frame
+    /// table.
     fn read_resources(
         &mut self,
         table: Table<'_, 2>,
@@ -720,7 +733,8 @@ impl Stacks {
         })
     }
 
-    /// FIREFOX-22, FIREFOX-64, FIREFOX-70
+    /// the function of each frame, its library where frames say, and
+    /// whether its category is the idle one.
     fn read_frames(
         &mut self,
         table: Table<'_, 4>,
@@ -836,7 +850,9 @@ impl Stacks {
             None => ("", 0),
         };
         decoder.spend_label_work(name.len() + module.len() + file.len())?;
-        // FIREFOX-57
+        // a name that is only an address means the file was not
+        // symbolicated. judged on the name as written, before it is
+        // demangled.
         decoder.unsymbolicated |= name.strip_prefix("0x").is_some_and(|digits| {
             !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_hexdigit())
         });
@@ -916,7 +932,8 @@ impl<'a> Id<'a> {
         Ok(id)
     }
 
-    /// FIREFOX-68
+    /// the id as a number, when it is an integer that is not negative
+    /// or a string of decimal digits. An id like `44.1` has none.
     fn number(&self) -> Option<u64> {
         match self {
             Self::Number(id) => u64::try_from(*id).ok(),
@@ -935,7 +952,7 @@ const SAMPLES: [&str; 6] = [
 ];
 const MARKERS: [&str; 5] = ["name", "startTime", "time", "endTime", "phase"];
 
-/// The members of one thread that are read (FIREFOX-27).
+/// The members of one thread that are read.
 #[derive(Default)]
 struct Thread<'a> {
     name: Option<Cow<'a, str>>,
@@ -995,7 +1012,9 @@ impl<'a> Thread<'a> {
         Ok(thread)
     }
 
-    /// FIREFOX-29
+    /// the track name: `PROCESS / NAME [PID:TID]`. The process is left
+    /// out when it is empty or is the thread's own name, the ids when
+    /// the thread has neither, and an id that is missing is `?`.
     fn title(&self) -> String {
         let name = self.name.as_deref().unwrap_or_default();
         let mut title = String::new();
@@ -1061,7 +1080,9 @@ impl WeightType {
         }
     }
 
-    /// FIREFOX-37
+    /// the weight in one cell of the weight column: a whole count, or
+    /// a duration in the unit of sums. It is read for every row, also
+    /// for one that gives no sample, so a bad weight is never hidden.
     fn amount(self, json: &mut Json<'_>) -> Result<i128, Flaw> {
         let whole = "expected whole Firefox sample or byte weight";
         let text = match (json.peek()?, self) {
@@ -1096,8 +1117,9 @@ fn cpu_delta(json: &mut Json<'_>, scale: u64, cpu: &mut ThreadCpu) -> Result<Opt
     Ok(Some(delta))
 }
 
-/// What all threads share when the file has it once (FIREFOX-7,
-/// FIREFOX-8, FIREFOX-64).
+/// What all threads share when the file has it once: the strings, the
+/// call path tables, the libraries. A file may share its strings and
+/// still keep call path tables in each thread.
 struct SharedTables<'a> {
     string_table: Option<StringTable<'a>>,
     stacks: Option<Stacks>,
@@ -1143,7 +1165,8 @@ impl<'a> SharedTables<'a> {
                 let libraries = libraries.as_deref().unwrap_or_default();
                 Some(Stacks::read(tables, string_table, libraries, meta.idle)?)
             }
-            // FIREFOX-75
+            // no real layout has shared call path tables and strings
+            // in each thread.
             (Some(_), None) => {
                 return Err(
                     "Firefox shared call path tables need shared.stringArray for their names"
@@ -1181,7 +1204,7 @@ struct Decoder {
     unsymbolicated: bool,
     /// thread CPU deltas were left out for their unit.
     unscaled: bool,
-    /// FIREFOX-76
+    /// the file has counters or allocation tables, which are not read.
     unread: bool,
 }
 
@@ -1211,7 +1234,8 @@ impl Decoder {
             let thread = Thread::read(&mut json)?;
             json.about("Firefox threads");
             let track = decoder.thread(thread, &mut shared, &meta)?;
-            // FIREFOX-69
+            // the first thread that the file selects is the preferred
+            // track.
             if meta.preferred == Some(place) {
                 decoder.builder.prefer(track);
             }
@@ -1272,7 +1296,8 @@ impl Decoder {
         let weight_type = WeightType::read(weight_type)?;
         let (kind, unit) = weight_type.kind_and_unit();
         let title = thread.title();
-        // FIREFOX-68
+        // the ids are in the name as the file writes them. the track
+        // has them as numbers too, when they are numbers.
         let spec = TrackSpec::new(&title, kind, unit)
             .thread(
                 thread.pid.as_ref().and_then(Id::number),
@@ -1287,7 +1312,7 @@ impl Decoder {
             Some(string_table) => string_table,
             None => own_strings.insert(StringTable::read(thread.strings, thread.sources, what)?),
         };
-        // FIREFOX-64
+        // and its own libraries where the top level lists none.
         let own_libraries;
         let libraries = if let Some(libraries) = &shared.libraries {
             libraries
@@ -1295,7 +1320,8 @@ impl Decoder {
             own_libraries = thread.libraries.map(read_libraries).transpose()?;
             own_libraries.as_deref().unwrap_or_default()
         };
-        // FIREFOX-8
+        // shared call path tables are for every thread, and a thread's
+        // own are then not read. a thread without any has no call paths.
         let mut own_stacks = None;
         let stacks = match (&mut shared.stacks, thread.stack) {
             (Some(stacks), _) => Some(stacks),
@@ -1335,7 +1361,8 @@ impl Decoder {
         let length = table.length;
         let [stack, time, deltas, weight, _, cpu] = table.members;
         let mut stack = Column::open(stack.ok_or_else(|| table.at.invalid())?)?;
-        // FIREFOX-33
+        // times are absolute in `time` or steps in `timeDeltas`. a
+        // table has one of the two.
         let (mut time, relative) = match (time, deltas) {
             (Some(time), None) => (Column::open(time)?, false),
             (None, Some(deltas)) => (Column::open(deltas)?, true),
@@ -1355,14 +1382,16 @@ impl Decoder {
         let rows = stacks.as_ref().map_or(0, |stacks| stacks.prefix.len());
         let mut now = 0i128;
         for row in 0..length {
-            // FIREFOX-36
+            // a row of the stack table in use, or `null` for a sample
+            // without a stack.
             let json = stack.next()?;
             let node = if json.null()? {
                 None
             } else {
                 Index::new(row_index(json, rows, "invalid Firefox sample stack")?)
             };
-            // FIREFOX-34
+            // milliseconds on the file's clock. a delta is added to
+            // the time of the row before, from 0, and may be negative.
             let step = read_fine(time.next()?)?;
             now = if relative {
                 now.checked_add(step).ok_or(BAD_TIME)?
@@ -1417,7 +1446,8 @@ impl Decoder {
         }
         if let Some((cpu, _)) = cpu {
             cpu.close()?;
-            // FIREFOX-49, FIREFOX-50
+            // a thread without sample rows must not look measured.
+            // one with rows has the column even when none gave a sample.
             if length > 0 {
                 self.builder.thread_cpu(track, used)?;
             }
@@ -1445,7 +1475,9 @@ impl Decoder {
         }
     }
 
-    /// FIREFOX-51 to FIREFOX-54
+    /// markers become marks, never samples: one at the start of a row,
+    /// one at its end, or both, as its phase says. An interval is two
+    /// marks, whose labels end in ` (start)` and ` (end)`.
     fn markers(
         &mut self,
         table: Table<'_, 5>,
@@ -1477,7 +1509,7 @@ impl Decoder {
             Ok(None)
         };
         for _ in 0..length {
-            // FIREFOX-52
+            // without a phase column every row is an instant.
             let phase = match &mut phase {
                 Some(phase) => MarkerPhase::read(phase.next()?)?,
                 None => MarkerPhase::Instant,
@@ -1541,7 +1573,7 @@ impl Decoder {
         Ok(label)
     }
 
-    /// FIREFOX-57 and the notes that the rewrite adds after them.
+    /// The notes, in a fixed order, and the finished profile.
     fn finish(mut self, meta: &Meta) -> Result<Profile, Flaw> {
         let mut note = |when: bool, text: String| {
             if when {
@@ -1563,7 +1595,6 @@ impl Decoder {
             self.unscaled,
             "Skipped thread CPU deltas without nanosecond or microsecond units.".into(),
         );
-        // FIREFOX-71
         let n = self.weightless;
         note(n > 0, format!("Skipped samples with zero weight ({n})"));
         // in tenths of a percent, without floating point.
@@ -1578,12 +1609,10 @@ impl Decoder {
                 share % 10
             ),
         );
-        // FIREFOX-76
         note(
             self.unread,
             "Counters and allocation tables are not read.".into(),
         );
-        // FIREFOX-62
         let version = meta.version;
         note(
             version > NEWEST,
@@ -1592,7 +1621,8 @@ impl Decoder {
                  reader knows ({NEWEST}). Its layout was taken from the members it has."
             ),
         );
-        // FIREFOX-77
+        // the origin of a profile cannot be below zero, so the note
+        // says where tick 0 is on the file's clock.
         let base = self.base;
         note(
             base < 0,
@@ -1667,7 +1697,7 @@ mod tests {
             ("-5e-7", Some(-1)),
             ("-4.9e-7", Some(0)),
             ("0.000001499999999", Some(1)),
-            // FIREFOX-35 rounds at 15 places first, and then to a tick.
+            // rounded at 15 places first, and then to a tick.
             ("0.0000014999999999", Some(2)),
             ("1700000000123.456789", Some(1_700_000_000_123_456_789)),
             ("9223372036854.775807", Some(i64::MAX)),

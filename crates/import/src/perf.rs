@@ -1,5 +1,6 @@
-//! The text that `perf script` prints for a capture. Rules are PERF-n in
-//! docs/spec/import-stacks.md.
+//! The text that `perf script` prints for a capture. A sample is a header
+//! line, `COMM ID [CPU] TIME: [PERIOD] EVENT:`, and below it the frames of
+//! its call chain, the leaf first.
 
 use crate::PERF_EXPORT;
 use crate::demangle::demangle;
@@ -11,7 +12,8 @@ use std::collections::HashMap;
 
 pub(crate) const FORMAT: &str = "perf-script";
 
-/// PERF-6
+/// The most bytes that the command, the id and the event of a header may
+/// have together. A longer line is not a header.
 const MAX_HEADER_TEXT: usize = 128 * 1024;
 const MAX_DEPTH: usize = 1024;
 
@@ -54,7 +56,9 @@ fn stamped(line: &str) -> bool {
     })
 }
 
-/// PERF-4
+/// A sample header: `COMM ID [CPU] TIME: [PERIOD] EVENT: [FRAME]`. The time
+/// is the first token that reads as a timestamp, and the other parts are
+/// found around it. `None` when the line is not a header.
 fn header(line: &str) -> Option<Header<'_>> {
     let offset = |token: &str| token.as_ptr() as usize - line.as_ptr() as usize;
     let (stamp, time) = line
@@ -107,7 +111,10 @@ struct Frame<'a> {
     image: Option<&'a str>,
 }
 
-/// PERF-7, PERF-12, PERF-13
+/// A frame: `PC SYMBOL (IMAGE)`. The image is in the last pair of
+/// parentheses, with those inside it balanced. An offset `+0x..` at the end
+/// of the symbol is dropped, and a symbol that perf could not name is named
+/// by its address.
 fn frame(line: &str) -> Option<Frame<'_>> {
     let (pc, rest) = line.split_once(char::is_whitespace)?;
     let digits = pc.strip_prefix("0x").unwrap_or(pc);
@@ -154,7 +161,7 @@ fn module(image: &str) -> &str {
     name.strip_suffix(" (deleted)").unwrap_or(name)
 }
 
-/// DETECT-29
+/// The first line that is not blank and not a comment is a sample header.
 pub(crate) fn looks_like(text: &str) -> bool {
     text.lines()
         .map(str::trim)
@@ -173,23 +180,26 @@ fn not_an_event(line_number: usize) -> Flaw {
 
 pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     let mut builder = Builder::with_limits(FORMAT, limits);
-    // PERF-17
+    // a track is one command, id, idle CPU and event, compared as
+    // written: `52` and `51/52` are two tracks.
     let mut tracks = HashMap::<(&str, &str, Option<u64>, &str), TrackId>::new();
     let mut frames = Vec::new();
     let mut periods = false;
     let mut samples = 0u64;
-    // PERF-2
+    // indentation carries no meaning.
     let mut rows = lines(text)
         .map(|(line_number, line)| (line_number, line.trim()))
         .peekable();
     while let Some((line_number, line)) = rows.next() {
-        // PERF-3
+        // blank lines and comments are passed over between samples.
+        // inside a sample they end its call chain.
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
         let head = header(line).ok_or_else(|| not_an_event(line_number))?;
         periods |= head.period;
-        // PERF-8
+        // the call chain is the frame on the header line, if there is
+        // one, and every line up to a blank line, a comment or a header.
         frames.clear();
         if let Some(inline) = head.inline {
             frames.push(frame(inline).ok_or_else(|| not_an_event(line_number))?);
@@ -207,7 +217,7 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
             frames.push(frame(next).ok_or_else(|| not_an_event(at))?);
             rows.next();
         }
-        // PERF-10
+        // a sample has at least one frame.
         if frames.is_empty() {
             return Err(not_an_event(line_number));
         }
@@ -228,7 +238,6 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
         let track = if let Some(&track) = tracks.get(&key) {
             track
         } else {
-            // PERF-18
             let name = match idle {
                 Some(cpu) => format!("{} {} [CPU {cpu}]  {}", head.comm, head.id, head.event),
                 None => format!("{} {}  {}", head.comm, head.id, head.event),
@@ -240,11 +249,10 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
             tracks.insert(key, track);
             track
         };
-        // PERF-15, PERF-16
+        // every sample weighs 1, whatever its period.
         builder.point(track, head.time, 1, path).at(line_number)?;
         samples += 1;
     }
-    // PERF-21
     if samples == 0 {
         return Err(format!("no perf samples. Export with: {PERF_EXPORT}").into());
     }

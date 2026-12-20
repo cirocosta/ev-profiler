@@ -6,7 +6,9 @@ use evp_analysis::Costs;
 use evp_model::{Kind, TrackId, Unit};
 use serde::Serialize;
 
-/// JSON-OUT-4
+/// A selection as every answer describes it. `range` is in nanoseconds
+/// on the clock, or in weight on a track without one. `samples`,
+/// `marks` and `weight` are what the selection holds after the filter.
 #[derive(Clone, Debug, Serialize)]
 pub struct SelectionSummary<'a> {
     pub tracks: Vec<usize>,
@@ -22,9 +24,9 @@ pub struct SelectionSummary<'a> {
     pub marks: usize,
     pub weight: u64,
     pub filter: Option<Filter<'a>>,
-    /// JSON-OUT-13
+    /// the span that the selection was narrowed to, if any.
     pub during: Option<During<'a>>,
-    /// JSON-OUT-13
+    /// the windows, when the selection was narrowed to some.
     pub windows: Option<Windows>,
     /// whether the tracks were chosen for the user.
     #[serde(skip)]

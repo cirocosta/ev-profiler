@@ -118,7 +118,7 @@ impl Builder {
         Ok(())
     }
 
-    /// Intern a symbol. SYM-1: all four fields identify it.
+    /// Intern a symbol. All four fields identify it.
     pub fn symbol(&mut self, symbol: SymbolRef<'_>) -> Result<SymbolId, BuildError> {
         self.symbol_in(symbol, None)
     }
@@ -249,7 +249,6 @@ impl Builder {
                 sample: kind,
             });
         }
-        // SPAN-1
         if !track.spans.is_empty() {
             return Err(BuildError::SpansAndSamples {
                 track: track.name.to_string(),
@@ -299,7 +298,8 @@ impl Builder {
 
     /// `symbol` was open from `range.start` to `range.end` on an
     /// intervals track. The samples of the track follow from its spans
-    /// when the recording is done (SPAN-4).
+    /// when the recording is done: at every tick the innermost open
+    /// span runs alone.
     pub fn span(
         &mut self,
         track: TrackId,
@@ -356,7 +356,8 @@ impl Builder {
             }
             let id = TrackId(u32::try_from(index).expect("the track limit fits u32"));
             let mut spans = std::mem::take(&mut self.tracks[index].spans);
-            // SPAN-5. the sort is stable: of two with the same range
+            // in order of start, the outer of two that start together
+            // first. the sort is stable: of two with the same range
             // the one given first stays first, and is the outer.
             spans.sort_by_key(|span| (span.start, Reverse(span.end)));
             // the spans that are open, outermost first: where each
@@ -376,7 +377,8 @@ impl Builder {
                 }
                 let around = open.last().copied();
                 if let Some((end, path)) = around {
-                    // SPAN-2
+                    // it starts inside the one around it and ends after
+                    // it: the two cross, and spans of one track nest.
                     if span.end > end {
                         return Err(BuildError::Crossing {
                             track: self.tracks[index].name.to_string(),
@@ -503,8 +505,9 @@ impl Builder {
         for (text, id) in labels {
             texts[id.index()] = text;
         }
-        // TRACK-9. the preferred track moves down by the tracks dropped
-        // before it, and is forgotten if it was dropped itself.
+        // a track with neither samples nor marks is dropped. the
+        // preferred track moves down by the tracks dropped before it,
+        // and is forgotten if it was dropped itself.
         let used = |t: &Track| !t.samples.is_empty() || !t.marks.is_empty();
         let preferred = preferred
             .filter(|id| tracks.get(id.index()).is_some_and(used))
@@ -580,7 +583,7 @@ fn normalize(tracks: &mut [Track], mut earliest: Option<u64>) -> Result<u64, Bui
         for sample in &mut track.samples {
             sample.at -= origin;
             if track.kind == Kind::Intervals {
-                // CLOCK-6
+                // intervals of one track may touch and not overlap.
                 if sample.at < end {
                     return Err(BuildError::Overlap {
                         track: track.name.to_string(),
@@ -589,7 +592,7 @@ fn normalize(tracks: &mut [Track], mut earliest: Option<u64>) -> Result<u64, Bui
                 }
                 end = sample.at + sample.weight;
             } else if sample.at == u64::MAX {
-                // CLOCK-7
+                // the end of a point is its tick + 1, and that must fit.
                 return Err(BuildError::ClockOverflow);
             }
         }

@@ -18,7 +18,8 @@ pub struct SpanName<'a> {
     pub longest_ns: u64,
 }
 
-/// TEXT-17
+/// What `spans` answers without `--during`: the names that are shown,
+/// and how many there are.
 #[derive(Clone, Debug, Serialize)]
 pub struct SpanNames<'a> {
     pub names: Vec<SpanName<'a>>,
@@ -56,7 +57,8 @@ pub struct SpanRow {
     pub weight: u64,
 }
 
-/// TEXT-18
+/// What `spans --during` answers: the occurrences that are shown, in
+/// order of start, and how many there are.
 #[derive(Clone, Debug, Serialize)]
 pub struct SpanRows {
     pub rows: Vec<SpanRow>,

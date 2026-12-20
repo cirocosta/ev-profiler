@@ -1,5 +1,4 @@
 //! A zoomable window on an integer axis, and the ruler of a clock.
-//! Rules are AXIS-n in docs/spec/flame-timeline.md.
 //!
 //! The edges of the window are integers and are computed in integers, so
 //! they are exact at any distance from zero. Floating point only holds
@@ -8,7 +7,10 @@
 use std::fmt;
 use std::ops::Range;
 
-/// AXIS-1, AXIS-3
+/// A full range and the part of it that is shown. Neither is empty,
+/// and the shown range lies inside the full one. The two floats are
+/// kept between moves so that many small zoom or pan steps add up
+/// instead of each rounding to nothing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Axis {
     full: Range<u64>,
@@ -65,7 +67,8 @@ impl Axis {
     /// 1 zooms in. The pan is in widths of the shown range; above 0 it
     /// moves toward larger units.
     pub fn move_by(&mut self, anchor: f64, zoom: f64, pan: f64) {
-        // AXIS-6
+        // a zoom of 0 or less, or a value that is not finite, moves
+        // nothing: a NaN would stay in `span` and `residual`.
         if !(zoom.is_finite() && zoom > 0.0 && pan.is_finite() && anchor.is_finite()) {
             return;
         }
@@ -298,7 +301,7 @@ mod tests {
         );
     }
 
-    /// Worked example F, at an origin and at the far end of the axis.
+    /// The same moves at 0, at an origin and at the far end of the axis.
     #[test]
     fn moves_add_up_and_stay_inside() {
         for origin in [0, 1 << 40, u64::MAX - 1000] {
@@ -380,7 +383,7 @@ mod tests {
 
     #[test]
     fn edges_are_exact_and_units_invert_them() {
-        // worked example E: a chart of 100 columns over [0, 1000).
+        // a chart of 100 columns over [0, 1000).
         let shown = 0..1000;
         let edges: Vec<_> = [0, 4, 7, 9, 19, 1000]
             .iter()

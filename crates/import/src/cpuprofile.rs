@@ -1,5 +1,4 @@
 //! A V8 `.cpuprofile`, and the same profile carried by trace events.
-//! Rules are CPUPROFILE-n in docs/spec/import-chrome.md.
 //!
 //! A profile is a tree of call frames and a list of samples that name
 //! tree nodes. A trace delivers it in chunks, so [`CpuProfile`] collects
@@ -27,7 +26,7 @@ const SAMPLES: &str = "CPU samples";
 const DELTAS: &str = "CPU timeDeltas";
 const CHUNK: &str = "CPU profile chunk";
 
-/// CPUPROFILE-20
+/// What one profile may hold, over all its chunks.
 const MAX_NODES: usize = 2_000_000;
 const MAX_LINKS: usize = 2_000_000;
 const MAX_SAMPLES: usize = 4_000_000;
@@ -48,7 +47,7 @@ enum Reach {
 }
 
 /// microseconds as written, to whole nanoseconds. A sign is
-/// refused, also on zero (JSON-24).
+/// refused, also on zero.
 pub(crate) fn micros_to_nanos(text: &str) -> Option<u64> {
     match scaled(text, 3)? {
         (false, ns) => Some(ns),
@@ -56,15 +55,16 @@ pub(crate) fn micros_to_nanos(text: &str) -> Option<u64> {
     }
 }
 
-/// A node id: an integer from 0 to 4,294,967,295 (CPUPROFILE-4).
+/// A node id: an integer from 0 to 4,294,967,295.
 fn node_id(json: &mut Json<'_>) -> Result<u32, Flaw> {
     json.peek()?;
     let at = json.offset();
     u32::try_from(json.unsigned()?).map_err(|_| json.invalid_at(at))
 }
 
-/// a hit count or a delta is whole in any spelling
-/// (JSON-23). A delta may be negative (CPUPROFILE-14).
+/// a hit count or a delta is whole in any spelling: `10.0` and
+/// `1e1` are 10. A delta may be negative, because V8 can write samples
+/// slightly out of order.
 fn whole_number(json: &mut Json<'_>, signed: bool) -> Result<i128, Flaw> {
     json.peek()?;
     let at = json.offset();
@@ -92,8 +92,8 @@ fn times(
     })
 }
 
-/// The members of one profile object, set aside. JSON-37: when a member
-/// comes twice the last one counts.
+/// The members of one profile object, set aside. When a member comes
+/// twice the last one counts.
 #[derive(Default)]
 pub(crate) struct Members<'a> {
     nodes: Option<Json<'a>>,
@@ -104,7 +104,8 @@ pub(crate) struct Members<'a> {
 }
 
 impl<'a> Members<'a> {
-    /// Take the value of member `key`, or pass over it (CPUPROFILE-2).
+    /// Take the value of member `key`, or pass over it. A member that is
+    /// null is absent.
     fn take(&mut self, key: &str, json: &mut Json<'a>) -> Result<(), Flaw> {
         let slot = match key {
             "nodes" => &mut self.nodes,
@@ -151,7 +152,6 @@ pub(crate) struct Stats {
 
 impl Stats {
     pub fn notes(&self, notes: &mut Vec<String>) {
-        // CPUPROFILE-25
         if self.outside > 0 {
             notes.push(format!(
                 "CPU samples before startTime or after endTime ({}). They are kept at their \
@@ -159,7 +159,8 @@ impl Stats {
                 self.outside
             ));
         }
-        // CPUPROFILE-24
+        // `(idle)` stays an ordinary frame, so the totals match what other
+        // tools show for the file. the note says how much of it there is.
         if self.idle > 0 {
             notes.push(format!(
                 "{} of {} CPU samples are in (idle), where the thread ran nothing. They count \
@@ -184,12 +185,12 @@ struct Node {
 /// The nodes and samples of one profile, from one file or from the
 /// chunks of a trace in the order they apply.
 pub(crate) struct CpuProfile {
-    /// CPUPROFILE-20
+    /// how many more nodes, links and samples may come.
     node_budget: Budget,
     link_budget: Budget,
     sample_budget: Budget,
     nodes: Vec<Node>,
-    /// node id to position in `nodes`. ids are sparse (CPUPROFILE-5).
+    /// node id to position in `nodes`. ids are sparse.
     positions: HashMap<u32, u32>,
     /// `children`: the position of the parent and the id of the child.
     child_links: Vec<(u32, u32)>,
@@ -351,7 +352,8 @@ impl CpuProfile {
         Ok(())
     }
 
-    /// CPUPROFILE-10. Gives how many samples were read.
+    /// the `samples` array of a file or of one chunk: node ids. Gives
+    /// how many were read.
     fn samples(&mut self, mut json: Json<'_>) -> Result<usize, Flaw> {
         let before = self.samples.len();
         json.array()?;
@@ -362,7 +364,8 @@ impl CpuProfile {
         Ok(self.samples.len() - before)
     }
 
-    /// CPUPROFILE-11. Gives how many deltas were read.
+    /// the `timeDeltas` array: whole microseconds, one per sample. Gives
+    /// how many were read.
     fn deltas(&mut self, mut json: Json<'_>) -> Result<usize, Flaw> {
         let before = self.deltas.len();
         json.array()?;
@@ -381,7 +384,7 @@ impl CpuProfile {
 
     /// Add the nodes and samples of a file, or of one chunk of a trace.
     /// `beside` is the `timeDeltas` a chunk carries next to its profile
-    /// object, which comes first (TRACE-33).
+    /// object. It is used before the one inside the object.
     fn add(
         &mut self,
         builder: &mut Builder,
@@ -507,8 +510,9 @@ impl CpuProfile {
 
     /// the call path of a node. Paths are made on demand,
     /// from the nearest ancestor that has one, so each node is extended
-    /// once and CPUPROFILE-27 holds: the model refuses a path that is too
-    /// long, whatever the order of the nodes.
+    /// once. The model refuses a path that is too long, whatever the
+    /// order of the nodes, and only when a sample or a hit count needs it:
+    /// a branch that is too deep and never sampled is not refused.
     fn path(&mut self, builder: &mut Builder, node: usize) -> Result<PathId, BuildError> {
         self.walk.clear();
         let mut at = node;
@@ -534,7 +538,7 @@ impl CpuProfile {
     /// Check the profile and write it to one track of `builder`, which
     /// is made from `spec` with the kind the profile has. Gives false,
     /// and makes no track, when the profile holds no samples and no
-    /// positive hit count (CPUPROFILE-3). `start` is where the deltas
+    /// positive hit count. `start` is where the deltas
     /// count from.
     pub fn finish(
         mut self,
@@ -545,11 +549,12 @@ impl CpuProfile {
         stats: &mut Stats,
     ) -> Result<bool, Flaw> {
         self.link_nodes()?;
-        // in every mode.
+        // a sample that names no node is refused in every mode.
         for sample in &mut self.samples {
             *sample = *self.positions.get(sample).ok_or(MISSING)?;
         }
-        // CPUPROFILE-16
+        // timed: with deltas every sample is a point of weight 1, and the
+        // hit counts are not read.
         if !self.samples.is_empty() && self.timed == Some(true) {
             let (samples, deltas) = (take(&mut self.samples), take(&mut self.deltas));
             // nothing is written before every time is known to fit.
@@ -599,8 +604,9 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
 }
 
 fn decode(text: &str, limits: Limits, max_nodes: usize) -> Result<Profile, Flaw> {
-    // CPUPROFILE-2. a forced decoder finds its members itself (JSON-39),
-    // and reads the document to its end (JSON-14).
+    // the decoder finds its members itself, since a caller may name the
+    // format, and reads the document to its end: only whitespace may
+    // follow the object.
     let mut json = Json::new(text, PROFILE);
     let mut members = Members::default();
     json.object()?;
@@ -616,7 +622,8 @@ fn decode(text: &str, limits: Limits, max_nodes: usize) -> Result<Profile, Flaw>
     let spec = TrackSpec::new("JavaScript", Kind::Points, Unit::Samples);
     let mut stats = Stats::default();
     if !cpu.finish(&mut builder, spec, start.unwrap_or(0), end, &mut stats)? {
-        // CPUPROFILE-3
+        // a file that holds nothing is refused. inside a trace the same
+        // profile is only counted.
         return Err("the CPU profile has no samples and no positive hit counts".into());
     }
     let mut notes = Vec::new();

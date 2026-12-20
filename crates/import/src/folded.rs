@@ -1,5 +1,5 @@
-//! Folded stacks: one call path and a weight per line. Rules are
-//! FOLDED-n in docs/spec/import-stacks.md.
+//! Folded stacks: one call path and a weight per line. The frames of a
+//! path run root first, with a `;` between them.
 
 use crate::demangle::demangle;
 use crate::error::{AtLine, Flaw};
@@ -25,12 +25,12 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     // sorted file, and a shared frame needs no lookup.
     let mut last: Vec<(&str, PathId)> = Vec::new();
     for (line_number, line) in lines(text) {
-        // FOLDED-1
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        // FOLDED-2, FOLDED-3, FOLDED-11
+        // the weight follows the last whitespace of the line. separators
+        // before it stay with the stack and are trimmed with its last frame.
         let (stack, weight) = line
             .rsplit_once(char::is_whitespace)
             .and_then(|(stack, weight)| Some((stack, count(weight).filter(|&w| w > 0)?)))
@@ -38,7 +38,7 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
                 format!("line {line_number} needs a stack and a positive integer weight")
             })?;
         let mut path = PathId::ROOT;
-        // FOLDED-4, FOLDED-5
+        // frames run root first: the leftmost is the outermost caller.
         let mut depth = 0;
         for frame in stack.split(';') {
             let frame = frame.trim();

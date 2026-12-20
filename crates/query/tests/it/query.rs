@@ -1,5 +1,4 @@
-//! Picking a selection and the answers that are printed. Rule ids are
-//! from docs/spec/cli.md and docs/spec/model.md.
+//! Picking a selection and the answers that are printed.
 // fixtures name a builder, tracks, a profile and symbols with one letter.
 #![allow(clippy::many_single_char_names)]
 
@@ -78,7 +77,7 @@ fn with(tracks: Tracks) -> Pick<'static> {
 }
 
 #[test]
-fn pick_tracks_by_default_by_number_and_all() {
+fn tracks_by_default_by_number_and_all() {
     let p = threads();
     // the most samples. no format preference here.
     let picked = pick(&p, &Pick::default()).unwrap();
@@ -88,7 +87,7 @@ fn pick_tracks_by_default_by_number_and_all() {
     let picked = pick(&p, &with(Tracks::Numbers(vec![2, 1, 2]))).unwrap();
     assert_eq!(numbers(&picked), [2, 1]);
     assert!(!picked.default);
-    // PICK-5
+    // the tracks that measure the same and were not selected.
     let picked = pick(&p, &with(Tracks::Numbers(vec![1]))).unwrap();
     assert_eq!(
         picked
@@ -98,7 +97,7 @@ fn pick_tracks_by_default_by_number_and_all() {
             .collect::<Vec<_>>(),
         [2]
     );
-    // PICK-1
+    // a number that no track of the recording has.
     for number in [0, 5] {
         let error = pick(&p, &with(Tracks::Numbers(vec![1, number]))).unwrap_err();
         assert_eq!(error, PickError::Track { number, count: 4 });
@@ -117,7 +116,7 @@ fn pick_tracks_by_default_by_number_and_all() {
 }
 
 #[test]
-fn pick_the_format_s_preference_wins_and_all_follows_it() {
+fn the_format_s_preference_wins_and_all_follows_it() {
     let mut b = Builder::new("test");
     let f = b.symbol(SymbolRef::new("f")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -144,7 +143,7 @@ fn pick_the_format_s_preference_wins_and_all_follows_it() {
 }
 
 #[test]
-fn pick_a_range_is_on_the_clock_and_needs_one() {
+fn a_range_is_on_the_clock_and_needs_one() {
     let p = threads();
     let ranged = |(start, end), tracks| {
         pick(
@@ -172,7 +171,7 @@ fn pick_a_range_is_on_the_clock_and_needs_one() {
         let error = ranged(range, Tracks::Default).unwrap_err();
         assert_eq!(error, PickError::Outside { duration: 31 }, "{range:?}");
     }
-    // PICK-8
+    // a track without a clock takes no range.
     let error = ranged((None, Some(6)), Tracks::Numbers(vec![3])).unwrap_err();
     let needs = ClockFor::Range;
     assert_eq!(
@@ -202,7 +201,7 @@ fn pick_a_range_is_on_the_clock_and_needs_one() {
 }
 
 #[test]
-fn json_out_the_recording_and_the_selection_as_values() {
+fn the_recording_and_the_selection_as_values() {
     let p = threads();
     let asked = Pick {
         tracks: Tracks::Numbers(vec![2]),
@@ -271,7 +270,7 @@ fn work() -> Profile {
 }
 
 #[test]
-fn text_functions_in_an_order_with_the_count_of_all() {
+fn functions_in_an_order_with_the_count_of_all() {
     let p = work();
     let costs = Costs::of(&pick(&p, &Pick::default()).unwrap().selection);
     let rows = |sort, own_only, limit| {
@@ -311,7 +310,7 @@ fn text_functions_in_an_order_with_the_count_of_all() {
 }
 
 #[test]
-fn text_the_tree_is_cut_by_weight_depth_and_rows_and_says_what_it_left() {
+fn the_tree_is_cut_by_weight_depth_and_rows_and_says_what_it_left() {
     let p = work();
     let costs = Costs::of(&pick(&p, &Pick::default()).unwrap().selection);
     let rows = |cut| {
@@ -399,7 +398,7 @@ fn text_the_tree_is_cut_by_weight_depth_and_rows_and_says_what_it_left() {
 }
 
 #[test]
-fn text_callers_start_at_hot_functions_and_walk_outward() {
+fn callers_start_at_hot_functions_and_walk_outward() {
     let p = work();
     let costs = Costs::of(&pick(&p, &Pick::default()).unwrap().selection);
     let rows = |function: &str, cut| {
@@ -470,7 +469,7 @@ fn text_callers_start_at_hot_functions_and_walk_outward() {
 }
 
 #[test]
-fn text_functions_add_up_by_module_and_a_stack_counts_once() {
+fn functions_add_up_by_module_and_a_stack_counts_once() {
     use evp_model::PathId;
     use evp_query::{GroupBy, groups};
     let mut b = Builder::new("test");
@@ -527,7 +526,7 @@ fn text_functions_add_up_by_module_and_a_stack_counts_once() {
 }
 
 #[test]
-fn text_the_heaviest_stacks_from_the_leaf_outward() {
+fn the_heaviest_stacks_from_the_leaf_outward() {
     let p = work();
     let costs = Costs::of(&pick(&p, &Pick::default()).unwrap().selection);
     let rows = |limit, depth| {
@@ -563,7 +562,7 @@ fn text_the_heaviest_stacks_from_the_leaf_outward() {
 }
 
 #[test]
-fn text_folded_output_reads_back_as_folded_stacks() {
+fn folded_output_reads_back_as_folded_stacks() {
     let p = stacks(&[
         ("main;a b;x;y", 3),
         ("main", 2),
@@ -894,7 +893,7 @@ fn diff_what_cannot_be_compared() {
     )
     .unwrap();
     assert_eq!(out.changed, 2);
-    // DIFF-7
+    // an empty selection has no shares: it compares by weight only.
     let asked = Pick {
         tracks: Tracks::Numbers(vec![1]),
         focus: Some("nothing"),

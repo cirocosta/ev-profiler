@@ -7,7 +7,8 @@ use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
-/// JSON-OUT-5
+/// A function as an answer names it. `module` and `file` may be empty,
+/// and a `line` of 0 is not known.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Function<'a> {
     pub name: &'a str,
@@ -27,7 +28,8 @@ impl<'a> From<&'a Symbol> for Function<'a> {
     }
 }
 
-/// JSON-OUT-6
+/// What `summary` and `top` answer: functions with their costs, in the
+/// order of `sort`.
 #[derive(Clone, Debug, Serialize)]
 pub struct Functions<'a> {
     #[serde(serialize_with = "super::ser::sort")]
@@ -93,7 +95,8 @@ pub enum GroupBy {
     File,
 }
 
-/// JSON-OUT-12
+/// What `top --by` answers in place of functions: one row per module
+/// or per file.
 #[derive(Clone, Debug, Serialize)]
 pub struct Groups<'a> {
     pub by: GroupBy,
@@ -116,7 +119,7 @@ pub struct GroupRow<'a> {
 
 /// the functions of a selection added up by module or by
 /// file. A group's total counts a stack once, however many of the
-/// group's functions are on it (COST-10).
+/// group's functions are on it.
 pub fn groups<'a>(
     profile: &'a Profile,
     costs: &Costs,

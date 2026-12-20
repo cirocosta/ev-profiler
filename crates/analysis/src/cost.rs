@@ -84,20 +84,22 @@ impl Costs {
     }
 
     /// Compute again for another selection, keeping the allocations.
-    /// The work follows the samples of the selection and the paths
-    /// that they and their callers are on, not the paths of the
-    /// recording.
+    /// For a selection that holds few samples the work follows those
+    /// samples and the paths that they and their callers are on. For
+    /// one that holds at least half as many samples as the recording
+    /// has paths, a pass over every path is cheaper and is what runs.
     pub fn rebuild(&mut self, selection: &Selection<'_>) {
         let profile = selection.profile();
         let n = profile.path_count();
         self.forget(profile);
-        // COST-1, SEL-12
+        // each sample gives its own path what it weighs inside each
+        // window, added up over the windows.
         for track in selection.tracks() {
             let mut counted = 0;
             for window in selection.windows() {
                 self.marks += track.marks_in(window).len();
                 let inside = track.samples_in(window);
-                // SEL-13
+                // a sample that reaches into two windows is one sample.
                 let again = seen_before(&mut counted, &inside);
                 self.unfiltered.samples += inside.len() - again;
                 let mut kept = 0;
@@ -199,7 +201,7 @@ impl Costs {
             self.children[(*start + *count) as usize] = path;
             *count += 1;
         }
-        // COST-4
+        // the children of a path, heaviest first, then by id.
         let paths = &self.paths;
         for path in [PathId::ROOT].iter().chain(&self.touched) {
             let (start, count) = self.kids[path.index()];
@@ -210,7 +212,9 @@ impl Costs {
                 });
             }
         }
-        // COST-7
+        // by own cost, then by total, largest first, then by id. the
+        // functions with an own cost are then at the head, which is
+        // what `hot` counts.
         let symbols = &self.symbols;
         self.functions.sort_unstable_by_key(|f| {
             let cost = symbols[f.index()].cost;

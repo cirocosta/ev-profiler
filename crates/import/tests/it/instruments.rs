@@ -1,6 +1,5 @@
 //! Instruments Time Profiler XML, written by hand in the layout that
-//! `xctrace export` gives. Rule ids are from
-//! docs/spec/import-instruments.md.
+//! `xctrace export` gives.
 // fixtures name a profile and tracks with one letter.
 #![allow(clippy::many_single_char_names)]
 
@@ -9,7 +8,7 @@ use evp_model::{BuildError, Kind, Limit, PathId, Profile, Track, Unit};
 use std::fmt::Write;
 use std::time::{Duration, Instant};
 
-/// The complete row of "Format facts".
+/// One complete row, as `xctrace export` writes it.
 const ROW: &str = r#"<row>
   <sample-time id="1" fmt="00:00.000.001">9007199254740993</sample-time>
   <thread id="2" fmt="Main (0x1) (demo, pid: 6)">
@@ -29,13 +28,15 @@ const ROW: &str = r#"<row>
   </tagged-backtrace>
 </row>"#;
 
-/// The rows of XML-35, which follow [`ROW`].
+/// Two more rows, which follow [`ROW`] and refer to what it defines. The
+/// first has an earlier time, the second another thread.
 const MORE: &str = r#"<row><sample-time>9007199254740992</sample-time><thread ref="2"/>
   <weight ref="8"/><tagged-backtrace ref="9"/></row>
 <row><sample-time ref="1"/><thread fmt="渲染 &amp; UI"><process ref="4"/></thread>
   <weight>42</weight><tagged-backtrace ref="9"/></row>"#;
 
-/// The rows of XML-26.
+/// A frame that has only an address, and a row with a `sentinel` where
+/// its backtrace would be.
 const BARE: &str = r#"<row><sample-time>2</sample-time><thread id="23"><process fmt="demo"/><tid>5</tid></thread>
   <sentinel/><weight>2</weight>
   <tagged-backtrace><frame addr="0x123"/></tagged-backtrace></row>
@@ -169,9 +170,10 @@ fn xml_the_complete_row_becomes_one_point() {
             ("start", "demo", "a&b.rs", 0)
         ]
     );
-    // XML-36
+    // every import of a time profile has this note.
     assert_eq!(p.notes(), [NOTE]);
-    // XML-46
+    // the track says which thread it is. the `(6)` that ends the name
+    // of the process is its id and is left out.
     let thread = t.thread();
     assert_eq!(
         (thread.pid, thread.tid, &*thread.process),
@@ -299,7 +301,7 @@ fn xml_what_a_row_must_hold() {
             "{column}"
         );
     }
-    // XML-26
+    // neither a backtrace nor a sentinel.
     let bare = change(whole, "<backtrace><frame name=\"f\"/></backtrace>", "");
     assert_eq!(
         error(&table(&format!("{whole}\n{bare}"))),
@@ -359,7 +361,7 @@ fn xml_numbers_are_unsigned_integers_of_64_bits() {
         (i128::from(u64::MAX - 1), u64::MAX)
     );
     assert_eq!((t.thread().tid, t.thread().pid), (Some(u64::MAX), Some(7)));
-    // text may come in pieces, around comments and in CDATA (XML-50).
+    // text may come in pieces, around comments and in CDATA.
     let pieces = sample("12<!-- c -->3", "<![CDATA[4]]>5", "&#49;", "1<?pi?>");
     let p = read(&pieces).unwrap();
     assert_eq!((p.origin(), p.tracks()[0].total()), (123, 45));
@@ -1056,7 +1058,7 @@ fn xml_messages_name_the_export_command() {
         "multiple Time Profiler tables (schema time-profile). Export one run with: {EXPORT}"
     );
     for (text, message) in [
-        // XML-3
+        // the root is not `trace-query-result`, or it is not alone.
         ("<trace-toc/>".to_owned(), &expected),
         (
             "<trace-toc><run number=\"1\"/></trace-toc>".to_owned(),
@@ -1070,7 +1072,7 @@ fn xml_messages_name_the_export_command() {
         ),
         (String::new(), &expected),
         (format!("{}<other/>", table(ROW)), &expected),
-        // XML-8
+        // not exactly one table of time profiles.
         ("<trace-query-result/>".to_owned(), &none),
         (document(&node("time-sample", ROW)), &none),
         (change(&table(ROW), "time-profile", "time-sample"), &none),
@@ -1135,7 +1137,7 @@ fn xml_only_rows_after_a_time_profile_schema_are_read() {
     assert_eq!(track_names(&p).len(), 2);
     assert_eq!(p.tracks()[0].total(), 2_000_002);
 
-    // XML-4
+    // a child of the root that is not a `node`.
     for child in [
         "<row/>",
         "<schema name=\"time-profile\"/>",
@@ -1216,7 +1218,7 @@ fn xml_what_the_document_may_hold() {
     );
 
     for (text, message) in [
-        // XML-11
+        // XML that is not well formed.
         (
             change(&base, "</node>", ""),
             "invalid XML at line 23, column 1",
@@ -1234,7 +1236,7 @@ fn xml_what_the_document_may_hold() {
             change(&base, "<row>", "</row><row>"),
             "invalid XML at line 4, column 1",
         ),
-        // XML-12
+        // the document ends while elements are open.
         (
             change(&base, "</trace-query-result>", ""),
             "truncated XML at line 24, column 1",
@@ -1243,7 +1245,8 @@ fn xml_what_the_document_may_hold() {
             base[..base.find("<frame ref").unwrap() + 9].to_owned(),
             "truncated XML at line 16, column 14",
         ),
-        // XML-9
+        // a document type declaration, or an entity that only one could
+        // define.
         (
             format!("<!DOCTYPE example>{base}"),
             "a document type declaration is not allowed at line 1, column 1",
@@ -1905,8 +1908,8 @@ fn signpost_two_exports_of_one_run_in_one_file() {
         other.starts_with("expected an xctrace XML export"),
         "{other}"
     );
-    // XML-55 holds for an export of time profiles: its second table is
-    // not taken for signposts.
+    // in an export of time profiles a table without a schema is still
+    // refused: it is not taken for signposts.
     let unnamed = error(&document(&format!(
         "{}<node>{}</node>",
         node("time-profile", ROW),

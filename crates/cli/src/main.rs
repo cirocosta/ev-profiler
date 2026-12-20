@@ -1,5 +1,5 @@
 //! The command line. It reads recordings, asks the model one question
-//! and prints the answer as text or JSON. Rules are in docs/spec/cli.md.
+//! and prints the answer as text or JSON.
 
 mod args;
 mod markdown;
@@ -34,7 +34,9 @@ fn at(path: &Path, error: impl std::fmt::Display) -> Failure {
     Failure(format!("{path}: {error}"))
 }
 
-/// CMD-4, CMD-13
+/// Read one recording: standard input for `-`, an Instruments `.trace`
+/// bundle for a directory, and else a file. `run` is the run of a
+/// bundle, and a mistake for anything else.
 fn load(path: &Path, format: Option<Format>, run: Option<u32>) -> Result<Profile, Failure> {
     let options = Options {
         format,
@@ -87,7 +89,7 @@ const REPORT_STACKS: usize = 5;
 const REPORT_STACK_DEPTH: usize = 6;
 
 /// What a command says of one selection. It is one value with two
-/// renderings: the member of this name in the JSON form (JSON-OUT-2),
+/// renderings: the member of this name in the JSON form,
 /// and the text that `text::answer` writes.
 #[derive(Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -281,7 +283,8 @@ enum View {
     Occurrences,
 }
 
-/// JSON-OUT-2
+/// The JSON form of a command about one selection: the members that
+/// every command has, then the answer under its own name.
 #[derive(Serialize)]
 struct Single<'a> {
     schema: u32,
@@ -292,7 +295,8 @@ struct Single<'a> {
     answer: Answer<'a>,
 }
 
-/// TEXT-17, JSON-OUT-13
+/// The JSON form of `spans` without `--during`. It makes no selection,
+/// so it has none.
 #[derive(Serialize)]
 struct SpansOut<'a> {
     schema: u32,
@@ -323,7 +327,9 @@ struct FormatsOut {
     formats: Vec<&'static str>,
 }
 
-/// JSON-OUT-1
+/// One JSON object and a line feed. Members keep the order of the
+/// fields, and every number is an integer: a share is for the reader
+/// to compute.
 fn json(value: &impl Serialize) -> String {
     let mut text = serde_json::to_string_pretty(value).expect("plain values serialize");
     text.push('\n');

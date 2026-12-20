@@ -1,5 +1,4 @@
 //! Instruments `.trace` bundles, read through `xctrace export`.
-//! Rules are BUNDLE-n in docs/spec/import-instruments.md.
 //!
 //! A bundle is a directory in a format that only Xcode reads. Nothing
 //! in it is opened here: the path goes to `xctrace`, and what comes
@@ -38,12 +37,12 @@ pub struct Xctrace {
     /// the developer directory to run it with, when it is not the
     /// active one.
     pub developer_dir: Option<PathBuf>,
-    /// BUNDLE-9, BUNDLE-10
+    /// how long one export may take and how much it may print.
     pub bounds: Bounds,
 }
 
 impl Xctrace {
-    /// BUNDLE-9, BUNDLE-10
+    /// the bounds of one export unless the caller changes them.
     pub const BOUNDS: Bounds = Bounds {
         timeout: Duration::from_secs(120),
         max_bytes: 256 * 1024 * 1024,
@@ -58,7 +57,13 @@ impl Xctrace {
         Self::locate_with(Path::new("/usr/bin/xcrun"), fallback)
     }
 
-    /// BUNDLE-19, with `xcrun` and the usual place of Xcode given.
+    /// [`Xctrace::locate`], with `xcrun` and the usual place of Xcode
+    /// given. `xcrun --find` names the tool, and the tool is then run
+    /// itself: `xcrun` would start it and wait, and a call that
+    /// stopped `xcrun` at a bound would leave the tool running. When
+    /// `xcrun` fails and `fallback` holds an `xctrace`, that one is
+    /// the tool, and it runs with `fallback` as its developer
+    /// directory.
     pub fn locate_with(xcrun: &Path, fallback: Option<&Path>) -> Result<Self, ExportError> {
         let found = capture(Command::new(xcrun).args(["--find", "xctrace"]), FIND);
         let active = found.and_then(|path| {
@@ -107,7 +112,7 @@ impl Xctrace {
 #[derive(Debug)]
 pub struct Exported {
     /// the time profile, and after it the signposts, each when it was
-    /// read (BUNDLE-18): one document after the other.
+    /// read: one document after the other.
     pub xml: Vec<u8>,
     /// whether the run has a time profile.
     pub time_profile: bool,
@@ -128,15 +133,18 @@ pub enum Signposts {
 
 #[derive(Debug)]
 pub enum ExportError {
-    /// BUNDLE-2
+    /// not on macOS, where alone a bundle can be read. Nothing was
+    /// looked at and no process was started.
     NotMac,
-    /// BUNDLE-3
+    /// the path could not be made absolute with its links resolved.
     Resolve(io::Error),
-    /// BUNDLE-4
+    /// the path is not a directory whose extension is `trace`. No
+    /// process was started.
     NotBundle,
-    /// BUNDLE-19
+    /// the tool was not found: what `xcrun --find xctrace` failed with.
     Locate(RunError),
-    /// BUNDLE-8 to BUNDLE-11
+    /// an export could not be started, took too long, printed too much
+    /// or failed.
     Run(RunError),
     /// the bundle holds these runs, and none was chosen.
     AmbiguousRun(Vec<u32>),
@@ -222,8 +230,8 @@ fn no_table(error: &RunError) -> bool {
 }
 
 /// One run of a bundle as the XML that `xctrace export` writes: the
-/// time profile, and after it the signposts, each when the run has it
-/// (BUNDLE-18, BUNDLE-20). Without `run`, the bundle must hold one run.
+/// time profile, and after it the signposts, each when the run has it.
+/// Without `run`, the bundle must hold one run.
 pub fn export_run(
     bundle: &Path,
     run: Option<u32>,

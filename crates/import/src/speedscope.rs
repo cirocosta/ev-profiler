@@ -1,5 +1,6 @@
-//! speedscope files. Rules are SPEEDSCOPE-n in
-//! docs/spec/import-speedscope.md.
+//! speedscope files: a table of frames that all profiles share, and
+//! profiles that are sampled (stacks and weights) or evented (frames
+//! that open and close).
 //!
 //! The document is walked three times. The first walk finds `shared`
 //! and `profiles` and checks the syntax to the end. The second reads
@@ -17,11 +18,11 @@ use evp_model::{
 
 pub(crate) const FORMAT: &str = "speedscope";
 
-/// SPEEDSCOPE-35
+/// the most frames that the shared table may hold.
 const MAX_FRAMES: usize = 500_000;
 /// samples and events of all profiles together.
 const MAX_ITEMS: u32 = 4_000_000;
-/// SPEEDSCOPE-7
+/// the most bytes in the `file` of a frame.
 const MAX_FILE_BYTES: usize = 65_536;
 
 /// a time keeps this many decimals below a nanosecond
@@ -34,7 +35,7 @@ const MAX_WHOLE: u128 = (1 << 64) - 1;
 const OVERFLOW: &str = "speedscope clock range or weight overflow";
 const OUTSIDE: &str = "speedscope frame index outside shared.frames";
 
-/// Whole ticks or units, half up (SPEEDSCOPE-14).
+/// Whole ticks or units, half up.
 fn round(grains: u128, grain: u128) -> Result<u64, Flaw> {
     let whole = grains / grain + u128::from(grains % grain >= grain.div_ceil(2));
     u64::try_from(whole).map_err(|_| OVERFLOW.into())
@@ -199,9 +200,9 @@ struct Reader {
     /// the frames of the evented profile that is being
     /// read, in the order they opened.
     spans: Vec<(std::ops::Range<u64>, SymbolId)>,
-    /// SPEEDSCOPE-21
+    /// `[no stack]`, once an empty stack was charged to it.
     no_stack: Option<SymbolId>,
-    /// SPEEDSCOPE-20
+    /// samples with a weight above zero whose record came out as 0.
     rounded_away: u64,
     /// a sampled profile was put on the clock.
     laid_out: bool,
@@ -235,7 +236,9 @@ impl Reader {
         Ok(())
     }
 
-    /// SPEEDSCOPE-5, SPEEDSCOPE-38, SPEEDSCOPE-39
+    /// one frame of the table as a symbol: its name, file and line. A
+    /// blank name is `(anonymous)`. Frames that agree in all three are one
+    /// symbol, whatever their `col`.
     fn frame(&mut self, json: &mut Json<'_>) -> Result<SymbolId, Flaw> {
         json.object()?;
         let brace = json.offset() - 1;
@@ -268,7 +271,7 @@ impl Reader {
 
     /// the header of the next profile.
     /// Its track is made here, so the model's limit on tracks bounds
-    /// the headers that are kept (LIMIT-1).
+    /// the headers that are kept.
     fn header<'a>(&mut self, json: &mut Json<'a>) -> Result<Header<'a>, Flaw> {
         json.object()?;
         let brace = json.offset() - 1;
@@ -299,7 +302,7 @@ impl Reader {
             _ => return Err("speedscope profile type must be sampled or evented".into()),
         };
         let scale = Scale::of(&unit).ok_or("expected a speedscope time unit, bytes or none")?;
-        // SPEEDSCOPE-15
+        // both may lie below zero.
         let (start, end) = (scale.signed(start)?, scale.signed(end)?);
         if start > end {
             return Err("speedscope endValue precedes startValue".into());
@@ -312,13 +315,13 @@ impl Reader {
         } else {
             Body::Evented(events.ok_or("speedscope evented profile needs events")?)
         };
-        // SPEEDSCOPE-12, SPEEDSCOPE-41
+        // with a time unit the samples are points on the shared clock and
+        // the events are intervals. bytes and counts have no clock.
         let kind = match (scale.timed(), &body) {
             (true, Body::Sampled { .. }) => Kind::Points,
             (true, Body::Evented(_)) => Kind::Intervals,
             (false, _) => Kind::Aggregate,
         };
-        // SPEEDSCOPE-11
         let name = if name.trim().is_empty() {
             "(unnamed)"
         } else {
@@ -352,7 +355,7 @@ impl Reader {
         }
         self.clock = Self::clock(&headers)?;
         for (i, header) in headers.iter().enumerate() {
-            // SPEEDSCOPE-43
+            // the profile that the file calls active is the preferred track.
             if active == Some(i) {
                 self.builder.prefer(header.track);
             }
@@ -387,7 +390,8 @@ impl Reader {
         Ok(())
     }
 
-    /// SPEEDSCOPE-9
+    /// the place of a frame in the table. An index at or past its end
+    /// is refused.
     fn index(&self, index: u64) -> Result<usize, Flaw> {
         usize::try_from(index)
             .ok()
@@ -433,7 +437,10 @@ impl Reader {
         Ok(self.builder.push(PathId::ROOT, symbol)?)
     }
 
-    /// SPEEDSCOPE-16 to SPEEDSCOPE-24, SPEEDSCOPE-41
+    /// a sampled profile, one stack and one weight at a time. The weights
+    /// are summed exactly and the sum is rounded after each sample, so the
+    /// records add up to the rounded total and no drift builds up. With a
+    /// time unit a sample stands at `startValue` plus the weights before it.
     fn sampled(
         &mut self,
         profile: &Header<'_>,
@@ -446,7 +453,8 @@ impl Reader {
         samples.array()?;
         weights.array()?;
         loop {
-            // SPEEDSCOPE-47
+            // the two lists are read side by side, so unequal lengths
+            // show when one ends before the other.
             let more = samples.element()?;
             if weights.element()? != more {
                 return Err("speedscope samples and weights must have equal lengths".into());
@@ -457,7 +465,7 @@ impl Reader {
             self.spend()?;
             let path = self.path(&mut samples)?;
             let weight = scale.exact(weights.number()?)?;
-            // SPEEDSCOPE-18, JSON-24
+            // a leading `-` makes a weight negative, `-0` included.
             if weight.negative {
                 return Err("negative speedscope sample weight".into());
             }
@@ -466,7 +474,8 @@ impl Reader {
             let upto = round(total, scale.grain)?;
             let record = upto - rounded;
             rounded = upto;
-            // SPEEDSCOPE-20, SPEEDSCOPE-44
+            // a weight that was written as more than zero and left no
+            // record is counted for a note. a weight of exactly 0 is not.
             if record == 0 && (weight.magnitude > 0 || !weight.exact) {
                 self.rounded_away += 1;
             }
@@ -521,7 +530,9 @@ impl Reader {
         Ok((opens, index, scale.signed(at)?))
     }
 
-    /// SPEEDSCOPE-25 to SPEEDSCOPE-30
+    /// an evented profile. `O` opens a frame inside the innermost open
+    /// one and `C` closes it. Between two events the innermost open frame
+    /// owns the stretch.
     fn evented(&mut self, profile: &Header<'_>, mut events: Json<'_>) -> Result<(), Flaw> {
         let Header { track, scale, .. } = *profile;
         self.open.clear();
@@ -540,7 +551,8 @@ impl Reader {
                 );
             }
             floor = at;
-            // SPEEDSCOPE-27
+            // on the clock a place is a tick. without a clock it is
+            // counted from the profile's own `startValue`.
             let now = if scale.timed() {
                 self.clock.tick(at)?
             } else {
@@ -582,7 +594,7 @@ impl Reader {
         // so the spans are given in the order they opened.
         for (range, symbol) in self.spans.drain(..) {
             if range.is_empty() {
-                // SPEEDSCOPE-30
+                // a call that opens and closes on one tick is a mark.
                 self.builder.mark(track, range.start, symbol)?;
             } else {
                 self.builder.span(track, range, symbol, None)?;
@@ -596,21 +608,18 @@ impl Reader {
     }
 
     fn finish(mut self) -> Result<Profile, Flaw> {
-        // SPEEDSCOPE-41
         if self.laid_out {
             self.builder.note(
                 "Sampled profiles hold no timestamps. \
                  Each sample is placed at startValue plus the weights before it.",
             );
         }
-        // SPEEDSCOPE-42
         if self.clock.origin < 0 {
             self.builder.note(
                 "The file's clock starts below zero. \
                  Times are counted from its earliest startValue.",
             );
         }
-        // SPEEDSCOPE-34
         if self.rounded_away > 0 {
             self.builder.note(format!(
                 "Positive sample weights rounded to zero nanoseconds ({})",
@@ -632,12 +641,12 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
             "shared" => shared = member(&mut json, "speedscope shared.frames")?,
             "profiles" => profiles = member(&mut json, "speedscope profiles")?,
             "activeProfileIndex" => active = profile_index(&mut json)?,
-            // SPEEDSCOPE-2
+            // `$schema` is not checked, and no other member is read.
             _ => json.skip()?,
         }
     }
     json.end()?;
-    // JSON-10
+    // both are needed, and `shared` is asked for first.
     let shared = shared.ok_or("speedscope needs shared.frames")?;
     let profiles = profiles.ok_or("speedscope needs profiles")?;
     let mut reader = Reader {

@@ -1,4 +1,4 @@
-//! The bottom-up view. Rule ids are from docs/spec/model.md.
+//! The bottom-up view.
 // fixtures name a builder, a track, a profile and symbols with one letter.
 #![allow(clippy::many_single_char_names)]
 
@@ -64,7 +64,7 @@ fn shape(rows: &[Caller]) -> Vec<(usize, SymbolId, u64)> {
 }
 
 #[test]
-fn call_rows_group_leaves_by_the_next_caller_out() {
+fn rows_group_leaves_by_the_next_caller_out() {
     let (p, [a, b, c, f, g], [heavy, light, recursive, child, ..]) = mixed();
     let all = costs(&p, None);
     let rows = flatten(&p, &all);
@@ -101,7 +101,7 @@ fn call_rows_group_leaves_by_the_next_caller_out() {
 }
 
 #[test]
-fn call_a_range_narrows_the_rows_and_an_empty_one_has_none() {
+fn a_range_narrows_the_rows_and_an_empty_one_has_none() {
     let (p, [_, b, _, f, _], _) = mixed();
     let cut = costs(&p, Some(1..2));
     let rows = flatten(&p, &cut);
@@ -117,7 +117,7 @@ fn call_a_range_narrows_the_rows_and_an_empty_one_has_none() {
 }
 
 #[test]
-fn call_a_path_that_ends_at_the_row_keeps_its_weight_on_the_row() {
+fn a_path_that_ends_at_the_row_keeps_its_weight_on_the_row() {
     let mut b = Builder::new("test");
     let t = b.track(track("t", Kind::Aggregate, Unit::Count)).unwrap();
     let work = b.symbol(sym("work")).unwrap();
@@ -186,7 +186,7 @@ fn a_deep_recursion_adds_one_row_per_level() {
 }
 
 #[test]
-fn call_a_wide_level_groups_by_symbol_and_orders_by_weight() {
+fn a_wide_level_groups_by_symbol_and_orders_by_weight() {
     const WIDTH: usize = 4096;
     let mut b = Builder::new("wide");
     let t = b.track(track("t", Kind::Aggregate, Unit::Count)).unwrap();

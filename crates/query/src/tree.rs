@@ -6,7 +6,7 @@ use evp_analysis::{Callers, Costs};
 use evp_model::{Profile, Symbol};
 use serde::Serialize;
 
-/// How far a tree is printed (CMD-9).
+/// How far a tree is printed.
 #[derive(Clone, Copy, Debug)]
 pub struct Cut {
     /// rows below this weight are left out.
@@ -37,7 +37,9 @@ impl Omitted {
     }
 }
 
-/// JSON-OUT-7
+/// What `tree` answers. Rows are in depth-first order, so the parent of
+/// a row is the nearest row above it with a smaller depth. The
+/// selection total is not a row.
 #[derive(Clone, Debug, Serialize)]
 pub struct Tree<'a> {
     pub min_weight: u64,
@@ -98,7 +100,8 @@ pub fn tree<'a>(profile: &'a Profile, costs: &Costs, cut: Cut) -> Tree<'a> {
     tree
 }
 
-/// JSON-OUT-8
+/// What `callers` answers. A row of depth 0 is a starting function, and
+/// the rows under it are its callers, the nearest first.
 #[derive(Clone, Debug, Serialize)]
 pub struct CallerRows<'a> {
     pub min_weight: u64,
@@ -118,8 +121,7 @@ pub struct CallerRow<'a> {
 }
 
 /// functions with a cost of their own and, under each, the
-/// chains of callers. `starts` says which functions may start a chain
-/// (CMD-10).
+/// chains of callers. `starts` says which functions may start a chain.
 pub fn callers<'a>(
     profile: &'a Profile,
     costs: &Costs,

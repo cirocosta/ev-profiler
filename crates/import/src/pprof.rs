@@ -1,5 +1,4 @@
 //! pprof: the profile message of Go's runtime and of the pprof tool.
-//! Rules are in docs/spec/import-pprof.md.
 //!
 //! A writer may put the string table last, so the message is first cut
 //! into its tables and only then resolved.
@@ -196,7 +195,9 @@ impl<'a> Tables<'a> {
         Ok(())
     }
 
-    /// PPROF-7, PPROF-8
+    /// The string at `index`. Bytes that are not UTF-8 are read with
+    /// replacement characters. An index that is negative or past the table
+    /// is an error.
     fn string(&self, index: i64) -> Result<std::borrow::Cow<'a, str>, Flaw> {
         usize::try_from(index)
             .ok()
@@ -223,7 +224,9 @@ pub(crate) fn looks_like(bytes: &[u8]) -> bool {
     }
 }
 
-/// PPROF-11
+/// The unit of a track and the factor that scales its values to it, from
+/// the unit string of the sample type. A count is in samples only when the
+/// type says so, and a unit that is not known is a plain count.
 fn scale(kind: &str, unit: &str) -> (Unit, u64) {
     match unit.to_ascii_lowercase().as_str() {
         "nanoseconds" | "ns" => (Unit::Time, 1),
@@ -248,7 +251,10 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
-    /// PPROF-17, PPROF-19 and the symbol table of the spec.
+    /// The frames of location `id`, outermost first. A location with
+    /// several lines holds inlined calls, written innermost first. One
+    /// without lines is not symbolized and is named by its address. A
+    /// function goes by its name, else its system name, else the address.
     fn location(&mut self, id: u64) -> Result<Range<usize>, Flaw> {
         let tables = &self.tables;
         let at = tables
@@ -295,7 +301,9 @@ impl Reader<'_> {
         Ok(range)
     }
 
-    /// PPROF-16, PPROF-20
+    /// The path of a sample. Its first location is the leaf, so the path
+    /// runs from the last location to the first. A sample without
+    /// locations is charged to `[no stack]`.
     fn path(&mut self, locations: &[u64]) -> Result<PathId, Flaw> {
         let mut path = PathId::ROOT;
         for &id in locations.iter().rev() {
@@ -319,7 +327,6 @@ impl Reader<'_> {
     /// one aggregate track per sample type,
     /// with the factor that scales its values to the track's unit.
     fn tracks(&mut self) -> Result<Vec<(TrackId, u64)>, Flaw> {
-        // PPROF-9, PPROF-10
         let mut tracks = Vec::new();
         let mut preferred = None;
         for (i, &(kind, unit)) in self.tables.sample_types.iter().enumerate() {
@@ -336,7 +343,8 @@ impl Reader<'_> {
                 .builder
                 // two value types of one unit do not add up.
                 .track(TrackSpec::new(name, Kind::Aggregate, unit).event(name))?;
-            // PPROF-15
+            // the preferred track is the one that `default_sample_type`
+            // names, else the last, as the pprof tool does.
             let chosen = self.tables.default_sample_type;
             if chosen > 0 && *kind == *self.tables.string(chosen)? {
                 preferred = Some(track);
@@ -349,21 +357,20 @@ impl Reader<'_> {
     }
 }
 
-/// PPROF-23 to PPROF-25, and the count of PPROF-13.
+/// What the file says besides its samples: the sampling period and the
+/// duration, and how many values and labels were not used.
 fn notes(
     tables: &Tables<'_>,
     builder: &mut Builder,
     negative: u64,
     labelled: u64,
 ) -> Result<(), Flaw> {
-    // PPROF-23
     if let (Some((kind, unit)), true) = (tables.period_type, tables.period > 0) {
         let (kind, unit) = (tables.string(kind)?, tables.string(unit)?);
         if !kind.is_empty() && !unit.is_empty() {
             builder.note(format!("Sampled every {} {unit} of {kind}.", tables.period));
         }
     }
-    // PPROF-24
     if let Ok(nanos @ 1..) = u64::try_from(tables.duration_nanos) {
         let (seconds, millis) = (nanos / 1_000_000_000, nanos / 1_000_000 % 1000);
         builder.note(format!("The profile covers {seconds}.{millis:03} s."));
@@ -373,7 +380,6 @@ fn notes(
             "Skipped {negative} negative values. This may be a difference of two profiles."
         ));
     }
-    // PPROF-25
     if labelled > 0 {
         builder.note(format!(
             "{labelled} samples carry labels. Labels are not used."
@@ -418,7 +424,6 @@ pub(crate) fn read(bytes: &[u8], limits: Limits) -> Result<Profile, Flaw> {
             }
         }
         labelled += u64::from(labels);
-        // PPROF-12
         if values.len() != tracks.len() {
             return Err(format!(
                 "a sample has {} values for {} sample types",

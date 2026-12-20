@@ -2,7 +2,7 @@
 //! JSON form. Those crates know nothing of serialization, so the
 //! members that hold their types name one of these.
 //!
-//! The names are part of schema 1 (JSON-OUT-2) and are spelled out
+//! The names are part of schema 1 and are spelled out
 //! here: how a kind prints for a person may change, what a program
 //! reads may not, and a new variant does not compile until it has a
 //! name.
@@ -68,7 +68,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn json_out_the_names_of_schema_1() {
+    fn the_names_of_schema_1() {
         let kinds = [Kind::Intervals, Kind::Points, Kind::Aggregate].map(kind_name);
         assert_eq!(kinds, ["intervals", "points", "aggregate"]);
         let units = [Unit::Time, Unit::Samples, Unit::Bytes, Unit::Count].map(unit_name);

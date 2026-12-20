@@ -1,6 +1,5 @@
 //! The flame graph of a selection: one bar per call path with a cost,
-//! on an axis of weight. Rules are FLAME-n in
-//! docs/spec/flame-timeline.md.
+//! on an axis of weight.
 //!
 //! The layout is rebuilt when the costs change and is only read while
 //! the picture moves: a frame asks each visible row for the bars in the
@@ -58,7 +57,7 @@ impl Flame {
     }
 
     /// Lay out again for other costs, keeping the allocations. The work
-    /// follows the number of paths that have a cost (FLAME-25).
+    /// follows the number of paths that have a cost.
     pub fn rebuild(&mut self, costs: &Costs) {
         self.total = costs.total();
         self.bars.clear();
@@ -78,8 +77,8 @@ impl Flame {
         }
     }
 
-    /// the children of a path from its left edge, in
-    /// the order of COST-4. What they leave free at the right is the
+    /// the children of a path from its left edge, the
+    /// heaviest first. What they leave free at the right is the
     /// path's own cost.
     fn place(&mut self, costs: &Costs, parent: PathId, mut offset: u64) {
         for &path in costs.children(parent) {
@@ -242,7 +241,6 @@ mod tests {
         (rows, after)
     }
 
-    /// Worked example E.
     #[test]
     fn a_bar_that_crosses_a_pixel_edge_is_drawn_and_counts_the_hidden() {
         let bars = [bar(0, 4), bar(4, 7), bar(7, 9), bar(9, 19), bar(19, 1000)];

@@ -1,5 +1,4 @@
-//! Folded stacks, macOS `sample` and `perf script`. Rule ids are from
-//! docs/spec/import-stacks.md and docs/spec/import-detect.md.
+//! Folded stacks, macOS `sample` and `perf script`.
 // fixtures name a profile and tracks with one letter.
 #![allow(clippy::many_single_char_names)]
 
@@ -213,7 +212,7 @@ fn sample_threads_become_tracks_and_counts_become_exclusive() {
         (main.kind(), main.unit(), main.total()),
         (Kind::Aggregate, Unit::Samples, 9)
     );
-    // SAMPLE-28
+    // the id in a thread header is the thread id of its track.
     assert_eq!(
         (main.thread().tid, arena.thread().tid),
         (Some(23), Some(42))
@@ -238,7 +237,7 @@ fn sample_threads_become_tracks_and_counts_become_exclusive() {
         rows(&p, arena),
         [(0, vec!["Thread_9_start", "semaphore_wait_trap"], 5)]
     );
-    // SAMPLE-24, SAMPLE-25
+    // one note, and no clock: the sampling interval is not used.
     assert_eq!(
         p.notes(),
         ["Samples include waiting threads. Each thread is counted independently."]
@@ -276,7 +275,7 @@ fn sample_only_the_call_graph_section_is_read() {
     let p = read("capture", bare).unwrap();
     assert_eq!(p.tracks().len(), 1);
     assert_eq!(p.tracks()[0].total(), 2);
-    // SAMPLE-23
+    // a call graph without a row.
     assert_eq!(
         flaw(read("capture", "Call graph:\n\nBinary Images:\n")),
         "the call graph is empty. Capture while the process is running"
@@ -388,7 +387,7 @@ fn perf_samples_become_points_on_one_track_per_thread_and_event() {
         (cycles.kind(), cycles.unit(), cycles.event()),
         (Kind::Points, Unit::Samples, Some("cycles:u"))
     );
-    // PERF-29
+    // the track records the pid and tid of its header.
     assert_eq!(
         (cycles.thread().pid, cycles.thread().tid),
         (Some(51), Some(52))
@@ -405,13 +404,13 @@ fn perf_samples_become_points_on_one_track_per_thread_and_event() {
     assert_eq!(instructions.name(), "pool  7 51/52  instructions");
     assert_eq!(instructions.event(), Some("instructions"));
     assert_eq!(rows(&p, instructions), [(999_999_999, vec!["run"], 1)]);
-    // PERF-16
+    // a header had a period. every sample still weighs 1.
     assert_eq!(
         p.notes(),
         ["Each perf observation counts once. Event periods are ignored."]
     );
-    // the deleted binary is the same module. PERF-28: a lone
-    // inlined frame has no module to take.
+    // the deleted binary is the same module. a lone inlined frame has
+    // no module to take.
     let modules: Vec<_> = p.symbols().iter().map(|s| (&*s.name, &*s.module)).collect();
     assert_eq!(
         modules,

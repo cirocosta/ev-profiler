@@ -1,9 +1,9 @@
 //! Run a tool and capture what it prints, within a time and a size.
-//! The tool does not outlive the call (BUNDLE-12). That holds for the
-//! process that is started and not for what it starts in turn: there
-//! is no way to signal a group of processes without `unsafe` code, so
-//! a caller starts the tool itself and not a program that finds it
-//! (BUNDLE-19).
+//! The tool does not outlive the call: where the call fails, the tool
+//! is killed and reaped. That holds for the process that is started
+//! and not for what it starts in turn: there is no way to signal a
+//! group of processes without `unsafe` code, so a caller starts the
+//! tool itself and not a program that finds it.
 
 use std::fmt;
 use std::io::{self, Read};

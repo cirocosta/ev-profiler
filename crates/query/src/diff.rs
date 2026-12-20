@@ -53,13 +53,13 @@ impl DiffCost {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DiffError {
-    /// DIFF-2
+    /// the two selections differ in unit. Their kinds may differ.
     Units { before: Unit, after: Unit },
-    /// DIFF-2
+    /// both selections carry an event, and the two are not the same.
     Events { before: String, after: String },
     /// no function of the first selection is in this module.
     NoModule(String),
-    /// DIFF-7
+    /// a selection that holds nothing has no shares to order by.
     Empty,
 }
 
@@ -82,7 +82,8 @@ impl fmt::Display for DiffError {
 
 impl std::error::Error for DiffError {}
 
-/// DIFF-9
+/// What `diff` answers. The weights of the two selections are in their
+/// own summaries, so a reader can compute every share exactly.
 #[derive(Clone, Debug, Serialize)]
 pub struct Diff<'a> {
     pub sort: DiffSort,
@@ -172,7 +173,10 @@ fn comparable(before: Side<'_>, after: Side<'_>, sort: DiffSort) -> Result<(u64,
     Ok((whole_b, whole_a))
 }
 
-/// DIFF-1 to DIFF-7, DIFF-10.
+/// Compare two selections function by function. A function is a name
+/// and a module, whatever the file and the line of its symbols, so one
+/// that moved in its file still matches itself. Functions that did not
+/// change in the measure of `sort` are counted and are not rows.
 pub fn diff<'a>(
     before: Side<'a>,
     after: Side<'a>,
@@ -198,7 +202,8 @@ pub fn diff<'a>(
         }
         group_of
     };
-    // DIFF-4
+    // an alias reads a module of the first side under another name,
+    // for matching only. one that no function uses is a mistake.
     let mut used = vec![false; aliases.len()];
     let groups_b = {
         let used = std::cell::RefCell::new(&mut used);
@@ -223,7 +228,8 @@ pub fn diff<'a>(
     let costs_a = after
         .costs
         .by_group(after.selection.profile(), &groups_a, names.len());
-    // DIFF-5, DIFF-6, DIFF-10
+    // the size of each change, in the cost and the measure that were
+    // asked for. a function that did not change is not a row.
     let mut rows: Vec<(u128, DiffRow<'a>)> = Vec::new();
     for (i, &(name, module)) in names.iter().enumerate() {
         let (b, a) = (costs_b[i], costs_a[i]);

@@ -1,5 +1,4 @@
-//! Spans as the builder takes them and as a profile keeps them. Rule
-//! ids are from docs/spec/model.md (SPAN).
+//! Spans as the builder takes them and as a profile keeps them.
 
 use evp_model::{
     BuildError, Builder, Kind, Limit, Limits, PathId, Profile, SymbolId, SymbolRef, TrackId,
@@ -35,7 +34,7 @@ fn samples(p: &Profile) -> Vec<(Range<u64>, Vec<&str>)> {
 }
 
 #[test]
-fn span_a_span_needs_a_range_and_a_track_of_intervals() {
+fn a_span_needs_a_range_and_a_track_of_intervals() {
     let mut b = Builder::new("test");
     let f = symbol(&mut b, "f");
     let path = b.path(&[f]).unwrap();
@@ -69,7 +68,7 @@ fn span_a_span_needs_a_range_and_a_track_of_intervals() {
 }
 
 #[test]
-fn span_spans_nest_and_the_innermost_owns_each_tick() {
+fn spans_nest_and_the_innermost_owns_each_tick() {
     let mut b = Builder::new("test");
     let [frame, build, paint, text] =
         ["frame", "build", "paint", "text"].map(|n| symbol(&mut b, n));
@@ -129,7 +128,7 @@ fn span_spans_nest_and_the_innermost_owns_each_tick() {
 }
 
 #[test]
-fn span_of_two_with_one_range_the_first_given_is_the_outer() {
+fn of_two_with_one_range_the_first_given_is_the_outer() {
     let mut b = Builder::new("test");
     let [outer, inner] = ["outer", "inner"].map(|n| symbol(&mut b, n));
     let track = intervals(&mut b, "spans");
@@ -142,7 +141,7 @@ fn span_of_two_with_one_range_the_first_given_is_the_outer() {
 }
 
 #[test]
-fn span_a_span_that_crosses_another_is_refused() {
+fn a_span_that_crosses_another_is_refused() {
     let mut b = Builder::new("test");
     let f = symbol(&mut b, "f");
     let track = intervals(&mut b, "spans");
@@ -170,7 +169,7 @@ fn span_a_span_that_crosses_another_is_refused() {
 }
 
 #[test]
-fn span_labels_are_stored_once_and_are_not_symbols() {
+fn labels_are_stored_once_and_are_not_symbols() {
     let mut b = Builder::new("test");
     let f = symbol(&mut b, "f");
     let track = intervals(&mut b, "spans");
@@ -187,7 +186,7 @@ fn span_labels_are_stored_once_and_are_not_symbols() {
 }
 
 #[test]
-fn limit_spans_and_labels_have_ceilings() {
+fn spans_and_labels_have_ceilings() {
     let limits = Limits {
         spans: 2,
         label_bytes: 8,
@@ -214,7 +213,7 @@ fn limit_spans_and_labels_have_ceilings() {
 }
 
 #[test]
-fn limit_the_samples_of_spans_count_as_records() {
+fn the_samples_of_spans_count_as_records() {
     let limits = Limits {
         records: 2,
         ..Limits::default()

@@ -1,5 +1,4 @@
-//! The flame graph layout. Rule ids and the worked examples are from
-//! docs/spec/flame-timeline.md.
+//! The flame graph layout.
 
 use evp_analysis::{Costs, Selection};
 use evp_chart::{flame::Bar, flame::Drawn, flame::Flame};
@@ -94,7 +93,8 @@ fn site(profile: &Profile, costs: &Costs, name: &str) -> Option<String> {
         .map(|path| frames(profile, path))
 }
 
-/// Worked example A.
+/// `a` has a cost of its own beside what it calls, so the row under
+/// it has a gap.
 fn gap() -> Profile {
     let mut f = Fixture::aggregate();
     f.sample("a", 12);
@@ -150,7 +150,7 @@ fn a_narrower_selection_moves_every_bar() {
         bars(&[("a > a", 0, 2), ("b > c", 2, 3)])
     );
     assert_eq!(site(&p, &costs, "c").unwrap(), "a > a > c");
-    // FLAME-7, and no state of the selection before leaks.
+    // a rebuild for another selection keeps nothing of the one before.
     let tracks: Vec<_> = p.track_ids().collect();
     costs.rebuild(&Selection::new(&p, &tracks, Some(0..12)).unwrap());
     narrow.rebuild(&costs);
@@ -160,7 +160,6 @@ fn a_narrower_selection_moves_every_bar() {
     assert_eq!(narrow.locate(&p, c.unwrap()), None);
 }
 
-/// Worked example B.
 #[test]
 fn siblings_that_tie_keep_the_order_of_their_ids() {
     let mut f = Fixture::new(Kind::Points, Unit::Samples);
@@ -184,7 +183,6 @@ fn siblings_that_tie_keep_the_order_of_their_ids() {
     assert_eq!(site(&p, &costs, "y").unwrap(), "parent > y");
 }
 
-/// Worked example C.
 #[test]
 fn a_mixed_tree() {
     let mut f = Fixture::new(Kind::Points, Unit::Time);
@@ -220,7 +218,6 @@ fn a_mixed_tree() {
     assert_eq!(flame.first_row(), 0);
 }
 
-/// Worked example D.
 #[test]
 fn callers_that_every_stack_shares_are_skipped() {
     let mut f = Fixture::aggregate();

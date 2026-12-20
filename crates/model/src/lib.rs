@@ -3,8 +3,7 @@
 //!
 //! A [`Builder`] is the only way in. It checks limits and invariants as
 //! data arrives and returns an immutable [`Profile`]: tracks of
-//! samples, spans and marks over call paths that are stored once. The
-//! rules are in `docs/spec/model.md`; tests cite them by id.
+//! samples, spans and marks over call paths that are stored once.
 //!
 //! This crate depends on nothing. What is asked of a profile is in
 //! `evp-analysis`.

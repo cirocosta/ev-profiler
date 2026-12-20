@@ -1,8 +1,8 @@
 //! Read a recording in any supported format into a profile.
 //!
 //! [`open`] reads a path and [`decode`] reads bytes. Both remove one
-//! layer of gzip, find the format and run its decoder. Each format has a
-//! behavior spec in `docs/spec/import-*.md`. Tests cite its rules by id.
+//! layer of gzip, find the format and run its decoder. A caller that
+//! knows the format can name it in [`Options`].
 
 mod budget;
 mod chrome;
@@ -138,7 +138,7 @@ fn payload(name: &str, bytes: &[u8], options: &Options) -> Result<Profile, Impor
 /// Read bytes that are known to be in `format`. The bytes are the
 /// content itself: not compressed, and without a byte order mark.
 pub fn decode_as(format: Format, bytes: &[u8], limits: Limits) -> Result<Profile, ImportError> {
-    // DETECT-27
+    // every format but pprof is text.
     let text = || std::str::from_utf8(bytes).map_err(|_| ImportError::NotText);
     match format {
         Format::Pprof => pprof::read(bytes, limits),

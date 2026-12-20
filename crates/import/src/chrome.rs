@@ -1,5 +1,5 @@
-//! Trace Event JSON. Rules are TRACE-n and SPANS-n in
-//! docs/spec/import-chrome.md.
+//! Trace Event JSON: an array of events, or an object that holds one
+//! under `traceEvents`.
 //!
 //! Events are read one at a time and sorted into threads and CPU
 //! profiles. Nothing but symbols reaches the profile before the array
@@ -24,15 +24,17 @@ pub(crate) const FORMAT: &str = "chrome-trace";
 /// the part that positional errors name.
 const EVENTS: &str = "Chrome trace events";
 
-/// TRACE-39
+/// The limits of the decoder itself. Those of the model come from the
+/// caller.
 const MAX_EVENTS: u32 = 4_000_000;
 const MAX_NAMES: usize = 16_384;
 const MAX_LANES: usize = 16_384;
 const MAX_NAME_BYTES: usize = 4096;
 const MAX_ID_BYTES: usize = 256;
 
-/// A member of an event. TRACE-42: its type is judged only by a rule
-/// that uses it, and `null` is absent.
+/// A member of an event. Its type is judged only where the member is
+/// used, so an event may hold anything in a member that its phase does
+/// not read. `null` is absent.
 #[derive(Default)]
 enum Field<T> {
     #[default]
@@ -64,7 +66,7 @@ fn string<'a>(json: &mut Json<'a>) -> Result<Field<Cow<'a, str>>, Flaw> {
     member_of_kind(json, ValueKind::String, |json| json.string().map(Some))
 }
 
-/// A time as written. It is converted when a rule needs it (TRACE-7).
+/// A time as written. It is converted where it is used.
 fn number<'a>(json: &mut Json<'a>) -> Result<Field<&'a str>, Flaw> {
     member_of_kind(json, ValueKind::Number, |json| json.number().map(Some))
 }
@@ -95,13 +97,13 @@ fn raw_id<'a>(json: &mut Json<'a>, text: &'a str) -> Result<Field<&'a str>, Flaw
     })
 }
 
-/// Why one event is left out (TRACE-41), or why the import ends.
+/// Why one event is left out, or why the import ends.
 enum Skip {
-    /// not an object, or a member that a rule uses has the wrong type.
+    /// not an object, or a member that its phase reads has the wrong type.
     Shape,
-    /// a member that a rule needs is absent.
+    /// a member that its phase needs is absent.
     Missing,
-    /// a time that is negative, not a number or too large (TRACE-16).
+    /// a time that is negative, not a number or too large.
     Time,
     Fatal(Flaw),
 }
@@ -133,7 +135,7 @@ struct Skipped {
     first: usize,
 }
 
-/// the members of one event that some rule reads.
+/// the members of one event that some phase reads.
 #[derive(Default)]
 struct Event<'a> {
     ph: Field<char>,
@@ -232,7 +234,7 @@ impl<'a> Event<'a> {
 }
 
 /// A duration with both ends known. `order` grows with the place of its
-/// event in the file (TRACE-12).
+/// event in the file. It breaks ties between equal times.
 struct Span {
     start: u64,
     end: u64,
@@ -240,7 +242,7 @@ struct Span {
     symbol: SymbolId,
 }
 
-/// A `B` event, or an `E` event, which has no symbol (TRACE-23).
+/// A `B` event, or an `E` event, which has no symbol.
 #[derive(Clone, Copy)]
 struct Edge {
     at: u64,
@@ -262,7 +264,8 @@ struct Chunked<'a> {
     pid: i64,
     /// the raw text of the id.
     id: &'a str,
-    /// the thread and the time of the header (TRACE-32).
+    /// the thread and the time of the header. the profile runs on that
+    /// thread, and its deltas count from that time.
     header: Option<(i64, u64)>,
     /// a second header came.
     twice: bool,
@@ -419,7 +422,8 @@ impl<'a> Trace<'a> {
     }
 
     /// every element of the array is an event. The array may
-    /// stop without its bracket unless it must be `complete` (JSON-40).
+    /// stop without its bracket, as a producer that crashed leaves it,
+    /// unless it must be `complete`.
     fn events(&mut self, json: &mut Json<'a>, complete: bool) -> Result<(), Flaw> {
         json.array()?;
         loop {
@@ -446,7 +450,8 @@ impl<'a> Trace<'a> {
             let event = Event::read(json, self.text)?;
             self.apply(&event)
         } else {
-            // JSON-38
+            // an element that is not an object is left out like an
+            // event that cannot be used.
             json.skip()?;
             Err(Skip::Shape)
         };
@@ -465,7 +470,8 @@ impl<'a> Trace<'a> {
         Ok(())
     }
 
-    /// the first row that matches.
+    /// what an event is, by its phase and name. The first arm that
+    /// matches decides.
     fn apply(&mut self, event: &Event<'a>) -> Result<(), Skip> {
         let Field::Is(ph) = event.ph else {
             return Err(Skip::Shape);
@@ -484,7 +490,8 @@ impl<'a> Trace<'a> {
             ('X', _) => self.complete(event),
             ('B' | 'E', _) => self.edge(event, ph == 'B'),
             ('i' | 'I' | 'R', _) => self.instant(event),
-            // TRACE-10
+            // async, flow, counter and object events, and whatever else
+            // there is. nothing more of them is read.
             _ => {
                 self.unsupported += 1;
                 Ok(())
@@ -523,7 +530,6 @@ impl<'a> Trace<'a> {
             Field::Wrong => return Err(Skip::Shape),
             _ => return Ok(()),
         };
-        // TRACE-39
         if name.len() > MAX_NAME_BYTES {
             let limit = format!("a thread or process name is longer than {MAX_NAME_BYTES} bytes");
             return Err(Skip::Fatal(limit.into()));
@@ -578,7 +584,8 @@ impl<'a> Trace<'a> {
         Ok(self.builder.symbol(SymbolRef::new(&name).module(module))?)
     }
 
-    /// TRACE-22
+    /// an `X` event: a span from `ts` to `ts + dur`, or a mark when
+    /// both round to the same time.
     fn complete(&mut self, event: &Event<'a>) -> Result<(), Skip> {
         let thread = event.thread()?;
         let (start, end) = (event.timestamp()?, event.end()?);
@@ -612,7 +619,8 @@ impl<'a> Trace<'a> {
         Ok(())
     }
 
-    /// TRACE-25
+    /// `i`, `I` and `R` are marks on the thread that their `pid` and
+    /// `tid` name, whatever their scope.
     fn instant(&mut self, event: &Event<'a>) -> Result<(), Skip> {
         let thread = event.thread()?;
         let at = event.timestamp()?;
@@ -660,7 +668,8 @@ impl<'a> Trace<'a> {
         Ok(())
     }
 
-    /// TRACE-36
+    /// a whole profile in one `CpuProfile` event. The event itself is
+    /// not a span, even with phase `X` and a `dur`.
     fn single_profile(&mut self, event: &Event<'a>) -> Result<(), Skip> {
         let (pid, tid) = event.thread()?;
         let (at, args) = (event.timestamp()?, event.args()?);
@@ -669,7 +678,8 @@ impl<'a> Trace<'a> {
         Ok(())
     }
 
-    /// TRACE-20
+    /// the name and id of the thread, then those of its process.
+    /// `Thread` and `Process` stand in for a name that is not known.
     fn thread_label(&self, pid: i64, tid: i64) -> String {
         let thread = self.names.get(&(pid, Some(tid)));
         let thread = thread.map_or("Thread", |name| &**name);
@@ -700,7 +710,9 @@ impl<'a> Trace<'a> {
             for &(at, symbol) in lane.marks.iter().chain(&zero) {
                 self.builder.mark(main, at, symbol)?;
             }
-            // SPANS-2
+            // by start, the longer span first, then by place in the file:
+            // of two spans with one start the longer is the parent, and of
+            // two equal spans the earlier one.
             lane.spans
                 .sort_unstable_by_key(|span| (span.start, Reverse(span.end), span.order));
             let mut rows = Placement::new(main);
@@ -847,7 +859,6 @@ impl<'a> Trace<'a> {
                 "",
             ),
             (self.unpaired, "Skipped unpaired B/E events", ""),
-            // SPANS-14
             (
                 self.overlaps,
                 "Additional tracks for crossing durations",
@@ -894,7 +905,7 @@ impl<'a> Trace<'a> {
 
 /// pair the begin and end events of one thread by time. Pairs
 /// become spans, pairs of no length go to `zero` as marks. Gives how
-/// many events found no partner (TRACE-24).
+/// many events found no partner. Those produce nothing.
 fn pair(lane: &mut Lane, open: &mut Vec<Edge>, zero: &mut Vec<(u64, SymbolId)>) -> u64 {
     lane.edges
         .sort_unstable_by_key(|edge| (edge.at, edge.order));
@@ -931,18 +942,20 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
 
 fn decode(text: &str, limits: Limits, max_events: u32) -> Result<Profile, Flaw> {
     let mut json = Json::new(text, EVENTS);
-    // TRACE-1
+    // the document is the array of events itself.
     if json.peek()? == ValueKind::Array {
         let mut trace = Trace::new(text, limits, max_events);
         trace.events(&mut json, false)?;
-        // JSON-14
+        // after the array only whitespace may follow. a cut array has
+        // no end to check.
         if !trace.cut {
             json.end()?;
         }
         return trace.finish(&json);
     }
-    // TRACE-2. a forced decoder finds the member itself (JSON-39), and
-    // the document is checked to its end (JSON-15).
+    // or an object that holds the array under `traceEvents`. the decoder
+    // finds the member itself, since a caller may name the format, and
+    // the document is checked to its end.
     let mut found = None;
     json.object()?;
     while let Some(key) = json.key()? {
@@ -950,14 +963,14 @@ fn decode(text: &str, limits: Limits, max_events: u32) -> Result<Profile, Flaw> 
             json.skip()?;
             continue;
         }
-        // JSON-6
+        // null is absent, also after an array: the last member counts.
         if json.null()? {
             found = None;
             continue;
         }
         // the array is read where it stands, in one pass. when it cannot
-        // be read the document is still checked, and JSON-37 holds: a
-        // later `traceEvents` replaces this one and its error.
+        // be read the document is still checked, and a later
+        // `traceEvents` replaces this one and its error.
         let start = json.clone();
         let mut trace = Trace::new(text, limits, max_events);
         found = Some(match trace.events(&mut json, true) {

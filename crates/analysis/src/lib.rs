@@ -4,7 +4,6 @@
 //! and per function, [`Callers`] turns that around, and [`spans`]
 //! finds when a named thing ran.
 //!
-//! The rules are in `docs/spec/model.md`; tests cite them by id.
 //! Nothing here reads a file, formats a number or serializes.
 
 mod callers;

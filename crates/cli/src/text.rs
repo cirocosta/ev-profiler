@@ -1,6 +1,6 @@
-//! The human form. Rules are TEXT-n and DIFF-8 in docs/spec/cli.md.
-//! Everything here renders a value of `evp_query`; nothing is
-//! computed from the profile, so text and JSON cannot disagree.
+//! The human form. Everything here renders a value of `evp_query`;
+//! nothing is computed from the profile, so text and JSON cannot
+//! disagree.
 
 use crate::Answer;
 use evp_analysis::Sort;
@@ -58,7 +58,10 @@ pub fn weight(unit: Unit, value: u64) -> String {
     }
 }
 
-/// TEXT-5
+/// A share of a whole as a percentage with two decimals, rounded half
+/// up in integers. A part that is not zero never prints as `0.00%`, and
+/// a part below the whole never as `100.00%`. Without a whole there is
+/// no share: `-`.
 pub fn share(part: u64, whole: u64) -> String {
     if whole == 0 {
         return "-".to_owned();
@@ -72,13 +75,13 @@ pub fn share(part: u64, whole: u64) -> String {
     }
 }
 
-/// TEXT-3
+/// A count and its noun, which is singular for 1.
 pub fn count(n: usize, noun: &str) -> String {
     format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
 }
 
 /// Rows of cells. Every column is as wide as its widest cell; the last
-/// is left as it is, so no line ends in spaces (TEXT-1).
+/// is left as it is, so no line ends in spaces.
 struct Table {
     /// one flag per column but the last: right-aligned.
     right: Vec<bool>,
@@ -156,7 +159,10 @@ fn numbers(tracks: &[usize]) -> String {
     )
 }
 
-/// TEXT-6. `all` lists every track, however many there are.
+/// The block that every text output starts with: one line about the
+/// recording, then its tracks, with `>` at the selected ones. The
+/// samples and the weight are of the whole track, whatever the range.
+/// `all` lists every track, however many there are.
 pub fn recording(out: &mut String, recording: &Recording<'_>, selected: &[usize], all: bool) {
     let path = if recording.path == "-" {
         "stdin"
@@ -255,7 +261,7 @@ pub fn narrowed(
         } else {
             format!(": {}", choice.join(", "))
         };
-        // PICK-13
+        // the spans are of another recording: say which.
         let file = during
             .file
             .map_or(String::new(), |file| format!(" of {}", quote(file)));
@@ -326,7 +332,7 @@ pub fn answer(
     }
 }
 
-/// TEXT-17
+/// The names of the spans of a recording, one row for each.
 pub fn span_names(out: &mut String, list: &SpanNames<'_>) {
     if list.total == 0 {
         out.push_str("\nThe recording holds no spans: nothing in it says when a named thing began and ended.\n");
@@ -363,7 +369,9 @@ pub fn span_names(out: &mut String, list: &SpanNames<'_>) {
     table.render(out);
 }
 
-/// TEXT-18
+/// The chosen occurrences of a span, one row for each, with what the
+/// selected tracks hold of it. A short one shows here that it caught
+/// one sample or none.
 pub fn occurrences(out: &mut String, list: &SpanRows, selected: &SelectionSummary<'_>) {
     let _ = writeln!(
         out,
@@ -391,14 +399,16 @@ pub fn occurrences(out: &mut String, list: &SpanRows, selected: &SelectionSummar
     table.render(out);
 }
 
-/// TEXT-7 to TEXT-9
+/// The selection line and the lines under it: what narrowed it, the
+/// filter, the tracks that measure the same, and the warning that
+/// sampled time is not a measured duration.
 pub fn selection(out: &mut String, selected: &SelectionSummary<'_>) {
     let _ = write!(out, "Selection: {}", numbers(&selected.tracks));
     if selected.explicit {
         let [start, end] = selected.range;
         let _ = write!(out, " from {} to {}", time(start), time(end));
     }
-    // TEXT-19
+    // a narrowed selection names its windows in place of `all of it`.
     match &selected.windows {
         Some(windows) => {
             let _ = write!(
@@ -458,7 +468,8 @@ pub fn selection(out: &mut String, selected: &SelectionSummary<'_>) {
     }
 }
 
-/// TEXT-10
+/// The function table of `summary` and `top`. The heading names the
+/// order and says how many rows of how many are shown.
 pub fn functions(out: &mut String, list: &Functions<'_>, selected: &SelectionSummary<'_>) {
     if selected.weight == 0 {
         out.push_str("\nThe selection holds no samples.\n");
@@ -488,7 +499,8 @@ pub fn functions(out: &mut String, list: &Functions<'_>, selected: &SelectionSum
     table.render(out);
 }
 
-/// TEXT-16
+/// The table of `top --by`: one row per module or per file in place of
+/// one per function.
 pub fn groups(out: &mut String, list: &Groups<'_>, selected: &SelectionSummary<'_>) {
     if selected.weight == 0 {
         out.push_str("\nThe selection holds no samples.\n");
@@ -528,7 +540,7 @@ pub fn groups(out: &mut String, list: &Groups<'_>, selected: &SelectionSummary<'
     table.render(out);
 }
 
-/// The cells of a row that only says what was left out. TEXT-12: said
+/// The cells of a row that only says what was left out. It is said
 /// only when it adds up to something `--min` would have shown.
 fn omitted(
     unit: Unit,
@@ -595,7 +607,8 @@ fn nested<R>(
     }
 }
 
-/// TEXT-12
+/// The call tree, depth first and the heaviest child first. Each level
+/// indents the function by two spaces.
 pub fn tree(out: &mut String, tree: &Tree<'_>, selected: &SelectionSummary<'_>, millionths: u32) {
     if selected.weight == 0 {
         out.push_str("\nThe selection holds no samples.\n");
@@ -635,7 +648,8 @@ pub fn tree(out: &mut String, tree: &Tree<'_>, selected: &SelectionSummary<'_>, 
     table.render(out);
 }
 
-/// TEXT-13
+/// Each starting function and, under it, the chains of its callers,
+/// the nearest caller first.
 pub fn callers(
     out: &mut String,
     list: &CallerRows<'_>,
@@ -675,7 +689,8 @@ pub fn callers(
     table.render(out);
 }
 
-/// TEXT-15
+/// The call paths with the largest own cost: each leaf with its cost,
+/// then its callers from the nearest outward.
 pub fn stacks(out: &mut String, list: &Stacks<'_>, selected: &SelectionSummary<'_>) {
     if selected.weight == 0 {
         out.push_str("\nThe selection holds no samples.\n");
@@ -731,7 +746,10 @@ pub fn points(grew: bool, size: u128, whole: u128) -> String {
 pub const TOTALS_OVERLAP: &str =
     "Total cost includes callees: one change shows in every function above it; rows do not add up.";
 
-/// DIFF-8, DIFF-10
+/// The table of what changed between two selections, in own or in
+/// total cost. A line before it warns when the selections differ in
+/// weight by more than a tenth of the larger: share and weight then
+/// tell different things.
 pub fn diff(
     out: &mut String,
     diff: &Diff<'_>,

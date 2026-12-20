@@ -1,5 +1,5 @@
-//! Costs against a count that follows the rules of docs/spec/model.md
-//! one sample at a time. The costs are computed by passes that skip
+//! Costs against a count that is made the slow way, one sample at a
+//! time. The costs are computed by passes that skip
 //! what a selection does not touch and that keep their allocations
 //! from one selection to the next: this is where a stale number or a
 //! skipped path would show.
@@ -103,7 +103,8 @@ fn has_frame(profile: &Profile, path: PathId, name: &str) -> bool {
         .any(|symbol| *profile.symbol(symbol).name == *name)
 }
 
-/// COST-1 to COST-7 and FLAME-9, the slow way.
+/// The costs of paths and of functions, their orders, and the site of
+/// each function, the slow way.
 fn count(recording: &Recording, asked: &Asked) -> Counted {
     let profile = &recording.profile;
     let n = profile.path_count();
@@ -142,7 +143,7 @@ fn count(recording: &Recording, asked: &Asked) -> Counted {
         }
     }
     counted.total = counted.paths[0].total;
-    // COST-4
+    // heaviest child first, then by id.
     for children in &mut counted.children {
         children.sort_by_key(|path| (Reverse(counted.paths[path.index()].total), *path));
     }
@@ -160,7 +161,8 @@ fn count(recording: &Recording, asked: &Asked) -> Counted {
             if !callers.contains(&function) {
                 cost.total += total;
             }
-            // FLAME-9
+            // the site of a function: the largest own cost, then the
+            // largest total, then the smallest id.
             site = site.max(Some((own, total, Reverse(path))));
         }
         if cost.total != 0 {
@@ -168,7 +170,7 @@ fn count(recording: &Recording, asked: &Asked) -> Counted {
             counted.functions.push((function, cost, site));
         }
     }
-    // COST-7
+    // by own cost, then by total, largest first, then by id.
     counted
         .functions
         .sort_by_key(|&(function, cost, _)| (Reverse(cost.own), Reverse(cost.total), function));

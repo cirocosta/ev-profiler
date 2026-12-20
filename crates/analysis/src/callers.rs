@@ -111,7 +111,6 @@ impl Callers {
                 sites: covered,
             });
         }
-        // CALL-4
         rows.sort_unstable_by_key(|row| (Reverse(row.weight), row.symbol));
         rows
     }

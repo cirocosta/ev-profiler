@@ -14,7 +14,8 @@ synchronous file calls and of the garbage collector, and metadata
 (`M`). Every event has a length, so the file gives 153 spans and no
 mark. Collections nest: a `MinorGC` pair holds a `V8.GCScavenger`
 complete event. Twice V8 deoptimizes inside a deoptimization, so the
-six `V8.DeoptimizeCode` spans are four occurrences (OCCUR-1).
+six `V8.DeoptimizeCode` spans are four occurrences: a span inside
+another span of the same name is not counted again.
 
 `node.own.txt` is the time of its own that each name has, as `own.py`
 counts it with the JSON parser of the Python standard library. The test

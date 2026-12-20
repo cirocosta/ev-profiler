@@ -37,7 +37,8 @@ pub struct Frame {
     /// How many frames the path has, this one included.
     pub depth: u16,
     /// No frame above this one on the path is of the same symbol. A
-    /// function's total grows only where this holds (COST-6).
+    /// function's total grows only where this holds, so a function
+    /// that calls itself counts a sample once.
     pub outermost: bool,
 }
 
@@ -47,7 +48,7 @@ pub(crate) struct Node {
     pub symbol: SymbolId,
     pub depth: u16,
     /// no path above this one ends in the same symbol. a function's
-    /// total grows only where this holds (COST-6), and it is a fact of
+    /// total grows only where this holds, and it is a fact of
     /// the recording, so it is found once and not per selection.
     pub outermost: bool,
 }

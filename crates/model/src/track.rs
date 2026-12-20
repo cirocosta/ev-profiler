@@ -244,8 +244,8 @@ impl Track {
         }
     }
 
-    /// The samples that touch a half-open range. SEL-5: at a shared
-    /// boundary a sample belongs only to the range on its right.
+    /// The samples that touch a half-open range. At a shared boundary
+    /// a sample belongs only to the range on its right.
     #[inline]
     pub fn samples_in(&self, range: &Range<u64>) -> Range<usize> {
         let end = self.samples.partition_point(|s| s.at < range.end);
