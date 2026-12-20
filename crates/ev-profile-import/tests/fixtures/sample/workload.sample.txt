@@ -1,0 +1,88 @@
+Analysis of sampling workload (pid 3026) every 1 millisecond
+Process:         workload [3026]
+Path:            /private/tmp/*/workload
+Load Address:    0x1004e4000
+Identifier:      workload
+Version:         0
+Code Type:       ARM64
+Platform:        macOS
+Parent Process:  bash [3025]
+Target Type:     live task
+
+Date/Time:       2026-01-01 00:00:00.000 +0000
+Launch Time:     2026-01-01 00:00:00.000 +0000
+OS Version:      macOS 27.2.1 (26B131)
+Report Version:  7
+Analysis Tool:   /usr/bin/sample
+
+Physical footprint:         1152K
+Physical footprint (peak):  1152K
+Idle exit:                  untracked
+----
+
+Call graph:
+    853 Thread_2794507   DispatchQueue_1: com.apple.main-thread  (serial)
+    + 853 start  (in dyld) + 6652  [0x19cdaa054]
+    +   851 main  (in workload) + 172  [0x1004e45a4]  workload.c:53
+    +   ! 629 parse  (in workload) + 36  [0x1004e46ec]  workload.c:31
+    +   ! : 629 read_input  (in workload) + 12  [0x1004e47cc]  workload.c:27
+    +   ! :   528 mix  (in workload) + 4  [0x1004e47a8]  workload.c:20
+    +   ! :   88 mix  (in workload) + 16  [0x1004e47b4]  workload.c:19
+    +   ! :   7 mix  (in workload) + 12  [0x1004e47b0]  workload.c:22
+    +   ! :   5 mix  (in workload) + 8  [0x1004e47ac]  workload.c:21
+    +   ! :   1 mix  (in workload) + 24  [0x1004e47bc]  workload.c:24
+    +   ! 222 parse  (in workload) + 60  [0x1004e4704]  workload.c:32
+    +   !   188 mix  (in workload) + 4  [0x1004e47a8]  workload.c:20
+    +   !   31 mix  (in workload) + 16  [0x1004e47b4]  workload.c:19
+    +   !   2 mix  (in workload) + 8  [0x1004e47ac]  workload.c:21
+    +   !   1 mix  (in workload) + 12  [0x1004e47b0]  workload.c:22
+    +   2 main  (in workload) + 196  [0x1004e45bc]  workload.c:53
+    +     2 clock_gettime  (in libsystem_c.dylib) + 300  [0x19cea2f20]
+    +       2 _mach_boottime_usec  (in libsystem_c.dylib) + 64  [0x19cec94a8]
+    +         2 gettimeofday  (in libsystem_c.dylib) + 56  [0x19ce9ae08]
+    +           2 __commpage_gettimeofday_internal  (in libsystem_kernel.dylib) + 44  [0x19ce38ba0]
+    +             2 mach_absolute_time  (in libsystem_kernel.dylib) + 108  [0x19ce370ec]
+    853 Thread_2794513
+      853 thread_start  (in libsystem_pthread.dylib) + 8  [0x19ce76c28]
+        853 _pthread_start  (in libsystem_pthread.dylib) + 116  [0x19ce7ba3c]
+          850 worker  (in workload) + 100  [0x1004e4678]  workload.c:45
+          ! 586 render  (in workload) + 20  [0x1004e472c]  workload.c:42
+          ! : 295 draw  (in workload) + 12  [0x1004e4758]  workload.c:40
+          ! : | 268 mix  (in workload) + 4  [0x1004e47a8]  workload.c:20
+          ! : | 16 mix  (in workload) + 16  [0x1004e47b4]  workload.c:19
+          ! : | 6 mix  (in workload) + 12  [0x1004e47b0]  workload.c:22
+          ! : | 5 mix  (in workload) + 8  [0x1004e47ac]  workload.c:21
+          ! : 291 draw  (in workload) + 16  [0x1004e475c]  workload.c:40
+          ! :   260 mix  (in workload) + 4  [0x1004e47a8]  workload.c:20
+          ! :   20 mix  (in workload) + 16  [0x1004e47b4]  workload.c:19
+          ! :   7 mix  (in workload) + 12  [0x1004e47b0]  workload.c:22
+          ! :   4 mix  (in workload) + 8  [0x1004e47ac]  workload.c:21
+          ! 264 render  (in workload) + 36  [0x1004e473c]  workload.c:42
+          !   264 descend  (in workload) + 44  [0x1004e4794]  workload.c:36
+          !     238 mix  (in workload) + 4  [0x1004e47a8]  workload.c:20
+          !     17 mix  (in workload) + 16  [0x1004e47b4]  workload.c:19
+          !     5 mix  (in workload) + 12  [0x1004e47b0]  workload.c:22
+          !     4 mix  (in workload) + 8  [0x1004e47ac]  workload.c:21
+          3 worker  (in workload) + 124  [0x1004e4690]  workload.c:45
+            3 clock_gettime  (in libsystem_c.dylib) + 300  [0x19cea2f20]
+              3 _mach_boottime_usec  (in libsystem_c.dylib) + 64  [0x19cec94a8]
+                3 gettimeofday  (in libsystem_c.dylib) + 56  [0x19ce9ae08]
+                  3 __commpage_gettimeofday_internal  (in libsystem_kernel.dylib) + 44  [0x19ce38ba0]
+                    3 mach_absolute_time  (in libsystem_kernel.dylib) + 108,112  [0x19ce370ec,0x19ce370f0]
+
+Total number in stack (recursive counted multiple, when >=5):
+        5       mix  (in workload) + 0  [0x1004e47a4]  workload.c:19
+        5       mix  (in workload) + 0  [0x1004e47a4]  workload.c:20
+        5       mix  (in workload) + 0  [0x1004e47a4]  workload.c:21
+        5       mix  (in workload) + 0  [0x1004e47a4]  workload.c:22
+
+Sort by top of stack, same collapsed (when >= 5):
+        mix  (in workload)        1701
+        mach_absolute_time  (in libsystem_kernel.dylib)        5
+
+Binary Images:
+       0x1004e4000 -        0x1004e488f +workload (0) <BAD79F53-22D5-3A4A-93C9-19A4ED747996> /tmp/*/workload
+       0x19cd7a000 -        0x19ce3519b  dyld (1.0.0 - 27104) <CCB18673-AC70-3323-9B11-731D4EA8BFFA> /usr/lib/dyld
+       0x19ce36000 -        0x19ce7452b  libsystem_kernel.dylib (13432.41.4) <5AD2F1AF-1D87-3E25-AD3F-54D4BBAEA06C> /usr/lib/system/libsystem_kernel.dylib
+       0x19ce75000 -        0x19ce8158b  libsystem_pthread.dylib (553.40.2) <46D14083-4977-39C6-A8FE-88F89B532856> /usr/lib/system/libsystem_pthread.dylib
+       0x19ce94000 -        0x19cf164db  libsystem_c.dylib (1786.40.6) <83128E76-E760-38AD-B502-AF0755823191> /usr/lib/system/libsystem_c.dylib
