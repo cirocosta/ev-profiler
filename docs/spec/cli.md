@@ -88,6 +88,7 @@ with the path as given and `: `. A usage error adds the line
 | `--limit N` | `summary`, `top`, `tree`, `callers`, `stacks`, `diff`, `report` | at most N rows; `0` is no limit | 20; `tree` and `callers` 60; `stacks` and `report` 10 |
 | `--sort KEY` | `top` | `own`, `total` or `name` | `own` |
 | `--sort KEY` | `diff`, `report` with two files | `share` or `weight` | `share` |
+| `--by KEY` | `top` | add functions up by `function`, `module` or `file` | `function` |
 | `--min PERCENT` | `tree`, `callers` | leave out rows below this share of the selection | `1` |
 | `--depth N` | `tree`, `callers`, `stacks` | at most N levels | 64; `callers` 8; `stacks` 12 |
 
@@ -315,6 +316,22 @@ Heaviest stacks (3 of 38, leaf first)
                        crypto/sha256.Sum256  workload
 ```
 
+**TEXT-16.** `top --by module` and `top --by file` print one row per
+module or per source file in place of one per function. The cost of a
+row is the cost of its functions together, and its total counts a stack
+once however many of those functions are on the stack (COST-10). The
+`functions` column says how many of its functions have a cost.
+Functions whose module or file is not known share the row `(unknown)`.
+`--sort` and `--limit` apply as in TEXT-10, with the name of the row in
+place of the function's name.
+
+```
+Files by total cost (5 of 23)
+        own    own%      total  total%  functions  file
+       0 ns   0.00%     1.73 s  98.86%          5  runtime/proc.go
+  140.00 ms   8.00%     1.71 s  97.71%          4  example.com/workload/main.go
+```
+
 ## The machine form
 
 **JSON-OUT-1.** `--json` prints one JSON object and a line feed. Keys
@@ -378,6 +395,11 @@ itself has `omitted` too, for root frames that are not listed.
 itself has `omitted` for starting functions that are not listed.
 
 **JSON-OUT-9.** `diff` adds `diff` (DIFF-9).
+
+**JSON-OUT-12.** `top --by module` and `top --by file` add `groups` in
+place of `functions`: `{"by", "sort", "count", "rows"}`. `by` is
+`module` or `file`. A row is `name` (empty when not known),
+`functions`, `own` and `total`.
 
 **JSON-OUT-11.** `stacks` adds `stacks`: `{"count", "rows"}`. `count`
 is the number of call paths with an own cost. A row is `own`, `frames`
@@ -539,5 +561,5 @@ The selection weights are in `before.selection.weight` and
 
 Open: the presentation section
 (`presentation.md`, with the frame recording milestone), heaviest path
-per function in `summary`, grouping by module or file, and a share
-normalized by a unit of work in `diff`.
+per function in `summary`, and a share normalized by a unit of work in
+`diff`.

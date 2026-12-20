@@ -142,6 +142,32 @@ fn text_13_callers_of_one_function() {
 }
 
 #[test]
+fn text_16_functions_added_up_by_module_and_by_file() {
+    // the perf sample has two modules and a deleted one.
+    golden(
+        "top-perf-by-module.txt",
+        &["top", "-", "--by", "module", "--track", "all"],
+        PERF.as_bytes(),
+    );
+    let args = [
+        "top",
+        "cpu.pprof",
+        "--by",
+        "file",
+        "--sort",
+        "total",
+        "--limit",
+        "5",
+    ];
+    golden("top-cpu-by-file.txt", &args, b"");
+    golden(
+        "top-cpu-by-file.json",
+        &[&args[..], &["--json"]].concat(),
+        b"",
+    );
+}
+
+#[test]
 fn text_15_the_heaviest_stacks() {
     let args = ["stacks", "cpu.pprof", "--limit", "3", "--depth", "5"];
     golden("stacks-cpu.txt", &args, b"");

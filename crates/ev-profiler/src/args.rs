@@ -2,7 +2,7 @@
 //! docs/spec/cli.md. Nothing here reads a file.
 
 use ev_profile::Sort;
-use ev_profile::query::{DiffSort, Tracks};
+use ev_profile::query::{DiffSort, GroupBy, Tracks};
 use ev_profile_import::Format;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -69,6 +69,7 @@ impl Command {
             "json" => !matches!(self, Self::Folded | Self::Report | Self::Help),
             "limit" => reads && self != Self::Folded,
             "sort" => matches!(self, Self::Top | Self::Diff | Self::Report),
+            "by" => self == Self::Top,
             "min" => matches!(self, Self::Tree | Self::Callers),
             "depth" => matches!(self, Self::Tree | Self::Callers | Self::Stacks),
             "function" => self == Self::Callers,
@@ -96,6 +97,8 @@ pub struct Args {
     pub json: bool,
     pub limit: Option<usize>,
     pub sort: Sort,
+    /// `--by`: none is by function.
+    pub by: Option<GroupBy>,
     pub diff_sort: DiffSort,
     /// `--min`, in millionths of the selection.
     pub min: Option<u32>,
@@ -154,6 +157,7 @@ Output:
   --json                 exact integers and raw names, for programs
   --limit N              at most N rows; 0 is no limit
   --sort KEY             top: own, total, name. diff, report: share, weight
+  --by KEY               top: add up by function, module or file (function)
   --min PERCENT          tree, callers: leave out rows below this share (1)
   --depth N              tree, callers, stacks: at most N levels
   --function TEXT        callers: start at functions whose name contains TEXT
@@ -282,6 +286,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, Usage> 
         diff_sort: DiffSort::Share,
         min: None,
         depth: None,
+        by: None,
         aliases: Vec::new(),
     };
     let mut seen = Vec::<String>::new();
@@ -387,6 +392,14 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, Usage> 
                     ));
                 }
             },
+            "by" => {
+                out.by = match value.as_str() {
+                    "function" => None,
+                    "module" => Some(GroupBy::Module),
+                    "file" => Some(GroupBy::File),
+                    _ => return usage(format!("--by takes function, module or file: {value}")),
+                };
+            }
             "alias" => {
                 let (old, new) = alias(&value)?;
                 if out.aliases.iter().any(|(seen, _)| *seen == old) {
@@ -486,6 +499,11 @@ mod tests {
             ("top x --wat", "unknown option --wat"),
             ("top x -x", "unknown option -x"),
             ("top x --limit", "--limit needs a value"),
+            (
+                "top x --by crate",
+                "--by takes function, module or file: crate",
+            ),
+            ("tree x --by module", "tree does not take --by"),
             ("top x --limit 1 --limit=2", "--limit is given twice"),
             ("top x --min 1", "top does not take --min"),
             ("folded x --json", "folded does not take --json"),

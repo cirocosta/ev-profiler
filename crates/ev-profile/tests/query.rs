@@ -445,6 +445,63 @@ fn text_13_callers_start_at_hot_functions_and_walk_outward() {
 }
 
 #[test]
+fn text_16_functions_add_up_by_module_and_a_stack_counts_once() {
+    use ev_profile::PathId;
+    use ev_profile::query::{GroupBy, groups};
+    let mut b = Builder::new("test");
+    let mut symbol = |name, module, file| {
+        b.symbol(SymbolRef::new(name).module(module).file(file, 1))
+            .unwrap()
+    };
+    let main = symbol("main", "app", "main.rs");
+    let draw = symbol("draw", "app", "ui.rs");
+    let blit = symbol("blit", "libgpu", "");
+    let wait = symbol("wait", "", "");
+    let t = b
+        .track(TrackSpec::new("t", Kind::Aggregate, Unit::Samples))
+        .unwrap();
+    // main > draw > blit > draw: app is on the stack three times.
+    let mut path = PathId::ROOT;
+    for frame in [main, draw, blit, draw] {
+        path = b.push(path, frame).unwrap();
+    }
+    b.add(t, 10, path).unwrap();
+    let blit_only = b.push(PathId::ROOT, blit).unwrap();
+    b.add(t, 5, blit_only).unwrap();
+    let waiting = b.push(PathId::ROOT, wait).unwrap();
+    b.add(t, 1, waiting).unwrap();
+    let p = b.finish().unwrap();
+    let costs = Costs::of(&pick(&p, &Pick::default()).unwrap().selection);
+    let rows = |by, sort, limit| {
+        let out = groups(&p, &costs, by, sort, limit);
+        let rows: Vec<_> = out
+            .rows
+            .iter()
+            .map(|r| (r.name, r.functions, r.own, r.total))
+            .collect();
+        (out.count, rows)
+    };
+    assert_eq!(
+        rows(GroupBy::Module, Sort::Own, 0),
+        (
+            3,
+            vec![("app", 2, 10, 10), ("libgpu", 1, 5, 15), ("", 1, 1, 1)]
+        )
+    );
+    assert_eq!(
+        rows(GroupBy::Module, Sort::Total, 1),
+        (3, vec![("libgpu", 1, 5, 15)])
+    );
+    assert_eq!(
+        rows(GroupBy::File, Sort::Name, 0),
+        (
+            3,
+            vec![("", 2, 6, 16), ("main.rs", 1, 0, 10), ("ui.rs", 1, 10, 10)]
+        )
+    );
+}
+
+#[test]
 fn text_15_the_heaviest_stacks_from_the_leaf_outward() {
     let p = work();
     let costs = Costs::of(&pick(&p, &Pick::default()).unwrap().selection);

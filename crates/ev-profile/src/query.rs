@@ -558,6 +558,93 @@ pub fn callers<'a>(
     out
 }
 
+/// What `top --by` adds functions up by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GroupBy {
+    Module,
+    File,
+}
+
+/// JSON-OUT-12
+#[derive(Clone, Debug, Serialize)]
+pub struct Groups<'a> {
+    pub by: GroupBy,
+    pub sort: Sort,
+    /// how many groups have a cost, shown or not.
+    pub count: usize,
+    pub rows: Vec<GroupRow<'a>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct GroupRow<'a> {
+    /// empty for functions whose module or file is not known.
+    pub name: &'a str,
+    /// how many of its functions have a cost.
+    pub functions: usize,
+    pub own: u64,
+    pub total: u64,
+}
+
+/// TEXT-16: the functions of a selection added up by module or by
+/// file. A group's total counts a stack once, however many of the
+/// group's functions are on it (COST-10). A `limit` of 0 is none.
+pub fn groups<'a>(
+    profile: &'a Profile,
+    costs: &Costs,
+    by: GroupBy,
+    sort: Sort,
+    limit: usize,
+) -> Groups<'a> {
+    let key = |symbol: &'a Symbol| -> &'a str {
+        match by {
+            GroupBy::Module => &symbol.module,
+            GroupBy::File => &symbol.file,
+        }
+    };
+    let mut names: Vec<&str> = Vec::new();
+    let mut numbers: HashMap<&str, u32> = HashMap::new();
+    let group_of: Vec<u32> = profile
+        .symbols()
+        .iter()
+        .map(|symbol| {
+            *numbers.entry(key(symbol)).or_insert_with(|| {
+                names.push(key(symbol));
+                u32::try_from(names.len() - 1).expect("the symbol limit fits u32")
+            })
+        })
+        .collect();
+    let grouped = costs.by_group(profile, &group_of, names.len());
+    let mut functions = vec![0usize; names.len()];
+    for function in costs.functions() {
+        functions[group_of[function.index()] as usize] += 1;
+    }
+    let mut rows: Vec<_> = (0..names.len())
+        .filter(|&group| grouped[group].total != 0)
+        .map(|group| GroupRow {
+            name: names[group],
+            functions: functions[group],
+            own: grouped[group].own,
+            total: grouped[group].total,
+        })
+        .collect();
+    match sort {
+        Sort::Own => rows.sort_unstable_by_key(|r| (Reverse(r.own), Reverse(r.total), r.name)),
+        Sort::Total => rows.sort_unstable_by_key(|r| (Reverse(r.total), Reverse(r.own), r.name)),
+        Sort::Name => rows.sort_unstable_by_key(|r| r.name),
+    }
+    let count = rows.len();
+    if limit != 0 {
+        rows.truncate(limit);
+    }
+    Groups {
+        by,
+        sort,
+        count,
+        rows,
+    }
+}
+
 /// JSON-OUT-11
 #[derive(Clone, Debug, Serialize)]
 pub struct Stacks<'a> {

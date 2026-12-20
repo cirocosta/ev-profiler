@@ -3,8 +3,8 @@
 //! computed from the profile, so text and JSON cannot disagree.
 
 use ev_profile::query::{
-    CallerRows, Diff, DiffSort, Function, Functions, Omitted, Recording, Selected, Stacks, Status,
-    Tree, share_change,
+    CallerRows, Diff, DiffSort, Function, Functions, GroupBy, Groups, Omitted, Recording, Selected,
+    Stacks, Status, Tree, share_change,
 };
 use ev_profile::{Kind, Sort, Unit};
 use std::fmt::Write as _;
@@ -268,6 +268,46 @@ pub fn functions(out: &mut String, list: &Functions<'_>, selected: &Selected<'_>
             weight(selected.unit, row.total),
             share(row.total, selected.weight),
             function(&row.function),
+        ]);
+    }
+    table.render(out);
+}
+
+/// TEXT-16
+pub fn groups(out: &mut String, list: &Groups<'_>, selected: &Selected<'_>) {
+    if selected.weight == 0 {
+        out.push_str("\nThe selection holds no samples.\n");
+        return;
+    }
+    let (plural, column) = match list.by {
+        GroupBy::Module => ("Modules", "module"),
+        GroupBy::File => ("Files", "file"),
+    };
+    let order = match list.sort {
+        Sort::Own => "own cost",
+        Sort::Total => "total cost",
+        Sort::Name => "name",
+    };
+    let _ = writeln!(
+        out,
+        "\n{plural} by {order} ({} of {})",
+        list.rows.len(),
+        list.count
+    );
+    let headers = ["own", "own%", "total", "total%", "functions", column];
+    let mut table = Table::new(&[true; 5], &headers);
+    for row in &list.rows {
+        table.row(vec![
+            weight(selected.unit, row.own),
+            share(row.own, selected.weight),
+            weight(selected.unit, row.total),
+            share(row.total, selected.weight),
+            row.functions.to_string(),
+            if row.name.is_empty() {
+                "(unknown)".to_owned()
+            } else {
+                safe(row.name)
+            },
         ]);
     }
     table.render(out);

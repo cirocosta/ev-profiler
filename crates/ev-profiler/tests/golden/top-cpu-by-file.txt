@@ -1,0 +1,15 @@
+cpu.pprof: pprof, 2 tracks, 47 functions
+
+     #  kind       unit     samples  weight  name
+     1  aggregate  samples      108     175  samples
+  >  2  aggregate  time         108  1.75 s  cpu
+
+Selection: track 2, all of it: 108 stacks, 1.75 s
+
+Files by total cost (5 of 23)
+        own    own%      total  total%  functions  file
+       0 ns   0.00%     1.73 s  98.86%          5  runtime/proc.go
+  140.00 ms   8.00%     1.71 s  97.71%          4  example.com/workload/main.go
+  420.00 ms  24.00%  980.00 ms  56.00%          5  crypto/internal/fips140/sha256/sha256.go
+       0 ns   0.00%  980.00 ms  56.00%          2  crypto/sha256/sha256.go
+  590.00 ms  33.71%  590.00 ms  33.71%          6  slices/zsortordered.go

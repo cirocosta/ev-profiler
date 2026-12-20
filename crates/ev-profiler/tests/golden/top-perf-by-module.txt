@@ -1,0 +1,13 @@
+stdin: perf-script, 3.00 ms recorded, 3 tracks, 5 functions
+
+     #  kind    unit     samples  weight  name
+  >  1  points  samples        3       3  main 10/10  cycles:u
+  >  2  points  samples        1       1  pool 10/11  cycles:u
+     3  points  samples        1       1  pool 10/11  instructions:u
+
+Selection: tracks 1,2, all of it: 4 samples, weight 4
+
+Modules by own cost (2 of 2)
+  own     own%  total   total%  functions  module
+    4  100.00%      4  100.00%          4  app
+    0    0.00%      1   25.00%          1  libc.so.6

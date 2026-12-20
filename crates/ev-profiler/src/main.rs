@@ -152,6 +152,11 @@ struct FunctionsAnswer<'a> {
 }
 
 #[derive(Serialize)]
+struct GroupsAnswer<'a> {
+    groups: query::Groups<'a>,
+}
+
+#[derive(Serialize)]
 struct TreeAnswer<'a> {
     tree: Tree<'a>,
 }
@@ -237,15 +242,30 @@ fn run(args: &Args) -> Result<Vec<u8>, Failure> {
         _ => {}
     }
     let asked = Asked::new(&loaded[0], args, &args.track, args.range)?;
+    Ok(answer(args, &asked))
+}
+
+/// What a command says of one recording, in the form asked for.
+fn answer(args: &Args, asked: &Asked<'_>) -> Vec<u8> {
     let profile = &asked.loaded.profile;
     let mut out = String::new();
     match args.command {
+        Command::Top if args.by.is_some() => {
+            let by = args.by.expect("checked by the guard");
+            let limit = args.limit.unwrap_or(20);
+            let groups = query::groups(profile, &asked.costs, by, args.sort, limit);
+            if args.json {
+                return single(args, asked, GroupsAnswer { groups }).into_bytes();
+            }
+            let selected = asked.head(&mut out, false);
+            text::groups(&mut out, &groups, &selected);
+        }
         Command::Summary | Command::Top => {
             let summary = args.command == Command::Summary;
             let limit = args.limit.unwrap_or(20);
             let functions = query::functions(profile, &asked.costs, args.sort, summary, limit);
             if args.json {
-                return Ok(single(args, &asked, FunctionsAnswer { functions }).into_bytes());
+                return single(args, asked, FunctionsAnswer { functions }).into_bytes();
             }
             let selected = asked.head(&mut out, summary);
             text::functions(&mut out, &functions, &selected);
@@ -261,7 +281,7 @@ fn run(args: &Args) -> Result<Vec<u8>, Failure> {
         Command::Tree => {
             let tree = query::tree(profile, &asked.costs, asked.cut(args, 64));
             if args.json {
-                return Ok(single(args, &asked, TreeAnswer { tree }).into_bytes());
+                return single(args, asked, TreeAnswer { tree }).into_bytes();
             }
             let selected = asked.head(&mut out, false);
             text::tree(&mut out, &tree, &selected, args.min.unwrap_or(10_000));
@@ -275,7 +295,7 @@ fn run(args: &Args) -> Result<Vec<u8>, Failure> {
                 asked.cut(args, 8),
             );
             if args.json {
-                return Ok(single(args, &asked, CallersAnswer { callers }).into_bytes());
+                return single(args, asked, CallersAnswer { callers }).into_bytes();
             }
             let selected = asked.head(&mut out, false);
             text::callers(&mut out, &callers, &selected, args.min.unwrap_or(10_000));
@@ -284,7 +304,7 @@ fn run(args: &Args) -> Result<Vec<u8>, Failure> {
             let limit = args.limit.unwrap_or(10);
             let stacks = query::stacks(profile, &asked.costs, limit, args.depth.unwrap_or(12));
             if args.json {
-                return Ok(single(args, &asked, StacksAnswer { stacks }).into_bytes());
+                return single(args, asked, StacksAnswer { stacks }).into_bytes();
             }
             let selected = asked.head(&mut out, false);
             text::stacks(&mut out, &stacks, &selected);
@@ -292,13 +312,13 @@ fn run(args: &Args) -> Result<Vec<u8>, Failure> {
         Command::Folded => {
             let mut bytes = Vec::new();
             query::folded(profile, &asked.costs, &mut bytes).expect("writing to memory");
-            return Ok(bytes);
+            return bytes;
         }
         Command::Diff | Command::Report | Command::Formats | Command::Help => {
             unreachable!("handled above")
         }
     }
-    Ok(out.into_bytes())
+    out.into_bytes()
 }
 
 /// DIFF-1 to DIFF-9
