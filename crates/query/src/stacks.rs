@@ -24,7 +24,7 @@ pub struct StackRow<'a> {
     pub omitted: usize,
 }
 
-/// TEXT-15: the call paths with the largest own cost, heaviest first,
+/// the call paths with the largest own cost, heaviest first,
 /// each as at most `depth` frames from the leaf outward. A `limit` of
 /// 0 is none.
 pub fn stacks<'a>(
@@ -59,7 +59,7 @@ pub fn stacks<'a>(
     }
 }
 
-/// TEXT-14: the selection as folded stacks, one line per call path
+/// the selection as folded stacks, one line per call path
 /// with an own cost, in path order.
 pub fn folded(profile: &Profile, costs: &Costs, out: &mut impl io::Write) -> io::Result<()> {
     let mut frames = Vec::new();

@@ -6,7 +6,7 @@ use crate::error::Flaw;
 use crate::json::{Json, ValueKind};
 use crate::{Format, ImportError, folded, perf, pprof, sample};
 
-/// DETECT-15, DETECT-16: the extension of a file name, lowercased, with
+/// the extension of a file name, lowercased, with
 /// one trailing `.gz` set aside.
 pub(crate) fn extension(name: &str) -> Option<String> {
     let name = name.to_ascii_lowercase();
@@ -15,7 +15,7 @@ pub(crate) fn extension(name: &str) -> Option<String> {
     (!stem.is_empty()).then(|| extension.to_owned())
 }
 
-/// DETECT-17: one byte order mark at the very start.
+/// one byte order mark at the very start.
 pub(crate) fn strip_bom(bytes: &[u8]) -> &[u8] {
     bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes)
 }
@@ -25,7 +25,7 @@ pub(crate) fn strip_bom(bytes: &[u8]) -> &[u8] {
 pub(crate) fn detect<'a>(name: &str, bytes: &'a [u8]) -> Result<(Format, &'a [u8]), ImportError> {
     let extension = extension(name);
     let extension = extension.as_deref();
-    // DETECT-34: before whitespace goes. a profile message starts with
+    // before whitespace goes. a profile message starts with
     // a line feed byte more often than not.
     // in blocks, and a block without an early exit: the compiler then
     // takes many bytes at once, and the whole of a text is read here.
@@ -48,7 +48,7 @@ pub(crate) fn detect<'a>(name: &str, bytes: &'a [u8]) -> Result<(Format, &'a [u8
     if payload.is_empty() {
         return Err(ImportError::Empty);
     }
-    // DETECT-23: lines of these formats can start with `<` or `[`, which
+    // lines of these formats can start with `<` or `[`, which
     // sniffing would take for XML or JSON.
     match extension {
         Some("folded" | "collapsed") => return Ok((Format::Folded, payload)),
@@ -91,7 +91,7 @@ fn json(text: &str) -> Result<Format, Flaw> {
     let mut seen = [false; NAMES.len()];
     json.object()?;
     while let Some(key) = json.key()? {
-        // JSON-6: a member that is null is absent.
+        // a member that is null is absent.
         let present = json.nullable(Json::skip)?.is_some();
         if let Some(i) = NAMES.iter().position(|&name| name == key) {
             seen[i] = present;
@@ -137,7 +137,7 @@ fn json(text: &str) -> Result<Format, Flaw> {
     })
 }
 
-/// JSON-5, JSON-36: the member names that say what a document is.
+/// the member names that say what a document is.
 const NAMES: [&str; 9] = [
     "traceEvents",
     "nodes",
@@ -155,7 +155,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detect_15_16_the_extension_ignores_case_and_one_gz() {
+    fn the_extension_ignores_case_and_one_gz() {
         for (name, expected) in [
             ("Run.Folded", Some("folded")),
             ("run.perf-script.gz", Some("perf-script")),
@@ -172,21 +172,21 @@ mod tests {
     }
 
     #[test]
-    fn detect_17_only_a_leading_bom_is_removed() {
+    fn only_a_leading_bom_is_removed() {
         assert_eq!(strip_bom(b"\xef\xbb\xbfx"), b"x");
         assert_eq!(strip_bom(b" \xef\xbb\xbfx"), b" \xef\xbb\xbfx");
         assert_eq!(strip_bom(b"x"), b"x");
     }
 
     #[test]
-    fn detect_20_22_27_31_what_no_decoder_takes() {
+    fn what_no_decoder_takes() {
         for magic in [&b"PERFILE2\0\0"[..], b"2ELIFREP", b"  PERFFILE"] {
             assert!(matches!(
                 detect("capture", magic),
                 Err(ImportError::RawPerf)
             ));
         }
-        // DETECT-38: the name alone decides nothing.
+        // the name alone decides nothing.
         assert!(matches!(
             detect("perf.data", b"plain text"),
             Err(ImportError::Unrecognized)
@@ -205,7 +205,7 @@ mod tests {
     }
 
     #[test]
-    fn detect_32_messages_hold_no_bytes_of_the_input() {
+    fn messages_hold_no_bytes_of_the_input() {
         let secret = b"hunter2 is not a profile";
         let error = detect("capture", secret).unwrap_err().to_string();
         assert!(!error.contains("hunter2"), "{error}");
@@ -214,7 +214,7 @@ mod tests {
     }
 
     #[test]
-    fn detect_34_pprof_by_extension_or_by_its_look() {
+    fn pprof_by_extension_or_by_its_look() {
         // sample_type {1, 2}, then strings "", "a", "b".
         let message = [0x0a, 4, 8, 1, 16, 2, 0x32, 0, 0x32, 1, b'a', 0x32, 1, b'b'];
         assert_eq!(detect("capture", &message).unwrap().0, Format::Pprof);
@@ -241,18 +241,18 @@ mod tests {
     }
 
     #[test]
-    fn detect_25_26_a_first_byte_sends_to_xml_or_json() {
+    fn a_first_byte_sends_to_xml_or_json() {
         assert_eq!(
             detect("capture", b" \n<?xml?>").unwrap().0,
             Format::Instruments
         );
         assert_eq!(detect("x.json", b"[]").unwrap().0, Format::ChromeTrace);
-        // DETECT-24: the extension says nothing.
+        // the extension says nothing.
         assert_eq!(detect("x.xml", b"[1").unwrap().0, Format::ChromeTrace);
     }
 
     #[test]
-    fn json_4_to_12_36_the_outer_members_choose_the_decoder() {
+    fn json_the_outer_members_choose_the_decoder() {
         let chosen = |doc: &str| match detect("capture", doc.as_bytes()) {
             Ok((format, _)) => Ok(format),
             Err(error) => Err(error.to_string()),
@@ -274,7 +274,7 @@ mod tests {
             (r#"{"threads":[],"profiles":[]}"#, Format::Speedscope),
             (r#"{"shared":{"frames":[]}}"#, Format::Speedscope),
             (r#"{"$schema":"x"}"#, Format::Speedscope),
-            // JSON-37: the last of a repeated member counts.
+            // the last of a repeated member counts.
             (r#"{"nodes":null,"nodes":[]}"#, Format::CpuProfile),
             (
                 r#"{"nodes":[],"nodes":null,"profiles":[]}"#,
@@ -296,7 +296,7 @@ mod tests {
                 "legacy layout, or a sampling heap profile",
             ),
             (r#"{"snapshot":{},"nodes":[1,2]}"#, "heap snapshot"),
-            // JSON-15: an object is checked to its end before a decoder runs.
+            // an object is checked to its end before a decoder runs.
             ("{", "json: invalid profile JSON at line 1, column 2"),
             (
                 "{\"traceEvents\":[],\n\"x\":[1,]}",

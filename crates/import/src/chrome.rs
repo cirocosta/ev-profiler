@@ -21,7 +21,7 @@ use std::mem::take;
 
 pub(crate) const FORMAT: &str = "chrome-trace";
 
-/// JSON-27: the part that positional errors name.
+/// the part that positional errors name.
 const EVENTS: &str = "Chrome trace events";
 
 /// TRACE-39
@@ -69,14 +69,14 @@ fn number<'a>(json: &mut Json<'a>) -> Result<Field<&'a str>, Flaw> {
     member_of_kind(json, ValueKind::Number, |json| json.number().map(Some))
 }
 
-/// TRACE-6: a process or thread id is a signed integer of 64 bits.
+/// a process or thread id is a signed integer of 64 bits.
 fn integer(json: &mut Json<'_>) -> Result<Field<i64>, Flaw> {
     member_of_kind(json, ValueKind::Number, |json| {
         Ok(json.number()?.parse().ok())
     })
 }
 
-/// TRACE-30, TRACE-31: the id of a CPU profile as its raw text, which
+/// the id of a CPU profile as its raw text, which
 /// is what tells two profiles apart.
 fn raw_id<'a>(json: &mut Json<'a>, text: &'a str) -> Result<Field<&'a str>, Flaw> {
     let kind = json.peek()?;
@@ -107,7 +107,7 @@ enum Skip {
 }
 
 impl Skip {
-    /// TRACE-39: a budget of the decoder ran out.
+    /// a budget of the decoder ran out.
     fn limit(message: String) -> Self {
         Self::Fatal(message.into())
     }
@@ -133,7 +133,7 @@ struct Skipped {
     first: usize,
 }
 
-/// TRACE-6: the members of one event that some rule reads.
+/// the members of one event that some rule reads.
 #[derive(Default)]
 struct Event<'a> {
     ph: Field<char>,
@@ -156,7 +156,7 @@ fn text_or_empty<'e>(field: &'e Field<Cow<'_, str>>) -> Result<&'e str, Skip> {
     }
 }
 
-/// TRACE-18: an event without an id belongs to process or thread 0.
+/// an event without an id belongs to process or thread 0.
 fn or_zero(field: &Field<i64>) -> Result<i64, Skip> {
     match *field {
         Field::Is(id) => Ok(id),
@@ -170,10 +170,10 @@ impl<'a> Event<'a> {
     fn read(json: &mut Json<'a>, text: &'a str) -> Result<Self, Flaw> {
         let mut event = Self::default();
         json.object()?;
-        // JSON-37: a member that comes twice is replaced.
+        // a member that comes twice is replaced.
         while let Some(key) = json.key()? {
             match &*key {
-                // TRACE-8: exactly one character.
+                // exactly one character.
                 "ph" => {
                     event.ph = member_of_kind(json, ValueKind::String, |json| {
                         let ph = json.string()?;
@@ -199,7 +199,7 @@ impl<'a> Event<'a> {
         Ok((or_zero(&self.pid)?, or_zero(&self.tid)?))
     }
 
-    /// TRACE-14: `ts` in nanoseconds.
+    /// `ts` in nanoseconds.
     fn timestamp(&self) -> Result<u64, Skip> {
         match self.ts {
             Field::Is(ts) => micros_to_nanos(ts).ok_or(Skip::Time),
@@ -208,7 +208,7 @@ impl<'a> Event<'a> {
         }
     }
 
-    /// TRACE-15: the end of a complete event is the exact sum of `ts`
+    /// the end of a complete event is the exact sum of `ts`
     /// and `dur`, rounded once.
     fn end(&self) -> Result<u64, Skip> {
         match (&self.ts, &self.dur) {
@@ -257,7 +257,7 @@ struct Lane {
     marks: Vec<(u64, SymbolId)>,
 }
 
-/// TRACE-30: a CPU profile that arrives as a header and chunks.
+/// a CPU profile that arrives as a header and chunks.
 struct Chunked<'a> {
     pid: i64,
     /// the raw text of the id.
@@ -270,7 +270,7 @@ struct Chunked<'a> {
     chunks: Vec<(u64, Json<'a>)>,
 }
 
-/// TRACE-36: a CPU profile in one event.
+/// a CPU profile in one event.
 struct Single<'a> {
     pid: i64,
     tid: i64,
@@ -285,7 +285,7 @@ struct TrackRow {
     open_ends: Vec<u64>,
 }
 
-/// SPANS-12: the tracks of one thread, kept so that the track for a
+/// the tracks of one thread, kept so that the track for a
 /// span is found without looking at every track.
 struct Placement {
     rows: Vec<TrackRow>,
@@ -307,7 +307,7 @@ impl Placement {
         }
     }
 
-    /// SPANS-9: close every span that ends at or before `until`. The
+    /// close every span that ends at or before `until`. The
     /// innermost span of a row ends first, so the earliest end of all
     /// rows is always the next to close.
     fn close(&mut self, until: u64) {
@@ -324,7 +324,7 @@ impl Placement {
         }
     }
 
-    /// SPANS-9: the row for a span, once [`Placement::close`] ran for its
+    /// the row for a span, once [`Placement::close`] ran for its
     /// start. `None` when every row holds a span that it would cross.
     fn find(&mut self, span: &Span) -> Option<usize> {
         // the innermost span that ends earliest among those that end
@@ -336,14 +336,14 @@ impl Placement {
         self.idle.pop_first()
     }
 
-    /// SPANS-3: open a span on a row, inside the span that is open there.
+    /// open a span on a row, inside the span that is open there.
     fn open(&mut self, at: usize, span: &Span) {
         self.rows[at].open_ends.push(span.end);
         self.busy.insert((span.end, at));
     }
 }
 
-/// TRACE-45: a track says which thread it belongs to, as far as the
+/// a track says which thread it belongs to, as far as the
 /// model can hold the ids.
 fn track_spec<'s>(
     names: &'s Names<'_>,
@@ -358,15 +358,15 @@ fn track_spec<'s>(
         .process(process)
 }
 
-/// TRACE-19: the names of threads, and of processes under no thread.
+/// the names of threads, and of processes under no thread.
 type Names<'a> = HashMap<(i64, Option<i64>), Cow<'a, str>>;
 
 struct Trace<'a> {
     text: &'a str,
     builder: Builder,
-    /// TRACE-51: the events that are kept.
+    /// the events that are kept.
     event_budget: Budget,
-    /// TRACE-39: threads and CPU profiles share one budget.
+    /// threads and CPU profiles share one budget.
     lane_budget: Budget,
     name_budget: Budget,
     names: Names<'a>,
@@ -375,7 +375,7 @@ struct Trace<'a> {
     chunked: Vec<Chunked<'a>>,
     chunked_of: HashMap<(i64, &'a str), usize>,
     singles: Vec<Single<'a>>,
-    /// JSON-40: the array stopped without its bracket.
+    /// the array stopped without its bracket.
     cut: bool,
     shape: Skipped,
     missing: Skipped,
@@ -418,7 +418,7 @@ impl<'a> Trace<'a> {
         }
     }
 
-    /// TRACE-1: every element of the array is an event. The array may
+    /// every element of the array is an event. The array may
     /// stop without its bracket unless it must be `complete` (JSON-40).
     fn events(&mut self, json: &mut Json<'a>, complete: bool) -> Result<(), Flaw> {
         json.array()?;
@@ -438,7 +438,7 @@ impl<'a> Trace<'a> {
         Ok(())
     }
 
-    /// TRACE-12: one element, whatever it is.
+    /// one element, whatever it is.
     fn event(&mut self, json: &mut Json<'a>) -> Result<(), Flaw> {
         let kind = json.peek()?;
         let at = json.offset();
@@ -450,7 +450,7 @@ impl<'a> Trace<'a> {
             json.skip()?;
             Err(Skip::Shape)
         };
-        // TRACE-41: an event that cannot be used is counted, not fatal.
+        // an event that cannot be used is counted, not fatal.
         let skipped = match outcome {
             Ok(()) => return Ok(()),
             Err(Skip::Fatal(flaw)) => return Err(flaw),
@@ -465,7 +465,7 @@ impl<'a> Trace<'a> {
         Ok(())
     }
 
-    /// TRACE-9: the first row that matches.
+    /// the first row that matches.
     fn apply(&mut self, event: &Event<'a>) -> Result<(), Skip> {
         let Field::Is(ph) = event.ph else {
             return Err(Skip::Shape);
@@ -492,7 +492,7 @@ impl<'a> Trace<'a> {
         }
     }
 
-    /// TRACE-19, TRACE-44: an event that names a thread or a process.
+    /// an event that names a thread or a process.
     fn name_thread_or_process(&mut self, event: &Event<'a>, thread: bool) -> Result<(), Skip> {
         let pid = or_zero(&event.pid)?;
         let tid = if thread {
@@ -503,7 +503,7 @@ impl<'a> Trace<'a> {
         let Some(args) = &event.args else {
             return Ok(());
         };
-        // TRACE-44: nothing here can fail, since `args` is known to be
+        // nothing here can fail, since `args` is known to be
         // well formed from when it was set aside.
         let mut args = args.clone();
         if args.peek()? != ValueKind::Object {
@@ -536,14 +536,14 @@ impl<'a> Trace<'a> {
         Ok(())
     }
 
-    /// TRACE-51: take room for one event that is kept. Gives its place
+    /// take room for one event that is kept. Gives its place
     /// among the kept events, which follows the order of the file.
     fn keep(&mut self) -> Result<u32, Skip> {
         self.event_budget.take(1).map_err(Skip::limit)?;
         Ok(u32::try_from(self.event_budget.taken()).expect("the event budget fits u32"))
     }
 
-    /// TRACE-39: take room for one more thread or CPU profile.
+    /// take room for one more thread or CPU profile.
     fn take_lane(&mut self) -> Result<(), Skip> {
         self.lane_budget.take(1).map_err(Skip::limit)
     }
@@ -566,7 +566,7 @@ impl<'a> Trace<'a> {
         Ok(&mut self.lanes[at])
     }
 
-    /// TRACE-26, TRACE-43: the name is the symbol, the category its
+    /// the name is the symbol, the category its
     /// module.
     fn symbol(&mut self, event: &Event<'_>) -> Result<SymbolId, Skip> {
         let (name, module) = (text_or_empty(&event.name)?, text_or_empty(&event.cat)?);
@@ -598,7 +598,7 @@ impl<'a> Trace<'a> {
         Ok(())
     }
 
-    /// TRACE-23: the name and category of an `E` are not read.
+    /// the name and category of an `E` are not read.
     fn edge(&mut self, event: &Event<'a>, begin: bool) -> Result<(), Skip> {
         let thread = event.thread()?;
         let at = event.timestamp()?;
@@ -622,7 +622,7 @@ impl<'a> Trace<'a> {
         Ok(())
     }
 
-    /// TRACE-30: the profile that a header or chunk belongs to. `tid` is
+    /// the profile that a header or chunk belongs to. `tid` is
     /// not part of the key.
     fn chunked_profile(&mut self, pid: i64, id: &'a str) -> Result<&mut Chunked<'a>, Skip> {
         let at = if let Some(&at) = self.chunked_of.get(&(pid, id)) {
@@ -642,7 +642,7 @@ impl<'a> Trace<'a> {
         Ok(&mut self.chunked[at])
     }
 
-    /// TRACE-32: the header owns the thread and the start.
+    /// the header owns the thread and the start.
     fn profile_header(&mut self, event: &Event<'a>) -> Result<(), Skip> {
         let (pid, tid) = event.thread()?;
         let (id, at) = (event.id()?, event.timestamp()?);
@@ -651,7 +651,7 @@ impl<'a> Trace<'a> {
         Ok(())
     }
 
-    /// TRACE-33: the `tid` of a chunk is not read.
+    /// the `tid` of a chunk is not read.
     fn profile_chunk(&mut self, event: &Event<'a>) -> Result<(), Skip> {
         let pid = or_zero(&event.pid)?;
         let (id, at, args) = (event.id()?, event.timestamp()?, event.args()?);
@@ -678,7 +678,7 @@ impl<'a> Trace<'a> {
         format!("{thread} {tid} · {process} {pid}")
     }
 
-    /// TRACE-28: one group of tracks per thread, by process and thread.
+    /// one group of tracks per thread, by process and thread.
     fn write_threads(&mut self) -> Result<(), Flaw> {
         let mut lanes = take(&mut self.lanes);
         lanes.sort_unstable_by_key(|lane| (lane.pid, lane.tid));
@@ -687,7 +687,7 @@ impl<'a> Trace<'a> {
         for lane in &mut lanes {
             zero.clear();
             self.unpaired += pair(lane, &mut open, &mut zero);
-            // TRACE-21, TRACE-28: a thread with nothing to show has no track.
+            // a thread with nothing to show has no track.
             if lane.spans.is_empty() && lane.marks.is_empty() && zero.is_empty() {
                 continue;
             }
@@ -695,7 +695,7 @@ impl<'a> Trace<'a> {
             let label = self.thread_label(lane.pid, lane.tid);
             let main = track_spec(&self.names, &label, thread, Kind::Intervals, Unit::Time);
             let main = self.builder.track(main)?;
-            // TRACE-27: marks stay on the main track, those of zero-length
+            // marks stay on the main track, those of zero-length
             // pairs last.
             for &(at, symbol) in lane.marks.iter().chain(&zero) {
                 self.builder.mark(main, at, symbol)?;
@@ -709,7 +709,7 @@ impl<'a> Trace<'a> {
                 let at = if let Some(at) = rows.find(span) {
                     at
                 } else {
-                    // SPANS-8: the span crosses what is open on every row.
+                    // the span crosses what is open on every row.
                     let name = format!("{label} · overlap {}", rows.rows.len());
                     let track = track_spec(&self.names, &name, thread, Kind::Intervals, Unit::Time);
                     rows.rows.push(TrackRow {
@@ -720,7 +720,7 @@ impl<'a> Trace<'a> {
                     rows.rows.len() - 1
                 };
                 rows.open(at, span);
-                // SPANS-5: the model bills each stretch of the span to
+                // the model bills each stretch of the span to
                 // the innermost span that is open on its track.
                 let track = rows.rows[at].track;
                 self.builder
@@ -730,13 +730,13 @@ impl<'a> Trace<'a> {
         Ok(())
     }
 
-    /// TRACE-28: the CPU profiles follow the threads. Chunked ones come
+    /// the CPU profiles follow the threads. Chunked ones come
     /// first, by process and by the raw bytes of the id.
     fn write_profiles(&mut self) -> Result<(), Flaw> {
         let mut chunked = take(&mut self.chunked);
         chunked.sort_unstable_by_key(|profile| (profile.pid, profile.id));
         for mut profile in chunked {
-            // TRACE-35: without a header the chunks are not read.
+            // without a header the chunks are not read.
             let Some((tid, start)) = profile.header else {
                 self.incomplete += 1;
                 continue;
@@ -755,7 +755,7 @@ impl<'a> Trace<'a> {
         Ok(())
     }
 
-    /// TRACE-33, TRACE-34: one chunked profile, on the clock of its
+    /// one chunked profile, on the clock of its
     /// header. Gives whether it made a track.
     fn write_chunked(
         &mut self,
@@ -780,7 +780,7 @@ impl<'a> Trace<'a> {
         cpu.finish(&mut self.builder, track, start, None, &mut self.stats)
     }
 
-    /// TRACE-36: a profile in one event. Its own `startTime` comes
+    /// a profile in one event. Its own `startTime` comes
     /// before the time of the event.
     fn write_single(&mut self, single: &Single<'a>) -> Result<bool, Flaw> {
         let mut cpu = CpuProfile::default();
@@ -793,7 +793,7 @@ impl<'a> Trace<'a> {
         cpu.finish(&mut self.builder, track, start, end, &mut self.stats)
     }
 
-    /// TRACE-35, TRACE-46: a profile inside a trace that holds nothing,
+    /// a profile inside a trace that holds nothing,
     /// or that cannot be read, is left out and counted. What the model
     /// refuses still ends the import.
     fn count_embedded(&mut self, outcome: Result<bool, Flaw>) -> Result<(), Flaw> {
@@ -809,7 +809,7 @@ impl<'a> Trace<'a> {
         Ok(())
     }
 
-    /// TRACE-38, TRACE-48: what the reader should know, in a fixed order.
+    /// what the reader should know, in a fixed order.
     fn notes(&self, json: &Json<'_>) -> Vec<String> {
         let mut notes = Vec::new();
         if self.cut {
@@ -830,7 +830,7 @@ impl<'a> Trace<'a> {
             ),
         ] {
             if skipped.count > 0 {
-                // JSON-34: a place in the whole document.
+                // a place in the whole document.
                 let first = json.position(skipped.first);
                 let count = skipped.count;
                 notes.push(format!(
@@ -883,7 +883,7 @@ impl<'a> Trace<'a> {
             builder.note(note.as_str());
         }
         match builder.finish() {
-            // TRACE-47: say what was there instead of only "nothing".
+            // say what was there instead of only "nothing".
             Err(BuildError::Empty) if !notes.is_empty() => {
                 Err(format!("nothing in the trace can be used. {}", notes.join(". ")).into())
             }
@@ -892,7 +892,7 @@ impl<'a> Trace<'a> {
     }
 }
 
-/// TRACE-23: pair the begin and end events of one thread by time. Pairs
+/// pair the begin and end events of one thread by time. Pairs
 /// become spans, pairs of no length go to `zero` as marks. Gives how
 /// many events found no partner (TRACE-24).
 fn pair(lane: &mut Lane, open: &mut Vec<Edge>, zero: &mut Vec<(u64, SymbolId)>) -> u64 {
@@ -980,7 +980,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn trace_39_51_the_event_budget_counts_the_events_that_are_kept() {
+    fn trace_the_event_budget_counts_the_events_that_are_kept() {
         assert_eq!(MAX_EVENTS, 4_000_000);
         // what is not kept takes no room: other phases, other metadata,
         // events that cannot be used.

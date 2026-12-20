@@ -10,7 +10,7 @@ use std::ops::Range;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Caller {
     pub symbol: SymbolId,
-    /// CALL-2: the self cost of the leaves this row covers.
+    /// the self cost of the leaves this row covers.
     pub weight: u64,
     /// 0 for a function with a cost of its own, 1 for its caller.
     pub depth: usize,
@@ -38,7 +38,7 @@ pub struct Callers {
 }
 
 impl Callers {
-    /// CALL-1: one row per function with a cost of its own.
+    /// one row per function with a cost of its own.
     pub fn new(profile: &Profile, costs: &Costs) -> (Self, Vec<Caller>) {
         let mut callers = Self {
             sites: costs
@@ -56,7 +56,7 @@ impl Callers {
         (callers, rows)
     }
 
-    /// CALL-2: the rows one step further out from `row`. Rows returned
+    /// the rows one step further out from `row`. Rows returned
     /// earlier from under `row` are no longer valid.
     pub fn expand(&mut self, profile: &Profile, costs: &Costs, row: &Caller) -> Vec<Caller> {
         self.group(profile, costs, row.sites.clone(), row.depth + 1)
@@ -88,7 +88,7 @@ impl Callers {
         for group in sites.chunk_by(|a, b| a.symbol == b.symbol) {
             let covered = first..first + group.len();
             first = covered.end;
-            // CALL-3: these paths end here. their weight stays on the parent.
+            // these paths end here. their weight stays on the parent.
             let Some(symbol) = group[0].symbol else {
                 continue;
             };

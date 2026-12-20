@@ -20,7 +20,7 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-/// CMD-6: what went wrong, as the one line that is printed. the
+/// what went wrong, as the one line that is printed. the
 /// message may quote the recording, so it is made safe where it is
 /// printed and nowhere else.
 struct Failure(String);
@@ -50,10 +50,10 @@ fn load(path: &Path, format: Option<Format>, run: Option<u32>) -> Result<Profile
             .map_err(|error| at(path, error))?;
         evp_import::decode("", &bytes, &options)
     } else if path.is_dir() {
-        // BUNDLE-1: a directory is a bundle or nothing. xcode turns it
+        // a directory is a bundle or nothing. xcode turns it
         // into the export that the decoder reads.
         let exported = xctrace::export(path, run).map_err(|error| at(path, error))?;
-        // CMD-13: the time profile is still worth reading, and a
+        // the time profile is still worth reading, and a
         // question about spans must not find none without a word.
         if let Signposts::Failed(error) = &exported.signposts {
             let Failure(message) = at(
@@ -82,7 +82,7 @@ struct Loaded {
     profile: Profile,
 }
 
-/// MD-5: the stacks a report lists of one recording, and their depth.
+/// the stacks a report lists of one recording, and their depth.
 const REPORT_STACKS: usize = 5;
 const REPORT_STACK_DEPTH: usize = 6;
 
@@ -127,7 +127,7 @@ impl<'a> Question<'a> {
             spans,
         };
         let picked = query::pick(&loaded.profile, &pick).map_err(|error| {
-            // PICK-13: a failure is said of the file it is about.
+            // a failure is said of the file it is about.
             let path = match spans {
                 Some(source) if error.about_spans() => source.path,
                 _ => &loaded.path,
@@ -158,7 +158,7 @@ impl<'a> Question<'a> {
         }
     }
 
-    /// MD-5, MD-6: what a report says of one recording.
+    /// what a report says of one recording.
     fn part(&'a self, args: &Args) -> markdown::Part<'a> {
         let profile = &self.loaded.profile;
         let costs = &self.costs;
@@ -175,7 +175,7 @@ impl<'a> Question<'a> {
         }
     }
 
-    /// CMD-9: `--min`, `--depth` and `--limit` for a tree.
+    /// `--min`, `--depth` and `--limit` for a tree.
     fn cut(&self, args: &Args) -> Cut {
         let millionths = u128::from(args.min_millionths());
         let min = (u128::from(self.costs.total()) * millionths).div_ceil(1_000_000);
@@ -247,7 +247,7 @@ impl<'a> Question<'a> {
         let mut out = String::new();
         let selected = self.head(&mut out, summary);
         text::answer(&mut out, &answer, &selected, args.min_millionths());
-        // TEXT-6: what the import left out is said once, by `summary`.
+        // what the import left out is said once, by `summary`.
         let notes = self.loaded.profile.notes();
         if summary && !notes.is_empty() {
             out.push('\n');
@@ -260,7 +260,7 @@ impl<'a> Question<'a> {
         out
     }
 
-    /// TEXT-6, TEXT-7: what every text output starts with.
+    /// what every text output starts with.
     fn head(&self, out: &mut String, all: bool) -> SelectionSummary<'a> {
         let selected = self.selected();
         text::recording(out, &self.recording(), &selected.tracks, all);
@@ -330,7 +330,7 @@ fn json(value: &impl Serialize) -> String {
     text
 }
 
-/// CMD-1: `formats`
+/// `formats`
 fn formats(args: &Args) -> String {
     let formats: Vec<_> = Format::ALL.into_iter().map(Format::name).collect();
     if args.json {
@@ -344,7 +344,7 @@ fn formats(args: &Args) -> String {
     }
 }
 
-/// TEXT-17: the names of the spans are a fact of the recording, and no
+/// the names of the spans are a fact of the recording, and no
 /// selection is made for them.
 fn span_names(args: &Args, loaded: &Loaded) -> String {
     let recording = Recording::of(&loaded.profile, &loaded.path);
@@ -363,17 +363,17 @@ fn span_names(args: &Args, loaded: &Loaded) -> String {
     out
 }
 
-/// CMD-4, CMD-13: the recordings of the command, in the order given.
+/// the recordings of the command, in the order given.
 fn load_all(args: &Args) -> Result<Vec<Loaded>, Failure> {
     let mut loaded = Vec::new();
     let two = args.files.len() == 2;
-    // CMD-13: `--run` is for the files that are bundles. with no bundle
+    // `--run` is for the files that are bundles. with no bundle
     // among them the last file is asked, and says that it has no runs.
     let any_bundle = args.files.iter().any(|path| path.is_dir());
     for (i, path) in args.files.iter().enumerate() {
         let last = i + 1 == args.files.len();
         let run = args.run.filter(|_| path.is_dir() || (last && !any_bundle));
-        // CMD-13: the first of two files is the one before.
+        // the first of two files is the one before.
         let run = if two && i == 0 {
             args.before_run.or(run)
         } else {
@@ -389,7 +389,7 @@ fn load_all(args: &Args) -> Result<Vec<Loaded>, Failure> {
 
 fn run(args: &Args) -> Result<Vec<u8>, Failure> {
     let loaded = load_all(args)?;
-    // CMD-15: the recording that has the spans, and the instant that
+    // the recording that has the spans, and the instant that
     // lines it up with the one that is asked.
     let source = match &args.spans {
         Some(path) => Some(Loaded {
@@ -426,13 +426,13 @@ fn run(args: &Args) -> Result<Vec<u8>, Failure> {
         (Command::Tree, _) => one()?.reply(args, View::Tree),
         (Command::Callers, _) => one()?.reply(args, View::Callers),
         (Command::Stacks, _) => one()?.reply(args, View::Stacks),
-        // CMD-3: `help` is answered before anything is read.
+        // `help` is answered before anything is read.
         (Command::Diff | Command::Help, _) => unreachable!("the parser counts the files"),
     };
     Ok(text.into_bytes())
 }
 
-/// DIFF-1 to DIFF-9, MD-7: two recordings, as a comparison or as a
+/// two recordings, as a comparison or as a
 /// report of one.
 fn compare(args: &Args, before: &Loaded, after: &Loaded) -> Result<String, Failure> {
     let before = Question::new(

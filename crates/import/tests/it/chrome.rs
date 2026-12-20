@@ -106,7 +106,7 @@ const SINGLE: &str = r#"[{"ph":"I","name":"record","ts":0},
    "nodes":[{"id":1,"callFrame":{"functionName":"inner"}}],
    "startTime":20,"endTime":50,"samples":[1],"timeDeltas":[12]}}}}]"#;
 
-/// TRACE-41: every way to be left out, between two events that stay.
+/// every way to be left out, between two events that stay.
 const ODD: &str = r#"[{"ph":"I","ts":1,"name":"kept"},
  7, "X", null, [1], {},
  {"ph":"II","ts":1}, {"ph":"","ts":1}, {"ph":7,"ts":1}, {"ph":null,"ts":1},
@@ -118,14 +118,14 @@ const ODD: &str = r#"[{"ph":"I","ts":1,"name":"kept"},
  {"ph":"I","ts":3,"name":"also kept"}]"#;
 
 #[test]
-fn trace_1_2_3_both_forms_decode_alike() {
+fn trace_both_forms_decode_alike() {
     let array = r#"[{"ph":"X","ts":1,"dur":2,"name":"a"},{"ph":"I","ts":9,"name":"m"}]"#;
     let object = format!(
         r#"{{"displayTimeUnit":"ns","metadata":{{"x":[1,{{}}]}},"stackFrames":{{}},
             "samples":[],"traceEvents":{array},"more":null}}"#
     );
     for text in [array, &object, &format!("\n\t {array} \n")] {
-        // JSON-4, JSON-9: detection sends both forms here.
+        // detection sends both forms here.
         let p = decode("capture", text.as_bytes(), &Options::default()).unwrap();
         assert_eq!(p.format(), "chrome-trace");
         let [t] = p.tracks() else { panic!() };
@@ -141,7 +141,7 @@ fn trace_1_2_3_both_forms_decode_alike() {
 }
 
 #[test]
-fn trace_2_4_52_json_6_14_15_37_a_forced_decoder_finds_the_events_itself() {
+fn trace_a_forced_decoder_finds_the_events_itself() {
     let good = r#"[{"ph":"I","ts":1}]"#;
     let wants = "expected an array of trace events, or an object with traceEvents";
     assert_eq!(flaw("{}"), wants);
@@ -161,7 +161,7 @@ fn trace_2_4_52_json_6_14_15_37_a_forced_decoder_finds_the_events_itself() {
         flaw("\"text\""),
         "invalid Chrome trace events at line 1, column 1"
     );
-    // JSON-37: the last one counts, and an earlier one may be anything.
+    // the last one counts, and an earlier one may be anything.
     for first in ["7", "null", "[7,{}]", r#"[{"ph":"I","ts":-1}]"#, "{}"] {
         let text = format!(r#"{{"traceEvents":{first},"traceEvents":{good}}}"#);
         let p = read(&text).unwrap();
@@ -176,7 +176,7 @@ fn trace_2_4_52_json_6_14_15_37_a_forced_decoder_finds_the_events_itself() {
         flaw(&format!(r#"{{"traceEvents":{good},"traceEvents":7}}"#)),
         "invalid Chrome trace events at line 1, column 50"
     );
-    // JSON-15: an object is checked to its end, also past the events.
+    // an object is checked to its end, also past the events.
     assert_eq!(
         flaw(&format!("{{\"traceEvents\":{good},\n\"x\":[1,]}}")),
         "invalid Chrome trace events at line 2, column 8"
@@ -190,7 +190,7 @@ fn trace_2_4_52_json_6_14_15_37_a_forced_decoder_finds_the_events_itself() {
     ] {
         assert!(flaw(&text).starts_with("invalid Chrome trace events at line 1"));
     }
-    // JSON-11, JSON-12: what detection says of an object that is no trace.
+    // what detection says of an object that is no trace.
     for (text, part) in [
         ("{}", "expected Chrome traceEvents"),
         (r#"{"head":{}}"#, "legacy"),
@@ -201,7 +201,7 @@ fn trace_2_4_52_json_6_14_15_37_a_forced_decoder_finds_the_events_itself() {
 }
 
 #[test]
-fn trace_5_47_a_trace_with_nothing_to_show_says_what_it_held() {
+fn trace_a_trace_with_nothing_to_show_says_what_it_held() {
     // nothing at all: the model refuses.
     for text in [
         "[]",
@@ -221,7 +221,7 @@ fn trace_5_47_a_trace_with_nothing_to_show_says_what_it_held() {
             "chrome-trace: no samples, intervals or marks that can be used"
         );
     }
-    // TRACE-47: the notes are not lost.
+    // the notes are not lost.
     assert_eq!(
         flaw(r#"{"traceEvents":[{"ph":"C","ts":0}]}"#),
         "nothing in the trace can be used. Skipped events with unsupported phases (1)"
@@ -235,7 +235,7 @@ fn trace_5_47_a_trace_with_nothing_to_show_says_what_it_held() {
 }
 
 #[test]
-fn trace_8_41_42_events_that_cannot_be_used_are_counted_and_left_out() {
+fn trace_events_that_cannot_be_used_are_counted_and_left_out() {
     let p = read(ODD).unwrap();
     let [t] = p.tracks() else { panic!() };
     assert_eq!(marks(&p, t), [(0, "kept"), (2000, "also kept")]);
@@ -257,7 +257,7 @@ fn trace_8_41_42_events_that_cannot_be_used_are_counted_and_left_out() {
 }
 
 #[test]
-fn trace_16_17_22_40_an_event_that_cannot_be_used_alone_rejects_the_file() {
+fn trace_an_event_that_cannot_be_used_alone_rejects_the_file() {
     let time = "Skipped events with a ts or dur that is negative, not a number or too large (1)";
     let missing = "Skipped events without a ts, dur, id or args that they need (1)";
     let shape = "Skipped events that are not objects or have a member of the wrong type (1)";
@@ -276,7 +276,7 @@ fn trace_16_17_22_40_an_event_that_cannot_be_used_alone_rejects_the_file() {
         (r#"{"ph":"B"}"#, missing),
         (r#"{"ph":"E"}"#, missing),
         (r#"{"ph":"R"}"#, missing),
-        // TRACE-17: the thread clock does not stand in.
+        // the thread clock does not stand in.
         (r#"{"ph":"X","ts":1,"tdur":1}"#, missing),
         (r#"{"ph":"I","tts":1}"#, missing),
         // TRACE-8
@@ -301,7 +301,7 @@ fn trace_16_17_22_40_an_event_that_cannot_be_used_alone_rejects_the_file() {
 }
 
 #[test]
-fn trace_6_7_42_members_are_judged_only_where_a_rule_reads_them() {
+fn trace_members_are_judged_only_where_a_rule_reads_them() {
     // null is absent, in every member.
     let p = read(
         r#"[{"ph":"X","pid":null,"tid":null,"name":null,"cat":null,"ts":1,"dur":1,
@@ -335,7 +335,7 @@ fn trace_6_7_42_members_are_judged_only_where_a_rule_reads_them() {
             "Skipped incomplete or empty CPU profiles (1)"
         ]
     );
-    // JSON-37: a member that comes twice is replaced.
+    // a member that comes twice is replaced.
     let p = read(r#"[{"ph":"C","ts":"x","name":7,"ph":"I","name":"last","ts":2}]"#).unwrap();
     assert_eq!(marks(&p, &p.tracks()[0]), [(0, "last")]);
     assert_eq!(p.origin(), 2000);
@@ -354,7 +354,7 @@ fn trace_6_7_42_members_are_judged_only_where_a_rule_reads_them() {
 }
 
 #[test]
-fn trace_9_10_11_12_the_phase_and_the_name_choose_the_rule() {
+fn trace_the_phase_and_the_name_choose_the_rule() {
     let p = read(
         r#"[{"ph":"i","ts":1,"name":"CpuProfile"},
             {"ph":"R","ts":2,"name":"Profile"},
@@ -378,7 +378,7 @@ fn trace_9_10_11_12_the_phase_and_the_name_choose_the_rule() {
 }
 
 #[test]
-fn trace_13_14_15_json_22_round_absolute_endpoints_of_adjacent_events() {
+fn trace_round_absolute_endpoints_of_adjacent_events() {
     let p = read(
         r#"[{"ph":"X","name":"first","ts":1.2346,"dur":1.5006},
             {"ph":"X","name":"second","ts":2.7352,"dur":1}]"#,
@@ -392,7 +392,7 @@ fn trace_13_14_15_json_22_round_absolute_endpoints_of_adjacent_events() {
     );
     assert_eq!(t.total(), 2500);
     quiet(&p);
-    // TRACE-13: fractions, exponents and displayTimeUnit.
+    // fractions, exponents and displayTimeUnit.
     let p = read(
         r#"{"displayTimeUnit":"ms","traceEvents":[{"ph":"I","ts":0.0005},
             {"ph":"I","ts":0.0004},{"ph":"I","ts":2.5e-3},{"ph":"I","ts":1E3},
@@ -409,7 +409,7 @@ fn trace_13_14_15_json_22_round_absolute_endpoints_of_adjacent_events() {
 }
 
 #[test]
-fn trace_18_19_20_21_44_metadata_names_threads_and_processes() {
+fn trace_metadata_names_threads_and_processes() {
     let labels = |metadata: &str| {
         let text = format!(r#"[{{"ph":"I","pid":1,"tid":2,"ts":0}},{metadata}]"#);
         let p = read(&text).unwrap();
@@ -454,7 +454,7 @@ fn trace_18_19_20_21_44_metadata_names_threads_and_processes() {
         labels(r#"{"ph":"M","name":"thread_name","pid":1,"tid":3,"args":{"name":"x"}}"#),
         unnamed
     );
-    // TRACE-44: metadata that cannot be read is one more skipped event.
+    // metadata that cannot be read is one more skipped event.
     for args in [
         "7",
         "[]",
@@ -482,7 +482,7 @@ fn trace_18_19_20_21_44_metadata_names_threads_and_processes() {
 }
 
 #[test]
-fn trace_22_25_35_38_retain_zero_time_marks_and_report_what_was_skipped() {
+fn trace_retain_zero_time_marks_and_report_what_was_skipped() {
     let p = read(MARKS).unwrap();
     let [t] = p.tracks() else { panic!() };
     assert_eq!((t.total(), t.samples().len()), (0, 0));
@@ -499,7 +499,7 @@ fn trace_22_25_35_38_retain_zero_time_marks_and_report_what_was_skipped() {
             "Skipped incomplete or empty CPU profiles (1)",
         ]
     );
-    // TRACE-25: the scope of an instant does not move it.
+    // the scope of an instant does not move it.
     let p =
         read(r#"[{"ph":"i","s":"g","pid":3,"tid":4,"ts":1},{"ph":"i","s":"p","ts":1}]"#).unwrap();
     assert_eq!(
@@ -519,7 +519,7 @@ fn trace_22_25_35_38_retain_zero_time_marks_and_report_what_was_skipped() {
 }
 
 #[test]
-fn trace_23_24_27_begin_and_end_pair_by_time_and_the_innermost_closes_first() {
+fn trace_begin_and_end_pair_by_time_and_the_innermost_closes_first() {
     // file order does not matter, the time does. an end closes the begin
     // that opened last, whatever the names say.
     let p = read(
@@ -545,7 +545,7 @@ fn trace_23_24_27_begin_and_end_pair_by_time_and_the_innermost_closes_first() {
     .unwrap();
     assert_eq!(p.tracks()[0].samples().len(), 0);
     assert_eq!(p.notes(), ["Skipped unpaired B/E events (4)"]);
-    // TRACE-24: all threads in one count, and no track for a thread
+    // all threads in one count, and no track for a thread
     // that has nothing else.
     let p =
         read(r#"[{"ph":"B","ts":1,"tid":1},{"ph":"E","ts":1,"tid":2},{"ph":"I","ts":0,"tid":3}]"#)
@@ -553,7 +553,7 @@ fn trace_23_24_27_begin_and_end_pair_by_time_and_the_innermost_closes_first() {
     assert_eq!(track_names(&p), ["Thread 3 · Process 0"]);
     assert_eq!(p.notes(), ["Skipped unpaired B/E events (2)"]);
     assert_eq!(p.origin(), 0);
-    // TRACE-27: a pair of no length is a mark, after the other marks of
+    // a pair of no length is a mark, after the other marks of
     // its tick.
     let p = read(
         r#"[{"ph":"B","ts":4,"name":"pair"},{"ph":"E","ts":4},
@@ -575,7 +575,7 @@ fn trace_23_24_27_begin_and_end_pair_by_time_and_the_innermost_closes_first() {
 }
 
 #[test]
-fn trace_26_43_the_name_is_the_symbol_and_the_category_its_module() {
+fn trace_the_name_is_the_symbol_and_the_category_its_module() {
     let p = read(
         r#"[{"ph":"X","ts":0,"dur":1,"name":"paint","cat":"ui","args":{"name":"other"}},
             {"ph":"X","ts":2,"dur":1,"name":"paint","cat":"ui"},
@@ -609,7 +609,7 @@ fn trace_26_43_the_name_is_the_symbol_and_the_category_its_module() {
 }
 
 #[test]
-fn trace_28_29_45_tracks_follow_processes_and_threads_and_say_whose_they_are() {
+fn trace_tracks_follow_processes_and_threads_and_say_whose_they_are() {
     let p = read(
         r#"[{"ph":"I","pid":10,"tid":1,"ts":5},{"ph":"I","pid":2,"tid":10,"ts":5},
             {"ph":"I","pid":2,"tid":9,"ts":5},{"ph":"I","pid":-1,"tid":3,"ts":5},
@@ -656,14 +656,14 @@ fn trace_28_29_45_tracks_follow_processes_and_threads_and_say_whose_they_are() {
             (Kind::Points, Unit::Samples)
         ]
     );
-    // TRACE-29: one clock for all. the earliest tick is the CPU sample.
+    // one clock for all. the earliest tick is the CPU sample.
     assert_eq!(p.origin(), 1000);
     assert_eq!(p.tracks()[0].marks()[0].at, 4000);
     assert_eq!(p.preferred(), None);
 }
 
 #[test]
-fn trace_30_to_37_the_profile_header_owns_clock_and_thread_across_reordered_chunks() {
+fn trace_the_profile_header_owns_clock_and_thread_across_reordered_chunks() {
     let p = read(CHUNKED).unwrap();
     assert_eq!(
         track_names(&p),
@@ -696,7 +696,7 @@ fn trace_30_to_37_the_profile_header_owns_clock_and_thread_across_reordered_chun
 }
 
 #[test]
-fn trace_30_31_34_ids_are_told_apart_by_their_raw_text() {
+fn trace_ids_are_told_apart_by_their_raw_text() {
     let profile = |id: &str, name: &str| {
         format!(
             r#"{{"ph":"P","name":"Profile","id":{id},"ts":1}},
@@ -714,7 +714,7 @@ fn trace_30_31_34_ids_are_told_apart_by_their_raw_text() {
         profile("18446744073709551615", "largest")
     );
     let p = read(&text).unwrap();
-    // TRACE-28: by the bytes of the raw text. a quote sorts before a digit.
+    // by the bytes of the raw text. a quote sorts before a digit.
     assert_eq!(
         track_names(&p),
         [
@@ -728,7 +728,7 @@ fn trace_30_31_34_ids_are_told_apart_by_their_raw_text() {
     let leaves: Vec<_> = p.tracks().iter().map(|t| rows(&p, t)[0].2[0]).collect();
     assert_eq!(leaves, ["text", "escaped", "ten", "largest", "nine"]);
     quiet(&p);
-    // TRACE-31, TRACE-41: an event whose id cannot be used is left out.
+    // an event whose id cannot be used is left out.
     let long = format!("\"{}\"", "i".repeat(255));
     for (id, cause) in [
         ("null", "without a ts, dur, id or args that they need (2)"),
@@ -752,7 +752,7 @@ fn trace_30_31_34_ids_are_told_apart_by_their_raw_text() {
 }
 
 #[test]
-fn trace_36_a_synthetic_cpu_profile_is_not_billed_as_a_duration() {
+fn trace_a_synthetic_cpu_profile_is_not_billed_as_a_duration() {
     let p = read(SINGLE).unwrap();
     let [thread, cpu] = p.tracks() else { panic!() };
     assert_eq!((thread.name(), thread.total()), ("Thread 0 · Process 0", 0));
@@ -778,7 +778,7 @@ fn trace_36_a_synthetic_cpu_profile_is_not_billed_as_a_duration() {
     }
     let moved = SINGLE.replace(r#""startTime":20,"#, r#""startTime":5,"#);
     assert_eq!(read(&moved).unwrap().tracks()[1].samples()[0].at, 17_000);
-    // TRACE-36: the event needs ts and args.
+    // the event needs ts and args.
     for event in [
         r#"{"ph":"X","name":"CpuProfile","ts":20,"dur":30}"#,
         r#"{"ph":"I","name":"CpuProfile","args":{"data":{}}}"#,
@@ -793,7 +793,7 @@ fn trace_36_a_synthetic_cpu_profile_is_not_billed_as_a_duration() {
 }
 
 #[test]
-fn trace_33_35_46_a_profile_that_cannot_be_read_is_left_out_of_the_trace() {
+fn trace_a_profile_that_cannot_be_read_is_left_out_of_the_trace() {
     let with = |events: &str| read(&format!(r#"[{{"ph":"I","ts":0,"name":"kept"}},{events}]"#));
     let header = r#"{"ph":"P","name":"Profile","id":1,"ts":5}"#;
     let chunk =
@@ -806,7 +806,7 @@ fn trace_33_35_46_a_profile_that_cannot_be_read_is_left_out_of_the_trace() {
             format!("Skipped CPU profiles that cannot be read (1), the first because: {why}");
         assert_eq!(p.notes(), [expected], "{events}");
     };
-    // TRACE-33: args must be an object with a data object.
+    // args must be an object with a data object.
     for (args, column) in [
         ("7", 129),
         ("{}", 129),
@@ -841,7 +841,7 @@ fn trace_33_35_46_a_profile_that_cannot_be_read_is_left_out_of_the_trace() {
         ),
         "CPU timeDeltas do not match samples: there must be one per sample",
     );
-    // CPUPROFILE-11: chunks agree on whether their samples have a time.
+    // chunks agree on whether their samples have a time.
     broken(
         &format!(
             "{header},{},{}",
@@ -852,7 +852,7 @@ fn trace_33_35_46_a_profile_that_cannot_be_read_is_left_out_of_the_trace() {
         ),
         "CPU timeDeltas do not match samples: there must be one per sample",
     );
-    // TRACE-46: two headers for one profile.
+    // two headers for one profile.
     broken(
         &format!(
             "{header},{header},{}",
@@ -867,13 +867,13 @@ fn trace_33_35_46_a_profile_that_cannot_be_read_is_left_out_of_the_trace() {
         r#"{"ph":"I","name":"CpuProfile","ts":1,"args":{"data":{"cpuProfile":{"endTime":"x"}}}}"#,
         "a CPU profile startTime or endTime is negative, not a number or too large",
     );
-    // TRACE-35: without a header the chunks are not read at all.
+    // without a header the chunks are not read at all.
     let p = with(&chunk("7")).unwrap();
     assert_eq!(p.notes(), ["Skipped incomplete or empty CPU profiles (1)"]);
     // a header alone, and chunks that hold nothing.
     let p = with(&format!("{header},{}", chunk(r#"{"data":{}}"#))).unwrap();
     assert_eq!(p.notes(), ["Skipped incomplete or empty CPU profiles (1)"]);
-    // TRACE-31: a chunk needs args, a header and a chunk need ts.
+    // a chunk needs args, a header and a chunk need ts.
     let p = with(&format!(
         r#"{header},{{"ph":"P","name":"ProfileChunk","id":1,"ts":6}},
            {{"ph":"P","name":"ProfileChunk","id":1,"args":{{}}}},
@@ -902,7 +902,7 @@ fn trace_33_35_46_a_profile_that_cannot_be_read_is_left_out_of_the_trace() {
 }
 
 #[test]
-fn cpuprofile_14_25_a_chunk_whose_clock_precedes_its_header() {
+fn cpuprofile_a_chunk_whose_clock_precedes_its_header() {
     let trace = |ts: &str| {
         format!(
             r#"[{{"ph":"I","ts":0,"name":"kept"}},
@@ -935,7 +935,7 @@ fn cpuprofile_14_25_a_chunk_whose_clock_precedes_its_header() {
 }
 
 #[test]
-fn trace_39_budgets_for_names_threads_and_profiles() {
+fn trace_budgets_for_names_threads_and_profiles() {
     // 16,384 names: threads and processes together.
     let mut text = String::from(r#"[{"ph":"I","ts":0}"#);
     for n in 0..8192 {
@@ -995,7 +995,7 @@ fn trace_39_budgets_for_names_threads_and_profiles() {
 }
 
 #[test]
-fn trace_39_the_limits_of_the_model_apply() {
+fn trace_the_limits_of_the_model_apply() {
     // the model: tracks, here fewer than the threads allowed.
     let mut text = String::from("[");
     for n in 0..8193 {
@@ -1054,7 +1054,7 @@ fn trace_39_the_limits_of_the_model_apply() {
 }
 
 #[test]
-fn spans_1_to_7_merge_nested_durations_per_thread_without_billing_children_twice() {
+fn spans_merge_nested_durations_per_thread_without_billing_children_twice() {
     let p = read(NESTED).unwrap();
     quiet(&p);
     assert_eq!(p.origin(), 100_000);
@@ -1088,7 +1088,7 @@ fn spans_1_to_7_merge_nested_durations_per_thread_without_billing_children_twice
 }
 
 #[test]
-fn spans_3_4_5_6_7_touching_spans_gaps_and_recursion() {
+fn spans_touching_spans_gaps_and_recursion() {
     let p = read(
         r#"[{"ph":"X","ts":0,"dur":10,"name":"a"},
             {"ph":"X","ts":0,"dur":4,"name":"a"},
@@ -1102,14 +1102,14 @@ fn spans_3_4_5_6_7_touching_spans_gaps_and_recursion() {
     assert_eq!(
         rows(&p, t),
         [
-            // SPANS-2, SPANS-7: the longer one is the parent, of itself too.
+            // the longer one is the parent, of itself too.
             (0, 4000, vec!["a", "a"]),
-            // SPANS-4: `b` starts where the inner `a` ends, and SPANS-3:
+            // `b` starts where the inner `a` ends, and SPANS-3:
             // it ends with its parent. the parent has no time of its own.
             (4000, 6000, vec!["a", "b"]),
-            // SPANS-4: `c` starts where `a` ends and is a root.
+            // `c` starts where `a` ends and is a root.
             (10_000, 2000, vec!["c"]),
-            // SPANS-6: nothing between 12 and 20.
+            // nothing between 12 and 20.
             (20_000, 1000, vec!["a"]),
             (21_000, 1000, vec!["a", "a"]),
         ]
@@ -1120,7 +1120,7 @@ fn spans_3_4_5_6_7_touching_spans_gaps_and_recursion() {
 }
 
 #[test]
-fn spans_2_8_9_10_14_equal_boundaries_open_in_file_order_and_crossings_use_separate_tracks() {
+fn spans_equal_boundaries_open_in_file_order_and_crossings_use_separate_tracks() {
     let p = read(CROSSING).unwrap();
     assert_eq!(p.origin(), 1000);
     let [main, overlap] = p.tracks() else {
@@ -1151,11 +1151,11 @@ fn spans_2_8_9_10_14_equal_boundaries_open_in_file_order_and_crossings_use_separ
         (Kind::Intervals, Unit::Time)
     );
     assert_eq!(overlap.thread(), main.thread());
-    // SPANS-14: the note says that the two tracks count some time twice.
+    // the note says that the two tracks count some time twice.
     let [note] = p.notes() else { panic!() };
     assert!(note.starts_with("Additional tracks for crossing durations (1). "));
     assert!(note.contains("can add up to more than its time"));
-    // SPANS-9: the lowest free track takes a span that nests nowhere,
+    // the lowest free track takes a span that nests nowhere,
     // and overlap tracks are numbered as they are made.
     let p = read(
         r#"[{"ph":"X","ts":0,"dur":10,"name":"a"},{"ph":"X","ts":1,"dur":10,"name":"b"},
@@ -1189,7 +1189,7 @@ fn spans_2_8_9_10_14_equal_boundaries_open_in_file_order_and_crossings_use_separ
 }
 
 #[test]
-fn spans_11_every_duration_survives_partition_into_exclusive_intervals() {
+fn spans_every_duration_survives_partition_into_exclusive_intervals() {
     let mut text = String::from("[");
     for id in 0..128u64 {
         let (ts, dur) = (id * 19 % 41, id * 7 % 23 + 1);
@@ -1221,7 +1221,7 @@ fn spans_11_every_duration_survives_partition_into_exclusive_intervals() {
 }
 
 #[test]
-fn spans_12_13_many_spans_and_many_crossings_stay_fast() {
+fn spans_many_spans_and_many_crossings_stay_fast() {
     // every span crosses every other: one track each.
     let crossing = |count: u64| {
         let mut text = String::from("[");
@@ -1266,7 +1266,7 @@ fn spans_12_13_many_spans_and_many_crossings_stay_fast() {
 }
 
 #[test]
-fn json_40_trace_50_an_event_array_may_stop_without_its_bracket() {
+fn json_an_event_array_may_stop_without_its_bracket() {
     let note = "The event array has no closing bracket: the trace may be cut short";
     let events = r#"[{"ph":"I","ts":1,"name":"a"},{"ph":"X","ts":2,"dur":1,"name":"b"}"#;
     for tail in ["", ",", " ,\n", "\n\t ", ", \r\n"] {
@@ -1317,7 +1317,7 @@ fn json_40_trace_50_an_event_array_may_stop_without_its_bracket() {
 }
 
 #[test]
-fn json_33_nesting_is_bounded_in_members_that_are_skipped() {
+fn json_nesting_is_bounded_in_members_that_are_skipped() {
     let event = r#"{"ph":"I","ts":1}"#;
     let nested = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
     // an event of an array stands at depth 1, and its members at 2.
@@ -1335,7 +1335,7 @@ fn json_33_nesting_is_bounded_in_members_that_are_skipped() {
 }
 
 #[test]
-fn json_29_messages_and_notes_hold_no_text_of_the_input() {
+fn json_messages_and_notes_hold_no_text_of_the_input() {
     let secret = "s3cret".repeat(20_000);
     let texts = [
         format!(r#"[{{"ph":"{secret}","ts":1,"name":"{secret}"}}]"#),

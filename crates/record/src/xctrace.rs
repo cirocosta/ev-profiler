@@ -12,25 +12,25 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-/// BUNDLE-17: what to tell someone who has to export by hand.
+/// what to tell someone who has to export by hand.
 pub const EXPORT: &str = "xcrun xctrace export --input FILE.trace --xpath \
      '/trace-toc/run[@number=\"1\"]/data/table[@schema=\"time-profile\"]' --output profile.xml";
 
-/// BUNDLE-19: where Xcode usually is.
+/// where Xcode usually is.
 const XCODE: &str = "/Applications/Xcode.app/Contents/Developer";
 
-/// BUNDLE-19: what finding the tool may take. it answers in
+/// what finding the tool may take. it answers in
 /// milliseconds, with one path.
 const FIND: Bounds = Bounds {
     timeout: Duration::from_secs(10),
     max_bytes: 4096,
 };
 
-/// BUNDLE-18: what `xctrace` says of a query for tables that the run
+/// what `xctrace` says of a query for tables that the run
 /// does not have.
 const NO_TABLE: &str = "did not match anything";
 
-/// BUNDLE-19: the tool, and what one call of it may take.
+/// the tool, and what one call of it may take.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Xctrace {
     /// the program itself, so that stopping the call stops the tool.
@@ -49,7 +49,7 @@ impl Xctrace {
         max_bytes: 256 * 1024 * 1024,
     };
 
-    /// BUNDLE-19: the `xctrace` of the active developer directory, or
+    /// the `xctrace` of the active developer directory, or
     /// of Xcode in its usual place when the environment names none.
     pub fn locate() -> Result<Self, ExportError> {
         let fallback = std::env::var_os("DEVELOPER_DIR")
@@ -88,9 +88,9 @@ impl Xctrace {
         })
     }
 
-    /// BUNDLE-5: one export of the tables of a schema.
+    /// one export of the tables of a schema.
     fn table(&self, bundle: &Path, run: Option<u32>, schema: &str) -> Result<Vec<u8>, RunError> {
-        // BUNDLE-15: every run when none is named.
+        // every run when none is named.
         let run = run.map_or(String::new(), |run| format!("[@number=\"{run}\"]"));
         let query = format!("/trace-toc/run{run}/data/table[@schema=\"{schema}\"]");
         let mut command = Command::new(&self.tool);
@@ -109,12 +109,12 @@ pub struct Exported {
     /// the time profile, and after it the signposts, each when it was
     /// read (BUNDLE-18): one document after the other.
     pub xml: Vec<u8>,
-    /// BUNDLE-20: whether the run has a time profile.
+    /// whether the run has a time profile.
     pub time_profile: bool,
     pub signposts: Signposts,
 }
 
-/// BUNDLE-18: what became of the signposts of the run.
+/// what became of the signposts of the run.
 #[derive(Debug)]
 pub enum Signposts {
     /// they follow the time profile.
@@ -138,7 +138,7 @@ pub enum ExportError {
     Locate(RunError),
     /// BUNDLE-8 to BUNDLE-11
     Run(RunError),
-    /// BUNDLE-15: the bundle holds these runs, and none was chosen.
+    /// the bundle holds these runs, and none was chosen.
     AmbiguousRun(Vec<u32>),
 }
 
@@ -184,7 +184,7 @@ impl std::error::Error for ExportError {
     }
 }
 
-/// BUNDLE-15: the runs whose tables an export holds, from the `xpath`
+/// the runs whose tables an export holds, from the `xpath`
 /// that `xctrace` writes on each `node`: `//trace-toc[1]/run[2]/...`.
 /// A `<` in the text of a document is always written `&lt;`, so the
 /// search finds elements only.
@@ -202,7 +202,7 @@ fn runs(xml: &[u8]) -> Vec<u32> {
     runs
 }
 
-/// BUNDLE-3, BUNDLE-4: the bundle as the path that the tool gets.
+/// the bundle as the path that the tool gets.
 fn resolve(bundle: &Path) -> Result<PathBuf, ExportError> {
     let bundle = bundle.canonicalize().map_err(ExportError::Resolve)?;
     let named = bundle
@@ -215,7 +215,7 @@ fn resolve(bundle: &Path) -> Result<PathBuf, ExportError> {
     }
 }
 
-/// BUNDLE-18, BUNDLE-20: whether a failure of the tool says that the
+/// whether a failure of the tool says that the
 /// run has no such table.
 fn no_table(error: &RunError) -> bool {
     matches!(error, RunError::Failed { complaint, .. } if complaint.contains(NO_TABLE))
@@ -230,7 +230,7 @@ pub fn export_run(
     xctrace: &Xctrace,
 ) -> Result<Exported, ExportError> {
     let bundle = resolve(bundle)?;
-    // BUNDLE-18: each export takes seconds, so the two run together.
+    // each export takes seconds, so the two run together.
     let (profile, signposts) = std::thread::scope(|scope| {
         let signposts = scope.spawn(|| xctrace.table(&bundle, run, "os-signpost"));
         let profile = xctrace.table(&bundle, run, "time-profile");
@@ -240,7 +240,7 @@ pub fn export_run(
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         (profile, signposts)
     });
-    // BUNDLE-18: a table that is too large or too slow is an error,
+    // a table that is too large or too slow is an error,
     // because the bounds are the caller's to raise.
     let signposts = match signposts {
         Err(error @ (RunError::TooMuch(_) | RunError::TooLong(_))) => {
@@ -250,7 +250,7 @@ pub fn export_run(
     };
     let (mut xml, time_profile) = match (profile, &signposts) {
         (Ok(xml), _) => (xml, true),
-        // BUNDLE-20: signposts alone are a recording of spans.
+        // signposts alone are a recording of spans.
         (Err(error), Ok(_)) if no_table(&error) => (Vec::new(), false),
         // neither table was read. a run without a time profile is no
         // failure by itself, so what the signposts failed with is.
@@ -259,7 +259,7 @@ pub fn export_run(
         }
         (Err(error), _) => return Err(ExportError::Run(error)),
     };
-    // BUNDLE-20: the runs of the bundle are those of either table.
+    // the runs of the bundle are those of either table.
     let mut found = runs(&xml);
     if let Ok(signposts) = &signposts {
         found.extend(runs(signposts));
@@ -289,7 +289,7 @@ pub fn export_run(
 
 /// [`export_run`] with the tool that [`Xctrace::locate`] finds.
 pub fn export(bundle: &Path, run: Option<u32>) -> Result<Exported, ExportError> {
-    // BUNDLE-2: before anything is looked for.
+    // before anything is looked for.
     if !cfg!(target_os = "macos") {
         return Err(ExportError::NotMac);
     }
@@ -303,7 +303,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bundle_15_the_runs_of_an_export_are_read_from_its_nodes() {
+    fn bundle_the_runs_of_an_export_are_read_from_its_nodes() {
         let one = b"<?xml version=\"1.0\"?>\n<trace-query-result>\n\
             <node xpath='//trace-toc[1]/run[1]/data[1]/table[17]'><schema name=\"time-profile\"/>\
             <row><weight fmt=\"a &lt;node xpath='/run[9]'\">1</weight></row></node>\
@@ -325,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn bundle_2_17_messages_say_what_to_do() {
+    fn bundle_messages_say_what_to_do() {
         assert!(ExportError::NotMac.to_string().ends_with(EXPORT));
         assert_eq!(
             ExportError::AmbiguousRun(vec![1, 2, 5]).to_string(),

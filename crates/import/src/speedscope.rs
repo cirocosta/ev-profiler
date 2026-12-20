@@ -19,12 +19,12 @@ pub(crate) const FORMAT: &str = "speedscope";
 
 /// SPEEDSCOPE-35
 const MAX_FRAMES: usize = 500_000;
-/// SPEEDSCOPE-35: samples and events of all profiles together.
+/// samples and events of all profiles together.
 const MAX_ITEMS: u32 = 4_000_000;
 /// SPEEDSCOPE-7
 const MAX_FILE_BYTES: usize = 65_536;
 
-/// SPEEDSCOPE-14: a time keeps this many decimals below a nanosecond
+/// a time keeps this many decimals below a nanosecond
 /// until it is rounded. One nanosecond is a grain of this size.
 const SUB_DIGITS: u32 = 18;
 const GRAIN: u128 = 10u128.pow(SUB_DIGITS);
@@ -40,7 +40,7 @@ fn round(grains: u128, grain: u128) -> Result<u64, Flaw> {
     u64::try_from(whole).map_err(|_| OVERFLOW.into())
 }
 
-/// SPEEDSCOPE-13: what the values of a profile measure, and how their
+/// what the values of a profile measure, and how their
 /// text becomes an exact integer.
 #[derive(Clone, Copy)]
 struct Scale {
@@ -78,7 +78,7 @@ impl Scale {
         self.unit == Unit::Time
     }
 
-    /// SPEEDSCOPE-14, SPEEDSCOPE-44: a value of the file in grains.
+    /// a value of the file in grains.
     fn exact(self, text: &str) -> Result<Wide, Flaw> {
         let value = scaled_wide(text, self.power);
         if self.timed() {
@@ -108,12 +108,12 @@ impl Scale {
     }
 }
 
-/// SPEEDSCOPE-27: the clock that all profiles with a time unit share.
+/// the clock that all profiles with a time unit share.
 #[derive(Default)]
 struct Clock {
     /// the smallest `startValue` of those profiles, in grains.
     origin: i128,
-    /// SPEEDSCOPE-42: the tick that stands for the origin.
+    /// the tick that stands for the origin.
     base: u64,
 }
 
@@ -139,7 +139,7 @@ enum Body<'a> {
     Evented(Json<'a>),
 }
 
-/// SPEEDSCOPE-10: the header of one profile, and its track.
+/// the header of one profile, and its track.
 struct Header<'a> {
     track: TrackId,
     scale: Scale,
@@ -156,13 +156,13 @@ struct OpenFrame {
     span: usize,
 }
 
-/// JSON-6, JSON-17: a value that is not `null`, set aside to be read
+/// a value that is not `null`, set aside to be read
 /// when its turn comes.
 fn member<'a>(json: &mut Json<'a>, what: &'static str) -> Result<Option<Json<'a>>, Flaw> {
     Ok(json.nullable_raw()?.map(|value| value.named(what)))
 }
 
-/// SPEEDSCOPE-43: an index that names a profile. Anything else is a
+/// an index that names a profile. Anything else is a
 /// hint that cannot be followed, and no reason to refuse the file.
 fn profile_index(json: &mut Json<'_>) -> Result<Option<usize>, Flaw> {
     if json.peek()? == ValueKind::Number {
@@ -172,7 +172,7 @@ fn profile_index(json: &mut Json<'_>) -> Result<Option<usize>, Flaw> {
     Ok(None)
 }
 
-/// SPEEDSCOPE-25: a string of exactly one character.
+/// a string of exactly one character.
 fn single_char(json: &mut Json<'_>) -> Result<char, Flaw> {
     json.peek()?;
     let start = json.offset();
@@ -186,36 +186,36 @@ fn single_char(json: &mut Json<'_>) -> Result<char, Flaw> {
 
 struct Reader {
     builder: Builder,
-    /// SPEEDSCOPE-8: the symbol of every frame, by its index.
+    /// the symbol of every frame, by its index.
     frames: Vec<SymbolId>,
     clock: Clock,
-    /// SPEEDSCOPE-35: how many more samples and events may be read.
+    /// how many more samples and events may be read.
     left: u32,
     /// the frame indices of the sample before and the path each one
     /// ends. samples next to each other mostly share their callers, so
     /// the shared part is compared and not looked up again.
     stack: Vec<(usize, PathId)>,
     open: Vec<OpenFrame>,
-    /// SPEEDSCOPE-29: the frames of the evented profile that is being
+    /// the frames of the evented profile that is being
     /// read, in the order they opened.
     spans: Vec<(std::ops::Range<u64>, SymbolId)>,
     /// SPEEDSCOPE-21
     no_stack: Option<SymbolId>,
     /// SPEEDSCOPE-20
     rounded_away: u64,
-    /// SPEEDSCOPE-41: a sampled profile was put on the clock.
+    /// a sampled profile was put on the clock.
     laid_out: bool,
 }
 
 impl Reader {
-    /// SPEEDSCOPE-4, SPEEDSCOPE-8: the frame table. `json` is the value
+    /// the frame table. `json` is the value
     /// of `shared`.
     fn frames(&mut self, mut json: Json<'_>) -> Result<(), Flaw> {
         json.object()?;
         let brace = json.offset() - 1;
         let mut frames = None;
         while let Some(key) = json.key()? {
-            // JSON-37: of a repeated member the last one is read.
+            // of a repeated member the last one is read.
             if key == "frames" {
                 frames = Some(json.raw()?);
             } else {
@@ -266,7 +266,7 @@ impl Reader {
         Ok(self.builder.symbol(symbol)?)
     }
 
-    /// SPEEDSCOPE-10 to SPEEDSCOPE-16: the header of the next profile.
+    /// the header of the next profile.
     /// Its track is made here, so the model's limit on tracks bounds
     /// the headers that are kept (LIMIT-1).
     fn header<'a>(&mut self, json: &mut Json<'a>) -> Result<Header<'a>, Flaw> {
@@ -337,7 +337,7 @@ impl Reader {
     fn profiles(&mut self, mut json: Json<'_>, active: Option<usize>) -> Result<(), Flaw> {
         json.array()?;
         let mut headers = Vec::new();
-        // SPEEDSCOPE-45: a header that cannot be read is reported only
+        // a header that cannot be read is reported only
         // after the profiles before it were read to their end.
         let mut failed = None;
         loop {
@@ -366,7 +366,7 @@ impl Reader {
         failed.map_or(Ok(()), Err)
     }
 
-    /// SPEEDSCOPE-27, SPEEDSCOPE-42: where the shared clock starts.
+    /// where the shared clock starts.
     fn clock(headers: &[Header<'_>]) -> Result<Clock, Flaw> {
         let timed = headers.iter().filter(|header| header.scale.timed());
         let origin = timed.map(|header| header.start).min().unwrap_or(0);
@@ -395,7 +395,7 @@ impl Reader {
             .ok_or_else(|| OUTSIDE.into())
     }
 
-    /// SPEEDSCOPE-17, SPEEDSCOPE-22: the path of the next sample, or the
+    /// the path of the next sample, or the
     /// root for an empty stack.
     fn path(&mut self, samples: &mut Json<'_>) -> Result<PathId, Flaw> {
         samples.array()?;
@@ -422,7 +422,7 @@ impl Reader {
         Ok(path)
     }
 
-    /// SPEEDSCOPE-21: what an empty stack is charged to where there is
+    /// what an empty stack is charged to where there is
     /// no clock to carry it.
     fn no_stack(&mut self) -> Result<PathId, Flaw> {
         let symbol = match self.no_stack {
@@ -441,7 +441,7 @@ impl Reader {
         mut weights: Json<'_>,
     ) -> Result<(), Flaw> {
         let Header { track, scale, .. } = *profile;
-        // SPEEDSCOPE-19: the exact sum of the weights, and its rounding.
+        // the exact sum of the weights, and its rounding.
         let (mut total, mut rounded) = (0u128, 0u64);
         samples.array()?;
         weights.array()?;
@@ -471,7 +471,7 @@ impl Reader {
                 self.rounded_away += 1;
             }
             if scale.timed() {
-                // SPEEDSCOPE-41: the sample stands where the weights
+                // the sample stands where the weights
                 // before it end.
                 let at = i128::try_from(before)
                     .ok()
@@ -482,7 +482,7 @@ impl Reader {
                     self.builder.point(track, at, record, path)?;
                     self.laid_out = true;
                 } else {
-                    // CLOCK-5: nothing to charge, but the clock was here.
+                    // nothing to charge, but the clock was here.
                     self.builder.clock(at);
                 }
             } else if record > 0 {
@@ -495,7 +495,7 @@ impl Reader {
         }
     }
 
-    /// SPEEDSCOPE-25: whether the next event opens a frame, the frame,
+    /// whether the next event opens a frame, the frame,
     /// and the exact place of the event.
     fn event(&self, events: &mut Json<'_>, scale: Scale) -> Result<(bool, usize, i128), Flaw> {
         events.object()?;
@@ -526,7 +526,7 @@ impl Reader {
         let Header { track, scale, .. } = *profile;
         self.open.clear();
         self.spans.clear();
-        // SPEEDSCOPE-26: the exact place no later event may precede.
+        // the exact place no later event may precede.
         let mut floor = profile.start;
         // the place of the event before, on the axis of the track.
         let mut then = 0;
@@ -547,7 +547,7 @@ impl Reader {
                 let after = u128::try_from(at - profile.start).map_err(|_| OVERFLOW)?;
                 round(after, scale.grain)?
             };
-            // SPEEDSCOPE-29: the innermost open frame owns the stretch
+            // the innermost open frame owns the stretch
             // since the event before. on a clock the model works that
             // out from the spans; without one it is a weight.
             if let Some(top) = self.open.last()
@@ -559,7 +559,7 @@ impl Reader {
             then = now;
             let symbol = self.frames[index];
             if opens {
-                // SPEEDSCOPE-31: the model bounds the depth, and with
+                // the model bounds the depth, and with
                 // it the list of open frames.
                 let parent = self.open.last().map_or(PathId::ROOT, |top| top.path);
                 let path = self.builder.push(parent, symbol)?;
@@ -571,7 +571,7 @@ impl Reader {
                 self.open.push(OpenFrame { index, path, span });
                 continue;
             }
-            // SPEEDSCOPE-28: by index, not by symbol.
+            // by index, not by symbol.
             let top = self.open.pop().filter(|top| top.index == index);
             let top = top.ok_or("speedscope close must match the last open frame")?;
             if scale.timed() {
@@ -622,7 +622,7 @@ impl Reader {
 }
 
 pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
-    // SPEEDSCOPE-40: a caller can ask for this decoder by name, so it
+    // a caller can ask for this decoder by name, so it
     // finds its members itself and checks the document to its end.
     let mut json = Json::new(text, "speedscope file");
     let (mut shared, mut profiles, mut active) = (None, None, None);

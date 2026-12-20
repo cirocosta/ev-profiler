@@ -56,7 +56,7 @@ impl<T> Table<T> {
         self.rows.push(row);
     }
 
-    /// PPROF-18: an id may be defined only once.
+    /// an id may be defined only once.
     fn seal(&mut self, what: &str) -> Result<(), Flaw> {
         let dense = self.ids.iter().zip(1u64..).all(|(&id, n)| id == n);
         if !dense {
@@ -206,7 +206,7 @@ impl<'a> Tables<'a> {
     }
 }
 
-/// PPROF-1: the cheapest look that tells a profile message from other
+/// the cheapest look that tells a profile message from other
 /// bytes: it parses, and has sample types and strings.
 pub(crate) fn looks_like(bytes: &[u8]) -> bool {
     let mut fields = Fields::new(bytes);
@@ -316,7 +316,7 @@ impl Reader<'_> {
 }
 
 impl Reader<'_> {
-    /// PPROF-9, PPROF-10, PPROF-15: one aggregate track per sample type,
+    /// one aggregate track per sample type,
     /// with the factor that scales its values to the track's unit.
     fn tracks(&mut self) -> Result<Vec<(TrackId, u64)>, Flaw> {
         // PPROF-9, PPROF-10
@@ -334,7 +334,7 @@ impl Reader<'_> {
             };
             let track = self
                 .builder
-                // PPROF-27: two value types of one unit do not add up.
+                // two value types of one unit do not add up.
                 .track(TrackSpec::new(name, Kind::Aggregate, unit).event(name))?;
             // PPROF-15
             let chosen = self.tables.default_sample_type;
@@ -427,7 +427,7 @@ pub(crate) fn read(bytes: &[u8], limits: Limits) -> Result<Profile, Flaw> {
             )
             .into());
         }
-        // PPROF-13: bit 63 set is a negative int64.
+        // bit 63 set is a negative int64.
         negative += values.iter().filter(|&&v| v >> 63 != 0).count() as u64;
         if values.iter().all(|&v| v == 0 || v >> 63 != 0) {
             continue;

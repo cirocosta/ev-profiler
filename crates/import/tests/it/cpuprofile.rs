@@ -78,7 +78,7 @@ const HITS: &str = r#"{"nodes":[
   {"id":2,"callFrame":{"functionName":"","scriptId":"42"},"hitCount":3}],
  "startTime":10,"endTime":20}"#;
 
-/// CPUPROFILE-24: the frames V8 makes up, linked by `parent`.
+/// the frames V8 makes up, linked by `parent`.
 const IDLE: &str = r#"{"nodes":[
   {"id":1,"callFrame":{"functionName":"(root)","scriptId":"0","url":"","lineNumber":-1}},
   {"id":2,"parent":1,"callFrame":{"functionName":"(program)","scriptId":"0"}},
@@ -88,10 +88,10 @@ const IDLE: &str = r#"{"nodes":[
  "samples":[3,5,3,2,4,3],"timeDeltas":[100,100,100,100,100,100],"startTime":1,"endTime":900}"#;
 
 #[test]
-fn cpuprofile_1_2_29_a_file_is_one_track_named_javascript() {
+fn a_file_is_one_track_named_javascript() {
     let extra = TIMED.replacen('{', r#"{"$vscode":{"x":[1]},"title":null,"head":7,"#, 1);
     for text in [TIMED, &extra, &format!(" \n{TIMED}\n ")] {
-        // JSON-9: detection sends an object with `nodes` here.
+        // detection sends an object with `nodes` here.
         let p = decode("capture", text.as_bytes(), &Options::default()).unwrap();
         assert_eq!(p.format(), "cpuprofile");
         let [t] = p.tracks() else { panic!() };
@@ -109,7 +109,7 @@ fn cpuprofile_1_2_29_a_file_is_one_track_named_javascript() {
 }
 
 #[test]
-fn cpuprofile_5_6_9_13_to_16_sparse_ids_preserve_recursion_and_signed_sample_deltas() {
+fn sparse_ids_preserve_recursion_and_signed_sample_deltas() {
     let p = read(TIMED).unwrap();
     let [t] = p.tracks() else { panic!() };
     assert_eq!(t.total(), 4);
@@ -122,7 +122,7 @@ fn cpuprofile_5_6_9_13_to_16_sparse_ids_preserve_recursion_and_signed_sample_del
             (25_000, 1, vec!["(root)", "visit"]),
         ]
     );
-    // CPUPROFILE-9: both `visit` frames are one symbol, and nodes with
+    // both `visit` frames are one symbol, and nodes with
     // equal symbol paths share one path.
     assert_eq!(symbols(&p), [("visit", "app.js", 2), ("(root)", "", 0)]);
     assert_eq!(t.samples()[2].path, t.samples()[3].path);
@@ -130,7 +130,7 @@ fn cpuprofile_5_6_9_13_to_16_sparse_ids_preserve_recursion_and_signed_sample_del
     // the first sample, not startTime.
     assert_eq!(p.origin(), 1_700_000_000_123_466_000);
     assert_eq!(p.duration(), 25_001);
-    // CPUPROFILE-12: without startTime the clock starts at 0.
+    // without startTime the clock starts at 0.
     let p = read(&TIMED.replace(
         r#""startTime":1700000000123456,"endTime":1700000000123556,"#,
         "",
@@ -141,7 +141,7 @@ fn cpuprofile_5_6_9_13_to_16_sparse_ids_preserve_recursion_and_signed_sample_del
 }
 
 #[test]
-fn cpuprofile_6_26_a_call_frame_becomes_name_file_and_line() {
+fn a_call_frame_becomes_name_file_and_line() {
     let frames = [
         r#"{"functionName":"visit","url":"app.js","lineNumber":1,"columnNumber":0}"#,
         r#"{"functionName":"(root)","lineNumber":-1,"columnNumber":-1}"#,
@@ -223,7 +223,7 @@ fn cpuprofile_6_26_a_call_frame_becomes_name_file_and_line() {
 }
 
 #[test]
-fn cpuprofile_17_18_19_unclocked_samples_and_hit_counts_are_alternatives() {
+fn unclocked_samples_and_hit_counts_are_alternatives() {
     let p = read(HITS).unwrap();
     let [t] = p.tracks() else { panic!() };
     assert_eq!(
@@ -237,7 +237,7 @@ fn cpuprofile_17_18_19_unclocked_samples_and_hit_counts_are_alternatives() {
     assert_eq!(symbols(&p)[1], ("(anonymous)", "script 42", 0));
     assert_eq!((p.origin(), p.duration()), (0, 0));
     quiet(&p);
-    // CPUPROFILE-17: samples replace the hit counts.
+    // samples replace the hit counts.
     let counted = HITS.replacen('{', r#"{"samples":[2,2,1],"#, 1);
     let p = read(&counted).unwrap();
     let [t] = p.tracks() else { panic!() };
@@ -246,13 +246,13 @@ fn cpuprofile_17_18_19_unclocked_samples_and_hit_counts_are_alternatives() {
         rows(&p, t),
         [(0, 1, vec!["A"]), (1, 2, vec!["A", "(anonymous)"])]
     );
-    // CPUPROFILE-19: a node without weight gives no sample, and the
+    // a node without weight gives no sample, and the
     // order is that of the nodes, not of the samples.
     let p = read(&HITS.replacen('{', r#"{"samples":[2,2],"#, 1)).unwrap();
     assert_eq!(rows(&p, &p.tracks()[0]), [(0, 2, vec!["A", "(anonymous)"])]);
     let p = read(&HITS.replace(r#""hitCount":2"#, r#""hitCount":0"#)).unwrap();
     assert_eq!(rows(&p, &p.tracks()[0]), [(0, 3, vec!["A", "(anonymous)"])]);
-    // CPUPROFILE-16: with deltas the hit counts are not used either.
+    // with deltas the hit counts are not used either.
     let timed = HITS.replacen('{', r#"{"samples":[2],"timeDeltas":[3],"#, 1);
     let p = read(&timed).unwrap();
     assert_eq!(
@@ -260,7 +260,7 @@ fn cpuprofile_17_18_19_unclocked_samples_and_hit_counts_are_alternatives() {
         (Kind::Points, 1)
     );
     assert_eq!(p.origin(), 13_000);
-    // CPUPROFILE-19: the times are checked though no mode uses them.
+    // the times are checked though no mode uses them.
     assert_eq!(
         flaw(&HITS.replace(r#""endTime":20"#, r#""endTime":9"#)),
         "CPU profile endTime precedes startTime"
@@ -281,7 +281,7 @@ fn cpuprofile_17_18_19_unclocked_samples_and_hit_counts_are_alternatives() {
 }
 
 #[test]
-fn cpuprofile_3_22_json_29_invalid_profiles_fail_without_echoing_input() {
+fn invalid_profiles_fail_without_echoing_input() {
     let other = r#"{"id":2,"callFrame":{"functionName":"B"}}"#;
     let cases = [
         (r#"{"nodes":[]}"#.to_owned(), EMPTY),
@@ -325,13 +325,13 @@ fn cpuprofile_3_22_json_29_invalid_profiles_fail_without_echoing_input() {
     for (text, expected) in &cases {
         assert_eq!(flaw(text), *expected, "{text}");
     }
-    // CPUPROFILE-25: a sample after endTime is kept, with a note.
+    // a sample after endTime is kept, with a note.
     let late =
         format!(r#"{{"nodes":[{N}],"samples":[1],"timeDeltas":[10],"startTime":5,"endTime":7}}"#);
     let p = read(&late).unwrap();
     assert_eq!(p.notes(), [OUTSIDE]);
     assert_eq!((p.origin(), p.tracks()[0].total()), (15_000, 1));
-    // JSON-29: names, ids and urls of any length stay out of messages.
+    // names, ids and urls of any length stay out of messages.
     let secret = "s3cret".repeat(20_000);
     let node = format!(r#"{{"id":1,"callFrame":{{"functionName":"{secret}","url":"{secret}"}}}}"#);
     for text in [
@@ -355,7 +355,7 @@ fn cpuprofile_3_22_json_29_invalid_profiles_fail_without_echoing_input() {
 }
 
 #[test]
-fn cpuprofile_8_the_nodes_must_be_one_tree() {
+fn the_nodes_must_be_one_tree() {
     let node = |id: u32, more: &str| {
         format!(r#"{{"id":{id},"callFrame":{{"functionName":"f{id}"}}{more}}}"#)
     };
@@ -418,7 +418,7 @@ fn cpuprofile_8_the_nodes_must_be_one_tree() {
     ] {
         assert_eq!(flaw(&profile(&nodes)), expected, "{nodes:?}");
     }
-    // JSON-37: the last `children` and the last `parent` of a node count.
+    // the last `children` and the last `parent` of a node count.
     let last = profile(&[
         node(
             1,
@@ -430,7 +430,7 @@ fn cpuprofile_8_the_nodes_must_be_one_tree() {
 }
 
 #[test]
-fn cpuprofile_8_23_27_a_deep_reversed_graph_is_iterative_and_bounded() {
+fn a_deep_reversed_graph_is_iterative_and_bounded() {
     // each node the parent of the next, the deepest listed first.
     let chain = |depth: usize, sample: usize, links: &str| {
         let mut text = String::from(r#"{"nodes":["#);
@@ -457,7 +457,7 @@ fn cpuprofile_8_23_27_a_deep_reversed_graph_is_iterative_and_bounded() {
             panic!()
         };
         assert_eq!(p.depth(sample.path), 1024);
-        // CPUPROFILE-27: one more level is refused by the model, with one
+        // one more level is refused by the model, with one
         // message in either order of the links.
         let error = chain(1025, 1025, links).unwrap_err();
         assert_eq!(
@@ -505,8 +505,8 @@ fn cpuprofile_8_23_27_a_deep_reversed_graph_is_iterative_and_bounded() {
 }
 
 #[test]
-fn cpuprofile_2_10_11_21_what_the_document_samples_and_deltas_must_hold() {
-    // CPUPROFILE-21: a positional error names the part.
+fn what_the_document_samples_and_deltas_must_hold() {
+    // a positional error names the part.
     let after = |members: &str| format!(r#"{{"nodes":[{N}],"samples":{members}}}"#);
     let deltas = |deltas: &str| after(&format!(r#"[1],"timeDeltas":{deltas}"#));
     for (text, expected) in [
@@ -560,7 +560,7 @@ fn cpuprofile_2_10_11_21_what_the_document_samples_and_deltas_must_hold() {
 }
 
 #[test]
-fn cpuprofile_4_21_what_a_node_must_hold() {
+fn what_a_node_must_hold() {
     let node = |members: &str| {
         format!(r#"{{"nodes":[{{{members},"callFrame":{{"functionName":"f"}}}}]}}"#)
     };
@@ -620,8 +620,8 @@ fn cpuprofile_4_21_what_a_node_must_hold() {
 }
 
 #[test]
-fn cpuprofile_28_json_37_whole_numbers_nulls_and_repeated_members() {
-    // CPUPROFILE-28: a count or a delta is whole in any spelling, and
+fn whole_numbers_nulls_and_repeated_members() {
+    // a count or a delta is whole in any spelling, and
     // null is absent wherever a member is optional.
     let p = read(
         r#"{"nodes":[{"id":1,"callFrame":{"functionName":"a"},"hitCount":2.0,"children":null,
@@ -640,7 +640,7 @@ fn cpuprofile_28_json_37_whole_numbers_nulls_and_repeated_members() {
     .unwrap();
     let times: Vec<_> = p.tracks()[0].samples().iter().map(|s| s.at).collect();
     assert_eq!((p.origin(), times), (10_000, vec![0, 5000, 5000, 10_000]));
-    // JSON-37: the last of a repeated member counts, at every level.
+    // the last of a repeated member counts, at every level.
     let p = read(&format!(
         r#"{{"samples":[7],"nodes":[],"nodes":[{N}],"timeDeltas":[1,2],"samples":[1],
             "timeDeltas":null,"nodes":[{{"id":5,"id":1,"callFrame":7,
@@ -652,7 +652,7 @@ fn cpuprofile_28_json_37_whole_numbers_nulls_and_repeated_members() {
 }
 
 #[test]
-fn cpuprofile_12_14_25_the_clock_of_a_profile() {
+fn the_clock_of_a_profile() {
     let timed = |deltas: &str, more: &str| {
         read(&format!(
             r#"{{"nodes":[{N}],"samples":[1,1,1],"timeDeltas":{deltas}{more}}}"#
@@ -662,13 +662,13 @@ fn cpuprofile_12_14_25_the_clock_of_a_profile() {
         let ticks: Vec<_> = p.tracks()[0].samples().iter().map(|s| s.at).collect();
         (p.origin(), ticks)
     };
-    // CPUPROFILE-13: the first delta counts from the start.
+    // the first delta counts from the start.
     let p = timed("[7,0,2]", "").unwrap();
     assert_eq!(at(&p), (7000, vec![0, 0, 2000]));
     let p = timed("[7,0,2]", r#","startTime":0.5005,"endTime":9.5005"#).unwrap();
     assert_eq!(at(&p), (7501, vec![0, 0, 2000]));
     quiet(&p);
-    // CPUPROFILE-25: outside the stated range a sample is kept and counted.
+    // outside the stated range a sample is kept and counted.
     let p = timed("[7,0,3]", r#","startTime":1,"endTime":10"#).unwrap();
     assert_eq!(at(&p), (8000, vec![0, 0, 3000]));
     assert_eq!(p.notes(), [OUTSIDE]);
@@ -681,7 +681,7 @@ fn cpuprofile_12_14_25_the_clock_of_a_profile() {
         p.notes(),
         ["CPU samples before startTime or after endTime (2). They are kept at their own times"]
     );
-    // CPUPROFILE-14: a time that cannot be held, at any sample.
+    // a time that cannot be held, at any sample.
     for (deltas, times) in [
         ("[-1,1,1]", ""),
         ("[0,-1,5]", ""),
@@ -700,7 +700,7 @@ fn cpuprofile_12_14_25_the_clock_of_a_profile() {
     }
     let p = timed("[1,1,0]", r#","startTime":18446744073709549.615"#).unwrap();
     assert_eq!(at(&p), (i128::from(u64::MAX) - 1000, vec![0, 1000, 1000]));
-    // CPUPROFILE-12: what startTime and endTime may be.
+    // what startTime and endTime may be.
     for times in [
         r#","startTime":-1"#,
         r#","startTime":-0"#,
@@ -724,7 +724,7 @@ fn cpuprofile_12_14_25_the_clock_of_a_profile() {
 }
 
 #[test]
-fn cpuprofile_7_24_idle_frames_are_kept_and_the_notes_say_how_much_they_hold() {
+fn idle_frames_are_kept_and_the_notes_say_how_much_they_hold() {
     let p = read(IDLE).unwrap();
     let [t] = p.tracks() else { panic!() };
     assert_eq!(t.total(), 6);
@@ -763,7 +763,7 @@ fn cpuprofile_7_24_idle_frames_are_kept_and_the_notes_say_how_much_they_hold() {
 }
 
 #[test]
-fn cpuprofile_20_limits_of_the_decoder_and_of_the_model() {
+fn limits_of_the_decoder_and_of_the_model() {
     // samples: 4,000,000.
     let samples = |count: usize| {
         format!(
@@ -859,7 +859,7 @@ fn robustness_cut_and_mutated_profiles_end_in_a_profile_or_an_error() {
     for text in [TIMED, HITS, IDLE] {
         assert!(read(text.as_bytes()));
         for cut in 0..text.len() {
-            // JSON-15: a cut profile is never read in part.
+            // a cut profile is never read in part.
             assert!(!read(&text.as_bytes()[..cut]), "{cut}");
         }
         let mut bytes = text.as_bytes().to_vec();

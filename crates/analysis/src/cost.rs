@@ -41,7 +41,7 @@ pub struct Costs {
 #[derive(Clone, Copy, Debug)]
 struct Function {
     cost: Cost,
-    // FLAME-9: of those paths the one with the most own cost, then
+    // of those paths the one with the most own cost, then
     // the most total, then the first seen, and its cost.
     site: PathId,
     most: Cost,
@@ -60,7 +60,7 @@ impl Default for Function {
 /// An order for the function list.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Sort {
-    /// COST-7: own cost, then total, then id.
+    /// own cost, then total, then id.
     #[default]
     Own,
     /// Total cost, then own, then id.
@@ -69,7 +69,7 @@ pub enum Sort {
     Name,
 }
 
-/// FILT-2: what the selection held before its filter.
+/// what the selection held before its filter.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Unfiltered {
     pub samples: usize,
@@ -114,7 +114,7 @@ impl Costs {
                 self.samples += kept;
             }
         }
-        // COST-2: a child's id is above its parent's, so going down the
+        // a child's id is above its parent's, so going down the
         // ids meets every child before its parent.
         if self.samples >= n / 2 {
             // Many retained samples can make a walk over every path cheaper.
@@ -237,7 +237,7 @@ impl Costs {
         self.paths[parent].total += total;
         self.kids[parent].1 += 1;
         self.depth = self.depth.max(node.depth);
-        // COST-5, COST-6: of the paths that end in one function only
+        // of the paths that end in one function only
         // the outermost on each stack add to the function's total.
         let function = &mut self.symbols[node.symbol.index()];
         function.cost.own += own;
@@ -256,7 +256,7 @@ impl Costs {
         Some(parent)
     }
 
-    /// COST-3: the weight of the whole selection.
+    /// the weight of the whole selection.
     #[inline]
     pub fn total(&self) -> u64 {
         self.paths.first().map_or(0, |root| root.total)
@@ -286,7 +286,7 @@ impl Costs {
         self.paths[path.index()]
     }
 
-    /// COST-4: the callees of a path that have a cost, heaviest first.
+    /// the callees of a path that have a cost, heaviest first.
     #[inline]
     pub fn children(&self, path: PathId) -> &[PathId] {
         let (start, count) = self.kids[path.index()];
@@ -311,7 +311,7 @@ impl Costs {
         self.symbols[symbol.index()].cost
     }
 
-    /// FLAME-9: where "go to this function" leads: of the paths that
+    /// where "go to this function" leads: of the paths that
     /// end in it and have a cost, the one with the largest own cost,
     /// then the largest total, then the smallest id.
     pub fn site(&self, function: SymbolId) -> Option<PathId> {
@@ -319,7 +319,7 @@ impl Costs {
         (site != PathId::ROOT).then_some(site)
     }
 
-    /// COST-7: every function with a cost, in default order.
+    /// every function with a cost, in default order.
     #[inline]
     pub fn functions(&self) -> &[SymbolId] {
         &self.functions
@@ -362,7 +362,7 @@ impl Costs {
         &self.functions[..self.hot]
     }
 
-    /// COST-10: costs per group of functions, where `group_of` gives a
+    /// costs per group of functions, where `group_of` gives a
     /// group below `groups` for every function that has a cost. A
     /// group's total counts a stack once, however many of its functions
     /// the stack holds. With one function per group this is

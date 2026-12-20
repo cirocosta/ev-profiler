@@ -23,7 +23,7 @@ fn varint(bytes: &mut &[u8]) -> Result<u64, Flaw> {
     for i in 0..10 {
         let (&byte, rest) = bytes.split_first().ok_or(TRUNCATED)?;
         *bytes = rest;
-        // PPROF-3: the tenth byte holds the one bit that is left.
+        // the tenth byte holds the one bit that is left.
         if i == 9 && byte > 1 {
             break;
         }
@@ -67,7 +67,7 @@ impl<'a> Fields<'a> {
                 let raw = take(&mut self.bytes, 4)?;
                 Value::Fixed32(u32::from_le_bytes(raw.try_into().expect("4 bytes")))
             }
-            // PPROF-3: groups are long deprecated. 6 and 7 mean nothing.
+            // groups are long deprecated. 6 and 7 mean nothing.
             _ => return Err("the message uses an unsupported wire type".into()),
         };
         Ok(Some((key >> 3, value)))
@@ -75,7 +75,7 @@ impl<'a> Fields<'a> {
 }
 
 impl<'a> Value<'a> {
-    /// PPROF-5: a number field must arrive as a varint.
+    /// a number field must arrive as a varint.
     pub fn number(self) -> Result<u64, Flaw> {
         match self {
             Self::Varint(n) => Ok(n),
@@ -97,7 +97,7 @@ impl<'a> Value<'a> {
         }
     }
 
-    /// PPROF-4: a repeated number field, packed or one value at a time.
+    /// a repeated number field, packed or one value at a time.
     pub fn numbers(self, mut each: impl FnMut(u64)) -> Result<(), Flaw> {
         match self {
             Self::Varint(n) => each(n),
@@ -126,7 +126,7 @@ mod tests {
     }
 
     #[test]
-    fn pprof_3_reads_each_wire_type_and_refuses_the_rest() {
+    fn pprof_reads_each_wire_type_and_refuses_the_rest() {
         let bytes = [
             0x08, 0x96, 0x01, // field 1, varint 150
             0x12, 0x02, b'h', b'i', // field 2, two bytes
@@ -148,7 +148,7 @@ mod tests {
     }
 
     #[test]
-    fn pprof_3_a_varint_has_at_most_64_bits() {
+    fn pprof_a_varint_has_at_most_64_bits() {
         let max = [
             0x08, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01,
         ];
@@ -164,7 +164,7 @@ mod tests {
     }
 
     #[test]
-    fn pprof_6_truncation_is_an_error_at_every_byte() {
+    fn pprof_truncation_is_an_error_at_every_byte() {
         let bytes = [
             0x08, 0x96, 0x01, 0x12, 0x02, b'h', b'i', 0x19, 1, 0, 0, 0, 0, 0, 0, 0, 0x25, 2, 0, 0,
             0,
@@ -182,7 +182,7 @@ mod tests {
     }
 
     #[test]
-    fn pprof_4_5_repeated_numbers_come_packed_or_single() {
+    fn pprof_repeated_numbers_come_packed_or_single() {
         let collect = |value: Value<'_>| {
             let mut out = Vec::new();
             value.numbers(|n| out.push(n)).map(|()| out)

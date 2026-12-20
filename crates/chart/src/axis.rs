@@ -48,7 +48,7 @@ impl Axis {
         &self.shown
     }
 
-    /// AXIS-4: show a range, clipped to the full one. A range that is
+    /// show a range, clipped to the full one. A range that is
     /// empty after clipping changes nothing.
     pub fn show(&mut self, range: Range<u64>) {
         let start = range.start.max(self.full.start);
@@ -60,7 +60,7 @@ impl Axis {
         }
     }
 
-    /// AXIS-5: zoom by `zoom` around `anchor` and pan by `pan`. The
+    /// zoom by `zoom` around `anchor` and pan by `pan`. The
     /// anchor is a position in the shown range from 0 to 1. A zoom below
     /// 1 zooms in. The pan is in widths of the shown range; above 0 it
     /// moves toward larger units.
@@ -90,20 +90,20 @@ impl Axis {
         self.shown = start..start + new;
     }
 
-    /// AXIS-11: how many times the shown range fits the full one.
+    /// how many times the shown range fits the full one.
     pub fn zoom(&self) -> f64 {
         float(self.full.end - self.full.start) / float(self.shown.end - self.shown.start)
     }
 }
 
-/// AXIS-8: where a unit lies in a range, from 0 at its start to 1 at
+/// where a unit lies in a range, from 0 at its start to 1 at
 /// its end. Only the difference becomes floating point.
 pub fn position(range: &Range<u64>, unit: u64) -> f64 {
     let width = (range.end - range.start).max(1);
     float(unit.clamp(range.start, range.end) - range.start) / float(width)
 }
 
-/// AXIS-9: the unit at a position from 0 to 1. Position 1 is the end of
+/// the unit at a position from 0 to 1. Position 1 is the end of
 /// the range, one past its last unit.
 pub fn unit_at(range: &Range<u64>, position: f64) -> u64 {
     let width = range.end - range.start;
@@ -113,7 +113,7 @@ pub fn unit_at(range: &Range<u64>, position: f64) -> u64 {
     range.start + offset.min(width)
 }
 
-/// AXIS-18: the pixel edge of a unit, where `shown` fills `width`
+/// the pixel edge of a unit, where `shown` fills `width`
 /// columns. Rounded half up, in integers, so two bars that share a unit
 /// share the edge. A unit left of the range gives 0 and one right of it
 /// gives `width`.
@@ -124,7 +124,7 @@ pub fn edge(shown: &Range<u64>, width: u32, unit: u64) -> u32 {
     u32::try_from(edge).expect("at most the width")
 }
 
-/// AXIS-19: the first unit whose pixel edge is at or right of `edge`,
+/// the first unit whose pixel edge is at or right of `edge`,
 /// the inverse of [`edge`]. Past the last edge it is the range's end.
 pub fn unit_of(shown: &Range<u64>, width: u32, edge: u32) -> u64 {
     let span = u128::from(shown.end - shown.start).max(1);
@@ -176,7 +176,7 @@ impl TimeUnit {
     }
 }
 
-/// AXIS-20: the divisions of a clock. Steps are round: 1, 2 or 5 times
+/// the divisions of a clock. Steps are round: 1, 2 or 5 times
 /// a power of ten nanoseconds. Labels share one unit and one number of
 /// decimals, so they can be compared at a glance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -280,7 +280,7 @@ mod tests {
     }
 
     #[test]
-    fn axis_1_4_a_new_axis_shows_everything_and_show_clips() {
+    fn a_new_axis_shows_everything_and_show_clips() {
         let mut axis = Axis::new(100..1100);
         assert_eq!(shown(&axis), (100, 1100));
         axis.show(0..300);
@@ -300,7 +300,7 @@ mod tests {
 
     /// Worked example F, at an origin and at the far end of the axis.
     #[test]
-    fn axis_3_5_7_moves_add_up_and_stay_inside() {
+    fn moves_add_up_and_stay_inside() {
         for origin in [0, 1 << 40, u64::MAX - 1000] {
             let at = |axis: &Axis| (axis.shown().start - origin, axis.shown().end - origin);
             let mut axis = Axis::new(origin..origin + 1000);
@@ -326,7 +326,7 @@ mod tests {
     }
 
     #[test]
-    fn axis_5_keyboard_steps_return_to_where_they_were() {
+    fn keyboard_steps_return_to_where_they_were() {
         let mut axis = Axis::new(0..100);
         axis.move_by(0.5, 0.5, 0.0);
         assert_eq!(shown(&axis), (25, 75));
@@ -339,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn axis_6_a_move_that_is_not_a_number_does_nothing() {
+    fn a_move_that_is_not_a_number_does_nothing() {
         let mut axis = Axis::new(0..1000);
         axis.move_by(0.5, 0.5, 0.0);
         let before = axis.clone();
@@ -357,7 +357,7 @@ mod tests {
     }
 
     #[test]
-    fn axis_5_the_whole_of_64_bits_is_an_axis() {
+    fn the_whole_of_64_bits_is_an_axis() {
         let mut axis = Axis::new(0..u64::MAX);
         axis.move_by(1.0, 1.0, 1.0);
         assert_eq!(shown(&axis), (0, u64::MAX));
@@ -367,7 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn axis_8_9_positions_and_units() {
+    fn positions_and_units() {
         let range = 100..200;
         assert!((position(&range, 150) - 0.5).abs() < 1e-12);
         assert!(position(&range, 0).abs() < 1e-12);
@@ -379,7 +379,7 @@ mod tests {
     }
 
     #[test]
-    fn axis_18_19_edges_are_exact_and_units_invert_them() {
+    fn edges_are_exact_and_units_invert_them() {
         // worked example E: a chart of 100 columns over [0, 1000).
         let shown = 0..1000;
         let edges: Vec<_> = [0, 4, 7, 9, 19, 1000]
@@ -423,7 +423,7 @@ mod tests {
     }
 
     #[test]
-    fn axis_20_divisions_are_round_and_labels_share_a_unit() {
+    fn divisions_are_round_and_labels_share_a_unit() {
         // 10 ms in at most 9 divisions: every 2 ms.
         let (step, labels) = ruler(0..10_000_000, 9);
         assert_eq!(step, 2_000_000);
@@ -445,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn axis_20_a_ruler_holds_at_the_ends_of_the_clock() {
+    fn a_ruler_holds_at_the_ends_of_the_clock() {
         let (step, labels) = ruler(u64::MAX - 10..u64::MAX, 4);
         assert_eq!(step, 5);
         assert_eq!(

@@ -26,17 +26,17 @@ pub struct SelectionSummary<'a> {
     pub during: Option<During<'a>>,
     /// JSON-OUT-13
     pub windows: Option<Windows>,
-    /// PICK-5: whether the tracks were chosen for the user.
+    /// whether the tracks were chosen for the user.
     #[serde(skip)]
     pub default: bool,
 }
 
-/// JSON-OUT-13: the span that narrowed the selection and the choice
+/// the span that narrowed the selection and the choice
 /// among its occurrences.
 #[derive(Clone, Debug, Serialize)]
 pub struct During<'a> {
     pub name: &'a str,
-    /// PICK-13: the recording that has the spans, when it is another,
+    /// the recording that has the spans, when it is another,
     /// and the instant that lines the two up.
     pub file: Option<&'a str>,
     pub anchor_ns: Option<[u64; 2]>,
@@ -49,7 +49,7 @@ pub struct During<'a> {
     pub slowest: Option<usize>,
 }
 
-/// JSON-OUT-13, COVER-1 to COVER-4: the windows of a narrowed
+/// the windows of a narrowed
 /// selection and what the selected tracks hold of them.
 #[derive(Clone, Debug, Serialize)]
 pub struct Windows {
@@ -118,7 +118,7 @@ impl<'a> SelectionSummary<'a> {
             }),
             windows: selection.narrowed().then(|| {
                 let coverage = selection.coverage_with_totals(Some(costs.unfiltered()));
-                // PICK-10: occurrences, where the windows came from
+                // occurrences, where the windows came from
                 // them; else the windows that the range left out.
                 let outside = picked
                     .during

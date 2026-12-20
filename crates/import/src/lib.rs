@@ -95,10 +95,10 @@ impl Format {
 pub struct Options {
     /// What the profile may hold.
     pub limits: Limits,
-    /// DETECT-7, DETECT-11: the bound on input bytes, before and after
+    /// the bound on input bytes, before and after
     /// decompression.
     pub max_bytes: u64,
-    /// DETECT-33: read the input as this format, whatever it looks like.
+    /// read the input as this format, whatever it looks like.
     pub format: Option<Format>,
 }
 

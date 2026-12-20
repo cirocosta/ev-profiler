@@ -11,7 +11,7 @@ use evp_query::{
 };
 use std::fmt::Write as _;
 
-/// TEXT-2: a name from a recording, made safe to print on one line.
+/// a name from a recording, made safe to print on one line.
 pub fn sanitize(name: &str) -> String {
     name.chars()
         .map(|c| match c {
@@ -29,7 +29,7 @@ fn hundredths(value: u64, unit: u64) -> u128 {
     (u128::from(value) * 100 + u128::from(unit) / 2) / u128::from(unit)
 }
 
-/// TEXT-4: the largest unit that leaves a whole part below `step`.
+/// the largest unit that leaves a whole part below `step`.
 fn scaled(value: u64, step: u64, units: [&str; 4]) -> String {
     if value < step {
         return format!("{value} {}", units[0]);
@@ -49,7 +49,7 @@ pub fn time(ns: u64) -> String {
     scaled(ns, 1000, ["ns", "us", "ms", "s"])
 }
 
-/// TEXT-3, TEXT-4: a weight in its unit.
+/// a weight in its unit.
 pub fn weight(unit: Unit, value: u64) -> String {
     match unit {
         Unit::Time => time(value),
@@ -123,7 +123,7 @@ impl Table {
     }
 }
 
-/// TEXT-10: where a function lives, in few words: its module, or else
+/// where a function lives, in few words: its module, or else
 /// the last part of its file and the line when that is known. A
 /// recording of a script has files and no modules.
 pub fn place(function: &Function<'_>) -> Option<String> {
@@ -139,7 +139,7 @@ pub fn place(function: &Function<'_>) -> Option<String> {
     }
 }
 
-/// TEXT-10: a name and, when it is known, where the function lives.
+/// a name and, when it is known, where the function lives.
 fn function(function: &Function<'_>) -> String {
     match place(function) {
         Some(place) => format!("{}  {}", sanitize(function.name), sanitize(&place)),
@@ -204,7 +204,7 @@ pub fn recording(out: &mut String, recording: &Recording<'_>, selected: &[usize]
     }
 }
 
-/// TEXT-6: what one record of a track of this kind is called.
+/// what one record of a track of this kind is called.
 pub fn record_noun(kind: Kind) -> &'static str {
     match kind {
         Kind::Points => "sample",
@@ -213,7 +213,7 @@ pub fn record_noun(kind: Kind) -> &'static str {
     }
 }
 
-/// TEXT-19: what the windows of a track of this kind hold.
+/// what the windows of a track of this kind hold.
 fn held_noun(kind: Kind) -> &'static str {
     match kind {
         Kind::Points => "samples",
@@ -221,13 +221,13 @@ fn held_noun(kind: Kind) -> &'static str {
     }
 }
 
-/// TEXT-19: one line about what narrowed a selection: `Label: text`.
+/// one line about what narrowed a selection: `Label: text`.
 pub struct NarrowedLine {
     pub label: &'static str,
     pub text: String,
 }
 
-/// TEXT-19: what narrowed a selection and what its windows hold, one
+/// what narrowed a selection and what its windows hold, one
 /// line each. `quote` renders a name from the recording or the user.
 pub fn narrowed(
     selected: &SelectionSummary<'_>,
@@ -295,7 +295,7 @@ pub fn narrowed(
         if windows.outside != 0 {
             let _ = write!(text, ", {} more lie outside the range", windows.outside);
         }
-        // COVER-4: only a weight in time compares with the clock.
+        // only a weight in time compares with the clock.
         if selected.kind == Kind::Points && selected.unit == Unit::Time {
             let _ = write!(
                 text,
@@ -308,7 +308,7 @@ pub fn narrowed(
     lines
 }
 
-/// TEXT-8 to TEXT-18: the answer of a command, after the head.
+/// the answer of a command, after the head.
 /// `min_millionths` is the share below which a tree leaves rows out.
 pub fn answer(
     out: &mut String,
@@ -709,7 +709,7 @@ pub fn stacks(out: &mut String, list: &Stacks<'_>, selected: &SelectionSummary<'
     table.render(out);
 }
 
-/// DIFF-8: a share change in percentage points, from its numerator
+/// a share change in percentage points, from its numerator
 /// over the product of the two selection weights.
 pub fn points(grew: bool, size: u128, whole: u128) -> String {
     let sign = if grew { '+' } else { '-' };
@@ -727,7 +727,7 @@ pub fn points(grew: bool, size: u128, whole: u128) -> String {
     }
 }
 
-/// DIFF-10: what a reader of a table of totals has to know.
+/// what a reader of a table of totals has to know.
 pub const TOTALS_OVERLAP: &str =
     "Total cost includes callees: one change shows in every function above it; rows do not add up.";
 
@@ -809,7 +809,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn text_10_a_function_says_where_it_lives() {
+    fn a_function_says_where_it_lives() {
         let at = |module, file, line| {
             place(&Function {
                 name: "f",
@@ -830,7 +830,7 @@ mod tests {
     }
 
     #[test]
-    fn text_2_names_cannot_break_a_line_or_reorder_it() {
+    fn names_cannot_break_a_line_or_reorder_it() {
         assert_eq!(
             sanitize("a\tb\nc\u{1b}[31m"),
             "a\u{FFFD}b\u{FFFD}c\u{FFFD}[31m"
@@ -843,7 +843,7 @@ mod tests {
     }
 
     #[test]
-    fn text_4_weights_use_the_largest_unit_with_a_whole_part() {
+    fn weights_use_the_largest_unit_with_a_whole_part() {
         for (ns, text) in [
             (0, "0 ns"),
             (999, "999 ns"),
@@ -875,7 +875,7 @@ mod tests {
     }
 
     #[test]
-    fn text_5_a_share_is_never_rounded_to_none_or_to_all() {
+    fn a_share_is_never_rounded_to_none_or_to_all() {
         for (part, whole, text) in [
             (0, 7, "0.00%"),
             (7, 7, "100.00%"),
@@ -897,7 +897,7 @@ mod tests {
     }
 
     #[test]
-    fn diff_8_a_change_in_share_keeps_its_sign_at_any_size() {
+    fn diff_a_change_in_share_keeps_its_sign_at_any_size() {
         assert_eq!(points(true, 1086, 10_000), "+10.86pp");
         assert_eq!(points(false, 1, 100), "-1.00pp");
         assert_eq!(points(true, 1, 1_000_000), "+<0.01pp");
@@ -909,7 +909,7 @@ mod tests {
     }
 
     #[test]
-    fn text_1_3_tables_align_and_leave_no_trailing_space() {
+    fn tables_align_and_leave_no_trailing_space() {
         let mut table = Table::new(&[true, false], &["n", "kind", "name"]);
         table.row(vec!["100".into(), "a".into(), String::new()]);
         table.row(vec!["7".into(), "long".into(), "x  y".into()]);

@@ -45,7 +45,7 @@ pub struct FunctionRow<'a> {
     pub total: u64,
 }
 
-/// TEXT-10: the functions of a selection in some order. `own_only`
+/// the functions of a selection in some order. `own_only`
 /// leaves out functions that only call others.
 pub fn functions<'a>(
     profile: &'a Profile,
@@ -114,7 +114,7 @@ pub struct GroupRow<'a> {
     pub total: u64,
 }
 
-/// TEXT-16: the functions of a selection added up by module or by
+/// the functions of a selection added up by module or by
 /// file. A group's total counts a stack once, however many of the
 /// group's functions are on it (COST-10).
 pub fn groups<'a>(

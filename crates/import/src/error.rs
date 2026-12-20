@@ -4,11 +4,11 @@ use evp_model::BuildError;
 use std::borrow::Cow;
 use std::fmt;
 
-/// DETECT-21: how to turn a raw perf capture into text that can be read.
+/// how to turn a raw perf capture into text that can be read.
 pub const PERF_EXPORT: &str =
     "perf script --ns -i perf.data -F comm,pid,tid,cpu,time,event,ip,sym,dso > perf.txt";
 
-/// DETECT-39: what can be read, for the message that says nothing matched.
+/// what can be read, for the message that says nothing matched.
 pub(crate) const FORMATS: &str = "pprof, folded stacks, macOS sample, perf script, \
      Chrome trace events, V8 .cpuprofile, Firefox Profiler and Samply profiles, speedscope, \
      Instruments XML";
@@ -17,21 +17,21 @@ pub(crate) const FORMATS: &str = "pprof, folded stacks, macOS sample, perf scrip
 pub enum ImportError {
     /// the file could not be read at all.
     Io(std::io::Error),
-    /// DETECT-36: the file is larger than the input limit.
+    /// the file is larger than the input limit.
     TooLarge { limit: u64 },
-    /// DETECT-11: what the file expands to is larger than the input limit.
+    /// what the file expands to is larger than the input limit.
     ExpandsTooLarge { limit: u64 },
-    /// DETECT-13: the gzip stream is damaged or cut short.
+    /// the gzip stream is damaged or cut short.
     Gzip(std::io::Error),
-    /// DETECT-37: a compression that is recognized but not read.
+    /// a compression that is recognized but not read.
     Compressed(&'static str),
-    /// DETECT-20: a raw perf capture, which has to be exported first.
+    /// a raw perf capture, which has to be exported first.
     RawPerf,
-    /// DETECT-22: nothing but whitespace.
+    /// nothing but whitespace.
     Empty,
-    /// DETECT-27: a text format was expected and the bytes are not UTF-8.
+    /// a text format was expected and the bytes are not UTF-8.
     NotText,
-    /// DETECT-31: no decoder claims the content.
+    /// no decoder claims the content.
     Unrecognized,
     /// a decoder claimed the content and then could not follow it.
     Malformed {

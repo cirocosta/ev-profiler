@@ -130,7 +130,7 @@ fn count(recording: &Recording, asked: &Asked) -> Counted {
             counted.paths[sample.path.index()].own += sample.weight;
         }
     }
-    // COST-2: a total is the own cost and the totals of the callees.
+    // a total is the own cost and the totals of the callees.
     for path in profile.path_ids().rev() {
         counted.paths[path.index()].total += counted.paths[path.index()].own;
         let total = counted.paths[path.index()].total;
@@ -146,7 +146,7 @@ fn count(recording: &Recording, asked: &Asked) -> Counted {
     for children in &mut counted.children {
         children.sort_by_key(|path| (Reverse(counted.paths[path.index()].total), *path));
     }
-    // COST-5, COST-6: a function's total takes each stack once.
+    // a function's total takes each stack once.
     for function in profile.symbol_ids() {
         let mut cost = Cost::default();
         let mut site: Option<(u64, u64, Reverse<PathId>)> = None;
@@ -267,7 +267,7 @@ fn ask(numbers: &mut Numbers, recording: &Recording) -> Asked {
 }
 
 #[test]
-fn cost_1_to_7_costs_agree_with_a_count_one_sample_at_a_time() {
+fn costs_agree_with_a_count_one_sample_at_a_time() {
     let mut numbers = Numbers(0x9E37_79B9_7F4A_7C15);
     // a small tree, where one word of paths holds most of them, and
     // trees of several words. the last has as many paths as the one
@@ -307,7 +307,7 @@ fn cost_1_to_7_costs_agree_with_a_count_one_sample_at_a_time() {
 }
 
 #[test]
-fn cost_2_nothing_selected_costs_nothing_whatever_came_before() {
+fn nothing_selected_costs_nothing_whatever_came_before() {
     let mut numbers = Numbers(0x2545_F491_4F6C_DD1D);
     let recording = recording(&mut numbers, 12, 700, 500);
     let mut kept = Costs::of(&Selection::new(&recording.profile, &recording.tracks, None).unwrap());

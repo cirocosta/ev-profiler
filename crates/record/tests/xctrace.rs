@@ -80,7 +80,7 @@ const NO_SIGNPOSTS: &str = r#"case "$*" in *os-signpost*)
 esac"#;
 
 #[test]
-fn bundle_5_14_the_export_gets_the_resolved_path_and_one_query() {
+fn bundle_the_export_gets_the_resolved_path_and_one_query() {
     let stage = Stage::new("args", r#"printf '%s\n' "$@""#);
     let bundle = stage.dir.join("run.trace").canonicalize().unwrap();
     let bundle = bundle.to_str().unwrap();
@@ -91,7 +91,7 @@ fn bundle_5_14_the_export_gets_the_resolved_path_and_one_query() {
              /trace-toc/run/data/table[@schema=\"time-profile\"]\n"
         )
     );
-    // BUNDLE-3: through a path that is not the resolved one.
+    // through a path that is not the resolved one.
     assert_eq!(
         stage.profile("plain/../run.trace", Some(3)).unwrap(),
         format!(
@@ -102,7 +102,7 @@ fn bundle_5_14_the_export_gets_the_resolved_path_and_one_query() {
 }
 
 #[test]
-fn bundle_18_the_signposts_of_the_run_follow_its_time_profile() {
+fn bundle_the_signposts_of_the_run_follow_its_time_profile() {
     // each export says which table it was asked for.
     let script = r#"for arg; do query=$arg; done
 case "$query" in *os-signpost*) sleep 0.2;; esac
@@ -159,7 +159,7 @@ esac
 printf signposts"#;
 
 #[test]
-fn bundle_20_a_run_of_signposts_alone_is_a_recording_of_spans() {
+fn bundle_a_run_of_signposts_alone_is_a_recording_of_spans() {
     let stage = Stage::raw("alone", SIGNPOSTS_ALONE);
     let exported = stage.export("run.trace", None).unwrap();
     assert!(!exported.time_profile);
@@ -190,7 +190,7 @@ echo crashed >&2; exit 139"#;
 }
 
 #[test]
-fn bundle_20_the_runs_of_both_tables_are_the_runs_of_the_bundle() {
+fn bundle_the_runs_of_both_tables_are_the_runs_of_the_bundle() {
     // run 1 has a time profile and signposts, run 2 signposts alone:
     // without a choice the signposts of run 2 would be read on the
     // clock of run 1.
@@ -215,7 +215,7 @@ fn bundle_20_the_runs_of_both_tables_are_the_runs_of_the_bundle() {
 }
 
 #[test]
-fn bundle_3_4_only_a_trace_directory_reaches_the_tool() {
+fn bundle_only_a_trace_directory_reaches_the_tool() {
     // the script would fail the test by its output if it ran.
     let stage = Stage::new("kind", "printf ran");
     for path in ["plain", "file.trace"] {
@@ -231,7 +231,7 @@ fn bundle_3_4_only_a_trace_directory_reaches_the_tool() {
 }
 
 #[test]
-fn bundle_15_several_runs_need_a_choice() {
+fn bundle_several_runs_need_a_choice() {
     let stage = Stage::new("runs", &format!("printf '%s' \"{TWO}\""));
     let error = stage.profile("run.trace", None).unwrap_err();
     assert!(
@@ -243,7 +243,7 @@ fn bundle_15_several_runs_need_a_choice() {
 }
 
 #[test]
-fn bundle_9_10_11_the_tool_is_bounded_and_its_failure_is_told() {
+fn bundle_the_tool_is_bounded_and_its_failure_is_told() {
     let stage = Stage::new("fail", "echo 'Export failed: no such run' >&2; exit 10");
     let error = stage.profile("run.trace", Some(7)).unwrap_err();
     assert_eq!(
@@ -274,7 +274,7 @@ fn bundle_9_10_11_the_tool_is_bounded_and_its_failure_is_told() {
 }
 
 #[test]
-fn bundle_19_the_tool_is_found_once_and_run_itself() {
+fn bundle_the_tool_is_found_once_and_run_itself() {
     let stage = Stage::new("find", r#"printf '%s' "${DEVELOPER_DIR:-unset}""#);
     // the active developer directory has it: `xcrun --find` says where.
     let tool = stage.dir.join("xctrace");

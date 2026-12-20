@@ -16,7 +16,7 @@ pub enum Tracks {
     Default,
     /// PICK-3
     All,
-    /// PICK-4: numbers from 1.
+    /// numbers from 1.
     Numbers(Vec<usize>),
 }
 
@@ -24,19 +24,19 @@ pub enum Tracks {
 #[derive(Clone, Debug, Default)]
 pub struct Pick<'a> {
     pub tracks: Tracks,
-    /// PICK-6: bounds on the recording clock. Either may be open.
+    /// bounds on the recording clock. Either may be open.
     pub range: Option<AskedRange>,
     pub focus: Option<&'a str>,
     pub ignore: Option<&'a str>,
-    /// PICK-10: only while a span of this name was open.
+    /// only while a span of this name was open.
     pub during: Option<&'a str>,
-    /// PICK-12: which of its occurrences.
+    /// which of its occurrences.
     pub choice: Choice,
-    /// PICK-13: the spans are those of another recording.
+    /// the spans are those of another recording.
     pub spans: Option<SpanSource<'a>>,
 }
 
-/// PICK-6: a stretch of the clock as it was asked for, in ticks. A
+/// a stretch of the clock as it was asked for, in ticks. A
 /// bound that was not given is that end of the recording.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AskedRange {
@@ -44,7 +44,7 @@ pub struct AskedRange {
     pub end: Option<u64>,
 }
 
-/// PICK-13: one instant that two recordings of a run both recorded, in
+/// one instant that two recordings of a run both recorded, in
 /// nanoseconds as each writes its clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Anchor {
@@ -54,7 +54,7 @@ pub struct Anchor {
     pub here_ns: u64,
 }
 
-/// PICK-13: another recording of the same run, which has the spans.
+/// another recording of the same run, which has the spans.
 #[derive(Clone, Copy, Debug)]
 pub struct SpanSource<'a> {
     pub profile: &'a Profile,
@@ -62,7 +62,7 @@ pub struct SpanSource<'a> {
     pub anchor: Anchor,
 }
 
-/// PICK-9: what of a selection lies on the clock.
+/// what of a selection lies on the clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClockFor {
     Range,
@@ -89,16 +89,16 @@ impl ClockFor {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PickError {
-    /// PICK-10: no span of this name is open anywhere.
+    /// no span of this name is open anywhere.
     NoSpan {
         name: String,
     },
-    /// PICK-12: the choice keeps none of this many occurrences.
+    /// the choice keeps none of this many occurrences.
     NoOccurrence {
         name: String,
         found: usize,
     },
-    /// PICK-12: a number was asked for that no occurrence has.
+    /// a number was asked for that no occurrence has.
     NoSuchOccurrence {
         name: String,
         number: usize,
@@ -109,7 +109,7 @@ pub enum PickError {
         number: usize,
         count: usize,
     },
-    /// PICK-8, PICK-9: a range or a span was asked of weights without
+    /// a range or a span was asked of weights without
     /// timestamps. `track` is the track's number, when one was chosen.
     NoClock {
         needs: ClockFor,
@@ -123,7 +123,7 @@ pub enum PickError {
 }
 
 impl PickError {
-    /// PICK-13: whether the error is about the spans, which may be of
+    /// whether the error is about the spans, which may be of
     /// another recording than the one that is asked.
     pub fn about_spans(&self) -> bool {
         matches!(
@@ -194,15 +194,15 @@ impl From<SelectError> for PickError {
 #[derive(Clone, Debug)]
 pub struct Picked<'p> {
     pub selection: Selection<'p>,
-    /// PICK-5: tracks that were not selected and measure the same.
+    /// tracks that were not selected and measure the same.
     pub compatible: Vec<TrackId>,
     /// the selection is PICK-2's own choice.
     pub default: bool,
-    /// PICK-10: the occurrences that the selection was narrowed to.
+    /// the occurrences that the selection was narrowed to.
     pub during: Option<Narrowed>,
 }
 
-/// PICK-10 to PICK-13: where the windows of a selection came from.
+/// where the windows of a selection came from.
 #[derive(Clone, Debug)]
 pub struct Narrowed {
     /// the numbers of the tracks whose occurrences were used, in the
@@ -237,7 +237,7 @@ fn same_thread(a: &Track, b: &Track) -> bool {
     a.tid.is_some() && a.tid == b.tid && a.pid == b.pid
 }
 
-/// PICK-2, PICK-9: the track to look at when none is named.
+/// the track to look at when none is named.
 pub fn default_track(profile: &Profile, clocked: bool) -> Option<TrackId> {
     let usable = |id: &TrackId| !clocked || profile.track(*id).kind() != Kind::Aggregate;
     profile.preferred().filter(usable).or_else(|| {
@@ -248,14 +248,14 @@ pub fn default_track(profile: &Profile, clocked: bool) -> Option<TrackId> {
     })
 }
 
-/// PICK-2: the order in which a track is chosen when none is named:
+/// the order in which a track is chosen when none is named:
 /// the most samples, then the most marks, then the lowest number.
 fn busiest(profile: &Profile, id: TrackId) -> (usize, usize, Reverse<TrackId>) {
     let track = profile.track(id);
     (track.samples().len(), track.marks().len(), Reverse(id))
 }
 
-/// PICK-10: the tracks that have a span of this name, in the order of
+/// the tracks that have a span of this name, in the order of
 /// the recording.
 fn span_tracks(profile: &Profile, name: &str) -> Result<Vec<TrackId>, PickError> {
     let named = |span: &evp_model::Span| *profile.symbol(span.symbol).name == *name;
@@ -269,7 +269,7 @@ fn span_tracks(profile: &Profile, name: &str) -> Result<Vec<TrackId>, PickError>
     Ok(tracks)
 }
 
-/// PICK-11 to PICK-13: narrow a selection to the chosen occurrences of
+/// narrow a selection to the chosen occurrences of
 /// the span `name`, which the tracks `span_tracks` have in the recording
 /// of the spans (`pick.spans`, or the selection's own).
 fn narrow<'p>(
@@ -280,7 +280,7 @@ fn narrow<'p>(
 ) -> Result<(Selection<'p>, Narrowed), PickError> {
     let profile = selection.profile();
     let span_profile = pick.spans.map_or(profile, |source| source.profile);
-    // PICK-11: when a selected track is on a thread that has the span,
+    // when a selected track is on a thread that has the span,
     // only that thread's occurrences count.
     let near: Vec<TrackId> = span_tracks
         .iter()
@@ -295,7 +295,7 @@ fn narrow<'p>(
     let used = if near.is_empty() { span_tracks } else { near };
     let found = occurrences(span_profile, &used, name);
     let found_count = found.len();
-    // PICK-12: a number that nothing has is a mistake, not a choice
+    // a number that nothing has is a mistake, not a choice
     // that keeps less.
     let numbers = pick.choice.numbers.iter().flatten();
     if let Some(&number) = numbers.clone().find(|&&number| number > found_count) {
@@ -312,7 +312,7 @@ fn narrow<'p>(
             found: found_count,
         });
     }
-    // PICK-13: a tick of the spans, plus this, is a tick of the
+    // a tick of the spans, plus this, is a tick of the
     // selection. both clocks count from their first tick.
     let shift = pick.spans.map_or(0, |source| {
         let Anchor { there_ns, here_ns } = source.anchor;
@@ -331,7 +331,7 @@ fn narrow<'p>(
         })
         .filter(|placed| !placed.range.is_empty())
         .collect();
-    // PICK-10: occurrences are counted one by one, also where two of
+    // occurrences are counted one by one, also where two of
     // them would be one window.
     let reaches = |placed: &&PlacedOccurrence| {
         let windows = selection.windows();
@@ -358,7 +358,7 @@ pub fn pick<'p>(profile: &'p Profile, pick: &Pick<'_>) -> Result<Picked<'p>, Pic
     let count = profile.tracks().len();
     let clocked = pick.range.is_some() || pick.during.is_some();
     let all: Vec<TrackId> = profile.track_ids().collect();
-    // PICK-13: the recording that has the spans.
+    // the recording that has the spans.
     let span_profile = pick.spans.map_or(profile, |source| source.profile);
     let span_tracks = match pick.during {
         Some(name) => span_tracks(span_profile, name)?,
@@ -377,7 +377,7 @@ pub fn pick<'p>(profile: &'p Profile, pick: &Pick<'_>) -> Result<Picked<'p>, Pic
             }
         }
         Tracks::Default | Tracks::All => {
-            // PICK-11: the samples of the thread that the spans are on.
+            // the samples of the thread that the spans are on.
             let sampled = |id: &TrackId| {
                 let track = profile.track(*id);
                 track.kind() == Kind::Points

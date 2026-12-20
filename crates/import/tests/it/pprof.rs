@@ -133,7 +133,7 @@ fn names(p: &Profile, path: evp_model::PathId) -> Vec<&str> {
 }
 
 #[test]
-fn pprof_9_10_11_each_sample_type_is_an_aggregate_track() {
+fn each_sample_type_is_an_aggregate_track() {
     let p = read(&cpu()).unwrap();
     assert_eq!(p.format(), "pprof");
     let [samples, cpu] = p.tracks() else { panic!() };
@@ -150,7 +150,7 @@ fn pprof_9_10_11_each_sample_type_is_an_aggregate_track() {
 }
 
 #[test]
-fn pprof_15_the_last_track_is_preferred_unless_the_file_names_one() {
+fn the_last_track_is_preferred_unless_the_file_names_one() {
     let p = read(&cpu()).unwrap();
     assert_eq!(p.track(p.preferred().unwrap()).name(), "cpu");
     let chosen = read(&cpu().signed(14, 1)).unwrap();
@@ -161,7 +161,7 @@ fn pprof_15_the_last_track_is_preferred_unless_the_file_names_one() {
 }
 
 #[test]
-fn pprof_16_17_22_paths_run_outermost_first_through_inlined_lines() {
+fn paths_run_outermost_first_through_inlined_lines() {
     let p = read(&cpu()).unwrap();
     let track = &p.tracks()[1];
     let [deep, shallow] = track.samples() else {
@@ -184,7 +184,7 @@ fn pprof_16_17_22_paths_run_outermost_first_through_inlined_lines() {
 }
 
 #[test]
-fn pprof_23_24_notes_state_the_period_and_the_duration() {
+fn notes_state_the_period_and_the_duration() {
     let p = read(&cpu()).unwrap();
     assert_eq!(
         p.notes(),
@@ -196,7 +196,7 @@ fn pprof_23_24_notes_state_the_period_and_the_duration() {
 }
 
 #[test]
-fn pprof_4_repeated_numbers_may_be_unpacked() {
+fn repeated_numbers_may_be_unpacked() {
     let unpacked = Message::default()
         .number(1, 2)
         .number(1, 1)
@@ -222,7 +222,7 @@ fn pprof_4_repeated_numbers_may_be_unpacked() {
 }
 
 #[test]
-fn pprof_11_units_scale_weights_and_choose_the_track_unit() {
+fn units_scale_weights_and_choose_the_track_unit() {
     let build = |kind: &str, unit: &str, value: u64| {
         let m = Message::default()
             .message(1, &value_type(1, 2))
@@ -255,7 +255,7 @@ fn pprof_11_units_scale_weights_and_choose_the_track_unit() {
 }
 
 #[test]
-fn pprof_9_an_unnamed_sample_type_is_numbered() {
+fn an_unnamed_sample_type_is_numbered() {
     let m = Message::default()
         .message(1, &value_type(0, 0))
         .message(2, &sample(&[1], &[1]))
@@ -267,7 +267,7 @@ fn pprof_9_an_unnamed_sample_type_is_numbered() {
 
 #[test]
 #[allow(clippy::cast_sign_loss)]
-fn pprof_13_14_zero_and_negative_values_add_nothing() {
+fn zero_and_negative_values_add_nothing() {
     let m = Message::default()
         .message(1, &value_type(1, 2))
         .message(1, &value_type(3, 4))
@@ -278,7 +278,7 @@ fn pprof_13_14_zero_and_negative_values_add_nothing() {
         .message(4, &location(1, 0, 0x10, &[1]))
         .message(5, &function(1, 5, 8, 10));
     let p = read(&strings(m)).unwrap();
-    // PPROF-14: alloc_space received nothing and is gone.
+    // alloc_space received nothing and is gone.
     let totals: Vec<_> = p.tracks().iter().map(|t| (t.name(), t.total())).collect();
     assert_eq!(totals, [("samples", 2), ("cpu", 5)]);
     assert_eq!(
@@ -305,7 +305,7 @@ fn pprof_13_14_zero_and_negative_values_add_nothing() {
 }
 
 #[test]
-fn pprof_19_20_unsymbolized_and_empty_stacks_still_have_a_name() {
+fn unsymbolized_and_empty_stacks_still_have_a_name() {
     let m = Message::default()
         .message(1, &value_type(1, 2))
         .message(2, &sample(&[7], &[1]))
@@ -327,7 +327,7 @@ fn pprof_19_20_unsymbolized_and_empty_stacks_still_have_a_name() {
 }
 
 #[test]
-fn pprof_18_ids_need_not_be_dense_but_must_be_defined_once() {
+fn ids_need_not_be_dense_but_must_be_defined_once() {
     let sparse = Message::default()
         .message(1, &value_type(1, 2))
         .message(2, &sample(&[900, 5], &[1]))
@@ -358,7 +358,7 @@ fn pprof_18_ids_need_not_be_dense_but_must_be_defined_once() {
 }
 
 #[test]
-fn pprof_7_8_strings_are_checked_and_decoded_leniently() {
+fn strings_are_checked_and_decoded_leniently() {
     let base = Message::default()
         .message(1, &value_type(1, 2))
         .message(2, &sample(&[1], &[1]))
@@ -392,7 +392,7 @@ fn pprof_7_8_strings_are_checked_and_decoded_leniently() {
 }
 
 #[test]
-fn pprof_12_a_sample_has_one_value_per_sample_type() {
+fn a_sample_has_one_value_per_sample_type() {
     for values in [&[1][..], &[1, 2, 3]] {
         let m = Message::default()
             .message(1, &value_type(1, 2))
@@ -409,7 +409,7 @@ fn pprof_12_a_sample_has_one_value_per_sample_type() {
 }
 
 #[test]
-fn pprof_21_names_are_demangled_before_interning() {
+fn names_are_demangled_before_interning() {
     let m = Message::default()
         .message(1, &value_type(1, 2))
         .message(2, &sample(&[1], &[1]))
@@ -431,7 +431,7 @@ fn pprof_21_names_are_demangled_before_interning() {
 }
 
 #[test]
-fn pprof_25_labels_are_counted_and_not_used() {
+fn labels_are_counted_and_not_used() {
     let label = Message::default().number(1, 3).number(2, 5);
     let m = Message::default()
         .message(1, &value_type(1, 2))
@@ -443,7 +443,7 @@ fn pprof_25_labels_are_counted_and_not_used() {
 }
 
 #[test]
-fn pprof_5_6_wrong_wire_types_and_truncation_are_errors() {
+fn wrong_wire_types_and_truncation_are_errors() {
     let wrong = strings(Message::default().number(1, 7));
     assert!(matches!(read(&wrong), Err(ImportError::Malformed { .. })));
     let whole = cpu().0;
@@ -462,7 +462,7 @@ fn pprof_5_6_wrong_wire_types_and_truncation_are_errors() {
 }
 
 #[test]
-fn pprof_26_the_models_limits_apply() {
+fn the_models_limits_apply() {
     let limits = Limits {
         symbols: 2,
         ..Limits::default()

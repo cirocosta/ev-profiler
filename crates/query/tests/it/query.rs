@@ -78,13 +78,13 @@ fn with(tracks: Tracks) -> Pick<'static> {
 }
 
 #[test]
-fn pick_1_to_5_tracks_by_default_by_number_and_all() {
+fn pick_tracks_by_default_by_number_and_all() {
     let p = threads();
-    // PICK-2: the most samples. no format preference here.
+    // the most samples. no format preference here.
     let picked = pick(&p, &Pick::default()).unwrap();
     assert_eq!(numbers(&picked), [3]);
     assert!(picked.default && picked.compatible.is_empty());
-    // PICK-4: several, once each, in the order given.
+    // several, once each, in the order given.
     let picked = pick(&p, &with(Tracks::Numbers(vec![2, 1, 2]))).unwrap();
     assert_eq!(numbers(&picked), [2, 1]);
     assert!(!picked.default);
@@ -104,7 +104,7 @@ fn pick_1_to_5_tracks_by_default_by_number_and_all() {
         assert_eq!(error, PickError::Track { number, count: 4 });
         assert_eq!(error.to_string(), format!("track {number} is not in 1..=4"));
     }
-    // PICK-4: the model refuses tracks that do not add up.
+    // the model refuses tracks that do not add up.
     let error = pick(&p, &with(Tracks::Numbers(vec![1, 3]))).unwrap_err();
     assert_eq!(
         error,
@@ -117,7 +117,7 @@ fn pick_1_to_5_tracks_by_default_by_number_and_all() {
 }
 
 #[test]
-fn pick_2_3_the_format_s_preference_wins_and_all_follows_it() {
+fn pick_the_format_s_preference_wins_and_all_follows_it() {
     let mut b = Builder::new("test");
     let f = b.symbol(SymbolRef::new("f")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -144,7 +144,7 @@ fn pick_2_3_the_format_s_preference_wins_and_all_follows_it() {
 }
 
 #[test]
-fn pick_6_to_9_a_range_is_on_the_clock_and_needs_one() {
+fn pick_a_range_is_on_the_clock_and_needs_one() {
     let p = threads();
     let ranged = |(start, end), tracks| {
         pick(
@@ -156,10 +156,10 @@ fn pick_6_to_9_a_range_is_on_the_clock_and_needs_one() {
             },
         )
     };
-    // PICK-9: the busiest track with a clock, not the heap.
+    // the busiest track with a clock, not the heap.
     let picked = ranged((Some(5), None), Tracks::Default).unwrap();
     assert_eq!(numbers(&picked), [2]);
-    // PICK-7: the end is clipped to the recording.
+    // the end is clipped to the recording.
     assert_eq!(*picked.selection.range(), 5..31);
     assert_eq!(Costs::of(&picked.selection).total(), 8);
     let picked = ranged((None, Some(6)), Tracks::All).unwrap();
@@ -202,7 +202,7 @@ fn pick_6_to_9_a_range_is_on_the_clock_and_needs_one() {
 }
 
 #[test]
-fn json_out_3_4_the_recording_and_the_selection_as_values() {
+fn json_out_the_recording_and_the_selection_as_values() {
     let p = threads();
     let asked = Pick {
         tracks: Tracks::Numbers(vec![2]),
@@ -271,7 +271,7 @@ fn work() -> Profile {
 }
 
 #[test]
-fn text_10_functions_in_an_order_with_the_count_of_all() {
+fn text_functions_in_an_order_with_the_count_of_all() {
     let p = work();
     let costs = Costs::of(&pick(&p, &Pick::default()).unwrap().selection);
     let rows = |sort, own_only, limit| {
@@ -311,7 +311,7 @@ fn text_10_functions_in_an_order_with_the_count_of_all() {
 }
 
 #[test]
-fn text_12_the_tree_is_cut_by_weight_depth_and_rows_and_says_what_it_left() {
+fn text_the_tree_is_cut_by_weight_depth_and_rows_and_says_what_it_left() {
     let p = work();
     let costs = Costs::of(&pick(&p, &Pick::default()).unwrap().selection);
     let rows = |cut| {
@@ -399,7 +399,7 @@ fn text_12_the_tree_is_cut_by_weight_depth_and_rows_and_says_what_it_left() {
 }
 
 #[test]
-fn text_13_callers_start_at_hot_functions_and_walk_outward() {
+fn text_callers_start_at_hot_functions_and_walk_outward() {
     let p = work();
     let costs = Costs::of(&pick(&p, &Pick::default()).unwrap().selection);
     let rows = |function: &str, cut| {
@@ -470,7 +470,7 @@ fn text_13_callers_start_at_hot_functions_and_walk_outward() {
 }
 
 #[test]
-fn text_16_functions_add_up_by_module_and_a_stack_counts_once() {
+fn text_functions_add_up_by_module_and_a_stack_counts_once() {
     use evp_model::PathId;
     use evp_query::{GroupBy, groups};
     let mut b = Builder::new("test");
@@ -527,7 +527,7 @@ fn text_16_functions_add_up_by_module_and_a_stack_counts_once() {
 }
 
 #[test]
-fn text_15_the_heaviest_stacks_from_the_leaf_outward() {
+fn text_the_heaviest_stacks_from_the_leaf_outward() {
     let p = work();
     let costs = Costs::of(&pick(&p, &Pick::default()).unwrap().selection);
     let rows = |limit, depth| {
@@ -563,7 +563,7 @@ fn text_15_the_heaviest_stacks_from_the_leaf_outward() {
 }
 
 #[test]
-fn text_14_folded_output_reads_back_as_folded_stacks() {
+fn text_folded_output_reads_back_as_folded_stacks() {
     let p = stacks(&[
         ("main;a b;x;y", 3),
         ("main", 2),
@@ -594,7 +594,7 @@ fn side<'a>(picked: &'a Picked<'a>, costs: &'a Costs) -> Side<'a> {
 }
 
 #[test]
-fn diff_3_5_6_functions_match_by_name_and_module_and_order_by_change() {
+fn diff_functions_match_by_name_and_module_and_order_by_change() {
     let before = stacks(&[
         ("main@app;parse@app", 20),
         ("main@app;sort@app", 60),
@@ -684,7 +684,7 @@ fn diff_3_5_6_functions_match_by_name_and_module_and_order_by_change() {
 }
 
 #[test]
-fn diff_10_total_cost_shows_a_function_that_has_no_own_cost() {
+fn diff_total_cost_shows_a_function_that_has_no_own_cost() {
     // `prepare` has no frame of its own on either side: what it costs
     // is in what it calls. by own cost it did not change.
     let before = stacks(&[
@@ -771,7 +771,7 @@ fn diff_10_total_cost_shows_a_function_that_has_no_own_cost() {
 }
 
 #[test]
-fn diff_3_4_lines_do_not_split_a_function_and_an_alias_joins_modules() {
+fn diff_lines_do_not_split_a_function_and_an_alias_joins_modules() {
     // one function seen at two lines, and once under itself.
     let mut b = Builder::new("test");
     let early = b
@@ -850,7 +850,7 @@ fn diff_3_4_lines_do_not_split_a_function_and_an_alias_joins_modules() {
 }
 
 #[test]
-fn diff_2_7_what_cannot_be_compared() {
+fn diff_what_cannot_be_compared() {
     let p = threads();
     let flat = stacks(&[("f", 1)]);
     let one = pick(&p, &with(Tracks::Numbers(vec![1]))).unwrap();
@@ -883,7 +883,7 @@ fn diff_2_7_what_cannot_be_compared() {
         )
         .is_err()
     );
-    // DIFF-2: kinds may differ.
+    // kinds may differ.
     let out = diff(
         side(&one, &c1),
         side(&wall, &cw),

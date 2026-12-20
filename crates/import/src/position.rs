@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-/// JSON-27, XML-41: a line and a column in it, both from 1. Messages of
+/// a line and a column in it, both from 1. Messages of
 /// every decoder that reads a document give a place in this one form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Position {
@@ -43,7 +43,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn json_27_xml_41_a_position_counts_lines_and_characters_from_1() {
+    fn json_a_position_counts_lines_and_characters_from_1() {
         let doc = "ab\né x\n";
         for (at, line, column) in [
             (0, 1, 1),

@@ -35,7 +35,7 @@ fn samples(p: &Profile) -> Vec<(Range<u64>, Vec<&str>)> {
 }
 
 #[test]
-fn span_1_a_span_needs_a_range_and_a_track_of_intervals() {
+fn span_a_span_needs_a_range_and_a_track_of_intervals() {
     let mut b = Builder::new("test");
     let f = symbol(&mut b, "f");
     let path = b.path(&[f]).unwrap();
@@ -69,7 +69,7 @@ fn span_1_a_span_needs_a_range_and_a_track_of_intervals() {
 }
 
 #[test]
-fn span_2_to_5_spans_nest_and_the_innermost_owns_each_tick() {
+fn span_spans_nest_and_the_innermost_owns_each_tick() {
     let mut b = Builder::new("test");
     let [frame, build, paint, text] =
         ["frame", "build", "paint", "text"].map(|n| symbol(&mut b, n));
@@ -86,7 +86,7 @@ fn span_2_to_5_spans_nest_and_the_innermost_owns_each_tick() {
         b.span(track, range, name, label).unwrap();
     }
     let p = b.finish().unwrap();
-    // CLOCK-1: the first tick of the recording is 0.
+    // the first tick of the recording is 0.
     assert_eq!(p.origin(), 10);
     let spans: Vec<_> = p.tracks()[0]
         .spans()
@@ -111,7 +111,7 @@ fn span_2_to_5_spans_nest_and_the_innermost_owns_each_tick() {
             (90..110, vec!["frame"], 0, Some("serial=2")),
         ]
     );
-    // SPAN-4: a sample for each stretch that no span inside covers.
+    // a sample for each stretch that no span inside covers.
     assert_eq!(
         samples(&p),
         [
@@ -129,7 +129,7 @@ fn span_2_to_5_spans_nest_and_the_innermost_owns_each_tick() {
 }
 
 #[test]
-fn span_2_of_two_with_one_range_the_first_given_is_the_outer() {
+fn span_of_two_with_one_range_the_first_given_is_the_outer() {
     let mut b = Builder::new("test");
     let [outer, inner] = ["outer", "inner"].map(|n| symbol(&mut b, n));
     let track = intervals(&mut b, "spans");
@@ -142,7 +142,7 @@ fn span_2_of_two_with_one_range_the_first_given_is_the_outer() {
 }
 
 #[test]
-fn span_2_a_span_that_crosses_another_is_refused() {
+fn span_a_span_that_crosses_another_is_refused() {
     let mut b = Builder::new("test");
     let f = symbol(&mut b, "f");
     let track = intervals(&mut b, "spans");
@@ -170,7 +170,7 @@ fn span_2_a_span_that_crosses_another_is_refused() {
 }
 
 #[test]
-fn span_6_labels_are_stored_once_and_are_not_symbols() {
+fn span_labels_are_stored_once_and_are_not_symbols() {
     let mut b = Builder::new("test");
     let f = symbol(&mut b, "f");
     let track = intervals(&mut b, "spans");
@@ -187,7 +187,7 @@ fn span_6_labels_are_stored_once_and_are_not_symbols() {
 }
 
 #[test]
-fn limit_1_spans_and_labels_have_ceilings() {
+fn limit_spans_and_labels_have_ceilings() {
     let limits = Limits {
         spans: 2,
         label_bytes: 8,
@@ -214,7 +214,7 @@ fn limit_1_spans_and_labels_have_ceilings() {
 }
 
 #[test]
-fn limit_1_the_samples_of_spans_count_as_records() {
+fn limit_the_samples_of_spans_count_as_records() {
     let limits = Limits {
         records: 2,
         ..Limits::default()

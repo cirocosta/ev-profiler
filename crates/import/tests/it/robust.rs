@@ -184,7 +184,7 @@ fn noise_is_refused_by_detection() {
         match decode("capture", &bytes, &Options::default()) {
             Ok(profile) => assert!(!profile.tracks().is_empty()),
             Err(error) => {
-                // DETECT-32: nothing of the input is repeated at length.
+                // nothing of the input is repeated at length.
                 assert!(error.to_string().len() < 600, "{error}");
                 assert!(!matches!(error, ImportError::Io(_)));
             }

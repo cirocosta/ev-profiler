@@ -19,7 +19,7 @@ use std::mem::take;
 
 pub(crate) const FORMAT: &str = "cpuprofile";
 
-/// CPUPROFILE-21: the parts that positional errors name.
+/// the parts that positional errors name.
 const PROFILE: &str = "CPU profile";
 const NODES: &str = "CPU nodes";
 const CHILDREN: &str = "CPU children";
@@ -47,7 +47,7 @@ enum Reach {
     ReachesRoot,
 }
 
-/// TRACE-14: microseconds as written, to whole nanoseconds. A sign is
+/// microseconds as written, to whole nanoseconds. A sign is
 /// refused, also on zero (JSON-24).
 pub(crate) fn micros_to_nanos(text: &str) -> Option<u64> {
     match scaled(text, 3)? {
@@ -63,7 +63,7 @@ fn node_id(json: &mut Json<'_>) -> Result<u32, Flaw> {
     u32::try_from(json.unsigned()?).map_err(|_| json.invalid_at(at))
 }
 
-/// CPUPROFILE-28: a hit count or a delta is whole in any spelling
+/// a hit count or a delta is whole in any spelling
 /// (JSON-23). A delta may be negative (CPUPROFILE-14).
 fn whole_number(json: &mut Json<'_>, signed: bool) -> Result<i128, Flaw> {
     json.peek()?;
@@ -75,7 +75,7 @@ fn whole_number(json: &mut Json<'_>, signed: bool) -> Result<i128, Flaw> {
     }
 }
 
-/// CPUPROFILE-13, CPUPROFILE-25: the time of each sample in nanoseconds,
+/// the time of each sample in nanoseconds,
 /// and whether it lies before `start` or after `end`. `None` for a time
 /// that 64 bits cannot hold.
 fn times(
@@ -118,7 +118,7 @@ impl<'a> Members<'a> {
         Ok(())
     }
 
-    /// CPUPROFILE-12: `startTime` and `endTime` in nanoseconds.
+    /// `startTime` and `endTime` in nanoseconds.
     pub fn time_range(&self) -> Result<(Option<u64>, Option<u64>), Flaw> {
         let time = |member: &Option<Json<'_>>| {
             let Some(mut json) = member.clone() else {
@@ -228,7 +228,7 @@ impl CpuProfile {
         }
     }
 
-    /// CPUPROFILE-6, CPUPROFILE-26: the symbol of a call frame, and
+    /// the symbol of a call frame, and
     /// whether it is V8's `(idle)`.
     fn call_frame(builder: &mut Builder, json: &mut Json<'_>) -> Result<(SymbolId, bool), Flaw> {
         json.peek()?;
@@ -284,7 +284,7 @@ impl CpuProfile {
         Ok((symbol, name == "(idle)"))
     }
 
-    /// CPUPROFILE-4: the `nodes` array of a file or of one chunk.
+    /// the `nodes` array of a file or of one chunk.
     fn nodes(&mut self, builder: &mut Builder, mut json: Json<'_>) -> Result<(), Flaw> {
         json.array()?;
         while json.element()? {
@@ -292,7 +292,7 @@ impl CpuProfile {
             let position = u32::try_from(self.nodes.len()).expect("the node budget fits u32");
             json.peek()?;
             let at = json.offset();
-            // JSON-37: a member is read once the node has ended, so only
+            // a member is read once the node has ended, so only
             // the last of its name is.
             let (mut node, mut frame) = (None, None);
             let (mut children, mut parent, mut hits) = (None, None, None);
@@ -401,14 +401,14 @@ impl CpuProfile {
         {
             return Err(MISMATCH.into());
         }
-        // CPUPROFILE-11: the chunks agree on whether samples have a time.
+        // the chunks agree on whether samples have a time.
         if samples > 0 && *self.timed.get_or_insert(deltas.is_some()) != deltas.is_some() {
             return Err(MISMATCH.into());
         }
         Ok(())
     }
 
-    /// TRACE-33, TRACE-36: add what the `args` of a trace event carry.
+    /// add what the `args` of a trace event carry.
     /// Gives the members of its profile object, for their times.
     pub fn add_chunk<'a>(
         &mut self,
@@ -449,7 +449,7 @@ impl CpuProfile {
         Ok(members)
     }
 
-    /// CPUPROFILE-8: turn the links into one parent per node and check
+    /// turn the links into one parent per node and check
     /// that the nodes are one tree.
     fn link_nodes(&mut self) -> Result<(), Flaw> {
         let Self {
@@ -505,7 +505,7 @@ impl CpuProfile {
         Ok(())
     }
 
-    /// CPUPROFILE-9: the call path of a node. Paths are made on demand,
+    /// the call path of a node. Paths are made on demand,
     /// from the nearest ancestor that has one, so each node is extended
     /// once and CPUPROFILE-27 holds: the model refuses a path that is too
     /// long, whatever the order of the nodes.
@@ -545,7 +545,7 @@ impl CpuProfile {
         stats: &mut Stats,
     ) -> Result<bool, Flaw> {
         self.link_nodes()?;
-        // CPUPROFILE-10: in every mode.
+        // in every mode.
         for sample in &mut self.samples {
             *sample = *self.positions.get(sample).ok_or(MISSING)?;
         }
@@ -568,7 +568,7 @@ impl CpuProfile {
             }
             return Ok(true);
         }
-        // CPUPROFILE-17: samples replace the hit counts.
+        // samples replace the hit counts.
         if !self.samples.is_empty() {
             self.nodes.iter_mut().for_each(|node| node.weight = 0);
             for &node in &self.samples {
@@ -578,7 +578,7 @@ impl CpuProfile {
         if self.nodes.iter().all(|node| node.weight == 0) {
             return Ok(false);
         }
-        // CPUPROFILE-19: one sample per node with a weight, in file order.
+        // one sample per node with a weight, in file order.
         spec.kind = Kind::Aggregate;
         let track = builder.track(spec)?;
         for at in 0..self.nodes.len() {
@@ -611,7 +611,7 @@ fn decode(text: &str, limits: Limits, max_nodes: usize) -> Result<Profile, Flaw>
     let mut builder = Builder::with_limits(FORMAT, limits);
     let mut cpu = CpuProfile::new(max_nodes);
     cpu.add(&mut builder, &members, None)?;
-    // CPUPROFILE-12: a file without startTime starts at 0.
+    // a file without startTime starts at 0.
     let (start, end) = members.time_range()?;
     let spec = TrackSpec::new("JavaScript", Kind::Points, Unit::Samples);
     let mut stats = Stats::default();
@@ -632,7 +632,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cpuprofile_20_the_node_budget_is_checked_before_a_node_is_kept() {
+    fn the_node_budget_is_checked_before_a_node_is_kept() {
         assert_eq!(
             (MAX_NODES, MAX_LINKS, MAX_SAMPLES),
             (2_000_000, 2_000_000, 4_000_000)

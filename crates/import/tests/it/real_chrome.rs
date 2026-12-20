@@ -61,7 +61,7 @@ fn a_trace_of_node_agrees_with_an_independent_count() {
     assert_eq!(scavenges.len(), 18);
     assert!(scavenges.iter().all(|span| span.depth == 1));
     assert_eq!(named("MinorGC").len(), 18);
-    // OCCUR-1: V8 deoptimizes inside a deoptimization twice. Six
+    // V8 deoptimizes inside a deoptimization twice. Six
     // spans of the name are four occurrences.
     let deoptimizations = named("V8.DeoptimizeCode");
     assert_eq!(deoptimizations.len(), 6);

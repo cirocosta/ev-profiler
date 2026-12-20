@@ -15,17 +15,17 @@ pub enum SelectError {
     UnknownTrack { index: usize, count: usize },
     /// the same track was named twice.
     Repeated { index: usize },
-    /// SEL-1: the tracks do not measure the same thing.
+    /// the tracks do not measure the same thing.
     Incompatible { first: usize, other: usize },
-    /// SEL-4: several tracks without a clock take no range.
+    /// several tracks without a clock take no range.
     RangeOverAggregates,
-    /// SEL-3: nothing of the range lies inside the recording.
+    /// nothing of the range lies inside the recording.
     Outside { end: u64 },
     /// the tracks' weights together do not fit 64 bits.
     Overflow,
-    /// SEL-10: windows are spans of the clock.
+    /// windows are spans of the clock.
     WindowsWithoutClock,
-    /// SEL-11: no tick of any window lies inside the selection.
+    /// no tick of any window lies inside the selection.
     NoWindow,
 }
 
@@ -65,16 +65,16 @@ pub struct Selection<'p> {
     profile: &'p Profile,
     tracks: Vec<TrackId>,
     range: Range<u64>,
-    // SEL-10: in order, apart, none empty, all inside `range`. `None`
+    // in order, apart, none empty, all inside `range`. `None`
     // when the selection is the whole of its range.
     windows: Option<Vec<Range<u64>>>,
-    // SEL-11: windows that were asked for and lie outside the range.
+    // windows that were asked for and lie outside the range.
     outside: usize,
     // one flag per call path; narrowing the clock shares the mask.
     keep: Option<Arc<Vec<bool>>>,
 }
 
-/// SEL-11: in order, and merged where they overlap. Windows that only
+/// in order, and merged where they overlap. Windows that only
 /// touch stay apart.
 fn normal(windows: &[Range<u64>]) -> Vec<Range<u64>> {
     let mut sorted: Vec<_> = windows.iter().filter(|w| !w.is_empty()).cloned().collect();
@@ -89,7 +89,7 @@ fn normal(windows: &[Range<u64>]) -> Vec<Range<u64>> {
     out
 }
 
-/// SEL-13: windows are in order and apart, so a sample that reaches
+/// windows are in order and apart, so a sample that reaches
 /// into two of them is met twice in a row. `counted` is the end of the
 /// samples that earlier windows of one track met; this gives how many
 /// at the head of `inside` they met already, and moves `counted` on.
@@ -99,7 +99,7 @@ pub(crate) fn seen_before(counted: &mut usize, inside: &Range<usize>) -> usize {
     again
 }
 
-/// COVER-1: what the selected tracks hold of one stretch of the clock.
+/// what the selected tracks hold of one stretch of the clock.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Held {
     pub samples: usize,
@@ -107,7 +107,7 @@ pub struct Held {
     pub weight: u64,
 }
 
-/// COVER-1 to COVER-4: what the selected tracks hold of the windows of
+/// what the selected tracks hold of the windows of
 /// a selection, before its filter.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Coverage {
@@ -123,7 +123,7 @@ pub struct Coverage {
     /// windows that hold none and lie before the first or after the
     /// last sample of every selected track.
     pub unrecorded: usize,
-    /// SEL-11: windows that were asked for and lie outside the range
+    /// windows that were asked for and lie outside the range
     /// of the selection. They are not among `windows`.
     pub outside: usize,
     pub samples: usize,
@@ -191,7 +191,7 @@ impl<'p> Selection<'p> {
         })
     }
 
-    /// SEL-10, SEL-11: narrow the selection to windows of the clock.
+    /// narrow the selection to windows of the clock.
     /// What is already selected bounds them: a window is cut to the
     /// range, and to the windows of an earlier call.
     pub fn within(mut self, windows: &[Range<u64>]) -> Result<Self, SelectError> {
@@ -250,7 +250,7 @@ impl<'p> Selection<'p> {
         &self.range
     }
 
-    /// SEL-10: where the selection lies inside its range: the windows
+    /// where the selection lies inside its range: the windows
     /// it was narrowed to, or the range itself.
     #[inline]
     pub fn windows(&self) -> &[Range<u64>] {
@@ -264,7 +264,7 @@ impl<'p> Selection<'p> {
         self.windows.is_some()
     }
 
-    /// COVER-1: what the selected tracks hold of one stretch of the
+    /// what the selected tracks hold of one stretch of the
     /// clock, before the filter.
     pub fn held(&self, window: &Range<u64>) -> Held {
         let mut held = Held::default();
@@ -310,7 +310,7 @@ impl<'p> Selection<'p> {
                 let inside = track.samples_in(window);
                 *holds |= !inside.is_empty();
                 if totals.is_none() {
-                    // SEL-13: a sample that reaches into two windows is
+                    // a sample that reaches into two windows is
                     // one sample.
                     coverage.samples += inside.len() - seen_before(&mut counted, &inside);
                     for &sample in &track.samples()[inside] {
@@ -319,7 +319,7 @@ impl<'p> Selection<'p> {
                 }
             }
         }
-        // COVER-3: from the first to the last sample of any track.
+        // from the first to the last sample of any track.
         let recorded = self
             .tracks()
             .filter_map(Track::sampled)
@@ -354,13 +354,13 @@ impl<'p> Selection<'p> {
         self.keep.is_some()
     }
 
-    /// FILT-1: keep only samples whose path has a frame that matches.
+    /// keep only samples whose path has a frame that matches.
     #[must_use]
     pub fn focus(self, matches: impl Fn(&Symbol) -> bool) -> Self {
         self.filter(matches, true)
     }
 
-    /// FILT-1: drop samples whose path has a frame that matches.
+    /// drop samples whose path has a frame that matches.
     #[must_use]
     pub fn ignore(self, matches: impl Fn(&Symbol) -> bool) -> Self {
         self.filter(matches, false)

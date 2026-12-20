@@ -20,7 +20,7 @@ fn track(name: &str, kind: Kind, unit: Unit) -> TrackSpec<'_> {
 }
 
 #[test]
-fn sym_1_every_field_identifies_a_symbol() {
+fn sym_every_field_identifies_a_symbol() {
     let mut b = Builder::new("test");
     let plain = b.symbol(sym("visit")).unwrap();
     let variants = [
@@ -40,7 +40,7 @@ fn sym_1_every_field_identifies_a_symbol() {
 }
 
 #[test]
-fn sym_2_a_name_is_required_and_the_rest_may_be_unknown() {
+fn sym_a_name_is_required_and_the_rest_may_be_unknown() {
     let mut b = Builder::new("test");
     for name in ["", " ", "\t\n"] {
         assert_eq!(b.symbol(sym(name)), Err(BuildError::EmptyName));
@@ -58,7 +58,7 @@ fn sym_2_a_name_is_required_and_the_rest_may_be_unknown() {
 }
 
 #[test]
-fn sym_4_a_discriminator_separates_equal_symbols_within_one_import() {
+fn sym_a_discriminator_separates_equal_symbols_within_one_import() {
     let mut b = Builder::new("test");
     let a = b.symbol_in(sym("run").file("main.rs", 1), Some(1)).unwrap();
     let z = b.symbol_in(sym("run").file("main.rs", 1), Some(2)).unwrap();
@@ -72,7 +72,7 @@ fn sym_4_a_discriminator_separates_equal_symbols_within_one_import() {
 }
 
 #[test]
-fn path_1_2_3_paths_are_interned_and_keep_recursion() {
+fn path_paths_are_interned_and_keep_recursion() {
     let mut b = Builder::new("test");
     let a = b.symbol(sym("a")).unwrap();
     let z = b.symbol(sym("z")).unwrap();
@@ -101,7 +101,7 @@ fn path_1_2_3_paths_are_interned_and_keep_recursion() {
 }
 
 #[test]
-fn path_4_depth_is_limited() {
+fn path_depth_is_limited() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("f")).unwrap();
     let deepest = b.path(&[f; 1024]).unwrap();
@@ -156,7 +156,7 @@ fn unknown_ids_are_refused() {
 }
 
 #[test]
-fn track_1_2_intervals_measure_time_and_tracks_have_names() {
+fn track_intervals_measure_time_and_tracks_have_names() {
     let mut b = Builder::new("test");
     for unit in [Unit::Samples, Unit::Bytes, Unit::Count] {
         assert_eq!(
@@ -171,7 +171,7 @@ fn track_1_2_intervals_measure_time_and_tracks_have_names() {
 }
 
 #[test]
-fn track_4_a_track_keeps_what_the_format_says_about_its_thread() {
+fn track_a_track_keeps_what_the_format_says_about_its_thread() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("f")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -190,7 +190,7 @@ fn track_4_a_track_keeps_what_the_format_says_about_its_thread() {
 }
 
 #[test]
-fn track_5_6_samples_need_a_path_a_weight_and_a_total_that_fits() {
+fn track_samples_need_a_path_a_weight_and_a_total_that_fits() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("f")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -214,7 +214,7 @@ fn track_5_6_samples_need_a_path_a_weight_and_a_total_that_fits() {
 }
 
 #[test]
-fn track_7_marks_need_a_clock() {
+fn track_marks_need_a_clock() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("f")).unwrap();
     let folded = b.track(track("n", Kind::Aggregate, Unit::Count)).unwrap();
@@ -222,7 +222,7 @@ fn track_7_marks_need_a_clock() {
 }
 
 #[test]
-fn track_8_thread_cpu_deltas_move_with_their_samples() {
+fn track_thread_cpu_deltas_move_with_their_samples() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("f")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -258,7 +258,7 @@ fn track_8_thread_cpu_deltas_move_with_their_samples() {
 }
 
 #[test]
-fn track_8_a_delta_column_must_match_its_samples() {
+fn track_a_delta_column_must_match_its_samples() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("f")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -269,7 +269,7 @@ fn track_8_a_delta_column_must_match_its_samples() {
 }
 
 #[test]
-fn track_9_empty_tracks_are_dropped_and_an_empty_profile_is_an_error() {
+fn track_empty_tracks_are_dropped_and_an_empty_profile_is_an_error() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("f")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -294,7 +294,7 @@ fn track_9_empty_tracks_are_dropped_and_an_empty_profile_is_an_error() {
 }
 
 #[test]
-fn clock_1_to_4_timed_tracks_share_a_rebased_clock() {
+fn clock_timed_tracks_share_a_rebased_clock() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("f")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -324,7 +324,7 @@ fn clock_1_to_4_timed_tracks_share_a_rebased_clock() {
     assert_eq!(cpu.total(), 3);
     assert_eq!(work.samples()[0].at, 1);
     assert_eq!(work.total(), 19);
-    // CLOCK-8: an aggregate is positioned by the weight before it.
+    // an aggregate is positioned by the weight before it.
     assert_eq!(bytes.samples()[1].at, 8);
     assert_eq!(bytes.total(), 13);
     assert_eq!(marks.marks()[0].at, 0);
@@ -334,7 +334,7 @@ fn clock_1_to_4_timed_tracks_share_a_rebased_clock() {
 }
 
 #[test]
-fn clock_3_equal_positions_keep_input_order() {
+fn clock_equal_positions_keep_input_order() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("f")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -352,7 +352,7 @@ fn clock_3_equal_positions_keep_input_order() {
 }
 
 #[test]
-fn clock_5_a_declared_tick_extends_the_clock_without_a_cost() {
+fn clock_a_declared_tick_extends_the_clock_without_a_cost() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("f")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -370,7 +370,7 @@ fn clock_5_a_declared_tick_extends_the_clock_without_a_cost() {
 }
 
 #[test]
-fn clock_6_intervals_on_one_track_do_not_overlap() {
+fn clock_intervals_on_one_track_do_not_overlap() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("f")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -389,7 +389,7 @@ fn clock_6_intervals_on_one_track_do_not_overlap() {
 }
 
 #[test]
-fn clock_6_touching_intervals_are_not_an_overlap() {
+fn clock_touching_intervals_are_not_an_overlap() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("f")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -402,7 +402,7 @@ fn clock_6_touching_intervals_are_not_an_overlap() {
 }
 
 #[test]
-fn clock_7_the_last_tick_is_a_valid_origin_but_not_a_valid_offset() {
+fn clock_the_last_tick_is_a_valid_origin_but_not_a_valid_offset() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("f")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -436,7 +436,7 @@ fn clock_7_the_last_tick_is_a_valid_origin_but_not_a_valid_offset() {
 }
 
 #[test]
-fn limit_1_each_table_has_a_ceiling_that_names_itself() {
+fn limit_each_table_has_a_ceiling_that_names_itself() {
     let limits = Limits {
         records: 3,
         spans: 2,
@@ -511,7 +511,7 @@ fn notes_past_the_limit_are_dropped() {
 }
 
 #[test]
-fn track_10_the_preferred_track_survives_dropped_neighbours() {
+fn track_the_preferred_track_survives_dropped_neighbours() {
     let build = |prefer: usize| {
         let mut b = Builder::new("test");
         let f = b.symbol(sym("f")).unwrap();

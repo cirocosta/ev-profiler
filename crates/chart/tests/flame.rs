@@ -104,7 +104,7 @@ fn gap() -> Profile {
 }
 
 #[test]
-fn flame_2_to_8_rows_offsets_and_the_gap_of_own_cost() {
+fn rows_offsets_and_the_gap_of_own_cost() {
     let p = gap();
     let (_, flame) = flame(&p, None);
     assert_eq!((flame.total(), flame.rows()), (22, 3));
@@ -115,7 +115,7 @@ fn flame_2_to_8_rows_offsets_and_the_gap_of_own_cost() {
     );
     assert_eq!(row(&p, flame.row(2)), bars(&[("a > a > c", 0, 2)]));
     assert_eq!(flame.row(3), []);
-    // FLAME-5: nothing under the own cost of `a`.
+    // nothing under the own cost of `a`.
     assert_eq!(flame.bars_in(1, &(2..14)), []);
     assert_eq!(flame.bars_in(1, &(1..15)).len(), 2);
     assert_eq!(flame.bars_in(0, &(14..15)).len(), 1);
@@ -124,7 +124,7 @@ fn flame_2_to_8_rows_offsets_and_the_gap_of_own_cost() {
 }
 
 #[test]
-fn flame_9_10_a_function_has_one_site_and_every_path_is_found() {
+fn a_function_has_one_site_and_every_path_is_found() {
     let p = gap();
     let (costs, flame) = flame(&p, None);
     assert_eq!(site(&p, &costs, "c").unwrap(), "b > c");
@@ -140,7 +140,7 @@ fn flame_9_10_a_function_has_one_site_and_every_path_is_found() {
 }
 
 #[test]
-fn flame_11_a_narrower_selection_moves_every_bar() {
+fn a_narrower_selection_moves_every_bar() {
     let p = gap();
     let (mut costs, mut narrow) = flame(&p, Some(12..15));
     assert_eq!(narrow.total(), 3);
@@ -162,7 +162,7 @@ fn flame_11_a_narrower_selection_moves_every_bar() {
 
 /// Worked example B.
 #[test]
-fn flame_4_siblings_that_tie_keep_the_order_of_their_ids() {
+fn siblings_that_tie_keep_the_order_of_their_ids() {
     let mut f = Fixture::new(Kind::Points, Unit::Samples);
     f.path("parent");
     f.path("parent > x");
@@ -186,7 +186,7 @@ fn flame_4_siblings_that_tie_keep_the_order_of_their_ids() {
 
 /// Worked example C.
 #[test]
-fn flame_4_9_15_a_mixed_tree() {
+fn a_mixed_tree() {
     let mut f = Fixture::new(Kind::Points, Unit::Time);
     f.sample("A > B > F", 10);
     f.sample("C > B > F", 6);
@@ -215,14 +215,14 @@ fn flame_4_9_15_a_mixed_tree() {
     );
     assert_eq!(site(&p, &costs, "F").unwrap(), "A > B > F");
     assert_eq!(site(&p, &costs, "B").unwrap(), "A > B");
-    // FLAME-14: the first hot function is where the view starts.
+    // the first hot function is where the view starts.
     assert_eq!(&*p.symbol(costs.hot()[0]).name, "F");
     assert_eq!(flame.first_row(), 0);
 }
 
 /// Worked example D.
 #[test]
-fn flame_15_callers_that_every_stack_shares_are_skipped() {
+fn callers_that_every_stack_shares_are_skipped() {
     let mut f = Fixture::aggregate();
     f.sample("d1 > d2", 10);
     f.sample("d1 > d2 > d3", 5);
@@ -239,7 +239,7 @@ fn flame_15_callers_that_every_stack_shares_are_skipped() {
 }
 
 #[test]
-fn flame_18_26_bars_on_pixels() {
+fn bars_on_pixels() {
     let p = gap();
     let (_, flame) = flame(&p, None);
     let mut out = Vec::new();
@@ -271,7 +271,7 @@ fn flame_18_26_bars_on_pixels() {
 }
 
 #[test]
-fn flame_7_an_empty_layout_answers_everything() {
+fn an_empty_layout_answers_everything() {
     let flame = Flame::default();
     assert_eq!((flame.total(), flame.rows(), flame.first_row()), (0, 0, 0));
     assert_eq!(flame.row(0), []);

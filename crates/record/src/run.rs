@@ -185,7 +185,7 @@ mod tests {
     const LONG: Duration = Duration::from_secs(30);
 
     #[test]
-    fn bundle_7_output_is_captured_and_input_is_closed() {
+    fn bundle_output_is_captured_and_input_is_closed() {
         assert_eq!(sh("printf abc; echo err >&2", LONG, 64).unwrap(), b"abc");
         // nothing to read on standard input: `cat` ends at once.
         assert_eq!(sh("cat; printf done", LONG, 64).unwrap(), b"done");
@@ -196,7 +196,7 @@ mod tests {
     }
 
     #[test]
-    fn bundle_9_output_past_the_bound_is_refused() {
+    fn bundle_output_past_the_bound_is_refused() {
         assert_eq!(sh("printf abcd", LONG, 4).unwrap(), b"abcd");
         let error = sh("printf abcde", LONG, 4).unwrap_err();
         assert!(matches!(error, RunError::TooMuch(4)), "{error}");
@@ -208,7 +208,7 @@ mod tests {
     }
 
     #[test]
-    fn bundle_10_12_a_tool_that_does_not_finish_is_killed() {
+    fn bundle_a_tool_that_does_not_finish_is_killed() {
         let short = Duration::from_millis(200);
         for script in ["sleep 30", "printf abc; sleep 30", "exec >&-; sleep 30"] {
             let started = Instant::now();
@@ -227,7 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn bundle_11_a_failure_carries_the_tools_last_words() {
+    fn bundle_a_failure_carries_the_tools_last_words() {
         let error = sh(
             "printf out; echo first >&2; echo ' last ' >&2; echo >&2; exit 3",
             LONG,
@@ -259,7 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn bundle_8_a_tool_that_is_not_there_cannot_be_started() {
+    fn bundle_a_tool_that_is_not_there_cannot_be_started() {
         let mut command = Command::new("/nonexistent/tool");
         let bounds = Bounds {
             timeout: LONG,

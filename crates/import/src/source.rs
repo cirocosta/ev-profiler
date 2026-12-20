@@ -8,11 +8,11 @@ use std::borrow::Cow;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
-/// DETECT-7, DETECT-11: the default bound on input bytes, compressed
+/// the default bound on input bytes, compressed
 /// and expanded.
 pub const MAX_BYTES: u64 = 256 * 1024 * 1024;
 
-/// DETECT-35: read anything that is not a directory, up to the limit.
+/// read anything that is not a directory, up to the limit.
 pub(crate) fn read_path(path: &Path, limit: u64) -> Result<Vec<u8>, ImportError> {
     let meta = path.metadata()?;
     if meta.is_file() && meta.len() > limit {
@@ -32,7 +32,7 @@ pub(crate) fn from_slice(bytes: &[u8], limit: u64) -> Result<Cow<'_, [u8]>, Impo
     }
 }
 
-/// DETECT-9 to DETECT-14: the content, with one layer of gzip removed.
+/// the content, with one layer of gzip removed.
 pub(crate) fn read(mut source: impl BufRead, limit: u64) -> Result<Vec<u8>, ImportError> {
     if is_gzip(source.fill_buf()?)? {
         inflate(source, limit)
@@ -107,7 +107,7 @@ mod tests {
     }
 
     #[test]
-    fn detect_9_10_gzip_is_decided_by_content_and_members_are_joined() {
+    fn detect_gzip_is_decided_by_content_and_members_are_joined() {
         assert_eq!(read(&b"profile"[..], 64).unwrap(), b"profile");
         assert_eq!(read(&gzip(b"profile")[..], 64).unwrap(), b"profile");
         let two = [gzip(b"pro"), gzip(b"file")].concat();
@@ -116,7 +116,7 @@ mod tests {
     }
 
     #[test]
-    fn detect_11_12_the_same_bound_holds_on_both_sides_of_gzip() {
+    fn detect_the_same_bound_holds_on_both_sides_of_gzip() {
         assert_eq!(read(&b"profile"[..], 7).unwrap(), b"profile");
         assert!(matches!(
             read(&b"profile"[..], 6),
@@ -138,7 +138,7 @@ mod tests {
     }
 
     #[test]
-    fn detect_13_14_damaged_gzip_is_an_error_and_one_layer_is_removed() {
+    fn detect_damaged_gzip_is_an_error_and_one_layer_is_removed() {
         let whole = gzip(b"profile");
         assert!(matches!(
             read(&whole[..whole.len() - 1], 64),
@@ -149,7 +149,7 @@ mod tests {
     }
 
     #[test]
-    fn detect_37_other_compressions_are_named() {
+    fn detect_other_compressions_are_named() {
         let zstd = [0x28, 0xb5, 0x2f, 0xfd, 0, 0];
         let xz = [0xfd, b'7', b'z', b'X', b'Z', 0, 0];
         assert!(matches!(
@@ -163,7 +163,7 @@ mod tests {
     }
 
     #[test]
-    fn detect_35_36_a_file_over_the_limit_is_refused_before_it_is_read() {
+    fn detect_a_file_over_the_limit_is_refused_before_it_is_read() {
         let dir = std::env::temp_dir().join(format!("ev-profile-source-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("seven");

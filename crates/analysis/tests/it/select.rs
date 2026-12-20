@@ -39,7 +39,7 @@ fn recursive() -> (Profile, [SymbolId; 2], [PathId; 3]) {
 }
 
 #[test]
-fn cost_1_to_7_recursion_and_a_partial_range() {
+fn cost_recursion_and_a_partial_range() {
     let (p, [a, z], [aa, az, za]) = recursive();
     assert_eq!(p.tracks()[0].extent(), 0..47);
     let c = costs(&p, 0, 5..32);
@@ -48,10 +48,10 @@ fn cost_1_to_7_recursion_and_a_partial_range() {
     assert_eq!(c.samples(), 3);
     assert_eq!(c.hot(), [a, z]);
     assert_eq!(c.functions(), [a, z]);
-    // COST-6: `a > a` counts once for a.
+    // `a > a` counts once for a.
     assert_eq!(c.function(a), Cost { own: 11, total: 17 });
     assert_eq!(c.function(z), Cost { own: 6, total: 7 });
-    // COST-4: heaviest first.
+    // heaviest first.
     let roots = c.children(PathId::ROOT);
     assert_eq!(roots.len(), 2);
     assert_eq!(c.children(roots[0]), [aa, az]);
@@ -64,7 +64,7 @@ fn cost_1_to_7_recursion_and_a_partial_range() {
 }
 
 #[test]
-fn sel_6_cost_3_8_every_range_sums_to_the_ticks_it_covers() {
+fn sel_every_range_sums_to_the_ticks_it_covers() {
     let (p, ..) = recursive();
     assert_eq!(costs(&p, 0, 21..31).total(), 0);
     for start in 0..47 {
@@ -81,7 +81,7 @@ fn sel_6_cost_3_8_every_range_sums_to_the_ticks_it_covers() {
 }
 
 #[test]
-fn sel_5_7_a_point_counts_whole_and_only_at_its_tick() {
+fn sel_a_point_counts_whole_and_only_at_its_tick() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("frame")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -98,7 +98,7 @@ fn sel_5_7_a_point_counts_whole_and_only_at_its_tick() {
 }
 
 #[test]
-fn sel_2_3_4_ranges_lie_on_one_clock_and_never_come_from_a_weight() {
+fn sel_ranges_lie_on_one_clock_and_never_come_from_a_weight() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("leaf")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -117,11 +117,11 @@ fn sel_2_3_4_ranges_lie_on_one_clock_and_never_come_from_a_weight() {
         panic!()
     };
     assert_eq!(p.origin(), 100);
-    // SEL-2: the whole clock, also for a track that starts late.
+    // the whole clock, also for a track that starts late.
     assert_eq!(Selection::track(&p, cpu).range(), &(0..21));
     assert_eq!(Selection::track(&p, wall).range(), &(0..21));
     assert_eq!(Selection::track(&p, folded).range(), &(0..100_000));
-    // SEL-3: clipped at the end, refused when nothing is left.
+    // clipped at the end, refused when nothing is left.
     let clipped = Selection::new(&p, &[cpu], Some(11..100)).unwrap();
     assert_eq!(clipped.range(), &(11..21));
     assert_eq!(
@@ -142,14 +142,14 @@ fn sel_2_3_4_ranges_lie_on_one_clock_and_never_come_from_a_weight() {
     assert_eq!((at.samples(), at.marks(), at.total()), (1, 0, 92));
     let spans = costs(&p, 1, 5..12);
     assert_eq!((spans.samples(), spans.marks(), spans.total()), (1, 1, 5));
-    // SEL-4: an aggregate's range is in weight.
+    // an aggregate's range is in weight.
     let part = Selection::new(&p, &[folded], Some(50..200_000)).unwrap();
     assert_eq!(part.range(), &(50..100_000));
     assert_eq!(Costs::of(&part).total(), 99_950);
 }
 
 #[test]
-fn sel_1_8_several_tracks_add_up_when_they_measure_the_same_thing() {
+fn sel_several_tracks_add_up_when_they_measure_the_same_thing() {
     let mut b = Builder::new("test");
     let run = b.symbol(sym("run")).unwrap();
     let rank = b.symbol(sym("rank")).unwrap();
@@ -189,7 +189,7 @@ fn sel_1_8_several_tracks_add_up_when_they_measure_the_same_thing() {
 }
 
 #[test]
-fn sel_1_4_8_what_cannot_be_selected_together() {
+fn sel_what_cannot_be_selected_together() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("run")).unwrap();
     let path = b.path(&[f]).unwrap();
@@ -232,7 +232,7 @@ fn sel_1_4_8_what_cannot_be_selected_together() {
         select(&[1, 0, 1], None).unwrap_err(),
         SelectError::Repeated { index: 1 }
     );
-    // SEL-4: aggregates add up in full, and only in full.
+    // aggregates add up in full, and only in full.
     assert_eq!(Costs::of(&select(&[7, 8], None).unwrap()).total(), 7);
     assert_eq!(
         select(&[7, 8], Some(0..2)).unwrap_err(),
@@ -289,7 +289,7 @@ fn mixed() -> (Profile, [SymbolId; 5], [PathId; 6]) {
 }
 
 #[test]
-fn cost_7_9_the_function_list_and_its_orders() {
+fn cost_the_function_list_and_its_orders() {
     let (p, [a, b, c, f, g], _) = mixed();
     let all = costs(&p, 0, 0..6);
     assert_eq!(all.function(f), Cost { own: 31, total: 42 });
@@ -304,7 +304,7 @@ fn cost_7_9_the_function_list_and_its_orders() {
 }
 
 #[test]
-fn filt_1_2_focus_and_ignore_narrow_a_selection_by_its_paths() {
+fn filt_focus_and_ignore_narrow_a_selection_by_its_paths() {
     let (p, [a, b, c, f, g], _) = mixed();
     let track = ids(&p)[0];
     let all = || Selection::track(&p, track);
@@ -374,7 +374,7 @@ impl Random {
 }
 
 #[test]
-fn cost_5_6_10_function_costs_agree_with_a_walk_of_the_tree() {
+fn cost_function_costs_agree_with_a_walk_of_the_tree() {
     // few functions and deep paths, so most paths recurse somewhere.
     let mut random = Random(0x9E37_79B9_7F4A_7C15);
     let mut b = Builder::new("test");

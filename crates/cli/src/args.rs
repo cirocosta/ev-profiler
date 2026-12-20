@@ -54,7 +54,7 @@ impl Command {
         }
     }
 
-    /// CMD-9: the rows listed when `--limit` is not given.
+    /// the rows listed when `--limit` is not given.
     fn default_limit(self) -> usize {
         match self {
             Self::Tree | Self::Callers => 60,
@@ -64,7 +64,7 @@ impl Command {
         }
     }
 
-    /// CMD-9: the levels shown when `--depth` is not given.
+    /// the levels shown when `--depth` is not given.
     fn default_depth(self) -> usize {
         match self {
             Self::Callers => 8,
@@ -73,7 +73,7 @@ impl Command {
         }
     }
 
-    /// CMD-1: how many files the command takes, at least and at most.
+    /// how many files the command takes, at least and at most.
     fn files(self) -> (usize, usize) {
         match self {
             Self::Diff => (2, 2),
@@ -85,7 +85,7 @@ impl Command {
     }
 }
 
-/// CMD-7 to CMD-15: one option. the name, the commands that take it
+/// one option. the name, the commands that take it
 /// and what it sets are each one exhaustive match on this, so an
 /// option cannot be in one and missing from another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,7 +197,7 @@ impl Opt {
             | Self::Slowest
             | Self::Nth
             | Self::Labelled => reads,
-            // CMD-15: an anchor ties one recording to the spans.
+            // an anchor ties one recording to the spans.
             Self::Spans | Self::Anchor => reads && command != Diff,
             Self::Json => !matches!(command, Folded | Report | Help),
             Self::Limit => reads && command != Folded,
@@ -212,7 +212,7 @@ impl Opt {
         }
     }
 
-    /// CMD-9, CMD-11, CMD-15: `report` reads one recording or compares
+    /// `report` reads one recording or compares
     /// two, and some options are for one of the two only. `None` when
     /// the option goes with any number of files.
     fn files_of_report(self) -> Option<usize> {
@@ -229,27 +229,27 @@ impl Opt {
     }
 }
 
-/// PICK-6: bounds on the recording clock in nanoseconds.
+/// bounds on the recording clock in nanoseconds.
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Args {
     pub command: Command,
     pub files: Vec<PathBuf>,
     pub format: Option<Format>,
-    /// CMD-13: the run of a `.trace` bundle.
+    /// the run of a `.trace` bundle.
     pub run: Option<u32>,
     pub before_run: Option<u32>,
     pub track: Tracks,
     pub before_track: Option<Tracks>,
     pub range: Option<AskedRange>,
     pub before_range: Option<AskedRange>,
-    /// CMD-14: only while a span of this name was open.
+    /// only while a span of this name was open.
     pub during: Option<String>,
-    /// CMD-14: which occurrences of the span.
+    /// which occurrences of the span.
     pub choice: Choice,
-    /// CMD-15: the recording that has the spans, when it is another.
+    /// the recording that has the spans, when it is another.
     pub spans: Option<PathBuf>,
-    /// CMD-15: one instant on the clock of the spans and on the clock
+    /// one instant on the clock of the spans and on the clock
     /// of the recording, in nanoseconds.
     pub anchor: Option<Anchor>,
     pub focus: Option<String>,
@@ -261,7 +261,7 @@ pub struct Args {
     /// `--by`: none is by function.
     pub by: Option<GroupBy>,
     pub diff_sort: DiffSort,
-    /// DIFF-10: the cost that a comparison is about.
+    /// the cost that a comparison is about.
     pub diff_cost: DiffCost,
     /// `--min`, in millionths of the selection.
     pub min: Option<u32>,
@@ -269,21 +269,21 @@ pub struct Args {
     pub aliases: Vec<(String, String)>,
 }
 
-/// CMD-9: `--min` when it is not given, 1% in millionths.
+/// `--min` when it is not given, 1% in millionths.
 const DEFAULT_MIN_MILLIONTHS: u32 = 10_000;
 
 impl Args {
-    /// CMD-9: `--limit`, or what the command lists without it.
+    /// `--limit`, or what the command lists without it.
     pub fn row_limit(&self) -> RowLimit {
         RowLimit::new(self.limit.unwrap_or(self.command.default_limit()))
     }
 
-    /// CMD-9: `--depth`, or what the command shows without it.
+    /// `--depth`, or what the command shows without it.
     pub fn max_depth(&self) -> usize {
         self.depth.unwrap_or(self.command.default_depth())
     }
 
-    /// CMD-9: `--min` in millionths of the selection.
+    /// `--min` in millionths of the selection.
     pub fn min_millionths(&self) -> u32 {
         self.min.unwrap_or(DEFAULT_MIN_MILLIONTHS)
     }
@@ -328,7 +328,7 @@ pub enum Parsed {
     Version,
 }
 
-/// CMD-5: a mistake in how the program was called.
+/// a mistake in how the program was called.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UsageError(pub String);
 
@@ -484,7 +484,7 @@ fn parse_count(option: &str, text: &str, least: usize) -> Result<usize, UsageErr
     }
 }
 
-/// CMD-13: runs are numbered from 1.
+/// runs are numbered from 1.
 fn parse_run(option: &str, text: &str) -> Result<u32, UsageError> {
     match text.parse() {
         Ok(n) if n >= 1 => Ok(n),
@@ -600,7 +600,7 @@ impl Args {
         Ok(())
     }
 
-    /// CMD-9: `top` sorts functions, and a comparison sorts changes.
+    /// `top` sorts functions, and a comparison sorts changes.
     fn set_sort(&mut self, value: &str) -> Result<(), UsageError> {
         let command = self.command;
         match (command, value) {
@@ -636,12 +636,12 @@ impl Args {
                 (_, _) => format!("{} takes one file", command.name()),
             });
         }
-        // CMD-4, CMD-15: the file of the spans is a file too.
+        // the file of the spans is a file too.
         let stdin = |file: &&PathBuf| file.as_os_str() == "-";
         if self.files.iter().chain(&self.spans).filter(stdin).count() > 1 {
             return usage("only one file can be standard input");
         }
-        // CMD-9: without a span, `spans` lists the names of the whole
+        // without a span, `spans` lists the names of the whole
         // recording, and an option that selects would do nothing.
         if command == Command::Spans && self.during.is_none() {
             let selects =
@@ -653,7 +653,7 @@ impl Args {
                 ));
             }
         }
-        // CMD-5: an option for the other kind of report is not taken.
+        // an option for the other kind of report is not taken.
         if command == Command::Report {
             let files = self.files.len();
             let other = |opt: &&Opt| opt.files_of_report().is_some_and(|needs| needs != files);
@@ -665,11 +665,11 @@ impl Args {
                 ));
             }
         }
-        // CMD-14: a choice is a choice among the occurrences of a span.
+        // a choice is a choice among the occurrences of a span.
         if self.during.is_none() && !self.choice.is_all() {
             return usage("--longer, --slowest, --nth and --labelled need --during NAME");
         }
-        // CMD-15: two clocks are never taken for one without being told.
+        // two clocks are never taken for one without being told.
         match (&self.spans, self.anchor) {
             (Some(_), None) => usage(
                 "--spans needs --anchor THERE=HERE: one instant on the clock of the spans \
@@ -682,7 +682,7 @@ impl Args {
     }
 }
 
-/// CMD-3: help and the version are asked for wherever they stand,
+/// help and the version are asked for wherever they stand,
 /// before `--`.
 fn help_or_version(args: &[OsString]) -> Option<Parsed> {
     args.iter()
@@ -708,7 +708,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, UsageEr
     let mut out = Args::new(command);
     let mut given = Vec::<Opt>::new();
     let mut rest = args.into_iter().skip(usize::from(named.is_some()));
-    // CMD-5: until `--`.
+    // until `--`.
     let mut options = true;
     while let Some(arg) = rest.next() {
         let option = arg
@@ -773,7 +773,7 @@ mod tests {
     }
 
     #[test]
-    fn cmd_1_2_the_first_argument_names_the_command_or_is_the_file() {
+    fn cmd_the_first_argument_names_the_command_or_is_the_file() {
         let args = run("cpu.pprof").unwrap();
         assert_eq!(
             (args.command, &args.files),
@@ -793,7 +793,7 @@ mod tests {
     }
 
     #[test]
-    fn cmd_3_help_and_version_win_wherever_they_stand() {
+    fn cmd_help_and_version_win_wherever_they_stand() {
         let parsed = |line: &str| parse(line.split_whitespace().map(OsString::from));
         for line in [
             "-h",
@@ -811,7 +811,7 @@ mod tests {
     }
 
     #[test]
-    fn cmd_4_5_options_stand_anywhere_in_either_spelling() {
+    fn cmd_options_stand_anywhere_in_either_spelling() {
         let args = run("tree --min=2.5 - --depth 3 --json").unwrap();
         assert_eq!(args.files, [PathBuf::from("-")]);
         assert_eq!(
@@ -836,7 +836,7 @@ mod tests {
                 "report a b --during p --spans s --anchor 1=2",
                 "report with two files does not take --spans",
             ),
-            // CMD-5, CMD-11: and what compares is not taken by one file.
+            // and what compares is not taken by one file.
             (
                 "report a --alias old=new",
                 "report with one file does not take --alias",
@@ -906,7 +906,7 @@ mod tests {
     }
 
     #[test]
-    fn cmd_7_to_12_values_are_checked() {
+    fn cmd_values_are_checked() {
         let args =
             run("top x --format folded --track 2,1 --focus a --ignore b --limit 0 --sort total")
                 .unwrap();
@@ -978,7 +978,7 @@ mod tests {
     }
 
     #[test]
-    fn pick_6_a_range_has_units_and_open_ends() {
+    fn pick_a_range_has_units_and_open_ends() {
         for (text, expected) in [
             ("5..12", (Some(5_000_000), Some(12_000_000))),
             ("1.5s..2s", (Some(1_500_000_000), Some(2_000_000_000))),

@@ -76,7 +76,7 @@ const END: u32 = u32::MAX;
 /// with the same hash form a chain through `next`.
 pub(crate) struct Interner {
     pub symbols: Vec<Symbol>,
-    // SYM-4: equal symbols from different source files of one import.
+    // equal symbols from different source files of one import.
     discriminators: Vec<Option<u32>>,
     heads: HashMap<u64, u32, Seeded>,
     next: Vec<u32>,

@@ -75,7 +75,7 @@ fn cpu_profile_agrees_with_go_tool_pprof() {
     check("cpu.pprof", "cpu", Unit::Time, "ns");
     check("cpu.pprof", "samples", Unit::Samples, "");
     let p = open(&fixture("cpu.pprof"), &Options::default()).unwrap();
-    // PPROF-15: the last sample type.
+    // the last sample type.
     assert_eq!(p.track(p.preferred().unwrap()).name(), "cpu");
     assert_eq!(p.notes()[0], "Sampled every 10000000 nanoseconds of cpu.");
     assert!(
@@ -108,9 +108,9 @@ fn allocation_profile_agrees_with_go_tool_pprof() {
             "inuse_space"
         ]
     );
-    // PPROF-15: the file names its default sample type.
+    // the file names its default sample type.
     assert_eq!(p.track(p.preferred().unwrap()).name(), "alloc_space");
-    // PPROF-25: heap samples carry a `bytes` label.
+    // heap samples carry a `bytes` label.
     assert!(
         p.notes()
             .iter()

@@ -159,7 +159,7 @@ const UNSYMBOLICATED: &str =
 // ---- the examples of the spec ----
 
 #[test]
-fn firefox_17_26_29_38_47_52_54_57_the_samply_example_through_gzip() {
+fn the_samply_example_through_gzip() {
     let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     gzip.write_all(EXAMPLE.as_bytes()).unwrap();
     let bytes = gzip.finish().unwrap();
@@ -169,7 +169,7 @@ fn firefox_17_26_29_38_47_52_54_57_the_samply_example_through_gzip() {
     let [app, worker, events] = p.tracks() else {
         panic!()
     };
-    // FIREFOX-17: flags 0 makes the resource 0 padding. flags 4 names the
+    // flags 0 makes the resource 0 padding. flags 4 names the
     // resource only: source 0 is padding and there is no source table.
     assert_eq!(
         symbols(&p),
@@ -182,7 +182,7 @@ fn firefox_17_26_29_38_47_52_54_57_the_samply_example_through_gzip() {
         ]
     );
 
-    // FIREFOX-38: row 0 has no stack and row 3 has weight 0.
+    // row 0 has no stack and row 3 has weight 0.
     assert_eq!(app.name(), "app [42:42]");
     assert_eq!(
         (app.kind(), app.unit(), app.total()),
@@ -195,7 +195,7 @@ fn firefox_17_26_29_38_47_52_54_57_the_samply_example_through_gzip() {
             (3_250_001, vec!["main", "0x2a"], 2),
         ]
     );
-    // FIREFOX-47: the microsecond of row 0 is reported and belongs to
+    // the microsecond of row 0 is reported and belongs to
     // no sample.
     let cpu = app.cpu().unwrap();
     assert_eq!(cpu.deltas_ns, [Some(0), Some(0)]);
@@ -209,7 +209,7 @@ fn firefox_17_26_29_38_47_52_54_57_the_samply_example_through_gzip() {
     assert_eq!(worker.samples()[0].path, app.samples()[0].path);
     assert!(worker.cpu().is_none());
 
-    // FIREFOX-52, FIREFOX-54: the null, the 0 in endTime of row 2 and
+    // the null, the 0 in endTime of row 2 and
     // the 0 in startTime of row 3 are never read.
     assert_eq!(events.name(), "markers [42:44.1]");
     assert!(events.samples().is_empty() && events.cpu().is_none());
@@ -235,7 +235,7 @@ fn firefox_17_26_29_38_47_52_54_57_the_samply_example_through_gzip() {
     assert_eq!(ids(worker), (Some(42), Some(43), "app".to_owned()));
     assert_eq!(ids(events), (Some(42), None, String::new()));
 
-    // FIREFOX-77: the marker at -1 ms is the earliest tick. the model
+    // the marker at -1 ms is the earliest tick. the model
     // cannot hold an origin below zero, so a note states it.
     assert_eq!((p.origin(), p.duration()), (0, 7_000_001));
     assert_eq!(
@@ -251,7 +251,7 @@ fn firefox_17_26_29_38_47_52_54_57_the_samply_example_through_gzip() {
 }
 
 #[test]
-fn firefox_7_8_9_16_19_39_per_thread_tables_and_shared_strings() {
+fn per_thread_tables_and_shared_strings() {
     for doc in [OLD.to_owned(), shared_strings()] {
         let p = read(&doc).unwrap();
         let [t] = p.tracks() else { panic!() };
@@ -264,7 +264,7 @@ fn firefox_7_8_9_16_19_39_per_thread_tables_and_shared_strings() {
         // FIREFOX-39, FIREFOX-56
         assert_eq!(rows(&p, t), [(0, vec!["root", "draw"], 125_000)]);
         assert_eq!((p.origin(), p.duration()), (4_123_456, 125_000));
-        // FIREFOX-16: -1 and null both mean none. FIREFOX-63: the column
+        // -1 and null both mean none. FIREFOX-63: the column
         // has no place in a symbol.
         assert_eq!(
             symbols(&p),
@@ -275,7 +275,7 @@ fn firefox_7_8_9_16_19_39_per_thread_tables_and_shared_strings() {
 }
 
 #[test]
-fn firefox_9_every_table_shared() {
+fn every_table_shared() {
     // the tables of a thread are ignored when the shared ones exist.
     let doc = change(
         EXAMPLE,
@@ -286,7 +286,7 @@ fn firefox_9_every_table_shared() {
 }
 
 #[test]
-fn firefox_43_missing_samples_still_define_the_shared_clock() {
+fn missing_samples_still_define_the_shared_clock() {
     let doc =
         sampled(r#""length":4,"time":[0,100,120,130],"stack":[null,0,0,0],"weight":[1,1,1,0]"#);
     let p = read(&doc).unwrap();
@@ -322,7 +322,7 @@ fn firefox_43_missing_samples_still_define_the_shared_clock() {
 }
 
 #[test]
-fn firefox_19_20_63_sourced_functions_in_different_resources_stay_distinct() {
+fn sourced_functions_in_different_resources_stay_distinct() {
     let doc = r#"{"meta":{"preprocessedProfileVersion":49},"threads":[{"name":"t",
         "stringArray":["draw","libA","libB","frame.rs","index.js","lib.so","lonely"],
         "resourceTable":{"length":3,"name":[1,2,5]},
@@ -333,7 +333,7 @@ fn firefox_19_20_63_sourced_functions_in_different_resources_stay_distinct() {
         "stackTable":{"length":6,"frame":[0,1,2,3,4,5],"prefix":[null,null,null,null,null,null]},
         "samples":{"length":6,"stack":[0,1,2,3,4,5],"time":[0,1,2,3,4,5]}}]}"#;
     let p = read(doc).unwrap();
-    // FIREFOX-20: the third function equals the first. FIREFOX-19: a line
+    // the third function equals the first. FIREFOX-19: a line
     // without a file is dropped.
     assert_eq!(
         symbols(&p),
@@ -351,7 +351,7 @@ fn firefox_19_20_63_sourced_functions_in_different_resources_stay_distinct() {
 }
 
 #[test]
-fn firefox_31_35_38_byte_weights_keep_the_clock_and_fractional_deltas_accumulate() {
+fn byte_weights_keep_the_clock_and_fractional_deltas_accumulate() {
     let doc = sampled(
         r#""length":4,"weightType":"bytes","stack":[0,null,0,2],
            "timeDeltas":[0,4e-7,4e-7,4e-7],"weight":[512,128,64,8]"#,
@@ -362,7 +362,7 @@ fn firefox_31_35_38_byte_weights_keep_the_clock_and_fractional_deltas_accumulate
         (t.kind(), t.unit(), t.total()),
         (Kind::Points, Unit::Bytes, 584)
     );
-    // FIREFOX-35: the sums are 0, 0.4, 0.8 and 1.2 ns.
+    // the sums are 0, 0.4, 0.8 and 1.2 ns.
     assert_eq!(
         rows(&p, t),
         [
@@ -379,7 +379,7 @@ fn firefox_31_35_38_byte_weights_keep_the_clock_and_fractional_deltas_accumulate
 }
 
 #[test]
-fn firefox_37_missing_stacks_do_not_hide_invalid_weights() {
+fn missing_stacks_do_not_hide_invalid_weights() {
     let weigh = |kind: &str, weight: &str| {
         flaw(&sampled(&format!(
             r#""length":2,"stack":[null,0],"time":[0,1],"weightType":"{kind}","weight":[{weight},1]"#
@@ -409,7 +409,7 @@ fn firefox_37_missing_stacks_do_not_hide_invalid_weights() {
             "invalid or overflowing Firefox timestamp"
         );
     }
-    // JSON-23: any spelling of a whole number.
+    // any spelling of a whole number.
     let doc = sampled(r#""length":3,"stack":[0,0,0],"time":[0,1,2],"weight":[2e0,3.0,1500e-2]"#);
     assert_eq!(read(&doc).unwrap().tracks()[0].total(), 20);
     // a weight column that is null is no weight column.
@@ -419,7 +419,7 @@ fn firefox_37_missing_stacks_do_not_hide_invalid_weights() {
 
 // ---- thread CPU deltas ----
 
-/// FIREFOX-48: the example with these units.
+/// the example with these units.
 fn cpu(units: &str) -> String {
     let samples = r#","samples":{"length":8,"stack":[0,2,1,null,0,1,2,0],
         "weight":[1,2,3,4,0,6,7,8],"time":[3,1,1,2,3,4,2,1],
@@ -428,7 +428,7 @@ fn cpu(units: &str) -> String {
 }
 
 #[test]
-fn firefox_44_47_48_72_thread_cpu_follows_sorted_rows_and_keeps_raw_totals() {
+fn thread_cpu_follows_sorted_rows_and_keeps_raw_totals() {
     for (unit, scale) in [("ns", 1), ("\u{b5}s", 1000), ("\u{3bc}s", 1000)] {
         let p = read(&cpu(&format!(r#"{{"threadCPUDelta":"{unit}"}}"#))).unwrap();
         let [t] = p.tracks() else { panic!() };
@@ -450,7 +450,7 @@ fn firefox_44_47_48_72_thread_cpu_follows_sorted_rows_and_keeps_raw_totals() {
 }
 
 #[test]
-fn firefox_45_cpu_with_unknown_units_does_not_invent_time() {
+fn cpu_with_unknown_units_does_not_invent_time() {
     for units in [
         r#"{"threadCPUDelta":"variable CPU cycles"}"#,
         r#"{"threadCPUDelta":null}"#,
@@ -480,14 +480,14 @@ fn firefox_45_cpu_with_unknown_units_does_not_invent_time() {
 }
 
 #[test]
-fn firefox_49_50_an_empty_cpu_column_does_not_make_a_marker_thread_look_measured() {
+fn an_empty_cpu_column_does_not_make_a_marker_thread_look_measured() {
     let units = r#","sampleUnits":{"threadCPUDelta":"ns"}"#;
     let marker = r#""markers":{"length":1,"name":[0],"startTime":[0]}"#;
     let empty =
         format!(r#","samples":{{"length":0,"stack":[],"time":[],"threadCPUDelta":[]}},{marker}"#);
     let p = read(&thread(units, &empty)).unwrap();
     assert!(p.tracks()[0].cpu().is_none());
-    // FIREFOX-49: with a known unit the column is read, and must be empty.
+    // with a known unit the column is read, and must be empty.
     let doc = change(
         &thread(units, &empty),
         r#""threadCPUDelta":[]"#,
@@ -497,7 +497,7 @@ fn firefox_49_50_an_empty_cpu_column_does_not_make_a_marker_thread_look_measured
         flaw(&doc),
         "a Firefox table column does not have the length of its table"
     );
-    // FIREFOX-50: measured, though no row became a sample.
+    // measured, though no row became a sample.
     let stackless = format!(
         r#","samples":{{"length":2,"stack":[null,null],"time":[0,1],"threadCPUDelta":[5,null]}},
             {marker}"#
@@ -509,7 +509,7 @@ fn firefox_49_50_an_empty_cpu_column_does_not_make_a_marker_thread_look_measured
 }
 
 #[test]
-fn firefox_46_60_rejects_misaligned_negative_and_overflowing_cpu_deltas() {
+fn rejects_misaligned_negative_and_overflowing_cpu_deltas() {
     let with = |column: &str| change(EXAMPLE, r#""threadCPUDelta":[1,0,0,0]"#, column);
     let length = "a Firefox table column does not have the length of its table";
     assert_eq!(flaw(&with(r#""threadCPUDelta":[1,2,3]"#)), length);
@@ -536,7 +536,7 @@ fn firefox_46_60_rejects_misaligned_negative_and_overflowing_cpu_deltas() {
 // ---- rejections ----
 
 #[test]
-fn firefox_60_rejects_corrupt_tables_and_non_measurements() {
+fn rejects_corrupt_tables_and_non_measurements() {
     let length = "a Firefox table column does not have the length of its table";
     let time = "invalid or overflowing Firefox timestamp";
     let deltas = r#""timeDeltas":[1,0.000001,1.25,1]"#;
@@ -645,7 +645,7 @@ fn chain(depth: usize, stack: usize) -> String {
 }
 
 #[test]
-fn firefox_26_60_66_recursion_is_kept_up_to_the_depth_limit() {
+fn recursion_is_kept_up_to_the_depth_limit() {
     let p = read(&chain(1024, 1023)).unwrap();
     let deepest = p.tracks()[1].samples()[0].path;
     assert_eq!(p.depth(deepest), 1024);
@@ -657,7 +657,7 @@ fn firefox_26_60_66_recursion_is_kept_up_to_the_depth_limit() {
             max: 1024
         }
     );
-    // FIREFOX-66: a stack that no sample uses is not made into a path.
+    // a stack that no sample uses is not made into a path.
     let p = read(&chain(100_000, 5)).unwrap();
     assert_eq!(p.depth(p.tracks()[1].samples()[0].path), 6);
     assert_eq!(p.path_count(), 7);
@@ -666,7 +666,7 @@ fn firefox_26_60_66_recursion_is_kept_up_to_the_depth_limit() {
 // ---- metadata ----
 
 #[test]
-fn firefox_3_4_5_6_62_the_version_marks_a_processed_profile() {
+fn the_version_marks_a_processed_profile() {
     let version = |meta: &str| {
         change(
             OLD,
@@ -678,11 +678,11 @@ fn firefox_3_4_5_6_62_the_version_marks_a_processed_profile() {
         "expected a processed Firefox profile. Save the profile from Firefox Profiler first";
     assert_eq!(flaw(&version("{}")), processed);
     assert_eq!(flaw(&version(r#"{"interval":1}"#)), processed);
-    // FIREFOX-62: what the browser writes before processing.
+    // what the browser writes before processing.
     let gecko = flaw(&version(r#"{"version":29,"interval":1}"#));
     assert!(gecko.starts_with("this is an unprocessed Gecko profile"));
     assert!(gecko.ends_with("Load it in Firefox Profiler and save the profile from there"));
-    // FIREFOX-5: the layout is taken from the members, whatever the number.
+    // the layout is taken from the members, whatever the number.
     for number in [0, 1, 49, 75, 79] {
         let p = read(&version(&format!(
             r#"{{"preprocessedProfileVersion":{number},"version":29}}"#
@@ -699,7 +699,7 @@ fn firefox_3_4_5_6_62_the_version_marks_a_processed_profile() {
         ]
     );
     assert!(read(&version(r#"{"preprocessedProfileVersion":4294967295}"#)).is_ok());
-    // FIREFOX-3: a member of the wrong type.
+    // a member of the wrong type.
     for (meta, bad) in [
         (r#"{"preprocessedProfileVersion":"49"}"#, "\"49\""),
         (r#"{"preprocessedProfileVersion":4294967296}"#, "4294967296"),
@@ -762,7 +762,7 @@ fn firefox_3_4_5_6_62_the_version_marks_a_processed_profile() {
 }
 
 #[test]
-fn firefox_57_unsymbolicated_frames_are_noted() {
+fn unsymbolicated_frames_are_noted() {
     let named = |name: &str| {
         let doc = change(
             OLD,
@@ -786,7 +786,7 @@ fn firefox_57_unsymbolicated_frames_are_noted() {
 // ---- tables ----
 
 #[test]
-fn firefox_10_11_23_24_25_call_path_tables_must_fit_together() {
+fn call_path_tables_must_fit_together() {
     let length = "a Firefox table column does not have the length of its table";
     for (from, to, expected) in [
         (
@@ -822,7 +822,7 @@ fn firefox_10_11_23_24_25_call_path_tables_must_fit_together() {
             "",
             "expected Firefox prefix or prefixOffset",
         ),
-        // FIREFOX-24: a parent is an earlier row.
+        // a parent is an earlier row.
         (
             r#""prefix":[null,0]"#,
             r#""prefix":[null,1]"#,
@@ -860,7 +860,7 @@ fn firefox_10_11_23_24_25_call_path_tables_must_fit_together() {
 }
 
 #[test]
-fn firefox_11_59_a_table_has_a_length_and_columns_of_integers() {
+fn a_table_has_a_length_and_columns_of_integers() {
     // a table needs its length, and a column that is read must be there.
     for (from, to, bad) in [
         (
@@ -919,7 +919,7 @@ fn firefox_11_59_a_table_has_a_length_and_columns_of_integers() {
 }
 
 #[test]
-fn firefox_25_a_prefix_offset_counts_back_from_its_row() {
+fn a_prefix_offset_counts_back_from_its_row() {
     let doc = change(OLD, r#""prefix":[null,0]"#, r#""prefixOffset":[0,1]"#);
     let p = read(&doc).unwrap();
     assert_eq!(names(&p, p.tracks()[0].samples()[0].path), ["root", "draw"]);
@@ -938,7 +938,7 @@ fn firefox_25_a_prefix_offset_counts_back_from_its_row() {
 }
 
 #[test]
-fn firefox_8_36_a_sample_needs_a_stack_table_to_point_into() {
+fn a_sample_needs_a_stack_table_to_point_into() {
     let doc = r#"{"meta":{"preprocessedProfileVersion":49},"threads":[{"name":"t",
         "samples":{"length":1,"stack":[0],"time":[0]}}]}"#;
     assert_eq!(flaw(doc), "invalid Firefox sample stack");
@@ -967,13 +967,13 @@ fn firefox_8_36_a_sample_needs_a_stack_table_to_point_into() {
 }
 
 #[test]
-fn firefox_12_13_14_67_strings_are_checked_when_they_name_something() {
+fn strings_are_checked_when_they_name_something() {
     // a large string that names nothing is fine: profiles keep
     // screenshots there.
     let large = "x".repeat(200_000);
     let doc = change(OLD, r#""index.js"]"#, &format!(r#""index.js","{large}"]"#));
     assert!(read(&doc).is_ok());
-    // FIREFOX-67: the model's limit on one name applies to a label.
+    // the model's limit on one name applies to a label.
     for from in [r#""name":[0,1]"#, r#""fileName":[null,2]"#] {
         let to = from.replace(['1', '2'], "3");
         assert_eq!(
@@ -998,11 +998,11 @@ fn firefox_12_13_14_67_strings_are_checked_when_they_name_something() {
     assert_eq!(flaw(&doc), position(&doc, "Firefox strings", "7]"));
     let doc = change(OLD, r#"["root","draw","index.js"]"#, r#"{"0":"root"}"#);
     assert_eq!(flaw(&doc), position(&doc, "Firefox strings", r#"{"0""#));
-    // FIREFOX-7: a thread without strings has an empty table.
+    // a thread without strings has an empty table.
     let doc = change(OLD, r#""stringArray":["root","draw","index.js"],"#, "");
     assert_eq!(flaw(&doc), "invalid Firefox string index");
 
-    // FIREFOX-13, FIREFOX-14: `name` also names the column of sources,
+    // `name` also names the column of sources,
     // and their indices are checked like any other.
     let v58 = shared_strings();
     let doc = change(&v58, r#""filename":[2]"#, r#""name":[2]"#);
@@ -1039,7 +1039,7 @@ fn firefox_12_13_14_67_strings_are_checked_when_they_name_something() {
 }
 
 #[test]
-fn firefox_16_17_18_flags_guard_the_optional_columns() {
+fn flags_guard_the_optional_columns() {
     let table = |columns: &str| {
         format!(
             r#"{{"meta":{{"preprocessedProfileVersion":75}},"threads":[{{"name":"t",
@@ -1066,12 +1066,12 @@ fn firefox_16_17_18_flags_guard_the_optional_columns() {
         let p = read(&table(&format!(r#","flags":[{flags}]"#))).unwrap();
         assert_eq!(symbols(&p), [expected], "{flags}");
     }
-    // FIREFOX-16: without flags, what is there is present.
+    // without flags, what is there is present.
     assert_eq!(
         symbols(&read(&table("")).unwrap()),
         [("f", "lib", "a.rs", 9)]
     );
-    // FIREFOX-17: a clear bit hides a value that would be no index.
+    // a clear bit hides a value that would be no index.
     let doc = change(
         &table(r#","flags":[0]"#),
         r#""resource":[0]"#,
@@ -1101,7 +1101,7 @@ fn firefox_16_17_18_flags_guard_the_optional_columns() {
 // ---- threads ----
 
 #[test]
-fn firefox_27_28_29_30_a_thread_is_a_track_named_after_its_ids() {
+fn a_thread_is_a_track_named_after_its_ids() {
     for (members, expected) in [
         (r#""name":"app""#, "app"),
         (r#""name":"app","pid":"42","tid":"42""#, "app [42:42]"),
@@ -1136,7 +1136,7 @@ fn firefox_27_28_29_30_a_thread_is_a_track_named_after_its_ids() {
         let doc = marked(&format!(r#""name":"a","tid":{id}"#));
         assert_eq!(flaw(&doc), position(&doc, "Firefox thread ID", id), "{id}");
     }
-    // FIREFOX-27: the name is required, and a thread is an object.
+    // the name is required, and a thread is an object.
     let doc = marked(r#""pid":1"#);
     assert_eq!(flaw(&doc), position(&doc, "Firefox thread", r#"{"pid""#));
     for (members, bad) in [
@@ -1170,7 +1170,7 @@ fn firefox_27_28_29_30_a_thread_is_a_track_named_after_its_ids() {
             "{threads}"
         );
     }
-    // FIREFOX-28: file order, and a track without content is removed.
+    // file order, and a track without content is removed.
     let doc = change(
         EXAMPLE,
         r#""stack":[2],"time":[0.5]"#,
@@ -1187,7 +1187,7 @@ fn firefox_27_28_29_30_a_thread_is_a_track_named_after_its_ids() {
 }
 
 #[test]
-fn firefox_31_33_34_the_weight_type_sets_kind_and_unit() {
+fn the_weight_type_sets_kind_and_unit() {
     let kind = |members: &str| {
         let doc = sampled(&format!(r#""length":1,"stack":[0],"time":[2]{members}"#));
         read(&doc).map(|p| {
@@ -1206,7 +1206,7 @@ fn firefox_31_33_34_the_weight_type_sets_kind_and_unit() {
         kind(r#","weightType":"bytes","weight":[4096]"#).unwrap(),
         (Kind::Points, Unit::Bytes, 4096)
     );
-    // FIREFOX-37: without a weight column a row weighs 1, here 1 ms.
+    // without a weight column a row weighs 1, here 1 ms.
     assert_eq!(
         kind(r#","weightType":"tracing-ms""#).unwrap(),
         (Kind::Intervals, Unit::Time, 1_000_000)
@@ -1228,7 +1228,7 @@ fn firefox_31_33_34_the_weight_type_sets_kind_and_unit() {
         let doc = sampled(&format!(r#""length":1,"stack":[0],{times}"#));
         assert_eq!(flaw(&doc), "expected Firefox time or timeDeltas");
     }
-    // FIREFOX-34: deltas may be negative, and so may times.
+    // deltas may be negative, and so may times.
     let doc = sampled(r#""length":3,"stack":[0,1,2],"timeDeltas":[5,-2,-4.5]"#);
     let p = read(&doc).unwrap();
     assert_eq!(
@@ -1252,7 +1252,7 @@ fn firefox_31_33_34_the_weight_type_sets_kind_and_unit() {
 }
 
 #[test]
-fn firefox_39_40_41_tracing_rows_round_their_absolute_ends() {
+fn tracing_rows_round_their_absolute_ends() {
     // starts and ends are rounded, not lengths: 0.4 to 1.6 ns is 0 to 2.
     let doc = sampled(
         r#""length":4,"weightType":"tracing-ms","stack":[0,1,2,0],
@@ -1260,7 +1260,7 @@ fn firefox_39_40_41_tracing_rows_round_their_absolute_ends() {
     );
     let p = read(&doc).unwrap();
     assert_eq!(rows(&p, &p.tracks()[0]), [(0, vec!["a"], 2)]);
-    // FIREFOX-41: two rows have a weight that rounds away. the row with
+    // two rows have a weight that rounds away. the row with
     // no weight at all is counted apart (FIREFOX-71).
     assert_eq!(
         p.notes(),
@@ -1273,7 +1273,7 @@ fn firefox_39_40_41_tracing_rows_round_their_absolute_ends() {
 }
 
 #[test]
-fn firefox_42_records_are_sorted_and_tracing_rows_may_not_overlap() {
+fn records_are_sorted_and_tracing_rows_may_not_overlap() {
     let doc = sampled(r#""length":3,"stack":[0,1,2],"time":[3,1,2]"#);
     let p = read(&doc).unwrap();
     let paths: Vec<_> = rows(&p, &p.tracks()[0])
@@ -1291,7 +1291,7 @@ fn firefox_42_records_are_sorted_and_tracing_rows_may_not_overlap() {
 }
 
 #[test]
-fn firefox_55_56_threads_share_one_clock() {
+fn threads_share_one_clock() {
     let doc = r#"{"meta":{"preprocessedProfileVersion":49},"threads":[
         {"name":"one","stringArray":["m"],"markers":{"length":1,"name":[0],"startTime":[7.5]}},
         {"name":"two","stringArray":["m"],"markers":{"length":1,"name":[0],"startTime":[2.25]}}
@@ -1306,7 +1306,7 @@ fn firefox_55_56_threads_share_one_clock() {
 // ---- markers ----
 
 #[test]
-fn firefox_51_52_53_54_markers_become_marks_at_the_endpoints_their_phase_uses() {
+fn markers_become_marks_at_the_endpoints_their_phase_uses() {
     // without a phase column every row is an instant.
     let p = read(&markers(
         r#""length":2,"name":[1,0],"startTime":[3,1],"endTime":[9,9]"#,
@@ -1324,7 +1324,7 @@ fn firefox_51_52_53_54_markers_become_marks_at_the_endpoints_their_phase_uses() 
     ))
     .unwrap();
     assert_eq!(p.origin(), 4_000_000);
-    // FIREFOX-54: a blank name, and the start mark before the end mark
+    // a blank name, and the start mark before the end mark
     // of one row at one tick.
     let p = read(&markers(
         r#""length":2,"name":[2,1],"phase":[1,0],"startTime":[1,1],"endTime":[1,null]"#,
@@ -1338,7 +1338,7 @@ fn firefox_51_52_53_54_markers_become_marks_at_the_endpoints_their_phase_uses() 
             (0, "paint")
         ]
     );
-    // FIREFOX-53: cells that the phase does not use hold anything.
+    // cells that the phase does not use hold anything.
     let p = read(&markers(
         r#""length":2,"name":[0,0],"phase":[2,3],"startTime":[1,{"x":[]}],"endTime":["x",2]"#,
     ))
@@ -1350,7 +1350,7 @@ fn firefox_51_52_53_54_markers_become_marks_at_the_endpoints_their_phase_uses() 
 }
 
 #[test]
-fn firefox_51_52_53_markers_that_cannot_be_placed_are_refused() {
+fn markers_that_cannot_be_placed_are_refused() {
     let time = "invalid or overflowing Firefox timestamp";
     let length = "a Firefox table column does not have the length of its table";
     for (table, expected) in [
@@ -1426,7 +1426,7 @@ fn firefox_51_52_53_markers_that_cannot_be_placed_are_refused() {
 }
 
 #[test]
-fn firefox_74_an_empty_marker_table_needs_no_columns() {
+fn an_empty_marker_table_needs_no_columns() {
     let with = |table: &str| {
         let doc = sampled(r#""length":1,"stack":[0],"time":[0]"#);
         change(
@@ -1459,7 +1459,7 @@ fn firefox_74_an_empty_marker_table_needs_no_columns() {
 // ---- limits ----
 
 #[test]
-fn firefox_58_tables_are_bounded_by_their_declared_length() {
+fn tables_are_bounded_by_their_declared_length() {
     let table = |name: &str, length: usize| {
         let from = format!(r#""{name}":{{"length":"#);
         let to = format!(r#""{name}":{{"length":{length},"was":"#);
@@ -1520,7 +1520,7 @@ fn firefox_58_tables_are_bounded_by_their_declared_length() {
 }
 
 #[test]
-fn firefox_58_strings_and_libraries_are_counted_as_they_are_read() {
+fn strings_and_libraries_are_counted_as_they_are_read() {
     let strings = |n: usize| {
         let array = format!(
             r#"["main","lib.so","0x2a","pulse","paint"{}]"#,
@@ -1566,7 +1566,7 @@ fn expansive(count: usize, name: &str) -> String {
 }
 
 #[test]
-fn firefox_58_73_label_text_is_bounded_however_often_it_is_named() {
+fn label_text_is_bounded_however_often_it_is_named() {
     // 65,000 bytes 4,200 times is more than 256 MiB.
     let name = "n".repeat(65_000);
     assert_eq!(
@@ -1575,13 +1575,13 @@ fn firefox_58_73_label_text_is_bounded_however_often_it_is_named() {
     );
     let p = read(&expansive(4000, &name)).unwrap();
     assert_eq!(p.symbols().len(), 1);
-    // FIREFOX-73: a marker name is charged once, not once per marker.
+    // a marker name is charged once, not once per marker.
     let (samples, marks) = (p.tracks()[0].samples(), p.tracks()[0].marks());
     assert_eq!((samples.len(), marks.len()), (4000, 4000));
 }
 
 #[test]
-fn firefox_58_the_limits_of_the_caller_apply() {
+fn the_limits_of_the_caller_apply() {
     let with = |limits: Limits| decode_as(Format::Firefox, EXAMPLE.as_bytes(), limits);
     let limit = |limits: Limits| match with(limits) {
         Err(ImportError::Build {
@@ -1653,9 +1653,9 @@ fn firefox_58_the_limits_of_the_caller_apply() {
 // ---- what the rewrite adds ----
 
 #[test]
-fn firefox_59_61_the_decoder_finds_its_members_itself() {
-    // JSON-8: members in any order. JSON-37: the last of two counts.
-    // JSON-6: a member that is null is absent.
+fn the_decoder_finds_its_members_itself() {
+    // members in any order. JSON-37: the last of two counts.
+    // a member that is null is absent.
     let doc = r#"{"threads":[{"markers":{"startTime":[0],"name":[0],"length":1},"name":"old",
             "stringArray":["m"],"name":"t"}],
         "libs":null,"shared":null,"pages":[{"x":[1,2,{"y":null}]}],
@@ -1673,7 +1673,7 @@ fn firefox_59_61_the_decoder_finds_its_members_itself() {
     ] {
         assert_eq!(flaw(doc), needs, "{doc}");
     }
-    // JSON-38, JSON-15, JSON-14: an object, sound to its end.
+    // an object, sound to its end.
     for (doc, column) in [
         ("[]", 1),
         ("7", 1),
@@ -1688,7 +1688,7 @@ fn firefox_59_61_the_decoder_finds_its_members_itself() {
             "{doc}"
         );
     }
-    // FIREFOX-59: the other parts that a positional error can name.
+    // the other parts that a positional error can name.
     for (from, to, what, bad) in [
         (
             r#""shared":{"#,
@@ -1737,7 +1737,7 @@ fn firefox_59_61_the_decoder_finds_its_members_itself() {
 }
 
 #[test]
-fn firefox_64_the_module_is_the_short_name_of_the_library() {
+fn the_module_is_the_short_name_of_the_library() {
     let doc = |libs: &str, thread_libs: &str, column: &str| {
         format!(
             r#"{{"meta":{{"preprocessedProfileVersion":49}}{libs},"threads":[{{"name":"t"{thread_libs},
@@ -1809,7 +1809,7 @@ fn firefox_64_the_module_is_the_short_name_of_the_library() {
 }
 
 #[test]
-fn firefox_64_newer_files_name_the_library_on_the_frame() {
+fn newer_files_name_the_library_on_the_frame() {
     // version 70 moved `lib` to the frame table and version 71 put it
     // behind a flag. `resource` is the flags of the first function.
     let doc = |frames: &str, resource: u8| {
@@ -1848,7 +1848,7 @@ fn firefox_64_newer_files_name_the_library_on_the_frame() {
 }
 
 #[test]
-fn firefox_65_names_are_demangled_before_interning() {
+fn names_are_demangled_before_interning() {
     let doc = r#"{"meta":{"preprocessedProfileVersion":49},"threads":[{"name":"t",
         "stringArray":["_ZN3foo3bar17h0123456789abcdefE","_ZN3foo3bar17hfedcba9876543210E"],
         "funcTable":{"length":2,"name":[0,1]},
@@ -1861,7 +1861,7 @@ fn firefox_65_names_are_demangled_before_interning() {
 }
 
 #[test]
-fn firefox_66_symbols_and_paths_are_made_when_a_sample_reaches_them() {
+fn symbols_and_paths_are_made_when_a_sample_reaches_them() {
     // four functions, of which the samples reach two.
     let doc = r#"{"meta":{"preprocessedProfileVersion":49},"threads":[{"name":"t",
         "stringArray":["used","unused","leaf","0xdead"],
@@ -1902,7 +1902,7 @@ fn firefox_66_symbols_and_paths_are_made_when_a_sample_reaches_them() {
 }
 
 #[test]
-fn firefox_69_the_file_names_the_thread_to_show_first() {
+fn the_file_names_the_thread_to_show_first() {
     let selected = |meta: &str| {
         let doc = change(EXAMPLE, r#""symbolicated":false,"#, meta);
         let p = read(&doc).unwrap();
@@ -1920,7 +1920,7 @@ fn firefox_69_the_file_names_the_thread_to_show_first() {
         Some("app / worker [42:43]")
     );
     assert_eq!(selected(r#""initialSelectedThreads":[3],"#), None);
-    // TRACK-10: the thread exists and its track was dropped.
+    // the thread exists and its track was dropped.
     let doc = change(
         EXAMPLE,
         r#""stack":[2],"time":[0.5]"#,
@@ -1948,7 +1948,7 @@ fn categorized(meta: &str, frames: &str, samples: &str) -> String {
 }
 
 #[test]
-fn firefox_70_idle_samples_are_counted_and_said() {
+fn idle_samples_are_counted_and_said() {
     let categories = r#","categories":[{"name":"Other","color":"grey"},
         {"name":"Idle","color":"transparent","subcategories":["Other"]},{"name":"Idle"}]"#;
     let samples = r#""length":7,"stack":[0,1,2,2,null,1,0],"time":[0,1,2,3,4,5,6],
@@ -2051,7 +2051,7 @@ fn firefox_70_idle_samples_are_counted_and_said() {
 }
 
 #[test]
-fn firefox_75_shared_call_paths_need_shared_strings() {
+fn shared_call_paths_need_shared_strings() {
     let doc = change(
         EXAMPLE,
         r#""stringArray":["main","lib.so","0x2a","pulse","paint"],"#,
@@ -2069,7 +2069,7 @@ fn firefox_75_shared_call_paths_need_shared_strings() {
 }
 
 #[test]
-fn firefox_76_what_is_not_read_is_said() {
+fn what_is_not_read_is_said() {
     let said = "Counters and allocation tables are not read.";
     for (from, to) in [
         (
@@ -2105,7 +2105,7 @@ fn firefox_76_what_is_not_read_is_said() {
 }
 
 #[test]
-fn firefox_77_times_below_zero_are_counted_from_the_earliest() {
+fn times_below_zero_are_counted_from_the_earliest() {
     // samples, clock ticks and marks all find the earliest time.
     for (samples, origin_note) in [
         (r#""length":2,"stack":[0,1],"time":[-2,3]"#, "-2000000"),
@@ -2221,9 +2221,9 @@ fn refused(secret: &str) -> Vec<String> {
     docs
 }
 
-/// JSON-29: every way to be refused, and no message repeats the file.
+/// every way to be refused, and no message repeats the file.
 #[test]
-fn json_29_no_message_repeats_the_input() {
+fn json_no_message_repeats_the_input() {
     let secret = format!("secret{}", "s3cr3t".repeat(100));
     for (case, doc) in refused(&secret).iter().enumerate() {
         let Err(error) = read(doc) else {

@@ -31,23 +31,23 @@ const MAX_FUNCS: usize = 500_000;
 const MAX_RESOURCES: usize = 500_000;
 const MAX_LABEL_WORK: usize = 256 * 1024 * 1024;
 
-/// FIREFOX-62: the newest version in the format's changelog when this
+/// the newest version in the format's changelog when this
 /// reader was written. Versions 76 to 79 changed nothing that is read.
 const NEWEST: u32 = 79;
 
 /// FIREFOX-18
 const UNNAMED: &str = "(unnamed)";
 
-// FIREFOX-17: bits of `funcTable.flags`.
+// bits of `funcTable.flags`.
 const HAS_RESOURCE: u8 = 4;
 const HAS_FILE: u8 = 8;
 const HAS_LINE: u8 = 16;
 
-// FIREFOX-64, FIREFOX-70: bits of `frameTable.flags`.
+// bits of `frameTable.flags`.
 const HAS_LIBRARY: u8 = 2;
 const HAS_CATEGORY: u8 = 4;
 
-/// FIREFOX-70: what a frame says about the category of its stack.
+/// what a frame says about the category of its stack.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FrameCategory {
     /// the frame names no category: its stack is what its caller's is.
@@ -83,7 +83,7 @@ fn row_index(json: &mut Json<'_>, rows: usize, flaw: &'static str) -> Result<u32
     }
 }
 
-/// FIREFOX-16: a signed 32-bit integer or `null`. `null` and negative
+/// a signed 32-bit integer or `null`. `null` and negative
 /// numbers both mean none.
 fn non_negative(json: &mut Json<'_>) -> Result<Option<u32>, Flaw> {
     if json.null()? {
@@ -94,11 +94,11 @@ fn non_negative(json: &mut Json<'_>) -> Result<Option<u32>, Flaw> {
     Ok(u32::try_from(value).ok())
 }
 
-/// FIREFOX-35: sums are made in units of 1e-15 ms. This many of them are
+/// sums are made in units of 1e-15 ms. This many of them are
 /// one nanosecond.
 const FINE_PER_NANO: i128 = 1_000_000_000;
 
-/// FIREFOX-35: the text of a number of milliseconds, exact to the unit
+/// the text of a number of milliseconds, exact to the unit
 /// of sums.
 fn fine_from_text(text: &str) -> Result<i128, Flaw> {
     let (negative, nanos, below) = json::split(text, 6, 9).ok_or(BAD_TIME)?;
@@ -106,7 +106,7 @@ fn fine_from_text(text: &str) -> Result<i128, Flaw> {
     Ok(if negative { -value } else { value })
 }
 
-/// FIREFOX-35: a time or a duration. Only a JSON number is one.
+/// a time or a duration. Only a JSON number is one.
 fn read_fine(json: &mut Json<'_>) -> Result<i128, Flaw> {
     if json.peek()? != ValueKind::Number {
         return Err(BAD_TIME.into());
@@ -114,18 +114,18 @@ fn read_fine(json: &mut Json<'_>) -> Result<i128, Flaw> {
     fine_from_text(json.number()?)
 }
 
-/// FIREFOX-35: whole nanoseconds, half away from zero, within 64 bits.
+/// whole nanoseconds, half away from zero, within 64 bits.
 fn fine_to_nanos(fine: i128) -> Result<i64, Flaw> {
     let whole = (fine.abs() + FINE_PER_NANO / 2) / FINE_PER_NANO;
     i64::try_from(if fine < 0 { -whole } else { whole }).map_err(|_| BAD_TIME.into())
 }
 
-/// JSON-23: a count that must be whole, in any spelling.
+/// a count that must be whole, in any spelling.
 fn count_weight(text: &str) -> Option<u64> {
     json::whole(text).map(|(_, weight)| weight)
 }
 
-/// FIREFOX-11: the row count of a table and its members, set aside.
+/// the row count of a table and its members, set aside.
 struct Table<'a, const N: usize> {
     /// where the table starts, to report a member that is missing.
     at: Json<'a>,
@@ -158,7 +158,7 @@ impl<'a, const N: usize> Table<'a, N> {
         let length = length.ok_or_else(|| at.invalid())?;
         // a length that `usize` cannot hold is over every budget.
         let length = usize::try_from(length).unwrap_or(usize::MAX);
-        // FIREFOX-78: the message names the limit, with its value.
+        // the message names the limit, with its value.
         Budget::new(max, what).take(length)?;
         Ok(Self {
             at,
@@ -168,7 +168,7 @@ impl<'a, const N: usize> Table<'a, N> {
     }
 }
 
-/// FIREFOX-11: one column of a table, read a row at a time.
+/// one column of a table, read a row at a time.
 struct Column<'a>(Json<'a>);
 
 impl<'a> Column<'a> {
@@ -217,7 +217,7 @@ struct Document<'a> {
     threads: Json<'a>,
     shared: Option<Json<'a>>,
     libs: Option<Json<'a>>,
-    /// FIREFOX-76: there are counters, which are not read.
+    /// there are counters, which are not read.
     counters: bool,
 }
 
@@ -228,7 +228,7 @@ impl<'a> Document<'a> {
             (None, None, None, None, None);
         json.object()?;
         while let Some(key) = json.key()? {
-            // JSON-37: of a member that is written twice, the last counts.
+            // of a member that is written twice, the last counts.
             let value = json.nullable_raw()?;
             match &*key {
                 "meta" => meta = value,
@@ -239,7 +239,7 @@ impl<'a> Document<'a> {
                 _ => {}
             }
         }
-        // JSON-15: the whole document was walked, so what was set aside
+        // the whole document was walked, so what was set aside
         // is known to be JSON.
         json.end()?;
         let (Some(meta), Some(threads)) = (meta, threads) else {
@@ -265,11 +265,11 @@ struct Meta {
     version: u32,
     /// `symbolicated` is `false`.
     unsymbolicated: bool,
-    /// FIREFOX-44: nanoseconds in one unit of thread CPU time.
+    /// nanoseconds in one unit of thread CPU time.
     scale: Option<u64>,
-    /// FIREFOX-70: which category is idle time.
+    /// which category is idle time.
     idle: Option<u32>,
-    /// FIREFOX-69: the thread the file shows first.
+    /// the thread the file shows first.
     preferred: Option<u64>,
 }
 
@@ -288,7 +288,7 @@ fn sample_units<'a>(json: &mut Json<'a>) -> Result<Units<'a>, Flaw> {
     Ok((time, cpu))
 }
 
-/// FIREFOX-70: the place of the category named `Idle`.
+/// the place of the category named `Idle`.
 fn idle_category(json: &mut Json<'_>) -> Result<Option<u32>, Flaw> {
     let mut idle = None;
     let mut place = 0u32;
@@ -313,7 +313,7 @@ fn idle_category(json: &mut Json<'_>) -> Result<Option<u32>, Flaw> {
     Ok(idle)
 }
 
-/// FIREFOX-69: the first of the threads that the file selects.
+/// the first of the threads that the file selects.
 fn first_selected(json: &mut Json<'_>) -> Result<Option<u64>, Flaw> {
     let mut first = None;
     json.array()?;
@@ -392,7 +392,7 @@ fn read_strings(json: Json<'_>) -> Result<Vec<Cow<'_, str>>, Flaw> {
     Ok(strings)
 }
 
-/// FIREFOX-64: the short name of each library.
+/// the short name of each library.
 fn read_libraries(json: Json<'_>) -> Result<Vec<Cow<'_, str>>, Flaw> {
     let mut json = json.named("Firefox libraries");
     let mut libraries = Vec::new();
@@ -414,7 +414,7 @@ fn read_libraries(json: Json<'_>) -> Result<Vec<Cow<'_, str>>, Flaw> {
     Ok(libraries)
 }
 
-/// FIREFOX-52: what a row of markers is, which says which of its
+/// what a row of markers is, which says which of its
 /// endpoints are used.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MarkerPhase {
@@ -455,9 +455,9 @@ enum Suffix {
 #[derive(Default)]
 struct StringTable<'a> {
     strings: Vec<Cow<'a, str>>,
-    /// FIREFOX-14: the file name of each source, as a string index.
+    /// the file name of each source, as a string index.
     sources: Vec<u32>,
-    /// FIREFOX-73: the label of each marker name that was used.
+    /// the label of each marker name that was used.
     marks: HashMap<(u32, Suffix), SymbolId>,
 }
 
@@ -492,7 +492,7 @@ const ROWS: &str = "Firefox samples or markers";
 const STACKS: &str = "Firefox stacks or frames";
 const RESOURCES: &str = "Firefox resources or sources";
 
-/// FIREFOX-64: a library that is not in the list, or has no name there,
+/// a library that is not in the list, or has no name there,
 /// names nothing.
 fn has_name(libraries: &[Cow<'_, str>], library: u32) -> bool {
     libraries
@@ -500,7 +500,7 @@ fn has_name(libraries: &[Cow<'_, str>], library: u32) -> bool {
         .is_some_and(|name| !name.trim().is_empty())
 }
 
-/// FIREFOX-16, FIREFOX-17: one column of bits, 0 to 255 each.
+/// one column of bits, 0 to 255 each.
 fn read_flags(json: Option<Json<'_>>, length: usize) -> Result<Vec<u8>, Flaw> {
     let mut bits = Vec::new();
     if let Some(json) = json {
@@ -512,8 +512,8 @@ fn read_flags(json: Option<Json<'_>>, length: usize) -> Result<Vec<u8>, Flaw> {
     Ok(bits)
 }
 
-/// FIREFOX-16: without flags, a value that is there is present.
-/// FIREFOX-17: with flags, a value is present when its bit is set, so
+/// without flags, a value that is there is present.
+/// with flags, a value is present when its bit is set, so
 /// a padding 0 is not taken for row 0.
 fn is_present(bits: &[u8], row: usize, bit: u8) -> bool {
     bits.get(row).is_none_or(|flags| flags & bit != 0)
@@ -536,7 +536,7 @@ struct Function {
 
 struct Resource {
     name: u32,
-    /// FIREFOX-64: a library that has a name, or none.
+    /// a library that has a name, or none.
     library: Option<Index>,
 }
 
@@ -557,14 +557,14 @@ struct Stacks {
     frame: Vec<u32>,
     /// the function of each frame.
     function: Vec<u32>,
-    /// FIREFOX-70: per frame. empty when categories are not known.
+    /// per frame. empty when categories are not known.
     class: Vec<FrameCategory>,
-    /// FIREFOX-64: the library of each frame that has one with a name.
+    /// the library of each frame that has one with a name.
     /// empty when frames do not say.
     library: Vec<Option<Index>>,
     functions: Vec<Function>,
     resources: Vec<Resource>,
-    /// FIREFOX-66: the symbol of each function that a sample reached.
+    /// the symbol of each function that a sample reached.
     symbols: Vec<Option<SymbolId>>,
     /// the path of each stack row that a sample reached. the root path
     /// stands for "not yet": a stack row has at least one frame.
@@ -583,7 +583,7 @@ impl Stacks {
         idle: Option<u32>,
     ) -> Result<Self, Flaw> {
         let what = tables.what;
-        // FIREFOX-11: every length is checked before a column is read.
+        // every length is checked before a column is read.
         let names = ["frame", "prefix", "prefixOffset"];
         let stack = Table::read(&mut tables.stack.named(what), names, MAX_STACKS, STACKS)?;
         // FIREFOX-10
@@ -611,7 +611,7 @@ impl Stacks {
             .map(|json| Table::read(&mut json.named(what), names, MAX_RESOURCES, RESOURCES))
             .transpose()?;
         let mut stacks = Self::default();
-        // FIREFOX-13: no resource table is an empty one.
+        // no resource table is an empty one.
         if let Some(resource) = resource {
             stacks.read_resources(resource, string_table, libraries)?;
         }
@@ -655,7 +655,7 @@ impl Stacks {
         })
     }
 
-    /// FIREFOX-15 to FIREFOX-17, FIREFOX-66: every index of every row is
+    /// every index of every row is
     /// checked here, whether a sample reaches the function or not.
     fn read_functions(
         &mut self,
@@ -704,7 +704,7 @@ impl Stacks {
             function.file = Index::new(*file.ok_or("invalid Firefox source index")?);
             Ok(())
         })?;
-        // FIREFOX-19: the source table comes before the older column.
+        // the source table comes before the older column.
         column(file_name, HAS_FILE, &mut |function, value| {
             if value as usize >= strings {
                 return Err(BAD_STRING.into());
@@ -761,7 +761,7 @@ impl Stacks {
         Ok(())
     }
 
-    /// FIREFOX-23 to FIREFOX-25: a parent is an earlier row, so the rows
+    /// a parent is an earlier row, so the rows
     /// form a forest and a walk toward the root always ends.
     fn read_rows(&mut self, table: Table<'_, 3>) -> Result<(), Flaw> {
         let [frame, prefix, offset] = table.members;
@@ -802,7 +802,7 @@ impl Stacks {
         }
     }
 
-    /// FIREFOX-63 to FIREFOX-66: the symbol of the function of a frame,
+    /// the symbol of the function of a frame,
     /// made when a sample first reaches the function.
     fn symbol(
         &mut self,
@@ -816,7 +816,7 @@ impl Stacks {
         }
         let row = &self.functions[function];
         let name = &*names.strings[row.name as usize];
-        // FIREFOX-64: the library, which the resource names in older
+        // the library, which the resource names in older
         // files and the frame in newer ones, before the resource.
         let resource = row
             .resource
@@ -830,7 +830,7 @@ impl Stacks {
             (None, Some(resource)) => &*names.strings[resource.name as usize],
             (None, None) => "",
         };
-        // FIREFOX-19: a line without a file is dropped.
+        // a line without a file is dropped.
         let (file, line) = match row.file.and_then(|file| names.strings.get(file.get())) {
             Some(file) => (&**file, row.line),
             None => ("", 0),
@@ -847,7 +847,7 @@ impl Stacks {
         Ok(symbol)
     }
 
-    /// FIREFOX-26: the call path of a stack row, and whether the row is
+    /// the call path of a stack row, and whether the row is
     /// idle. Climbs to the nearest row whose path is known and comes
     /// back down, so each row is worked out once and nothing recurses.
     fn path(
@@ -878,7 +878,7 @@ impl Stacks {
             let frame = self.frame[row] as usize;
             let symbol = self.symbol(frame, names, decoder)?;
             path = decoder.builder.push(path, symbol)?;
-            // FIREFOX-70: a frame without a category takes its caller's.
+            // a frame without a category takes its caller's.
             idle = match self.class.get(frame) {
                 Some(FrameCategory::Idle) => true,
                 Some(FrameCategory::Busy) => false,
@@ -895,7 +895,7 @@ impl Stacks {
     }
 }
 
-/// FIREFOX-30: a process or thread id as the file writes it.
+/// a process or thread id as the file writes it.
 enum Id<'a> {
     Number(i64),
     Text(Cow<'a, str>),
@@ -951,7 +951,7 @@ struct Thread<'a> {
     function: Option<Json<'a>>,
     resource: Option<Json<'a>>,
     libraries: Option<Json<'a>>,
-    /// FIREFOX-76: there are allocation tables, which are not read.
+    /// there are allocation tables, which are not read.
     allocations: bool,
 }
 
@@ -1023,7 +1023,7 @@ impl<'a> Thread<'a> {
     }
 }
 
-/// FIREFOX-31: what the weight of a sample measures.
+/// what the weight of a sample measures.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WeightType {
     Samples,
@@ -1052,7 +1052,7 @@ impl WeightType {
         }
     }
 
-    /// FIREFOX-37: the weight of a row without a weight column. A count
+    /// the weight of a row without a weight column. A count
     /// stays a count and a duration is in the unit of sums.
     fn default_amount(self) -> i128 {
         match self {
@@ -1069,7 +1069,7 @@ impl WeightType {
             (_, Self::Tracing) => return Err(BAD_TIME.into()),
             (_, Self::Samples | Self::Bytes) => return Err(whole.into()),
         };
-        // FIREFOX-78: also `-0`, whatever the weight measures.
+        // also `-0`, whatever the weight measures.
         if text.starts_with('-') {
             return Err(
                 "a Firefox sample weight is negative. Comparison profiles are not supported".into(),
@@ -1085,7 +1085,7 @@ impl WeightType {
     }
 }
 
-/// FIREFOX-46, FIREFOX-47: one cell of the thread CPU column.
+/// one cell of the thread CPU column.
 fn cpu_delta(json: &mut Json<'_>, scale: u64, cpu: &mut ThreadCpu) -> Result<Option<u64>, Flaw> {
     if json.null()? {
         cpu.missing += 1;
@@ -1126,7 +1126,7 @@ impl<'a> SharedTables<'a> {
             }
         }
         let libraries = document.libs.clone().map(read_libraries).transpose()?;
-        // FIREFOX-7: shared sources belong to shared strings.
+        // shared sources belong to shared strings.
         let string_table = match array {
             Some(array) => Some(StringTable::read(Some(array), sources, what)?),
             None => None,
@@ -1164,22 +1164,22 @@ impl<'a> SharedTables<'a> {
 /// notes will say.
 struct Decoder {
     builder: Builder,
-    /// FIREFOX-77: the file time that is tick 0 of the builder.
+    /// the file time that is tick 0 of the builder.
     base: i64,
     /// the earliest file time seen. below `base` it could not be placed.
     lowest: i64,
-    /// FIREFOX-58: declared sample and marker rows of all threads.
+    /// declared sample and marker rows of all threads.
     row_budget: Budget,
-    /// FIREFOX-58: bytes of label text that may still be worked on.
+    /// bytes of label text that may still be worked on.
     work: usize,
     stackless: u64,
     weightless: u64,
     rounded: u64,
-    /// FIREFOX-70: samples whose category is known, and the idle ones.
+    /// samples whose category is known, and the idle ones.
     classified: u64,
     idle: u64,
     unsymbolicated: bool,
-    /// FIREFOX-45: thread CPU deltas were left out for their unit.
+    /// thread CPU deltas were left out for their unit.
     unscaled: bool,
     /// FIREFOX-76
     unread: bool,
@@ -1220,7 +1220,7 @@ impl Decoder {
         Ok((decoder, meta))
     }
 
-    /// FIREFOX-77: where a file time lies on the builder's clock. Not at
+    /// where a file time lies on the builder's clock. Not at
     /// all when it is before tick 0; the lowest such time is kept.
     fn tick(&mut self, nanos: i64) -> Option<u64> {
         if nanos < self.base {
@@ -1230,7 +1230,7 @@ impl Decoder {
         Some(nanos.abs_diff(self.base))
     }
 
-    /// FIREFOX-58: a small file can name one long string many times.
+    /// a small file can name one long string many times.
     fn spend_label_work(&mut self, bytes: usize) -> Result<(), Flaw> {
         self.work = self
             .work
@@ -1239,12 +1239,12 @@ impl Decoder {
         Ok(())
     }
 
-    /// FIREFOX-18, FIREFOX-65: a name as it is interned.
+    /// a name as it is interned.
     fn label<'n>(&self, name: &'n str) -> Cow<'n, str> {
         if name.trim().is_empty() {
             UNNAMED.into()
         } else if name.len() > self.builder.limits().label_bytes {
-            // FIREFOX-67: the model refuses it. megabytes are not
+            // the model refuses it. megabytes are not
             // demangled first.
             name.into()
         } else {
@@ -1252,14 +1252,14 @@ impl Decoder {
         }
     }
 
-    /// FIREFOX-27 to FIREFOX-31: one thread becomes one track.
+    /// one thread becomes one track.
     fn thread<'a>(
         &mut self,
         thread: Thread<'a>,
         shared: &mut SharedTables<'a>,
         meta: &Meta,
     ) -> Result<TrackId, Flaw> {
-        // FIREFOX-58: on the declared lengths, before a column is read.
+        // on the declared lengths, before a column is read.
         // each length is at most the limit, so the sum cannot wrap.
         let rows = thread.samples.as_ref().map_or(0, |table| table.length)
             + thread.markers.as_ref().map_or(0, |table| table.length);
@@ -1281,7 +1281,7 @@ impl Decoder {
             .process(thread.process.as_deref().unwrap_or_default());
         let track = self.builder.track(spec)?;
         let what = "Firefox thread tables";
-        // FIREFOX-7: the thread's own strings where none are shared.
+        // the thread's own strings where none are shared.
         let mut own_strings = None;
         let string_table = match &mut shared.string_table {
             Some(string_table) => string_table,
@@ -1322,7 +1322,7 @@ impl Decoder {
         Ok(track)
     }
 
-    /// FIREFOX-32 to FIREFOX-50: the columns side by side, a row at a time.
+    /// the columns side by side, a row at a time.
     fn samples(
         &mut self,
         table: Table<'_, 6>,
@@ -1344,7 +1344,7 @@ impl Decoder {
         let mut weight = weight.map(Column::open).transpose()?;
         let mut cpu = match (cpu, scale) {
             (Some(cpu), Some(scale)) => Some((Column::open(cpu)?, scale)),
-            // FIREFOX-45: time is not invented from an unknown unit.
+            // time is not invented from an unknown unit.
             (Some(_), None) => {
                 self.unscaled |= length > 0;
                 None
@@ -1378,7 +1378,7 @@ impl Decoder {
                 Some((cpu, scale)) => cpu_delta(cpu.next()?, *scale, &mut used)?,
                 None => None,
             };
-            // FIREFOX-39: the end is rounded from the exact sum.
+            // the end is rounded from the exact sum.
             let end = match weight_type {
                 WeightType::Tracing => fine_to_nanos(now.checked_add(amount).ok_or(BAD_TIME)?)?,
                 WeightType::Samples | WeightType::Bytes => start,
@@ -1403,7 +1403,7 @@ impl Decoder {
                     self.builder.point(track, at, weight, path)?;
                 }
             }
-            // FIREFOX-47: the first row has no sample before it.
+            // the first row has no sample before it.
             used.deltas_ns.push(delta.filter(|_| row > 0));
             if !stacks.class.is_empty() {
                 self.classified += 1;
@@ -1425,7 +1425,7 @@ impl Decoder {
         Ok(())
     }
 
-    /// FIREFOX-38 to FIREFOX-41: a row that gives no sample is counted
+    /// a row that gives no sample is counted
     /// and still extends the clock.
     fn count_dropped(&mut self, has_stack: bool, amount: i128, start: i64, end: i64) {
         if !has_stack {
@@ -1455,7 +1455,7 @@ impl Decoder {
         let length = table.length;
         let [name, start, time, end, phase] = table.members;
         let start = start.or(time);
-        // FIREFOX-74: an empty table needs no columns. those it has are
+        // an empty table needs no columns. those it has are
         // empty too.
         if length == 0 {
             for column in [name, start, end, phase].into_iter().flatten() {
@@ -1468,7 +1468,7 @@ impl Decoder {
         let mut end = end.map(Column::open).transpose()?;
         let mut phase = phase.map(Column::open).transpose()?;
         let strings = string_table.strings.len();
-        // FIREFOX-53: an endpoint that the phase does not use is not read.
+        // an endpoint that the phase does not use is not read.
         let endpoint = |json: &mut Json<'_>, used: bool| -> Result<Option<i64>, Flaw> {
             if used {
                 return fine_to_nanos(read_fine(json)?).map(Some);
@@ -1515,7 +1515,7 @@ impl Decoder {
         Ok(())
     }
 
-    /// FIREFOX-54, FIREFOX-73: the label of a marker name, made once.
+    /// the label of a marker name, made once.
     fn mark_label(
         &mut self,
         string_table: &mut StringTable<'_>,
@@ -1566,7 +1566,7 @@ impl Decoder {
         // FIREFOX-71
         let n = self.weightless;
         note(n > 0, format!("Skipped samples with zero weight ({n})"));
-        // FIREFOX-70: in tenths of a percent, without floating point.
+        // in tenths of a percent, without floating point.
         let (idle, all) = (self.idle, self.classified);
         let share = idle * 1000 / all.max(1);
         note(
@@ -1607,7 +1607,7 @@ impl Decoder {
 
 pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     let document = Document::find(text)?;
-    // FIREFOX-77: the builder counts ticks from zero up, and a file may
+    // the builder counts ticks from zero up, and a file may
     // hold times below its own zero. such a file is read once to find
     // its earliest time and once more from there.
     let (decoder, meta) = Decoder::run(&document, limits, 0)?;
@@ -1632,7 +1632,7 @@ mod tests {
     }
 
     #[test]
-    fn firefox_37_a_count_is_whole_in_any_spelling_and_in_bounded_time() {
+    fn a_count_is_whole_in_any_spelling_and_in_bounded_time() {
         for (text, expected) in [
             ("0", Some(0)),
             ("0.000", Some(0)),
@@ -1658,7 +1658,7 @@ mod tests {
     }
 
     #[test]
-    fn firefox_35_a_time_is_exact_until_it_is_rounded_half_away_from_zero() {
+    fn a_time_is_exact_until_it_is_rounded_half_away_from_zero() {
         for (text, expected) in [
             ("4.123456", Some(4_123_456)),
             ("-1", Some(-1_000_000)),

@@ -37,7 +37,7 @@ impl Profile {
         (0..u32::try_from(self.tracks.len()).expect("the track limit fits u32")).map(TrackId)
     }
 
-    /// TRACK-10: the track the format itself would show first, if it says.
+    /// the track the format itself would show first, if it says.
     pub fn preferred(&self) -> Option<TrackId> {
         self.preferred
     }
@@ -47,23 +47,23 @@ impl Profile {
         &self.notes
     }
 
-    /// SPAN-6: the text of a label.
+    /// the text of a label.
     #[inline]
     pub fn label(&self, id: LabelId) -> &str {
         &self.labels[id.index()]
     }
 
-    /// CLOCK-2: the tick of the source clock that is 0 here, in nanoseconds.
+    /// the tick of the source clock that is 0 here, in nanoseconds.
     pub fn origin(&self) -> i128 {
         self.origin
     }
 
-    /// CLOCK-4: the length of the shared clock.
+    /// the length of the shared clock.
     pub fn duration(&self) -> u64 {
         self.duration
     }
 
-    /// SEL-2, CLOCK-8: the axis a track lies on.
+    /// the axis a track lies on.
     pub fn domain(&self, track: &Track) -> Range<u64> {
         match track.kind() {
             crate::Kind::Aggregate => 0..track.total(),

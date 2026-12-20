@@ -8,7 +8,7 @@ use evp_model::{Builder, Kind, Limits, PathId, Profile, SymbolRef, TrackSpec, Un
 
 pub(crate) const FORMAT: &str = "folded";
 
-/// DETECT-30: the first line that carries a stack has a `;`.
+/// the first line that carries a stack has a `;`.
 pub(crate) fn looks_like(text: &str) -> bool {
     text.lines()
         .map(str::trim_start)
@@ -18,7 +18,7 @@ pub(crate) fn looks_like(text: &str) -> bool {
 
 pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     let mut builder = Builder::with_limits(FORMAT, limits);
-    // FOLDED-7: the format does not say what the weight measures.
+    // the format does not say what the weight measures.
     let track = builder.track(TrackSpec::new("All stacks", Kind::Aggregate, Unit::Count))?;
     // the frames of the line before and the path down to each. lines
     // that follow one another share their outer frames, more so in a

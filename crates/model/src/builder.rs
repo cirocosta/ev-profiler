@@ -65,13 +65,13 @@ pub struct Builder {
     text_left: usize,
     spans_left: usize,
     symbols: Interner,
-    // SPAN-6: each text once.
+    // each text once.
     labels: HashMap<Box<str>, LabelId>,
     nodes: Vec<Node>,
     paths: HashMap<u64, PathId, Seeded>,
     tracks: Vec<Track>,
     notes: Vec<String>,
-    // CLOCK-5: the first and last tick declared without a cost.
+    // the first and last tick declared without a cost.
     clock: Option<(u64, u64)>,
     preferred: Option<TrackId>,
 }
@@ -123,7 +123,7 @@ impl Builder {
         self.symbol_in(symbol, None)
     }
 
-    /// SYM-4: intern a symbol that belongs to one source file of the
+    /// intern a symbol that belongs to one source file of the
     /// import. Equal symbols with different discriminators stay distinct.
     pub fn symbol_in(
         &mut self,
@@ -147,7 +147,7 @@ impl Builder {
         Ok(self.symbols.insert(hash, &symbol, discriminator))
     }
 
-    /// PATH-2: the path that extends `parent` by one frame.
+    /// the path that extends `parent` by one frame.
     pub fn push(&mut self, parent: PathId, symbol: SymbolId) -> Result<PathId, BuildError> {
         let key = u64::from(parent.0) << 32 | u64::from(symbol.0);
         if let Some(&id) = self.paths.get(&key) {
@@ -219,7 +219,7 @@ impl Builder {
         Ok(id)
     }
 
-    // LIMIT-1: take from the budget before the table grows.
+    // take from the budget before the table grows.
     fn reserve(&mut self, track: TrackId) -> Result<&mut Track, BuildError> {
         let track = self
             .tracks
@@ -282,7 +282,7 @@ impl Builder {
         self.sample(track, Kind::Intervals, Sample { at, weight, path })
     }
 
-    /// SPAN-6: the id of a label's text.
+    /// the id of a label's text.
     fn label(&mut self, text: &str) -> Result<LabelId, BuildError> {
         if let Some(&id) = self.labels.get(text) {
             return Ok(id);
@@ -297,7 +297,7 @@ impl Builder {
         Ok(id)
     }
 
-    /// SPAN-1: `symbol` was open from `range.start` to `range.end` on an
+    /// `symbol` was open from `range.start` to `range.end` on an
     /// intervals track. The samples of the track follow from its spans
     /// when the recording is done (SPAN-4).
     pub fn span(
@@ -340,14 +340,14 @@ impl Builder {
             end: range.end,
             symbol,
             label,
-            // SPAN-3: known when every span of the track is.
+            // known when every span of the track is.
             path: PathId::ROOT,
             depth: 0,
         });
         Ok(())
     }
 
-    /// SPAN-2 to SPAN-5: put the spans of every track in order, find
+    /// put the spans of every track in order, find
     /// what is around each, and derive the samples.
     fn nest_spans(&mut self) -> Result<(), BuildError> {
         for index in 0..self.tracks.len() {
@@ -383,7 +383,7 @@ impl Builder {
                             at: span.start,
                         });
                     }
-                    // SPAN-4: the one around it ran until it started.
+                    // the one around it ran until it started.
                     self.own(id, written..span.start, path)?;
                 }
                 let parent = around.map_or(PathId::ROOT, |(_, path)| path);
@@ -401,7 +401,7 @@ impl Builder {
         Ok(())
     }
 
-    /// SPAN-4: one derived sample, when the stretch is not empty.
+    /// one derived sample, when the stretch is not empty.
     fn own(&mut self, track: TrackId, range: Range<u64>, path: PathId) -> Result<(), BuildError> {
         if range.start >= range.end {
             return Ok(());
@@ -449,7 +449,7 @@ impl Builder {
         Ok(())
     }
 
-    /// TRACK-8: one delta per sample added so far, in the order added.
+    /// one delta per sample added so far, in the order added.
     pub fn thread_cpu(&mut self, track: TrackId, cpu: ThreadCpu) -> Result<(), BuildError> {
         let track = self
             .tracks
@@ -465,14 +465,14 @@ impl Builder {
         Ok(())
     }
 
-    /// CLOCK-5: a tick the recording covers without a cost to attribute.
+    /// a tick the recording covers without a cost to attribute.
     pub fn clock(&mut self, tick: u64) {
         let (first, last) = self.clock.get_or_insert((tick, tick));
         *first = (*first).min(tick);
         *last = (*last).max(tick);
     }
 
-    /// TRACK-10: the track to show when the reader names none.
+    /// the track to show when the reader names none.
     pub fn prefer(&mut self, track: TrackId) {
         self.preferred = Some(track);
     }
@@ -544,7 +544,7 @@ impl Builder {
     }
 }
 
-// CLOCK-3: by position, equal positions in input order.
+// by position, equal positions in input order.
 fn sort(track: &mut Track) -> Result<(), BuildError> {
     let Some(cpu) = &mut track.cpu else {
         track.samples.sort_by_key(|s| s.at);
@@ -563,7 +563,7 @@ fn sort(track: &mut Track) -> Result<(), BuildError> {
     Ok(())
 }
 
-// CLOCK-2: rebase every timed position on the earliest tick.
+// rebase every timed position on the earliest tick.
 fn normalize(tracks: &mut [Track], mut earliest: Option<u64>) -> Result<u64, BuildError> {
     for track in tracks.iter_mut().filter(|t| t.kind != Kind::Aggregate) {
         sort(track)?;

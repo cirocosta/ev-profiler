@@ -27,7 +27,7 @@ struct Header<'a> {
     inline: Option<&'a str>,
 }
 
-/// PERF-5: `SECONDS.FRACTION:` as nanoseconds, in integers only.
+/// `SECONDS.FRACTION:` as nanoseconds, in integers only.
 fn timestamp(token: &str) -> Option<u64> {
     let (seconds, fraction) = token.strip_suffix(':')?.split_once('.')?;
     if fraction.len() > 9 {
@@ -39,7 +39,7 @@ fn timestamp(token: &str) -> Option<u64> {
         .checked_add(count(fraction)? * scale)
 }
 
-/// PERF-5: whether a line can hold a timestamp: a digit, a colon, and
+/// whether a line can hold a timestamp: a digit, a colon, and
 /// then whitespace or the end. Every header does, and few frames do, so
 /// a frame is told from a header without reading its tokens.
 fn stamped(line: &str) -> bool {
@@ -147,7 +147,7 @@ fn frame(line: &str) -> Option<Frame<'_>> {
     })
 }
 
-/// PERF-27: the image without its directories. perf appends
+/// the image without its directories. perf appends
 /// ` (deleted)` when the file was unlinked; it is still the same module.
 fn module(image: &str) -> &str {
     let name = file_name(image);
@@ -162,7 +162,7 @@ pub(crate) fn looks_like(text: &str) -> bool {
         .is_some_and(|line| header(line).is_some())
 }
 
-/// PERF-22: every structural failure reads the same.
+/// every structural failure reads the same.
 fn not_an_event(line_number: usize) -> Flaw {
     format!(
         "expected a timestamped perf event with IP, symbol and image on line {line_number}. \
@@ -211,7 +211,7 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
         if frames.is_empty() {
             return Err(not_an_event(line_number));
         }
-        // PERF-9: perf prints the leaf first. an inlined frame belongs
+        // perf prints the leaf first. an inlined frame belongs
         // to the image of the frame it was inlined into, its caller.
         let mut path = PathId::ROOT;
         let mut image = "";
@@ -222,7 +222,7 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
                 .at(line_number)?;
             path = builder.push(path, symbol).at(line_number)?;
         }
-        // PERF-19: the idle threads share tid 0, one per CPU.
+        // the idle threads share tid 0, one per CPU.
         let idle = head.cpu.filter(|_| head.tid == 0);
         let key = (head.comm, head.id, idle, head.event);
         let track = if let Some(&track) = tracks.get(&key) {
@@ -259,7 +259,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn perf_5_a_timestamp_is_converted_in_integers() {
+    fn a_timestamp_is_converted_in_integers() {
         for (token, expected) in [
             ("12345678.000000002:", Some(12_345_678_000_000_002)),
             ("12345678.5:", Some(12_345_678_500_000_000)),
@@ -279,7 +279,7 @@ mod tests {
     }
 
     #[test]
-    fn perf_4_headers_with_and_without_cpu_period_and_inline_frame() {
+    fn headers_with_and_without_cpu_period_and_inline_frame() {
         let h = header("pool  7 51/52 [003] 12345678.000000002: 10010 cycles:u:").unwrap();
         assert_eq!(
             (h.comm, h.id, h.pid, h.tid),
@@ -336,7 +336,7 @@ mod tests {
     }
 
     #[test]
-    fn perf_7_12_13_frames_split_into_pc_symbol_and_image() {
+    fn frames_split_into_pc_symbol_and_image() {
         let parts = |line| frame(line).map(|f| (f.name.into_owned(), f.image));
         let named = |name: &str, image| Some((name.to_owned(), Some(image)));
         assert_eq!(

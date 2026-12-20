@@ -116,11 +116,11 @@ fn own(p: &Profile, costs: &Costs, name: &str) -> u64 {
 }
 
 #[test]
-fn occur_1_2_3_an_occurrence_is_a_span_of_the_name() {
+fn occur_an_occurrence_is_a_span_of_the_name() {
     let p = frames();
     assert_eq!(
         ranges(&named(&p, &[1, 2, 3, 4, 5], "frame")),
-        // OCCUR-2: the third and the fourth frame touch and are two.
+        // the third and the fourth frame touch and are two.
         [
             (1, 1, 100..200),
             (2, 1, 300..420),
@@ -128,7 +128,7 @@ fn occur_1_2_3_an_occurrence_is_a_span_of_the_name() {
             (4, 1, 520..560)
         ]
     );
-    // OCCUR-3: numbered by start over all the tracks that were asked.
+    // numbered by start over all the tracks that were asked.
     assert_eq!(
         ranges(&named(&p, &[4, 1], "paint")),
         [
@@ -145,7 +145,7 @@ fn occur_1_2_3_an_occurrence_is_a_span_of_the_name() {
 }
 
 #[test]
-fn occur_1_a_span_inside_one_of_its_name_is_not_an_occurrence() {
+fn occur_a_span_inside_one_of_its_name_is_not_an_occurrence() {
     let mut b = Builder::new("test");
     let visit = b.symbol(SymbolRef::new("visit")).unwrap();
     // the same name from another module is the same name.
@@ -196,7 +196,7 @@ fn occur_1_a_span_inside_one_of_its_name_is_not_an_occurrence() {
 }
 
 #[test]
-fn occur_2_samples_that_name_a_span_on_their_paths_are_not_occurrences() {
+fn occur_samples_that_name_a_span_on_their_paths_are_not_occurrences() {
     let mut b = Builder::new("test");
     let paint = b.symbol(SymbolRef::new("paint")).unwrap();
     let path = b.path(&[paint]).unwrap();
@@ -218,7 +218,7 @@ fn occur_2_samples_that_name_a_span_on_their_paths_are_not_occurrences() {
 }
 
 #[test]
-fn occur_4_the_label_of_an_occurrence_is_the_label_of_its_span() {
+fn occur_the_label_of_an_occurrence_is_the_label_of_its_span() {
     let p = frames();
     let label = |o: &Occurrence| o.label.map(|label| p.label(label).to_owned());
     let frames: Vec<_> = named(&p, &[1], "frame").iter().map(label).collect();
@@ -233,7 +233,7 @@ fn occur_4_the_label_of_an_occurrence_is_the_label_of_its_span() {
 }
 
 #[test]
-fn occur_5_a_choice_keeps_by_number_length_label_and_rank() {
+fn occur_a_choice_keeps_by_number_length_label_and_rank() {
     let p = frames();
     let chosen = |choice: Choice| -> Vec<usize> {
         let kept = choice.of(&p, named(&p, &[1, 4], "paint"));
@@ -288,7 +288,7 @@ fn occur_5_a_choice_keeps_by_number_length_label_and_rank() {
 }
 
 #[test]
-fn sel_10_11_windows_are_cut_ordered_and_merged_where_they_overlap() {
+fn sel_windows_are_cut_ordered_and_merged_where_they_overlap() {
     let p = frames();
     let ui = id(&p, 2);
     let whole = || Selection::track(&p, ui);
@@ -313,13 +313,13 @@ fn sel_10_11_windows_are_cut_ordered_and_merged_where_they_overlap() {
     assert_eq!(narrowed.coverage().outside, 1);
     let twice = narrowed.within(&[0..125, 126..128, 315..600]).unwrap();
     assert_eq!(twice.windows(), [120..125, 126..128, 315..320]);
-    // SEL-10: no clock, no windows.
+    // no clock, no windows.
     let heap = Selection::track(&p, id(&p, 5)).within(&[0..10]);
     assert_eq!(heap.unwrap_err(), SelectError::WindowsWithoutClock);
 }
 
 #[test]
-fn sel_12_costs_add_up_over_the_windows() {
+fn sel_costs_add_up_over_the_windows() {
     let p = frames();
     let paints: Vec<_> = named(&p, &[1], "paint")
         .into_iter()
@@ -344,7 +344,7 @@ fn sel_12_costs_add_up_over_the_windows() {
 }
 
 #[test]
-fn sel_13_an_interval_in_two_windows_is_one_sample() {
+fn sel_an_interval_in_two_windows_is_one_sample() {
     let p = frames();
     let spans = Selection::track(&p, id(&p, 1));
     // build [100,130), paint [130,190) and the frame's own [190,200).
@@ -357,7 +357,7 @@ fn sel_13_an_interval_in_two_windows_is_one_sample() {
 }
 
 #[test]
-fn cover_1_to_4_what_the_tracks_hold_of_each_window() {
+fn cover_what_the_tracks_hold_of_each_window() {
     let p = frames();
     let ui = Selection::track(&p, id(&p, 2));
     let held = |window| {
@@ -386,7 +386,7 @@ fn cover_1_to_4_what_the_tracks_hold_of_each_window() {
             weight: 150,
         }
     );
-    // COVER-3: what a second track recorded counts.
+    // what a second track recorded counts.
     let both = Selection::new(&p, &[id(&p, 2), id(&p, 3)], None).unwrap();
     let coverage = both.within(&windows).unwrap().coverage();
     assert_eq!(
@@ -394,7 +394,7 @@ fn cover_1_to_4_what_the_tracks_hold_of_each_window() {
         (3, 2, 0)
     );
     assert_eq!((coverage.samples, coverage.weight), (18, 180));
-    // COVER-2: the filter does not change what was recorded.
+    // the filter does not change what was recorded.
     let filtered = ui
         .within(&windows)
         .unwrap()
@@ -412,7 +412,7 @@ fn during(name: &str, tracks: Tracks, choice: Choice) -> Pick<'_> {
 }
 
 #[test]
-fn pick_10_11_the_spans_and_the_samples_of_one_thread() {
+fn pick_the_spans_and_the_samples_of_one_thread() {
     let p = frames();
     let numbers = |ids: &[TrackId]| ids.iter().map(|id| id.index() + 1).collect::<Vec<_>>();
     let used = |picked: &evp_query::Picked<'_>| {
@@ -455,7 +455,7 @@ fn pick_10_11_the_spans_and_the_samples_of_one_thread() {
 }
 
 #[test]
-fn pick_12_the_choice_and_what_goes_wrong() {
+fn pick_the_choice_and_what_goes_wrong() {
     let p = frames();
     let slowest = Choice {
         slowest: Some(1),
@@ -508,7 +508,7 @@ fn pick_12_the_choice_and_what_goes_wrong() {
         error.to_string(),
         "a span needs a clock. Track 5 holds weights without timestamps"
     );
-    // PICK-12: a number that no occurrence has.
+    // a number that no occurrence has.
     let numbered = Choice {
         numbers: Some(vec![2, 4]),
         ..Choice::default()
@@ -536,7 +536,7 @@ fn pick_12_the_choice_and_what_goes_wrong() {
 }
 
 #[test]
-fn json_out_13_the_selection_says_what_narrowed_it() {
+fn json_out_the_selection_says_what_narrowed_it() {
     let p = frames();
     let asked = during(
         "paint",
@@ -577,7 +577,7 @@ fn json_out_13_the_selection_says_what_narrowed_it() {
 }
 
 #[test]
-fn text_17_the_names_of_the_spans() {
+fn text_the_names_of_the_spans() {
     let p = frames();
     let names = span_names(&p, RowLimit::new(10));
     let rows: Vec<_> = names
@@ -615,7 +615,7 @@ fn text_17_the_names_of_the_spans() {
 }
 
 #[test]
-fn text_18_the_occurrences_and_what_each_holds() {
+fn text_the_occurrences_and_what_each_holds() {
     let p = frames();
     let asked = during("frame", Tracks::Default, Choice::default());
     let picked = pick(&p, &asked).unwrap();
@@ -670,7 +670,7 @@ fn spans_alone() -> Profile {
 }
 
 #[test]
-fn pick_13_spans_of_another_recording_line_up_by_one_instant() {
+fn pick_spans_of_another_recording_line_up_by_one_instant() {
     let p = frames();
     let other = spans_alone();
     // the first tick of the spans is 100, so its ticks count from there.
@@ -771,7 +771,7 @@ fn pick_13_spans_of_another_recording_line_up_by_one_instant() {
 }
 
 #[test]
-fn cover_3_a_mark_after_the_last_sample_is_not_recorded_time() {
+fn cover_a_mark_after_the_last_sample_is_not_recorded_time() {
     let mut b = Builder::new("test");
     let work = b.symbol(SymbolRef::new("work")).unwrap();
     let path = b.path(&[work]).unwrap();
@@ -794,7 +794,7 @@ fn cover_3_a_mark_after_the_last_sample_is_not_recorded_time() {
 }
 
 #[test]
-fn cover_4_sel_13_an_interval_in_two_windows_is_one_sample_held() {
+fn cover_an_interval_in_two_windows_is_one_sample_held() {
     let mut b = Builder::new("test");
     let work = b.symbol(SymbolRef::new("work")).unwrap();
     let path = b.path(&[work]).unwrap();
@@ -815,7 +815,7 @@ fn cover_4_sel_13_an_interval_in_two_windows_is_one_sample_held() {
 }
 
 #[test]
-fn pick_11_ties_among_the_threads_of_the_span_go_to_the_most_marks() {
+fn pick_ties_among_the_threads_of_the_span_go_to_the_most_marks() {
     let mut b = Builder::new("test");
     let paint = b.symbol(SymbolRef::new("paint")).unwrap();
     let f = b.symbol(SymbolRef::new("f")).unwrap();
@@ -842,7 +842,7 @@ fn pick_11_ties_among_the_threads_of_the_span_go_to_the_most_marks() {
 }
 
 #[test]
-fn pick_10_occurrences_outside_the_range_are_counted_one_by_one() {
+fn pick_occurrences_outside_the_range_are_counted_one_by_one() {
     let mut b = Builder::new("test");
     let paint = b.symbol(SymbolRef::new("paint")).unwrap();
     let f = b.symbol(SymbolRef::new("f")).unwrap();

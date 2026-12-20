@@ -59,7 +59,7 @@ pub struct TreeRow<'a> {
     pub omitted: Omitted,
 }
 
-/// TEXT-12: the call tree in depth-first order, heaviest child first.
+/// the call tree in depth-first order, heaviest child first.
 pub fn tree<'a>(profile: &'a Profile, costs: &Costs, cut: Cut) -> Tree<'a> {
     let mut tree = Tree {
         min_weight: cut.min_weight,
@@ -117,7 +117,7 @@ pub struct CallerRow<'a> {
     pub omitted: Omitted,
 }
 
-/// TEXT-13: functions with a cost of their own and, under each, the
+/// functions with a cost of their own and, under each, the
 /// chains of callers. `starts` says which functions may start a chain
 /// (CMD-10).
 pub fn callers<'a>(

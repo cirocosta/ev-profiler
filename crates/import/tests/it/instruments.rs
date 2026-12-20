@@ -145,7 +145,7 @@ const EXPORT: &str = "xcrun xctrace export --input FILE.trace --xpath \
 // ---- a row becomes a record ----
 
 #[test]
-fn xml_14_21_23_31_42_the_complete_row_becomes_one_point() {
+fn xml_the_complete_row_becomes_one_point() {
     let p = decode("capture.xml", table(ROW).as_bytes(), &Options::default()).unwrap();
     assert_eq!(p.format(), "instruments");
     let [t] = p.tracks() else { panic!() };
@@ -153,14 +153,14 @@ fn xml_14_21_23_31_42_the_complete_row_becomes_one_point() {
         (t.name(), t.kind(), t.unit(), t.event()),
         ("Main (0x1) (demo, pid: 6)", Kind::Points, Unit::Time, None)
     );
-    // XML-15: 2^53 + 1 stays exact.
+    // 2^53 + 1 stays exact.
     assert_eq!((p.origin(), p.duration()), (9_007_199_254_740_993, 1));
-    // XML-23: outermost first, and the repeated frame stays.
+    // outermost first, and the repeated frame stays.
     assert_eq!(
         rows(&p, t),
         [(0, vec!["start", "paint<T>", "paint<T>"], 1_000_001)]
     );
-    // XML-42: the binary is the module and the source is the file,
+    // the binary is the module and the source is the file,
     // both without directories. the line is not part of the symbol.
     assert_eq!(
         symbols(&p),
@@ -181,7 +181,7 @@ fn xml_14_21_23_31_42_the_complete_row_becomes_one_point() {
 }
 
 #[test]
-fn xml_18_27_35_references_share_values_and_the_clock_starts_at_the_first_sample() {
+fn xml_references_share_values_and_the_clock_starts_at_the_first_sample() {
     let p = read(&table(&format!("{ROW}\n{MORE}"))).unwrap();
     assert_eq!(p.origin(), 9_007_199_254_740_992);
     let [main, ui] = p.tracks() else { panic!() };
@@ -208,7 +208,7 @@ fn xml_18_27_35_references_share_values_and_the_clock_starts_at_the_first_sample
         .collect();
     assert!(paths.iter().all(|&path| path == paths[0]));
     assert_eq!((p.symbols().len(), p.path_count()), (2, 4));
-    // XML-46: the process of the second thread came by reference.
+    // the process of the second thread came by reference.
     assert_eq!(
         (ui.thread().pid, ui.thread().tid, &*ui.thread().process),
         (Some(6), None, "demo")
@@ -216,7 +216,7 @@ fn xml_18_27_35_references_share_values_and_the_clock_starts_at_the_first_sample
 }
 
 #[test]
-fn xml_35_equal_times_keep_document_order() {
+fn xml_equal_times_keep_document_order() {
     let rows_in = r#"<row><sample-time id="1">5</sample-time><thread id="2" fmt="t"/><weight id="3">1</weight><backtrace><frame name="b"/></backtrace></row>
 <row><sample-time ref="1"/><thread ref="2"/><weight ref="3"/><backtrace><frame name="a"/></backtrace></row>
 <row><sample-time>3</sample-time><thread ref="2"/><weight ref="3"/><backtrace><frame name="c"/></backtrace></row>"#;
@@ -228,7 +228,7 @@ fn xml_35_equal_times_keep_document_order() {
 }
 
 #[test]
-fn xml_25_36_48_a_sample_without_frames_is_no_stack() {
+fn xml_a_sample_without_frames_is_no_stack() {
     let p = read(&table(BARE)).unwrap();
     let [t] = p.tracks() else { panic!() };
     assert_eq!((t.name(), t.total()), ("Thread 5 \u{b7} demo", 5));
@@ -250,7 +250,7 @@ fn xml_25_36_48_a_sample_without_frames_is_no_stack() {
     assert_eq!((t.thread().pid, t.thread().tid), (None, Some(5)));
 
     // a stack element without frames, in each of its shapes, and
-    // XML-48: a sentinel wherever it stands in the row.
+    // a sentinel wherever it stands in the row.
     let bare = [
         "<tagged-backtrace/>",
         "<tagged-backtrace id=\"9\">\n</tagged-backtrace>",
@@ -279,7 +279,7 @@ fn xml_25_36_48_a_sample_without_frames_is_no_stack() {
 }
 
 #[test]
-fn xml_20_26_what_a_row_must_hold() {
+fn xml_what_a_row_must_hold() {
     let whole = "<row><sample-time>1</sample-time><thread fmt=\"t\"/><weight>1</weight>\
                  <backtrace><frame name=\"f\"/></backtrace></row>";
     assert!(read(&table(whole)).is_ok());
@@ -290,7 +290,7 @@ fn xml_20_26_what_a_row_must_hold() {
         "<weight>1</weight>",
     ] {
         assert_eq!(error(&table(&change(whole, column, ""))), needs, "{column}");
-        // XML-48: a sentinel stands for a missing stack and nothing else.
+        // a sentinel stands for a missing stack and nothing else.
         let absent = change(whole, column, "<sentinel/>");
         assert_eq!(error(&table(&absent)), needs, "{column}");
         let twice = change(whole, column, &format!("{column}{column}"));
@@ -305,7 +305,7 @@ fn xml_20_26_what_a_row_must_hold() {
         error(&table(&format!("{whole}\n{bare}"))),
         "a sample without a backtrace at line 5, column 1"
     );
-    // XML-20, XML-47: a second stack, whatever its element and content.
+    // a second stack, whatever its element and content.
     for second in [
         "<backtrace/>",
         "<tagged-backtrace/>",
@@ -326,7 +326,7 @@ fn xml_20_26_what_a_row_must_hold() {
 }
 
 #[test]
-fn xml_22_a_weight_of_zero_fails_the_import() {
+fn xml_a_weight_of_zero_fails_the_import() {
     let zero = change(&table(ROW), ">1000001</weight>", ">0</weight>");
     let failed = read(&zero).unwrap_err();
     assert_eq!(
@@ -344,7 +344,7 @@ fn xml_22_a_weight_of_zero_fails_the_import() {
 }
 
 #[test]
-fn xml_15_numbers_are_unsigned_integers_of_64_bits() {
+fn xml_numbers_are_unsigned_integers_of_64_bits() {
     let sample = |time: &str, weight: &str, tid: &str, pid: &str| {
         table(&format!(
             "<row><sample-time>{time}</sample-time><thread fmt=\"t\"><tid>{tid}</tid>\
@@ -405,7 +405,7 @@ fn xml_15_numbers_are_unsigned_integers_of_64_bits() {
 // ---- threads become tracks ----
 
 #[test]
-fn xml_28_46_track_names_come_from_the_thread_and_its_process() {
+fn xml_track_names_come_from_the_thread_and_its_process() {
     let thread = |fmt: Option<&str>, tid: Option<u64>, process: Option<&str>| {
         let mut text = String::from("<thread");
         if let Some(fmt) = fmt {
@@ -476,7 +476,7 @@ fn xml_28_46_track_names_come_from_the_thread_and_its_process() {
 }
 
 #[test]
-fn xml_27_30_each_thread_definition_is_a_track_in_document_order() {
+fn xml_each_thread_definition_is_a_track_in_document_order() {
     let sample = |thread: &str| {
         format!(
             "<row><sample-time>1</sample-time>{thread}<weight>1</weight>\
@@ -506,7 +506,7 @@ fn xml_27_30_each_thread_definition_is_a_track_in_document_order() {
 }
 
 #[test]
-fn xml_29_a_thread_has_one_tid_and_one_process() {
+fn xml_a_thread_has_one_tid_and_one_process() {
     let thread = |inside: &str| {
         table(&format!(
             "<row><sample-time>1</sample-time><thread fmt=\"t\">{inside}</thread>\
@@ -555,7 +555,7 @@ fn xml_29_a_thread_has_one_tid_and_one_process() {
 // ---- frames become symbols ----
 
 #[test]
-fn xml_31_42_a_frame_is_named_by_its_name_or_its_address() {
+fn xml_a_frame_is_named_by_its_name_or_its_address() {
     let frames = r#"<frame name="visit" addr="0x1"><binary name="demo"/></frame>
 <frame name="" addr="0x123"><binary name="/usr/lib/libdemo.dylib" path="/elsewhere/other"/></frame>
 <frame addr="0x456"/>
@@ -591,7 +591,7 @@ fn xml_31_42_a_frame_is_named_by_its_name_or_its_address() {
 }
 
 #[test]
-fn xml_32_52_full_paths_tell_files_apart_and_never_reach_the_profile() {
+fn xml_full_paths_tell_files_apart_and_never_reach_the_profile() {
     let visit = |source: &str| {
         stack(&format!(
             "<frame name=\"visit\"><binary name=\"/opt/bin/demo\"/>\
@@ -623,7 +623,7 @@ fn xml_32_52_full_paths_tell_files_apart_and_never_reach_the_profile() {
     for private in ["/a/", "/b/", "/opt", "/mod.c"] {
         assert!(!printed.contains(private), "{private}");
     }
-    // XML-52: a path without a file name is no source at all.
+    // a path without a file name is no source at all.
     let p = read(&table(
         &[
             visit("<path>/a/</path>"),
@@ -637,7 +637,7 @@ fn xml_32_52_full_paths_tell_files_apart_and_never_reach_the_profile() {
 }
 
 #[test]
-fn xml_33_51_a_source_has_one_path_and_a_frame_one_binary_and_one_source() {
+fn xml_a_source_has_one_path_and_a_frame_one_binary_and_one_source() {
     let frame = |inside: &str| table(&stack(&format!("<frame name=\"f\">{inside}</frame>")));
     assert!(read(&frame("<source><path>/a.c</path></source>")).is_ok());
     // an element that is not read does not count.
@@ -677,7 +677,7 @@ fn xml_33_51_a_source_has_one_path_and_a_frame_one_binary_and_one_source() {
 }
 
 #[test]
-fn xml_34_43_equal_frames_are_one_symbol_and_names_are_demangled() {
+fn xml_equal_frames_are_one_symbol_and_names_are_demangled() {
     let frames = r#"<frame id="1" name="visit" addr="0x10"><binary id="5" name="demo"/><source line="3"><path id="6">/s/v.c</path></source></frame>
 <frame id="2" name="visit" addr="0x20"><binary name="/bin/demo"/><source line="9"><path>/s/v.c</path></source></frame>
 <frame id="3" name="_ZN3foo3bar17h0123456789abcdefE" addr="0x30"><binary ref="5"/></frame>
@@ -697,7 +697,7 @@ fn xml_34_43_equal_frames_are_one_symbol_and_names_are_demangled() {
 }
 
 #[test]
-fn xml_24_a_backtrace_holds_1024_frames() {
+fn xml_a_backtrace_holds_1024_frames() {
     let deep = |frames: usize| {
         let more = "<frame ref=\"1\"/>".repeat(frames - 1);
         read(&table(&stack(&format!(
@@ -738,7 +738,7 @@ fn xml_24_a_backtrace_holds_1024_frames() {
 }
 
 #[test]
-fn xml_47_the_stack_is_a_backtrace_a_tagged_backtrace_or_one_in_the_other() {
+fn xml_the_stack_is_a_backtrace_a_tagged_backtrace_or_one_in_the_other() {
     let frames = "<frame name=\"leaf\"/><frame name=\"root\"/>";
     for shape in [
         format!("<tagged-backtrace id=\"9\">{frames}</tagged-backtrace>"),
@@ -782,7 +782,7 @@ fn xml_47_the_stack_is_a_backtrace_a_tagged_backtrace_or_one_in_the_other() {
 // ---- ids and references ----
 
 #[test]
-fn xml_17_18_every_element_can_be_defined_once_and_referenced() {
+fn xml_every_element_can_be_defined_once_and_referenced() {
     let p = read(&table(REFS)).unwrap();
     assert_eq!(
         track_names(&p),
@@ -824,7 +824,7 @@ fn xml_17_18_every_element_can_be_defined_once_and_referenced() {
 }
 
 #[test]
-fn xml_18_45_a_reference_that_is_used_must_resolve_to_its_own_element() {
+fn xml_a_reference_that_is_used_must_resolve_to_its_own_element() {
     let sample = "<sample-time ref=\"1\"/><thread ref=\"2\"/><weight ref=\"6\"/>";
     let used = |element: &str, id: u32| {
         let reference = format!("<{element} ref=\"{id}\"/>");
@@ -900,7 +900,7 @@ fn xml_18_45_a_reference_that_is_used_must_resolve_to_its_own_element() {
 }
 
 #[test]
-fn xml_18_a_reference_has_one_attribute_and_no_content() {
+fn xml_a_reference_has_one_attribute_and_no_content() {
     let base = table(ROW);
     for reference in [
         "<frame ref=\"10\" id=\"14\"/>",
@@ -931,9 +931,9 @@ fn xml_18_a_reference_has_one_attribute_and_no_content() {
 }
 
 #[test]
-fn xml_16_17_ids_are_32_bit_numbers_that_are_defined_once() {
+fn xml_ids_are_32_bit_numbers_that_are_defined_once() {
     let base = table(ROW);
-    // XML-16: ids may be sparse.
+    // ids may be sparse.
     for id in ["4294967295", "0", "500000000", "0013"] {
         let p = read(&change(
             &base,
@@ -943,7 +943,7 @@ fn xml_16_17_ids_are_32_bit_numbers_that_are_defined_once() {
         .unwrap();
         assert_eq!(p.tracks()[0].total(), 1_000_001, "{id}");
     }
-    // XML-17: one namespace for all elements.
+    // one namespace for all elements.
     for taken in ["10", "1", "2", "3", "4", "5", "8", "11", "12", "011"] {
         assert_eq!(
             error(&change(
@@ -987,7 +987,7 @@ fn xml_16_17_ids_are_32_bit_numbers_that_are_defined_once() {
             "{attribute} {bad}"
         );
     }
-    // XML-50: an attribute that is read stands once.
+    // an attribute that is read stands once.
     for twice in ["id=\"13\" id=\"14\"", "name=\"a\" id=\"13\" name=\"a\""] {
         let text = change(&base, "<frame id=\"13\"", &format!("<frame {twice}"));
         assert!(
@@ -998,7 +998,7 @@ fn xml_16_17_ids_are_32_bit_numbers_that_are_defined_once() {
 }
 
 #[test]
-fn xml_44_45_what_is_not_used_cannot_fail_the_import() {
+fn xml_what_is_not_used_cannot_fail_the_import() {
     // the ids of unknown elements repeat, collide and dangle.
     let columns = r#"<core id="1" fmt="CPU 1">1</core><core id="1">1</core><core ref="1"/>
 <core ref="777"/><thread-state ref="2" id="2" fmt="x">Running</thread-state>
@@ -1019,7 +1019,7 @@ fn xml_44_45_what_is_not_used_cannot_fail_the_import() {
         rows(&p, &p.tracks()[0]),
         [(0, vec!["f"], 1), (0, vec!["f"], 1)]
     );
-    // XML-44: what an unknown element holds is still read and
+    // what an unknown element holds is still read and
     // registered, so a later reference to it resolves.
     let wrapped = "<row><sample-time>5</sample-time><thread fmt=\"t\"/><weight>1</weight>\
                    <other-stack id=\"1\"><frame id=\"77\" name=\"shared\"><binary id=\"78\" name=\"b\"/>\
@@ -1044,7 +1044,7 @@ fn xml_44_45_what_is_not_used_cannot_fail_the_import() {
 // ---- the document ----
 
 #[test]
-fn xml_3_8_39_messages_name_the_export_command() {
+fn xml_messages_name_the_export_command() {
     let expected = format!(
         "expected an xctrace XML export of a Time Profiler table. Export one with: {EXPORT}"
     );
@@ -1080,7 +1080,7 @@ fn xml_3_8_39_messages_name_the_export_command() {
             document("<node><schema name=\"Time-Profile\"/></node>"),
             &none,
         ),
-        // XML-54: the name as written.
+        // the name as written.
         (
             document("<node><schema name=\"time&#45;profile\"/></node>"),
             &none,
@@ -1110,8 +1110,8 @@ fn xml_3_8_39_messages_name_the_export_command() {
 }
 
 #[test]
-fn xml_4_5_6_7_only_rows_after_a_time_profile_schema_are_read() {
-    // XML-7: the rows of other tables are passed over: nothing in them
+fn xml_only_rows_after_a_time_profile_schema_are_read() {
+    // the rows of other tables are passed over: nothing in them
     // is registered or checked.
     let other = r#"<row><sample-time id="1">x</sample-time><frame ref="99" id="1"/><thread/>
 <weight id="8">0</weight><frame id="10" name="&unknown;"/><frame id="10"/></row>"#;
@@ -1124,7 +1124,7 @@ fn xml_4_5_6_7_only_rows_after_a_time_profile_schema_are_read() {
     let p = read(&text).unwrap();
     assert_eq!(p.tracks()[0].total(), 1_000_001);
 
-    // XML-6: the nearest schema before a row decides. a node with two
+    // the nearest schema before a row decides. a node with two
     // time-profile schemas is one table.
     let several = document(&format!(
         "<node><schema name=\"x\"/>{other}<schema name=\"time-profile\"/>{ROW}\
@@ -1145,7 +1145,7 @@ fn xml_4_5_6_7_only_rows_after_a_time_profile_schema_are_read() {
         let text = format!("<trace-query-result>\n {child}</trace-query-result>");
         assert_eq!(error(&text), "invalid XML at line 2, column 2", "{child}");
     }
-    // XML-5: a schema or a row anywhere else.
+    // a schema or a row anywhere else.
     for (rows_in, column) in [
         ("<info><row/></info>", 7),
         ("<info><schema/></info>", 7),
@@ -1175,9 +1175,9 @@ fn xml_4_5_6_7_only_rows_after_a_time_profile_schema_are_read() {
 }
 
 #[test]
-fn xml_2_9_11_12_13_41_what_the_document_may_hold() {
+fn xml_what_the_document_may_hold() {
     let base = table(ROW);
-    // XML-2: byte order marks in front, also when the caller left them.
+    // byte order marks in front, also when the caller left them.
     let marked = format!("\u{feff}\u{feff}{base}");
     assert_eq!(read(&marked).unwrap().tracks()[0].total(), 1_000_001);
     assert!(
@@ -1196,7 +1196,7 @@ fn xml_2_9_11_12_13_41_what_the_document_may_hold() {
         ),
         Err(ImportError::NotText)
     ));
-    // XML-13: comments and processing instructions anywhere, and an
+    // comments and processing instructions anywhere, and an
     // empty-element tag for an element with an end tag.
     let dressed = base
         .replace("<row>", "<!-- a row --><row><?pi <row> ?>")
@@ -1267,7 +1267,7 @@ fn xml_2_9_11_12_13_41_what_the_document_may_hold() {
     ] {
         assert_eq!(error(&text), message, "{message}");
     }
-    // XML-9: what is not read is not unescaped, so it cannot fail.
+    // what is not read is not unescaped, so it cannot fail.
     let unread = base
         .replace("path=\"/private/bin/demo\"", "path=\"&unknown; &\"")
         .replace(">Running<", ">&unknown; & running<")
@@ -1282,7 +1282,7 @@ fn xml_2_9_11_12_13_41_what_the_document_may_hold() {
 }
 
 #[test]
-fn xml_10_at_most_32_elements_are_open() {
+fn xml_at_most_32_elements_are_open() {
     // the root, the node, the row and 29 more.
     let nested = |depth: usize| {
         table(&row(&format!(
@@ -1314,7 +1314,7 @@ fn xml_10_at_most_32_elements_are_open() {
 }
 
 #[test]
-fn xml_55_rows_that_no_schema_describes_are_refused() {
+fn xml_rows_that_no_schema_describes_are_refused() {
     let unnamed = format!(
         "a table without a schema. Only the first table of an export says what it holds, so \
          export one table of one run with: {EXPORT}"
@@ -1342,7 +1342,7 @@ fn xml_55_rows_that_no_schema_describes_are_refused() {
 // ---- limits ----
 
 #[test]
-fn xml_37_49_what_one_element_may_hold() {
+fn xml_what_one_element_may_hold() {
     let attributes = |count: usize| {
         (0..count).fold(String::new(), |mut all, n| {
             write!(all, " a{n}=\"{n}\"").unwrap();
@@ -1425,7 +1425,7 @@ fn xml_37_49_what_one_element_may_hold() {
 }
 
 #[test]
-fn xml_37_49_half_a_million_binaries_and_no_more() {
+fn xml_half_a_million_binaries_and_no_more() {
     // the id and byte budgets are pinned beside the decoder, on
     // smaller sizes: a document that fills them takes seconds to read.
     let binaries = |count: u32| {
@@ -1444,7 +1444,7 @@ fn xml_37_49_half_a_million_binaries_and_no_more() {
 }
 
 #[test]
-fn xml_37_the_limits_of_the_model_apply() {
+fn xml_the_limits_of_the_model_apply() {
     let text = table(&format!("{ROW}\n{MORE}"));
     for (limits, message) in [
         (
@@ -1510,7 +1510,7 @@ fn xml_37_the_limits_of_the_model_apply() {
 // ---- trust ----
 
 #[test]
-fn xml_38_40_messages_hold_no_text_of_the_input() {
+fn xml_messages_hold_no_text_of_the_input() {
     let long = "s3cret".repeat(60_000);
     let mut inputs = Vec::new();
     for secret in ["s3cret", &long] {
@@ -1642,7 +1642,7 @@ impl Random {
 }
 
 #[test]
-fn xml_11_12_38_cut_and_damaged_documents_fail_without_a_panic() {
+fn xml_cut_and_damaged_documents_fail_without_a_panic() {
     // the bytes that markup is made of, and a few that are not text.
     const MARKUP: &[u8] = b"<>/=\"'&;!?-[] \n#x019aefrt\0\xff\xc3";
     let started = Instant::now();
@@ -1651,7 +1651,7 @@ fn xml_11_12_38_cut_and_damaged_documents_fail_without_a_panic() {
     for text in valid() {
         assert!(read(&text).is_ok());
         let bytes = text.as_bytes();
-        // XML-12: every cut. only one that loses nothing but trailing
+        // every cut. only one that loses nothing but trailing
         // whitespace is still a document.
         let whole = text.trim_end().len();
         for cut in 0..bytes.len() {
@@ -1691,7 +1691,7 @@ fn xml_11_12_38_cut_and_damaged_documents_fail_without_a_panic() {
 }
 
 #[test]
-fn xml_17_21_a_long_table_is_read_row_by_row() {
+fn xml_a_long_table_is_read_row_by_row() {
     // the shape of a real export: each row defines its sample time and
     // refers to the rest. every 16th row defines a new backtrace.
     let mut text = table(ROW);
@@ -1781,7 +1781,7 @@ fn marks<'a>(p: &'a Profile, t: &Track) -> Vec<(u64, &'a str)> {
         .collect()
 }
 
-/// SIGNPOST-8: the spans of a track: where each starts, its name and
+/// the spans of a track: where each starts, its name and
 /// what its begin said.
 fn labels<'a>(p: &'a Profile, t: &Track) -> Vec<(u64, &'a str, Option<&'a str>)> {
     t.spans()
@@ -1806,7 +1806,7 @@ fn frame() -> Vec<String> {
 }
 
 #[test]
-fn signpost_1_4_5_8_intervals_become_spans_that_nest() {
+fn signpost_intervals_become_spans_that_nest() {
     let p = read(&signposts(&frame())).unwrap();
     // the threads that the rows define hold no samples and are dropped.
     assert_eq!(track_names(&p), [SIGNPOSTS]);
@@ -1814,7 +1814,7 @@ fn signpost_1_4_5_8_intervals_become_spans_that_nest() {
     assert_eq!((t.kind(), t.unit()), (Kind::Intervals, Unit::Time));
     assert_eq!((t.thread().pid, t.thread().tid), (Some(6), Some(1)));
     assert_eq!(&*t.thread().process, "demo");
-    // SIGNPOST-5: each stretch belongs to the innermost interval. the
+    // each stretch belongs to the innermost interval. the
     // clock starts at the first signpost.
     assert_eq!(
         rows(&p, t),
@@ -1825,7 +1825,7 @@ fn signpost_1_4_5_8_intervals_become_spans_that_nest() {
             (90, vec!["frame"], 10),
         ]
     );
-    // SIGNPOST-8: what the begin says is the label of its span, and of
+    // what the begin says is the label of its span, and of
     // no other span that starts with it.
     assert_eq!(
         labels(&p, t),
@@ -1836,7 +1836,7 @@ fn signpost_1_4_5_8_intervals_become_spans_that_nest() {
         ]
     );
     assert_eq!(marks(&p, t), []);
-    // SIGNPOST-10, XML-36: no time profile, no note about one.
+    // no time profile, no note about one.
     assert_eq!(
         p.notes(),
         ["Signposts appear as spans on the tracks named signposts (3 intervals)."]
@@ -1845,7 +1845,7 @@ fn signpost_1_4_5_8_intervals_become_spans_that_nest() {
 }
 
 #[test]
-fn signpost_1_6_12_xml_56_two_exports_of_one_run_in_one_file() {
+fn signpost_two_exports_of_one_run_in_one_file() {
     // the second table of an export has no schema, and here it repeats
     // the first by reference, as the export of a real run does.
     let numbered: Vec<String> = frame()
@@ -1878,19 +1878,19 @@ fn signpost_1_6_12_xml_56_two_exports_of_one_run_in_one_file() {
         assert_eq!(names, ["Main \u{b7} demo (6)", SIGNPOSTS], "{text}");
         let spans = p.tracks().iter().find(|t| t.name() == SIGNPOSTS).unwrap();
         let points = p.tracks().iter().find(|t| t.name() != SIGNPOSTS).unwrap();
-        // SIGNPOST-6: every signpost is there twice and counts once.
+        // every signpost is there twice and counts once.
         assert_eq!(spans.samples().len(), 4);
         assert_eq!(spans.total(), 100);
-        // SIGNPOST-2: the spans and the samples are of one thread, on
+        // the spans and the samples are of one thread, on
         // one clock.
         assert_eq!(spans.thread(), points.thread());
         assert_eq!(rows(&p, points), [(50, vec!["f"], 7), (60, vec!["f"], 7)]);
-        // SIGNPOST-12: the stacks are what a question is asked of.
+        // the stacks are what a question is asked of.
         let preferred = p.preferred().map(|id| p.track(id).name());
         assert_eq!(preferred, Some("Main \u{b7} demo (6)"));
         assert_eq!(p.notes().len(), 2);
     }
-    // XML-56: an export after the first may be empty, and two time
+    // an export after the first may be empty, and two time
     // profiles are still one too many.
     let p = read(&format!("{}<trace-query-result/>", table(ROW))).unwrap();
     assert_eq!(p.tracks().len(), 1);
@@ -1916,7 +1916,7 @@ fn signpost_1_6_12_xml_56_two_exports_of_one_run_in_one_file() {
 }
 
 #[test]
-fn signpost_4_5_begins_and_ends_pair_by_identifier_and_name() {
+fn signpost_begins_and_ends_pair_by_identifier_and_name() {
     // the same name twice on one identifier: the last to begin ends
     // first.
     let nested = [
@@ -1991,7 +1991,7 @@ fn signpost_4_5_begins_and_ends_pair_by_identifier_and_name() {
 }
 
 #[test]
-fn signpost_7_8_names_messages_and_events() {
+fn signpost_names_messages_and_events() {
     let rows = [
         post(5, MAIN, "Event", 0, "clock", "uptime_ns=94,977"),
         post(10, MAIN, "Begin", 1, " ", "a &lt;b&gt;"),
@@ -2007,9 +2007,9 @@ fn signpost_7_8_names_messages_and_events() {
     let [main, worker] = p.tracks() else {
         panic!("two tracks")
     };
-    // SIGNPOST-7: an interval without a name has one.
+    // an interval without a name has one.
     assert_eq!(self::rows(&p, main), [(5, vec!["[no name]"], 10)]);
-    // SIGNPOST-8: an event is a mark, with what it says after its name.
+    // an event is a mark, with what it says after its name.
     assert_eq!(
         marks(&p, main),
         [(0, "clock: uptime_ns=94,977"), (10, "tick")]
@@ -2025,7 +2025,7 @@ fn signpost_7_8_names_messages_and_events() {
 }
 
 #[test]
-fn signpost_5_intervals_that_touch_are_two_whatever_the_order_of_the_instant() {
+fn signpost_intervals_that_touch_are_two_whatever_the_order_of_the_instant() {
     // two frames back to back on one identifier: the second begins at
     // the tick where the first ends. the export writes the two rows of
     // that tick in either order.
@@ -2075,7 +2075,7 @@ fn signpost_5_intervals_that_touch_are_two_whatever_the_order_of_the_instant() {
 }
 
 #[test]
-fn signpost_4_an_end_closes_the_begin_of_its_own_thread() {
+fn signpost_an_end_closes_the_begin_of_its_own_thread() {
     // two threads use one identifier and one name, and their intervals
     // cross.
     let rows = [
@@ -2117,7 +2117,7 @@ fn signpost_4_an_end_closes_the_begin_of_its_own_thread() {
 }
 
 #[test]
-fn signpost_1_xml_7_tables_are_told_apart_by_their_schema_wherever_they_stand() {
+fn signpost_tables_are_told_apart_by_their_schema_wherever_they_stand() {
     let frame = frame().join("\n");
     let other = node("os-log", "<row><time>1</time></row>");
     for text in [
@@ -2132,7 +2132,7 @@ fn signpost_1_xml_7_tables_are_told_apart_by_their_schema_wherever_they_stand() 
 }
 
 #[test]
-fn signpost_8_what_is_not_shown_is_not_kept_as_a_function() {
+fn signpost_what_is_not_shown_is_not_kept_as_a_function() {
     let mut rows = Vec::new();
     for i in 0..20u64 {
         rows.push(post(100 + i * 10, MAIN, "Begin", 1, "frame", ""));
@@ -2159,7 +2159,7 @@ fn signpost_8_what_is_not_shown_is_not_kept_as_a_function() {
 }
 
 #[test]
-fn signpost_4_5_any_order_of_rows_gives_the_intervals_that_were_made() {
+fn signpost_any_order_of_rows_gives_the_intervals_that_were_made() {
     let mut random = Random(0x0BAD_5EED_1234_5678);
     for round in 0..500 {
         let count = 1 + random.below(14);
@@ -2210,7 +2210,7 @@ fn signpost_4_5_any_order_of_rows_gives_the_intervals_that_were_made() {
 }
 
 #[test]
-fn signpost_9_10_what_does_not_pair_is_left_out_and_counted() {
+fn signpost_what_does_not_pair_is_left_out_and_counted() {
     let rows = [
         post(0, MAIN, "Begin", 1, "open", ""),
         post(10, MAIN, "End", 1, "never began", ""),
@@ -2238,7 +2238,7 @@ fn signpost_9_10_what_does_not_pair_is_left_out_and_counted() {
 }
 
 #[test]
-fn signpost_11_intervals_cross_eight_deep_and_no_deeper() {
+fn signpost_intervals_cross_eight_deep_and_no_deeper() {
     let mut rows = Vec::new();
     for i in 0..10 {
         rows.push(post(i, MAIN, "Begin", i, "a", ""));
@@ -2264,7 +2264,7 @@ fn signpost_11_intervals_cross_eight_deep_and_no_deeper() {
 }
 
 #[test]
-fn signpost_3_what_a_row_must_hold() {
+fn signpost_what_a_row_must_hold() {
     let good = post(1, MAIN, "Begin", 1, "a", "");
     let missing = "a signpost without an event-time, a thread, an event-type or a name";
     for (from, to, message) in [

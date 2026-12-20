@@ -27,10 +27,10 @@ pub enum BuildError {
     ClockOverflow,
     /// two intervals on one track cover the same tick.
     Overlap { track: String, at: u64 },
-    /// SPAN-2: a span that starts inside another and ends after it.
+    /// a span that starts inside another and ends after it.
     /// `at` is where it starts, on the clock of the recording.
     Crossing { track: String, at: u64 },
-    /// SPAN-1: a track was given spans and samples.
+    /// a track was given spans and samples.
     SpansAndSamples { track: String },
     /// a mark on a track that has no clock.
     MarkWithoutClock,

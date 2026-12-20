@@ -7,7 +7,7 @@ use evp_model::Profile;
 use serde::Serialize;
 use std::cmp::Reverse;
 
-/// TEXT-17: one name of a span and its occurrences together.
+/// one name of a span and its occurrences together.
 #[derive(Clone, Debug, Serialize)]
 pub struct SpanName<'a> {
     pub name: &'a str,
@@ -25,7 +25,7 @@ pub struct SpanNames<'a> {
     pub total: usize,
 }
 
-/// TEXT-17: the names of the spans of the recording, the one with the
+/// the names of the spans of the recording, the one with the
 /// most time first.
 pub fn span_names(profile: &Profile, limit: RowLimit) -> SpanNames<'_> {
     let mut names: Vec<SpanName<'_>> = evp_analysis::spans::names(profile)
@@ -45,7 +45,7 @@ pub fn span_names(profile: &Profile, limit: RowLimit) -> SpanNames<'_> {
     SpanNames { names, total }
 }
 
-/// TEXT-18: one occurrence and what the selected tracks hold of it.
+/// one occurrence and what the selected tracks hold of it.
 #[derive(Clone, Debug, Serialize)]
 pub struct SpanRow {
     pub number: usize,
@@ -63,7 +63,7 @@ pub struct SpanRows {
     pub total: usize,
 }
 
-/// TEXT-18: the occurrences that a selection was narrowed to, with
+/// the occurrences that a selection was narrowed to, with
 /// what its tracks hold of each before the filter.
 pub fn span_rows(picked: &Picked<'_>, limit: RowLimit) -> SpanRows {
     let selection = &picked.selection;

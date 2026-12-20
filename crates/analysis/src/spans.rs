@@ -7,14 +7,14 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::ops::Range;
 
-/// OCCUR-1: one time the span was open.
+/// one time the span was open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Occurrence {
-    /// OCCUR-3: from 1, in order of start.
+    /// from 1, in order of start.
     pub number: usize,
     pub track: TrackId,
     pub range: Range<u64>,
-    /// OCCUR-4: what the recording says of this one.
+    /// what the recording says of this one.
     pub label: Option<LabelId>,
 }
 
@@ -24,7 +24,7 @@ impl Occurrence {
     }
 }
 
-/// OCCUR-1 to OCCUR-4: the occurrences of the spans named `name` on
+/// the occurrences of the spans named `name` on
 /// `tracks`, in order of start.
 pub fn occurrences(profile: &Profile, tracks: &[TrackId], name: &str) -> Vec<Occurrence> {
     let named: Vec<bool> = profile
@@ -34,7 +34,7 @@ pub fn occurrences(profile: &Profile, tracks: &[TrackId], name: &str) -> Vec<Occ
         .collect();
     let mut found = Vec::new();
     for &id in tracks {
-        // OCCUR-1: spans are in order of start, the outer first, so a
+        // spans are in order of start, the outer first, so a
         // span inside a named one starts before that one ends.
         let mut inside_until = 0;
         for span in profile.track(id).spans() {
@@ -50,7 +50,7 @@ pub fn occurrences(profile: &Profile, tracks: &[TrackId], name: &str) -> Vec<Occ
             });
         }
     }
-    // OCCUR-3: tracks were walked in the order given, and the sort
+    // tracks were walked in the order given, and the sort
     // keeps that order among equal starts.
     found.sort_by_key(|occurrence| occurrence.range.start);
     for (i, occurrence) in found.iter_mut().enumerate() {
@@ -75,11 +75,11 @@ pub struct NameSummary<'p> {
     inside_until: u64,
 }
 
-/// OCCUR-1, OCCUR-2: every name that has an occurrence in the
+/// every name that has an occurrence in the
 /// recording, in the order the names are first met.
 pub fn names(profile: &Profile) -> Vec<NameSummary<'_>> {
     let mut names: Vec<NameSummary<'_>> = Vec::new();
-    // OCCUR-1: symbols of one name are one name.
+    // symbols of one name are one name.
     let mut by_name: HashMap<&str, usize> = HashMap::new();
     let mut of_symbol: Vec<Option<usize>> = vec![None; profile.symbols().len()];
     for id in profile.track_ids() {
@@ -118,7 +118,7 @@ pub fn names(profile: &Profile) -> Vec<NameSummary<'_>> {
     names
 }
 
-/// OCCUR-5: which occurrences to keep.
+/// which occurrences to keep.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Choice {
     /// only these numbers.
@@ -136,7 +136,7 @@ impl Choice {
         *self == Self::default()
     }
 
-    /// OCCUR-5: the occurrences that the choice keeps, in order of
+    /// the occurrences that the choice keeps, in order of
     /// start.
     pub fn of(&self, profile: &Profile, mut all: Vec<Occurrence>) -> Vec<Occurrence> {
         all.retain(|occurrence| {

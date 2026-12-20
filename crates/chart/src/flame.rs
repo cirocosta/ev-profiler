@@ -11,7 +11,7 @@ use evp_analysis::Costs;
 use evp_model::{PathId, Profile};
 use std::ops::Range;
 
-/// FLAME-2: a call path and where it lies on the weight axis. It covers
+/// a call path and where it lies on the weight axis. It covers
 /// `offset .. offset + total`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bar {
@@ -30,7 +30,7 @@ impl Bar {
     }
 }
 
-/// FLAME-26: a bar as a frame draws it. `left..right` are pixel columns
+/// a bar as a frame draws it. `left..right` are pixel columns
 /// and never empty.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Drawn {
@@ -64,10 +64,10 @@ impl Flame {
         self.bars.clear();
         self.starts.clear();
         self.starts.push(0);
-        // FLAME-3: the root spans everything and is in no row.
+        // the root spans everything and is in no row.
         self.place(costs, PathId::ROOT, 0);
         let mut row = 0;
-        // FLAME-6: the children of one row, in its order, are the next.
+        // the children of one row, in its order, are the next.
         while self.starts[row] < self.bars.len() {
             self.starts.push(self.bars.len());
             for i in self.starts[row]..self.starts[row + 1] {
@@ -78,7 +78,7 @@ impl Flame {
         }
     }
 
-    /// FLAME-4, FLAME-5: the children of a path from its left edge, in
+    /// the children of a path from its left edge, in
     /// the order of COST-4. What they leave free at the right is the
     /// path's own cost.
     fn place(&mut self, costs: &Costs, parent: PathId, mut offset: u64) {
@@ -98,7 +98,7 @@ impl Flame {
         self.total
     }
 
-    /// FLAME-6, FLAME-7: how many rows there are. Row 0 holds the
+    /// how many rows there are. Row 0 holds the
     /// outermost callers.
     pub fn rows(&self) -> usize {
         // a layout that was never built has no rows either.
@@ -115,7 +115,7 @@ impl Flame {
         }
     }
 
-    /// FLAME-8: the bars of a row that reach into a range of weight.
+    /// the bars of a row that reach into a range of weight.
     pub fn bars_in(&self, row: usize, range: &Range<u64>) -> &[Bar] {
         let bars = self.row(row);
         let first = bars.partition_point(|bar| bar.end() <= range.start);
@@ -123,7 +123,7 @@ impl Flame {
         &bars[first.min(last)..last]
     }
 
-    /// FLAME-10: the bar of a path, or none when the path has no cost
+    /// the bar of a path, or none when the path has no cost
     /// here. Found from the outermost caller inward: the bars under a
     /// bar's span on the next row are its children.
     pub fn locate(&self, profile: &Profile, path: PathId) -> Option<Bar> {
@@ -146,7 +146,7 @@ impl Flame {
         found
     }
 
-    /// FLAME-15: the row to show first. Rows that one bar fills almost
+    /// the row to show first. Rows that one bar fills almost
     /// alone, above 98% of the selection, are callers that every stack
     /// shares. All but two of them are skipped.
     pub fn first_row(&self) -> usize {
@@ -159,7 +159,7 @@ impl Flame {
         common.saturating_sub(2)
     }
 
-    /// FLAME-26: the bars of a row to draw when `shown` fills `width`
+    /// the bars of a row to draw when `shown` fills `width`
     /// pixel columns, from left to right, into `out`. Returns how many
     /// bars after the last drawn one are hidden. The work follows the
     /// bars drawn, not the bars in the row.
@@ -207,7 +207,7 @@ fn draw(bars: &[Bar], shown: &Range<u64>, width: u32, out: &mut Vec<Drawn>) -> u
     u32::try_from(hidden).unwrap_or(u32::MAX)
 }
 
-/// FLAME-22: a shorter text for a name that does not fit: without what
+/// a shorter text for a name that does not fit: without what
 /// follows the first `::<`, and then without what precedes the last
 /// `::`. A name that has neither is returned whole.
 pub fn short(name: &str) -> &str {
@@ -244,7 +244,7 @@ mod tests {
 
     /// Worked example E.
     #[test]
-    fn flame_26_a_bar_that_crosses_a_pixel_edge_is_drawn_and_counts_the_hidden() {
+    fn a_bar_that_crosses_a_pixel_edge_is_drawn_and_counts_the_hidden() {
         let bars = [bar(0, 4), bar(4, 7), bar(7, 9), bar(9, 19), bar(19, 1000)];
         assert_eq!(
             drawn(&bars, 0..1000, 100),
@@ -269,7 +269,7 @@ mod tests {
     }
 
     #[test]
-    fn flame_26_skipping_never_changes_what_is_drawn() {
+    fn skipping_never_changes_what_is_drawn() {
         let mut random = Random(0x2545_F491_4F6C_DD1D);
         for round in 0..200 {
             // many slivers, a few wide bars and gaps between them.
@@ -310,7 +310,7 @@ mod tests {
     }
 
     #[test]
-    fn flame_26_drawn_bars_never_overlap_and_stay_inside() {
+    fn drawn_bars_never_overlap_and_stay_inside() {
         let bars: Vec<_> = (0..10_000).map(|i| bar(i * 3, i * 3 + 3)).collect();
         for width in [1, 2, 333, 1272] {
             let (rows, _) = drawn(&bars, 100..29_000, width);
@@ -324,7 +324,7 @@ mod tests {
     }
 
     #[test]
-    fn flame_22_a_long_name_has_a_short_form() {
+    fn a_long_name_has_a_short_form() {
         for (name, expected) in [
             ("core::fmt::write", "write"),
             ("alloc::vec::Vec<T>::push", "push"),

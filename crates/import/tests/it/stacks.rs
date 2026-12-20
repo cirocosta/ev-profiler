@@ -35,7 +35,7 @@ fn rows<'a>(p: &'a Profile, t: &Track) -> Vec<(u64, Vec<&'a str>, u64)> {
 // ---- folded stacks ----
 
 #[test]
-fn folded_1_to_10_lines_become_weighted_paths_in_file_order() {
+fn folded_lines_become_weighted_paths_in_file_order() {
     let p = read(
         "capture",
         "# comment\nmain;f;f;函数  1\n\nmain;f;f;函数 3\r\nworker loop\t5\n",
@@ -61,7 +61,7 @@ fn folded_1_to_10_lines_become_weighted_paths_in_file_order() {
 }
 
 #[test]
-fn folded_4_a_line_takes_from_the_line_before_only_what_it_shares() {
+fn folded_a_line_takes_from_the_line_before_only_what_it_shares() {
     // the decoder keeps the paths of the line before and reuses them
     // frame by frame. a frame of the same text at the same depth is
     // another path when what is above it differs.
@@ -88,7 +88,7 @@ fn folded_4_a_line_takes_from_the_line_before_only_what_it_shares() {
 }
 
 #[test]
-fn folded_6_detect_23_30_one_frame_needs_the_extension_or_the_name() {
+fn folded_one_frame_needs_the_extension_or_the_name() {
     assert!(matches!(
         read("capture", "main 5"),
         Err(ImportError::Unrecognized)
@@ -98,7 +98,7 @@ fn folded_6_detect_23_30_one_frame_needs_the_extension_or_the_name() {
         forced(Format::Folded, "main 5").unwrap().tracks()[0].total(),
         5
     );
-    // DETECT-23: a rust trait name is not xml.
+    // a rust trait name is not xml.
     let text = "<app::Foo as core::fmt::Debug>::fmt;write 2\n";
     for name in [
         "profile.folded",
@@ -111,7 +111,7 @@ fn folded_6_detect_23_30_one_frame_needs_the_extension_or_the_name() {
 }
 
 #[test]
-fn folded_3_5_11_12_what_a_line_must_hold() {
+fn folded_what_a_line_must_hold() {
     for line in [
         "a;b",
         "a; b -1",
@@ -135,7 +135,7 @@ fn folded_3_5_11_12_what_a_line_must_hold() {
 }
 
 #[test]
-fn folded_13_14_15_stacks_9_the_model_refuses_with_the_line() {
+fn folded_the_model_refuses_with_the_line() {
     for text in ["", "# only\n\n# comments"] {
         let error = forced(Format::Folded, text).unwrap_err();
         assert_eq!(
@@ -173,7 +173,7 @@ fn folded_13_14_15_stacks_9_the_model_refuses_with_the_line() {
 }
 
 #[test]
-fn stacks_8_names_are_demangled_before_interning() {
+fn names_are_demangled_before_interning() {
     let text = "_ZN3foo3bar17h0123456789abcdefE 1\n_ZN3foo3bar17hfedcba9876543210E 2\n";
     let p = forced(Format::Folded, text).unwrap();
     assert_eq!(p.symbols().len(), 1);
@@ -204,7 +204,7 @@ Binary Images:
 ";
 
 #[test]
-fn sample_10_to_16_threads_become_tracks_and_counts_become_exclusive() {
+fn sample_threads_become_tracks_and_counts_become_exclusive() {
     let p = read("capture", SAMPLE).unwrap();
     assert_eq!(p.format(), "sample");
     let [main, arena] = p.tracks() else { panic!() };
@@ -244,7 +244,7 @@ fn sample_10_to_16_threads_become_tracks_and_counts_become_exclusive() {
         ["Samples include waiting threads. Each thread is counted independently."]
     );
     assert_eq!(p.duration(), 0);
-    // STACKS-7, SAMPLE-27: image and source file, and one `foo`.
+    // image and source file, and one `foo`.
     let symbol = |name: &str| p.symbols().iter().find(|s| &*s.name == name).unwrap();
     assert_eq!(&*symbol("foo").module, "demo");
     assert_eq!(
@@ -259,7 +259,7 @@ fn sample_10_to_16_threads_become_tracks_and_counts_become_exclusive() {
 }
 
 #[test]
-fn sample_27_lines_of_one_function_are_one_symbol() {
+fn sample_lines_of_one_function_are_one_symbol() {
     let text = "Call graph:\n  3 Thread_1\n    2 visit  (in App) + 40  (View.mm:18)  [0x1]\n    1 visit  (in App) + 26  (View.mm:20)  [0x2]\n";
     let p = forced(Format::Sample, text).unwrap();
     assert_eq!(p.symbols().len(), 1);
@@ -267,7 +267,7 @@ fn sample_27_lines_of_one_function_are_one_symbol() {
 }
 
 #[test]
-fn sample_1_2_3_detect_28_only_the_call_graph_section_is_read() {
+fn sample_only_the_call_graph_section_is_read() {
     assert_eq!(
         flaw(read("capture", "Analysis of sampling x (pid 1)\n")),
         "the call graph is missing"
@@ -284,7 +284,7 @@ fn sample_1_2_3_detect_28_only_the_call_graph_section_is_read() {
 }
 
 #[test]
-fn sample_5_7_9_13_rows_that_do_not_fit() {
+fn sample_rows_that_do_not_fit() {
     let graph = |rows: &str| {
         forced(
             Format::Sample,
@@ -327,7 +327,7 @@ fn sample_5_7_9_13_rows_that_do_not_fit() {
 }
 
 #[test]
-fn sample_26_a_thread_and_1024_frames_is_the_deepest_graph() {
+fn sample_a_thread_and_1024_frames_is_the_deepest_graph() {
     let graph = |depth: usize| {
         let mut text = String::from("Call graph:\n1 Thread_1\n");
         for level in 1..=depth {
@@ -342,7 +342,7 @@ fn sample_26_a_thread_and_1024_frames_is_the_deepest_graph() {
 }
 
 #[test]
-fn sample_28_every_id_that_fits_64_bits_is_the_thread_id() {
+fn sample_every_id_that_fits_64_bits_is_the_thread_id() {
     let tid_of = |header: &str| {
         let text = format!("Call graph:\n1 {header}\n  1 f  (in app)\n");
         let p = forced(Format::Sample, &text).unwrap();
@@ -376,7 +376,7 @@ pool  7 51/52 [001] 12345679.000000: instructions: 7ff5 run (/bin/Test App)
 ";
 
 #[test]
-fn perf_15_to_20_samples_become_points_on_one_track_per_thread_and_event() {
+fn perf_samples_become_points_on_one_track_per_thread_and_event() {
     let p = read("capture", PERF).unwrap();
     assert_eq!(p.format(), "perf-script");
     assert_eq!(p.origin(), 12_345_678_000_000_001);
@@ -410,7 +410,7 @@ fn perf_15_to_20_samples_become_points_on_one_track_per_thread_and_event() {
         p.notes(),
         ["Each perf observation counts once. Event periods are ignored."]
     );
-    // PERF-27: the deleted binary is the same module. PERF-28: a lone
+    // the deleted binary is the same module. PERF-28: a lone
     // inlined frame has no module to take.
     let modules: Vec<_> = p.symbols().iter().map(|s| (&*s.name, &*s.module)).collect();
     assert_eq!(
@@ -425,7 +425,7 @@ fn perf_15_to_20_samples_become_points_on_one_track_per_thread_and_event() {
 }
 
 #[test]
-fn perf_28_an_inlined_frame_belongs_to_its_callers_image() {
+fn perf_an_inlined_frame_belongs_to_its_callers_image() {
     let text = "task 1 1.0: cycles:\n 3 leaf (inlined)\n 2 mid (inlined)\n 1 outer (/bin/app)\n 0 start (/lib/libc.so.6)\n";
     let p = forced(Format::PerfScript, text).unwrap();
     let sample = p.tracks()[0].samples()[0];
@@ -446,7 +446,7 @@ fn perf_28_an_inlined_frame_belongs_to_its_callers_image() {
 }
 
 #[test]
-fn perf_17_19_idle_threads_split_by_cpu_and_equal_times_keep_order() {
+fn perf_idle_threads_split_by_cpu_and_equal_times_keep_order() {
     let text = "\
 swapper 0 [000] 0.000: cpu-clock: 1 wait ([kernel.kallsyms])
 swapper 0 [001] 0.000: cpu-clock: 2 wait ([kernel.kallsyms])
@@ -473,7 +473,7 @@ task 44 0.000: cpu-clock:u: 5 c (lib)
 }
 
 #[test]
-fn perf_21_22_23_structural_failures_name_the_line_and_the_export() {
+fn perf_structural_failures_name_the_line_and_the_export() {
     for (text, line) in [
         ("task 1 cycles:\n1 a (lib)", 1),
         ("task 1 0.000: cycles:", 1),
@@ -506,7 +506,7 @@ fn perf_21_22_23_structural_failures_name_the_line_and_the_export() {
 }
 
 #[test]
-fn perf_11_30_a_call_chain_holds_1024_frames() {
+fn perf_a_call_chain_holds_1024_frames() {
     let chain = |depth: usize| {
         let mut text = String::from("task 1 2.0: cycles:\n");
         for _ in 0..depth {
@@ -523,7 +523,7 @@ fn perf_11_30_a_call_chain_holds_1024_frames() {
 }
 
 #[test]
-fn perf_1_detect_23_28_29_the_three_formats_are_told_apart() {
+fn perf_the_three_formats_are_told_apart() {
     assert_eq!(read("capture", PERF).unwrap().format(), "perf-script");
     assert_eq!(read("capture", SAMPLE).unwrap().format(), "sample");
     assert_eq!(read("capture", "foo;bar 5").unwrap().format(), "folded");
@@ -537,12 +537,12 @@ fn perf_1_detect_23_28_29_the_three_formats_are_told_apart() {
             "{name}"
         );
     }
-    // DETECT-27: a forced text decoder still needs text.
+    // a forced text decoder still needs text.
     assert!(matches!(
         decode("x.folded", b"\xff\xfe", &Options::default()),
         Err(ImportError::NotText)
     ));
-    // DETECT-33: a named format skips sniffing altogether.
+    // a named format skips sniffing altogether.
     let options = Options {
         format: Some(Format::Folded),
         ..Options::default()
@@ -556,7 +556,7 @@ fn perf_1_detect_23_28_29_the_three_formats_are_told_apart() {
 }
 
 #[test]
-fn stacks_4_messages_hold_no_text_of_the_input() {
+fn messages_hold_no_text_of_the_input() {
     let secret = "s3cret".repeat(60_000);
     let inputs = [
         (Format::Folded, format!("{secret};a")),

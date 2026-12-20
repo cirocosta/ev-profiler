@@ -10,7 +10,7 @@ use crate::error::Flaw;
 use crate::position::Position;
 use std::borrow::Cow;
 
-/// JSON-33: how deep arrays and objects may nest.
+/// how deep arrays and objects may nest.
 pub(crate) const MAX_DEPTH: u32 = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,13 +62,13 @@ impl<'a> Json<'a> {
         self.at
     }
 
-    /// JSON-34: the position of a byte offset, counted in the whole
+    /// the position of a byte offset, counted in the whole
     /// document.
     pub fn position(&self, at: usize) -> Position {
         Position::of(self.doc, at)
     }
 
-    /// JSON-27: a message that holds a position and nothing of the
+    /// a message that holds a position and nothing of the
     /// document.
     pub fn invalid_at(&self, at: usize) -> Flaw {
         format!("invalid {} at {}", self.what, self.position(at)).into()
@@ -135,7 +135,7 @@ impl<'a> Json<'a> {
         Ok(true)
     }
 
-    /// JSON-6: a member that is `null` is absent. Any other value is
+    /// a member that is `null` is absent. Any other value is
     /// read by `read`.
     pub fn nullable<T>(
         &mut self,
@@ -148,7 +148,7 @@ impl<'a> Json<'a> {
         }
     }
 
-    /// JSON-6, JSON-17: set a value aside to be read later, unless it
+    /// set a value aside to be read later, unless it
     /// is `null`.
     pub fn nullable_raw(&mut self) -> Result<Option<Json<'a>>, Flaw> {
         self.nullable(Self::raw)
@@ -254,7 +254,7 @@ impl<'a> Json<'a> {
                     i = next;
                     run = next;
                 }
-                // JSON-13: control characters must be escaped.
+                // control characters must be escaped.
                 Some(0..0x20) | None => return Err(self.invalid_at(i)),
                 Some(_) => i += 1,
             }
@@ -293,7 +293,7 @@ impl<'a> Json<'a> {
             Some(b't') => '\t',
             Some(b'u') => {
                 let unit = hex(at + 1).ok_or_else(|| self.invalid_at(at))?;
-                // JSON-35: a pair of surrogates is one character. half a
+                // a pair of surrogates is one character. half a
                 // pair has no character and becomes U+FFFD.
                 if let 0xD800..0xDC00 = unit
                     && bytes.get(at + 5..at + 7) == Some(b"\\u")
@@ -524,7 +524,7 @@ fn widen(value: u64, power: u32) -> Option<u128> {
     u128::from(value).checked_mul(10u128.checked_pow(power)?)
 }
 
-/// JSON-22: the value times ten to `power`, rounded half up on the
+/// the value times ten to `power`, rounded half up on the
 /// magnitude. Gives the sign and the magnitude, or `None` when the text
 /// is not a number or the result does not fit (JSON-25).
 pub(crate) fn scaled(text: &str, power: u32) -> Option<(bool, u64)> {
@@ -532,7 +532,7 @@ pub(crate) fn scaled(text: &str, power: u32) -> Option<(bool, u64)> {
     Some((wide.negative, u64::try_from(wide.magnitude).ok()?))
 }
 
-/// JSON-23: a value that must be whole, in any spelling.
+/// a value that must be whole, in any spelling.
 pub(crate) fn whole(text: &str) -> Option<(bool, u64)> {
     let wide = scaled_wide(text, 0).filter(|wide| wide.exact)?;
     Some((wide.negative, u64::try_from(wide.magnitude).ok()?))
@@ -573,7 +573,7 @@ pub(crate) fn scaled_wide(text: &str, power: u32) -> Option<Wide> {
     })
 }
 
-/// TRACE-15: the sum of two values that are not negative, times ten to
+/// the sum of two values that are not negative, times ten to
 /// `power`, rounded half up once. The sum is exact: the digits below the
 /// units place are added column by column and never rounded apart.
 pub(crate) fn scaled_sum(a: &str, b: &str, power: u32) -> Option<u64> {
@@ -624,7 +624,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn json_22_trace_15_a_sum_is_rounded_once() {
+    fn a_sum_is_rounded_once() {
         for (a, b, power, expected) in [
             ("1.2346", "1.5006", 3, Some(2735)),
             ("0.0004", "0.0004", 3, Some(1)),
@@ -671,7 +671,7 @@ mod tests {
     }
 
     #[test]
-    fn json_13_14_strict_syntax() {
+    fn strict_syntax() {
         for good in [
             "null",
             " true ",
@@ -732,7 +732,7 @@ mod tests {
     }
 
     #[test]
-    fn json_27_34_errors_give_the_position_in_the_whole_document() {
+    fn errors_give_the_position_in_the_whole_document() {
         assert_eq!(
             check("[1,\n  2,\n  \"é\" x]"),
             Err("invalid test at line 3, column 7".into())
@@ -756,7 +756,7 @@ mod tests {
     }
 
     #[test]
-    fn json_20_35_strings_are_unescaped_and_borrowed_when_plain() {
+    fn strings_are_unescaped_and_borrowed_when_plain() {
         let read = |doc: &'static str| Json::new(doc, "test").string().unwrap();
         assert!(matches!(read("\"λ plain\""), Cow::Borrowed("λ plain")));
         assert_eq!(
@@ -774,7 +774,7 @@ mod tests {
     }
 
     #[test]
-    fn json_8_18_members_are_walked_in_any_order_and_unknown_ones_skipped() {
+    fn members_are_walked_in_any_order_and_unknown_ones_skipped() {
         let doc =
             r#"{"skip":{"deep":[1,{"x":"}"}]},"n":7,"also":"]","list":[true,false],"none":null}"#;
         let mut json = Json::new(doc, "test");
@@ -799,7 +799,7 @@ mod tests {
     }
 
     #[test]
-    fn json_6_17_a_null_is_absent_and_another_value_is_read_or_set_aside() {
+    fn a_null_is_absent_and_another_value_is_read_or_set_aside() {
         let mut json = Json::new("[null, \"a\", null, [7]]", "test");
         json.array().unwrap();
         assert!(json.element().unwrap());
@@ -820,7 +820,7 @@ mod tests {
     }
 
     #[test]
-    fn json_33_nesting_is_bounded_and_skipping_does_not_recurse() {
+    fn nesting_is_bounded_and_skipping_does_not_recurse() {
         let nested = |depth: usize, open: &str, close: &str| {
             format!("{}{}", open.repeat(depth), close.repeat(depth))
         };
@@ -839,7 +839,7 @@ mod tests {
     }
 
     #[test]
-    fn json_23_26_integers_are_written_as_integers() {
+    fn integers_are_written_as_integers() {
         let integer = |doc: &'static str| Json::new(doc, "test").integer().ok();
         let unsigned = |doc: &'static str| Json::new(doc, "test").unsigned().ok();
         assert_eq!(integer("-9223372036854775808"), Some(i64::MIN));
@@ -857,7 +857,7 @@ mod tests {
     }
 
     #[test]
-    fn json_22_scaled_conversion_is_exact_and_rounds_half_up() {
+    fn scaled_conversion_is_exact_and_rounds_half_up() {
         for (text, power, expected) in [
             ("1.2346", 3, Some(1235)),
             ("0.0004", 3, Some(0)),
@@ -905,7 +905,7 @@ mod tests {
     }
 
     #[test]
-    fn json_22_split_keeps_digits_below_the_unit() {
+    fn split_keeps_digits_below_the_unit() {
         for (text, power, digits, expected) in [
             ("4e-7", 6, 9, Some((0, 400_000_000))),
             ("1.25", 6, 9, Some((1_250_000, 0))),
@@ -937,7 +937,7 @@ mod tests {
     }
 
     #[test]
-    fn json_23_whole_numbers_in_any_spelling() {
+    fn whole_numbers_in_any_spelling() {
         for (text, expected) in [
             ("1024", Some(1024)),
             ("1024.0", Some(1024)),
@@ -957,7 +957,7 @@ mod tests {
     }
 
     #[test]
-    fn json_25_an_exponent_costs_nothing_to_convert() {
+    fn an_exponent_costs_nothing_to_convert() {
         // each of these once walked as many zeros as the exponent says.
         let started = std::time::Instant::now();
         for _ in 0..1000 {
@@ -976,7 +976,7 @@ mod tests {
     }
 
     #[test]
-    fn json_22_25_wide_conversion_keeps_128_bits_and_says_what_it_dropped() {
+    fn wide_conversion_keeps_128_bits_and_says_what_it_dropped() {
         let wide = |text, power| scaled_wide(text, power).map(|w| (w.magnitude, w.exact));
         // wherever the result fits 64 bits it is the result of `scaled`.
         for (text, power) in [

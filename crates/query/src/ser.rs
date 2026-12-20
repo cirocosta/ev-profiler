@@ -55,7 +55,7 @@ pub(super) fn sort<S: Serializer>(sort: &Sort, to: S) -> Result<S::Ok, S::Error>
     to.serialize_str(sort_name(*sort))
 }
 
-/// JSON-OUT-8: `{"own", "total"}`.
+/// `{"own", "total"}`.
 pub(super) fn cost<S: Serializer>(cost: &Cost, to: S) -> Result<S::Ok, S::Error> {
     let mut members = to.serialize_struct("Cost", 2)?;
     members.serialize_field("own", &cost.own)?;
@@ -68,7 +68,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn json_out_2_the_names_of_schema_1() {
+    fn json_out_the_names_of_schema_1() {
         let kinds = [Kind::Intervals, Kind::Points, Kind::Aggregate].map(kind_name);
         assert_eq!(kinds, ["intervals", "points", "aggregate"]);
         let units = [Unit::Time, Unit::Samples, Unit::Bytes, Unit::Count].map(unit_name);

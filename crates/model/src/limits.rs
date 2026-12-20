@@ -23,7 +23,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             records: 4_000_000,
-            // SPAN-4: a span gives at most two samples.
+            // a span gives at most two samples.
             spans: 2_000_000,
             symbols: 500_000,
             paths: 2_000_000,

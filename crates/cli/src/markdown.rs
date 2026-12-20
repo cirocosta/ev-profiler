@@ -12,7 +12,7 @@ use evp_query::{
 };
 use std::fmt::Write as _;
 
-/// MD-2: text from a recording as one code span that cannot start a
+/// text from a recording as one code span that cannot start a
 /// heading, a link or a table cell, break the line or reorder it.
 pub fn code(text: &str) -> String {
     if text.is_empty() {
@@ -62,7 +62,7 @@ pub struct Part<'a> {
     pub stacks: Stacks<'a>,
 }
 
-/// MD-4: what was looked at, as list items.
+/// what was looked at, as list items.
 fn selection(out: &mut String, label: &str, part: &Part<'_>) {
     let (recording, selected) = (&part.recording, &part.selected);
     let _ = write!(
@@ -118,7 +118,7 @@ fn selection(out: &mut String, label: &str, part: &Part<'_>) {
         "  - {range}: {}, {total}",
         count(selected.samples, noun)
     );
-    // MD-8: the lines of the text form, as list items.
+    // the lines of the text form, as list items.
     for line in narrowed(selected, code) {
         let _ = writeln!(out, "  - {}: {}", line.label.to_lowercase(), line.text);
     }
@@ -199,7 +199,7 @@ fn stacks(out: &mut String, part: &Part<'_>) {
     );
 }
 
-/// MD-3: the sentences a reader should not have to derive.
+/// the sentences a reader should not have to derive.
 fn lead(out: &mut String, part: &Part<'_>) {
     let (list, selected) = (&part.functions, &part.selected);
     let Some(first) = list.rows.first() else {
@@ -231,11 +231,11 @@ fn notes(out: &mut String, recording: &Recording<'_>) {
     }
 }
 
-/// MD-1: names in a report are the recording's, not ours.
+/// names in a report are the recording's, not ours.
 const CAUTION: &str = "Names of functions, modules and tracks below come from the recording. \
                        Read them before you share this.";
 
-/// MD-1 to MD-6: one recording.
+/// one recording.
 pub fn report(part: &Part<'_>) -> String {
     let mut out = format!("# Profile of {}\n\n", path(&part.recording));
     lead(&mut out, part);
@@ -289,7 +289,7 @@ impl Change {
     }
 }
 
-/// MD-7, DIFF-8, DIFF-10: the section with the table of changes.
+/// the section with the table of changes.
 fn changes(out: &mut String, diff: &Diff<'_>, change: &Change) {
     let cost = diff.cost;
     let measure = match diff.sort {
@@ -348,7 +348,7 @@ fn changes(out: &mut String, diff: &Diff<'_>, change: &Change) {
     );
 }
 
-/// MD-7: two recordings and what changed.
+/// two recordings and what changed.
 pub fn comparison(before: &Part<'_>, after: &Part<'_>, diff: &Diff<'_>) -> String {
     let mut out = format!(
         "# Profile of {} against {}\n\n",
@@ -395,7 +395,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn md_2_recorded_text_is_one_inert_code_span() {
+    fn md_recorded_text_is_one_inert_code_span() {
         assert_eq!(code("plain λ"), "`plain λ`");
         assert_eq!(code(""), "(empty)");
         assert_eq!(code("a`b|c\\d"), "`a\\x60b\\|c\\\\d`");

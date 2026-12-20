@@ -25,13 +25,13 @@ pub(crate) fn looks_like(text: &str) -> bool {
     text.starts_with("Analysis of sampling ") || text.lines().any(|line| line.trim() == START)
 }
 
-/// SAMPLE-8: the row that starts a thread.
+/// the row that starts a thread.
 struct ThreadHeader {
-    /// SAMPLE-28: the id of the thread, when it is a number that is kept.
+    /// the id of the thread, when it is a number that is kept.
     tid: Option<u64>,
 }
 
-/// SAMPLE-8: `Thread_23 ...`, `Thread 0x1a2b`, but not a frame that
+/// `Thread_23 ...`, `Thread 0x1a2b`, but not a frame that
 /// happens to be named like one.
 fn thread_header(label: &str) -> Option<ThreadHeader> {
     let rest = label
@@ -73,7 +73,7 @@ fn source_file(candidate: &str) -> &str {
     }
 }
 
-/// SAMPLE-17 to SAMPLE-22: a frame label as name, image and source file.
+/// a frame label as name, image and source file.
 fn frame(label: &str, line_number: usize) -> Result<(&str, &str, &str), Flaw> {
     let Some(at) = label.rfind(" (in ") else {
         return Ok((label, "", ""));
@@ -138,7 +138,7 @@ struct Reader {
 }
 
 impl Reader {
-    /// SAMPLE-12, SAMPLE-15: a finished row leaves what its children
+    /// a finished row leaves what its children
     /// did not account for.
     fn close_row(&mut self, line_number: usize) -> Result<(), Flaw> {
         let row = self.open.pop().expect("a row is open");
@@ -264,7 +264,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sample_8_which_labels_are_thread_headers() {
+    fn which_labels_are_thread_headers() {
         // a thread without a number is written as `u64::MAX` here.
         let thread_id = |label| thread_header(label).map(|header| header.tid.unwrap_or(u64::MAX));
         for (label, expected) in [
@@ -285,7 +285,7 @@ mod tests {
     }
 
     #[test]
-    fn sample_17_to_21_27_labels_become_name_image_and_file() {
+    fn labels_become_name_image_and_file() {
         for (label, expected) in [
             ("start  (in dyld) + 3  [0x1]", ("start", "dyld", "")),
             (
@@ -322,7 +322,7 @@ mod tests {
     }
 
     #[test]
-    fn sample_22_broken_image_names_are_refused_with_their_line() {
+    fn broken_image_names_are_refused_with_their_line() {
         let message = |label: &str| match frame(label, 7).unwrap_err() {
             Flaw::Malformed(what) => what.into_owned(),
             Flaw::Build(..) => panic!(),

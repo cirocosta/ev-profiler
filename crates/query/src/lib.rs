@@ -26,11 +26,11 @@ pub use tree::*;
 
 use std::num::NonZeroUsize;
 
-/// JSON-OUT-2: grows when a member is removed, renamed or changes
+/// grows when a member is removed, renamed or changes
 /// meaning.
 pub const SCHEMA: u32 = 1;
 
-/// CMD-9: how many rows an answer may list.
+/// how many rows an answer may list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RowLimit(Option<NonZeroUsize>);
 

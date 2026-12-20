@@ -68,7 +68,7 @@ pub struct Sample {
     pub path: PathId,
 }
 
-/// SPAN-6: the text that a recording gives one span.
+/// the text that a recording gives one span.
 #[derive(Clone, Copy, Debug, Hash, Eq, PartialEq, Ord, PartialOrd)]
 pub struct LabelId(pub(crate) NonZeroU32);
 
@@ -84,16 +84,16 @@ impl LabelId {
     }
 }
 
-/// SPAN-1: one time a named thing was open on an intervals track.
+/// one time a named thing was open on an intervals track.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span {
     pub start: u64,
     pub end: u64,
     pub symbol: SymbolId,
     pub label: Option<LabelId>,
-    /// SPAN-3: the symbols of the spans around it, and its own.
+    /// the symbols of the spans around it, and its own.
     pub path: PathId,
-    /// SPAN-3: how many spans are open around it.
+    /// how many spans are open around it.
     pub depth: u32,
 }
 
@@ -187,7 +187,7 @@ impl Track {
         self.total
     }
 
-    /// SPAN-5: in order of start, the outer of two that start together
+    /// in order of start, the outer of two that start together
     /// first. Empty for a track that was given samples.
     #[inline]
     pub fn spans(&self) -> &[Span] {
@@ -209,12 +209,12 @@ impl Track {
         self.cpu.as_ref()
     }
 
-    /// SEL-1: only tracks that measure the same thing can be added up.
+    /// only tracks that measure the same thing can be added up.
     pub fn compatible(&self, other: &Self) -> bool {
         self.kind == other.kind && self.unit == other.unit && self.event == other.event
     }
 
-    /// SEL-9: where this track's own content lies.
+    /// where this track's own content lies.
     pub fn extent(&self) -> Range<u64> {
         let first = self
             .samples
@@ -229,7 +229,7 @@ impl Track {
         first.min(last)..last
     }
 
-    /// COVER-3: from the first sample to the end of the last. Marks
+    /// from the first sample to the end of the last. Marks
     /// are not part of it: an application can leave one long after
     /// the recorder of the samples stopped.
     pub fn sampled(&self) -> Option<Range<u64>> {
@@ -259,7 +259,7 @@ impl Track {
         start..self.marks.partition_point(|m| m.at < range.end)
     }
 
-    /// SEL-6, SEL-7: how much of a sample's weight lies inside a range.
+    /// how much of a sample's weight lies inside a range.
     #[inline]
     pub fn weight_in(&self, sample: Sample, range: &Range<u64>) -> u64 {
         match self.kind {

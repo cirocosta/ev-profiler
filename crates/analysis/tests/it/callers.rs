@@ -64,7 +64,7 @@ fn shape(rows: &[Caller]) -> Vec<(usize, SymbolId, u64)> {
 }
 
 #[test]
-fn call_1_to_5_rows_group_leaves_by_the_next_caller_out() {
+fn call_rows_group_leaves_by_the_next_caller_out() {
     let (p, [a, b, c, f, g], [heavy, light, recursive, child, ..]) = mixed();
     let all = costs(&p, None);
     let rows = flatten(&p, &all);
@@ -76,7 +76,7 @@ fn call_1_to_5_rows_group_leaves_by_the_next_caller_out() {
             (2, a, 10),
             (2, c, 6),
             (1, c, 9),
-            // CALL-5: f calls itself. the row carries only that leaf.
+            // f calls itself. the row carries only that leaf.
             (1, f, 4),
             (2, b, 4),
             (3, a, 4),
@@ -86,7 +86,7 @@ fn call_1_to_5_rows_group_leaves_by_the_next_caller_out() {
             (3, a, 11),
         ]
     );
-    // CALL-3: the bare `F` path adds no row. 16 + 9 + 4 is 2 short of 31.
+    // the bare `F` path adds no row. 16 + 9 + 4 is 2 short of 31.
     let parent = p.parent(heavy);
     assert_eq!((rows[0].path, rows[0].leaf), (heavy, heavy));
     assert_eq!((rows[1].path, rows[1].leaf), (parent, heavy));
@@ -101,7 +101,7 @@ fn call_1_to_5_rows_group_leaves_by_the_next_caller_out() {
 }
 
 #[test]
-fn call_2_a_range_narrows_the_rows_and_an_empty_one_has_none() {
+fn call_a_range_narrows_the_rows_and_an_empty_one_has_none() {
     let (p, [_, b, _, f, _], _) = mixed();
     let cut = costs(&p, Some(1..2));
     let rows = flatten(&p, &cut);
@@ -117,7 +117,7 @@ fn call_2_a_range_narrows_the_rows_and_an_empty_one_has_none() {
 }
 
 #[test]
-fn call_3_a_path_that_ends_at_the_row_keeps_its_weight_on_the_row() {
+fn call_a_path_that_ends_at_the_row_keeps_its_weight_on_the_row() {
     let mut b = Builder::new("test");
     let t = b.track(track("t", Kind::Aggregate, Unit::Count)).unwrap();
     let work = b.symbol(sym("work")).unwrap();
@@ -186,7 +186,7 @@ fn a_deep_recursion_adds_one_row_per_level() {
 }
 
 #[test]
-fn call_4_a_wide_level_groups_by_symbol_and_orders_by_weight() {
+fn call_a_wide_level_groups_by_symbol_and_orders_by_weight() {
     const WIDTH: usize = 4096;
     let mut b = Builder::new("wide");
     let t = b.track(track("t", Kind::Aggregate, Unit::Count)).unwrap();

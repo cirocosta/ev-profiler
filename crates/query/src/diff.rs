@@ -8,7 +8,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fmt;
 
-/// DIFF-6: what orders the rows of a comparison.
+/// what orders the rows of a comparison.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DiffSort {
@@ -19,7 +19,7 @@ pub enum DiffSort {
     Weight,
 }
 
-/// DIFF-10: which cost of a function a comparison is about.
+/// which cost of a function a comparison is about.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DiffCost {
@@ -57,7 +57,7 @@ pub enum DiffError {
     Units { before: Unit, after: Unit },
     /// DIFF-2
     Events { before: String, after: String },
-    /// DIFF-4: no function of the first selection is in this module.
+    /// no function of the first selection is in this module.
     NoModule(String),
     /// DIFF-7
     Empty,
@@ -86,7 +86,7 @@ impl std::error::Error for DiffError {}
 #[derive(Clone, Debug, Serialize)]
 pub struct Diff<'a> {
     pub sort: DiffSort,
-    /// DIFF-10: the cost that `sort`, `changed` and the order of the
+    /// the cost that `sort`, `changed` and the order of the
     /// rows are about.
     pub cost: DiffCost,
     pub aliases: &'a [(String, String)],
@@ -125,7 +125,7 @@ pub struct Side<'a> {
     pub costs: &'a Costs,
 }
 
-/// DIFF-5: how a share of one whole differs from a share of another.
+/// how a share of one whole differs from a share of another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShareChange {
     /// the share after is the larger one.
@@ -135,7 +135,7 @@ pub struct ShareChange {
     pub size: u128,
 }
 
-/// DIFF-5: how much the share of `a` in `whole_a` differs from that of
+/// how much the share of `a` in `whole_a` differs from that of
 /// `b` in `whole_b`.
 pub fn share_change(b: u64, whole_b: u64, a: u64, whole_a: u64) -> ShareChange {
     let left = u128::from(b) * u128::from(whole_a);
@@ -146,7 +146,7 @@ pub fn share_change(b: u64, whole_b: u64, a: u64, whole_a: u64) -> ShareChange {
     }
 }
 
-/// DIFF-2: two selections compare when they measure the same,
+/// two selections compare when they measure the same,
 /// and by share only when both hold something. Gives the totals of the
 /// two, before and after.
 fn comparable(before: Side<'_>, after: Side<'_>, sort: DiffSort) -> Result<(u64, u64), DiffError> {
@@ -182,7 +182,7 @@ pub fn diff<'a>(
     limit: RowLimit,
 ) -> Result<Diff<'a>, DiffError> {
     let (whole_b, whole_a) = comparable(before, after, sort)?;
-    // DIFF-3: a function is a name and a module.
+    // a function is a name and a module.
     let mut keys = HashMap::<(&str, &str), u32>::new();
     let mut names = Vec::<(&str, &str)>::new();
     let mut group = |side: Side<'a>, rename: &dyn Fn(&'a str) -> &'a str| {

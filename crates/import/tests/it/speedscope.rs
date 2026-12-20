@@ -104,7 +104,7 @@ fn shape(t: &Track) -> (&str, Kind, Unit, u64) {
 // ---- recognition and the top level ----
 
 #[test]
-fn speedscope_1_3_40_the_decoder_finds_its_members_in_any_order() {
+fn the_decoder_finds_its_members_in_any_order() {
     let profile = sampled("none", "0", "1", "[0]", "1");
     let text = format!(
         r#" {{"profiles":[{profile}],"exporter":"x","shared":{{"more":1,"frames":{ABC}}}}} "#
@@ -123,7 +123,7 @@ fn speedscope_1_3_40_the_decoder_finds_its_members_in_any_order() {
 }
 
 #[test]
-fn speedscope_1_40_json_6_10_both_members_are_needed_and_null_is_absent() {
+fn both_members_are_needed_and_null_is_absent() {
     let profile = sampled("none", "0", "1", "[0]", "1");
     for (text, expected) in [
         (
@@ -143,7 +143,7 @@ fn speedscope_1_40_json_6_10_both_members_are_needed_and_null_is_absent() {
             format!(r#"{{"shared":{{"frames":{ABC}}},"profiles":null}}"#),
             "speedscope needs profiles",
         ),
-        // JSON-37: the last of a repeated member counts.
+        // the last of a repeated member counts.
         (
             format!(r#"{{"shared":{{"frames":{ABC}}},"profiles":[{profile}],"profiles":null}}"#),
             "speedscope needs profiles",
@@ -158,7 +158,7 @@ fn speedscope_1_40_json_6_10_both_members_are_needed_and_null_is_absent() {
 }
 
 #[test]
-fn speedscope_40_json_14_15_38_the_document_is_checked_to_its_end() {
+fn the_document_is_checked_to_its_end() {
     let good = file(ABC, &sampled("none", "0", "1", "[0]", "1"));
     for (text, expected) in [
         (
@@ -189,7 +189,7 @@ fn speedscope_40_json_14_15_38_the_document_is_checked_to_its_end() {
 }
 
 #[test]
-fn speedscope_2_other_top_level_members_are_not_checked() {
+fn other_top_level_members_are_not_checked() {
     let profile = sampled("none", "0", "1", "[0]", "1");
     let text = format!(
         r#"{{"$schema":["not","a","schema"],"name":7,"exporter":{{"deep":[[[]]]}},"shared":{{"frames":{ABC}}},"profiles":[{profile}],"extra":null}}"#
@@ -200,7 +200,7 @@ fn speedscope_2_other_top_level_members_are_not_checked() {
 // ---- shared frames ----
 
 #[test]
-fn speedscope_4_json_38_what_the_frame_table_must_look_like() {
+fn what_the_frame_table_must_look_like() {
     let profile = sampled("none", "0", "1", "[0]", "1");
     let with = |shared: &str| format!(r#"{{"shared":{shared},"profiles":[{profile}]}}"#);
     for shared in [
@@ -254,7 +254,7 @@ fn speedscope_4_json_38_what_the_frame_table_must_look_like() {
 }
 
 #[test]
-fn speedscope_5_38_a_frame_becomes_a_symbol_with_file_and_line() {
+fn a_frame_becomes_a_symbol_with_file_and_line() {
     let frames = r#"[
         {"name":"root","file":null,"line":null,"col":null},
         {"name":"λ","file":"src/ui.js","line":11,"col":0},
@@ -298,7 +298,7 @@ fn speedscope_5_38_a_frame_becomes_a_symbol_with_file_and_line() {
 }
 
 #[test]
-fn speedscope_8_38_equal_frames_are_one_symbol_and_all_frames_are_kept() {
+fn equal_frames_are_one_symbol_and_all_frames_are_kept() {
     let frames = r#"[
         {"name":"f","file":"a.c","line":3,"col":1},
         {"name":"f","file":"a.c","line":3,"col":9},
@@ -325,7 +325,7 @@ fn speedscope_8_38_equal_frames_are_one_symbol_and_all_frames_are_kept() {
 }
 
 #[test]
-fn speedscope_39_names_are_demangled_before_interning() {
+fn names_are_demangled_before_interning() {
     let frames = r#"[{"name":"_ZN3foo3bar17h0123456789abcdefE"},
         {"name":"_ZN3foo3bar17hfedcba9876543210E"},{"name":"_RNvCs1234_3foo3bar"}]"#;
     let p = forced(&file(
@@ -342,7 +342,7 @@ fn speedscope_39_names_are_demangled_before_interning() {
 }
 
 #[test]
-fn speedscope_7_a_source_path_holds_64_kib() {
+fn a_source_path_holds_64_kib() {
     let limits = Limits {
         label_bytes: 1 << 20,
         ..Limits::default()
@@ -360,7 +360,7 @@ fn speedscope_7_a_source_path_holds_64_kib() {
 }
 
 #[test]
-fn speedscope_9_22_a_frame_index_is_checked_wherever_it_stands() {
+fn a_frame_index_is_checked_wherever_it_stands() {
     const OUTSIDE: &str = "speedscope frame index outside shared.frames";
     let one = |samples: &str, weights: &str| {
         flaw(&file(ABC, &sampled("none", "0", "9", samples, weights)))
@@ -368,7 +368,7 @@ fn speedscope_9_22_a_frame_index_is_checked_wherever_it_stands() {
     assert_eq!(one("[3]", "1"), OUTSIDE);
     assert_eq!(one("[0,1,2,3]", "1"), OUTSIDE);
     assert_eq!(one("[18446744073709551615]", "1"), OUTSIDE);
-    // SPEEDSCOPE-22: also in a sample that weighs nothing.
+    // also in a sample that weighs nothing.
     assert_eq!(one("[0],[3]", "1,0"), OUTSIDE);
     for index in [
         "-1",
@@ -414,7 +414,7 @@ fn speedscope_9_22_a_frame_index_is_checked_wherever_it_stands() {
 // ---- profiles ----
 
 #[test]
-fn speedscope_10_46_json_38_what_a_profile_must_hold() {
+fn what_a_profile_must_hold() {
     let members = [
         r#""type":"sampled""#,
         r#""name":"s""#,
@@ -461,7 +461,7 @@ fn speedscope_10_46_json_38_what_a_profile_must_hold() {
         (r#""samples":{}"#, "samples"),
         (r#""weights":"1""#, "weights"),
         (r#""weights":{"0":1}"#, "weights"),
-        // SPEEDSCOPE-46: a weight that is no number is found by its place.
+        // a weight that is no number is found by its place.
         (r#""weights":["1"]"#, "weights"),
         (r#""weights":[null]"#, "weights"),
         (r#""weights":[[1]]"#, "weights"),
@@ -497,7 +497,7 @@ fn speedscope_10_46_json_38_what_a_profile_must_hold() {
 }
 
 #[test]
-fn speedscope_11_each_profile_is_a_track_in_file_order() {
+fn each_profile_is_a_track_in_file_order() {
     let named = |name: &str, weight: &str| {
         sampled("none", "0", "9", "[0]", weight).replace("\"s\"", &format!("\"{name}\""))
     };
@@ -526,7 +526,7 @@ fn speedscope_11_each_profile_is_a_track_in_file_order() {
 }
 
 #[test]
-fn speedscope_12_13_41_type_and_unit_choose_kind_and_unit() {
+fn type_and_unit_choose_kind_and_unit() {
     for (unit, kind, model, weight) in [
         ("seconds", Kind::Points, Unit::Time, 2_000_000_000),
         ("milliseconds", Kind::Points, Unit::Time, 2_000_000),
@@ -563,7 +563,7 @@ fn speedscope_12_13_41_type_and_unit_choose_kind_and_unit() {
 }
 
 #[test]
-fn speedscope_14_44_values_are_exact_and_bounded() {
+fn values_are_exact_and_bounded() {
     let weight = |unit: &str, weight: &str| {
         forced(&file(ABC, &sampled(unit, "0", "0", "[0]", weight)))
             .map(|p| p.tracks()[0].total())
@@ -654,7 +654,7 @@ fn speedscope_14_44_values_are_exact_and_bounded() {
     ] {
         assert_eq!(weight(unit, text), refused(what), "{unit} {text}");
     }
-    // SPEEDSCOPE-44: a time too small to keep is zero, wherever it stands.
+    // a time too small to keep is zero, wherever it stands.
     let tiny = evented(
         "seconds",
         "1e-80",
@@ -667,7 +667,7 @@ fn speedscope_14_44_values_are_exact_and_bounded() {
 }
 
 #[test]
-fn speedscope_15_the_start_must_not_follow_the_end() {
+fn the_start_must_not_follow_the_end() {
     const REVERSED: &str = "speedscope endValue precedes startValue";
     for (unit, start, end) in [
         ("none", "2", "1"),
@@ -709,7 +709,7 @@ fn speedscope_15_the_start_must_not_follow_the_end() {
 // ---- sampled profiles ----
 
 #[test]
-fn speedscope_16_47_samples_and_weights_pair_up() {
+fn samples_and_weights_pair_up() {
     const UNEQUAL: &str = "speedscope samples and weights must have equal lengths";
     let with = |body: &str| {
         let head = r#"{"type":"sampled","name":"s","unit":"none","startValue":0,"endValue":1"#;
@@ -750,7 +750,7 @@ fn speedscope_16_47_samples_and_weights_pair_up() {
         rows(&p, &p.tracks()[0]),
         [(0, vec!["a"], 1), (1, vec!["b"], 2)]
     );
-    // SPEEDSCOPE-47: the pair that fails first in file order is reported.
+    // the pair that fails first in file order is reported.
     assert_eq!(
         flaw(&with(r#","samples":[[0],[9],[0]],"weights":[1,2]"#)),
         "speedscope frame index outside shared.frames"
@@ -767,7 +767,7 @@ fn speedscope_16_47_samples_and_weights_pair_up() {
 }
 
 #[test]
-fn speedscope_17_a_path_depends_only_on_its_own_frames() {
+fn a_path_depends_only_on_its_own_frames() {
     let samples = "[0,1],[0],[0,1],[1,1],[0,1],[0,0],[0,1,1],[0,1,2],[0,1],[2,1],[]";
     let p = forced(&file(
         ABC,
@@ -803,7 +803,7 @@ fn speedscope_17_a_path_depends_only_on_its_own_frames() {
 }
 
 #[test]
-fn speedscope_18_json_24_a_weight_is_not_negative() {
+fn a_weight_is_not_negative() {
     for weight in ["-1", "-0", "-0.0", "-1e-80", "-1e200"] {
         for unit in ["none", "seconds"] {
             let text = file(
@@ -823,7 +823,7 @@ fn speedscope_18_json_24_a_weight_is_not_negative() {
 }
 
 #[test]
-fn speedscope_19_41_fractions_add_up_without_drift() {
+fn fractions_add_up_without_drift() {
     let n = 3_000;
     let samples = vec!["[0]"; n].join(",");
     let weights = vec!["0.0003333333333333333"; n].join(",");
@@ -855,7 +855,7 @@ fn speedscope_19_41_fractions_add_up_without_drift() {
 }
 
 #[test]
-fn speedscope_20_34_44_weights_that_round_to_nothing_are_counted() {
+fn weights_that_round_to_nothing_are_counted() {
     let text = file(
         ABC,
         &sampled(
@@ -875,7 +875,7 @@ fn speedscope_20_34_44_weights_that_round_to_nothing_are_counted() {
             "Positive sample weights rounded to zero nanoseconds (2)"
         ]
     );
-    // SPEEDSCOPE-44: also a weight below what is kept. profiles are counted together.
+    // also a weight below what is kept. profiles are counted together.
     let profiles = [
         sampled("seconds", "0", "1", "[0],[1],[2]", "1e-80,1e-9,0.0"),
         sampled("microseconds", "0", "1", "[0],[1]", "0.0004,1"),
@@ -894,7 +894,7 @@ fn speedscope_20_34_44_weights_that_round_to_nothing_are_counted() {
 }
 
 #[test]
-fn speedscope_21_41_an_empty_stack_is_a_symbol_only_without_a_clock() {
+fn an_empty_stack_is_a_symbol_only_without_a_clock() {
     for unit in ["bytes", "none"] {
         let text = file(ABC, &sampled(unit, "0", "9", "[],[0],[],[]", "2,3,0,4"));
         let p = forced(&text).unwrap();
@@ -923,12 +923,12 @@ fn speedscope_21_41_an_empty_stack_is_a_symbol_only_without_a_clock() {
     );
     assert_eq!(p.tracks()[0].total(), 4);
     assert_eq!(p.symbols().len(), 3);
-    // CLOCK-5: the clock covers the empty samples at both ends.
+    // the clock covers the empty samples at both ends.
     assert_eq!((p.origin(), p.duration()), (0, 11));
 }
 
 #[test]
-fn speedscope_23_24_41_sampled_example() {
+fn sampled_example() {
     let text = r#"{"profiles":[
   {"type":"sampled","name":"main","unit":"seconds","startValue":42.0,"endValue":43,
    "samples":[[0],[0,1,1],[],[2]],"weights":[0.0,0.125,5e-3,0.375]},
@@ -955,7 +955,7 @@ fn speedscope_23_24_41_sampled_example() {
     );
     assert_eq!(p.origin(), 42_000_000_000);
     assert_eq!(p.duration(), 130_000_001);
-    // SPEEDSCOPE-24: without a clock a record starts where the last ended.
+    // without a clock a record starts where the last ended.
     assert_eq!(
         shape(allocations),
         ("allocations", Kind::Aggregate, Unit::Bytes, 3024)
@@ -970,13 +970,13 @@ fn speedscope_23_24_41_sampled_example() {
         allocations.samples()[0].path
     );
     assert_eq!(p.symbols().len(), 3);
-    // SPEEDSCOPE-23: the weights need not add up to the range.
+    // the weights need not add up to the range.
     assert_eq!(p.domain(main), 0..130_000_001);
     assert_eq!(p.domain(allocations), 0..3024);
 }
 
 #[test]
-fn speedscope_27_41_sampled_and_evented_profiles_share_the_clock() {
+fn sampled_and_evented_profiles_share_the_clock() {
     let profiles = [
         sampled("milliseconds", "10", "20", "[0],[1],[0]", "1,2.5,1"),
         evented("seconds", "0.005", "1", &events("O2@0.0125 C2@0.0135")),
@@ -1006,7 +1006,7 @@ fn speedscope_27_41_sampled_and_evented_profiles_share_the_clock() {
 // ---- evented profiles ----
 
 #[test]
-fn speedscope_25_46_what_an_event_must_hold() {
+fn what_an_event_must_hold() {
     let with = |event: &str| file(ABC, &evented("nanoseconds", "0", "9", event));
     for event in [
         "7",
@@ -1093,7 +1093,7 @@ fn speedscope_25_46_what_an_event_must_hold() {
 }
 
 #[test]
-fn speedscope_26_events_are_ordered_inside_the_range() {
+fn events_are_ordered_inside_the_range() {
     const ORDER: &str = "speedscope events must be ordered between startValue and endValue";
     for (unit, start, end, short) in [
         ("nanoseconds", "0", "10", "O0@1.2 C0@1.1"),
@@ -1136,7 +1136,7 @@ fn speedscope_26_events_are_ordered_inside_the_range() {
 }
 
 #[test]
-fn speedscope_27_29_32_42_example_1_two_units_on_one_clock() {
+fn example_1_two_units_on_one_clock() {
     let text = r#"{"shared":{"frames":[{"name":"visit"}]},
  "profiles":[
   {"type":"evented","name":"A","unit":"microseconds",
@@ -1173,7 +1173,7 @@ fn speedscope_27_29_32_42_example_1_two_units_on_one_clock() {
 }
 
 #[test]
-fn speedscope_27_30_42_example_2_a_clock_below_zero_and_a_zero_width_call() {
+fn example_2_a_clock_below_zero_and_a_zero_width_call() {
     let text = r#"{"shared":{"frames":[{"name":"worker"},{"name":"notify"}]},
  "profiles":[
   {"type":"evented","unit":"milliseconds","name":"first","startValue":0,"endValue":1,
@@ -1191,7 +1191,7 @@ fn speedscope_27_30_42_example_2_a_clock_below_zero_and_a_zero_width_call() {
     assert_eq!(rows(&p, second), [(0, vec!["worker"], 3)]);
     assert_eq!(marks(&p, second), [(300_000_001, "notify")]);
     assert_eq!(first.marks(), []);
-    // SPEEDSCOPE-42: a tick cannot lie below zero, so the clock counts
+    // a tick cannot lie below zero, so the clock counts
     // from its start and a note says so.
     assert_eq!(p.origin(), 0);
     assert_eq!(p.notes(), [BELOW_ZERO_NOTE]);
@@ -1199,7 +1199,7 @@ fn speedscope_27_30_42_example_2_a_clock_below_zero_and_a_zero_width_call() {
 }
 
 #[test]
-fn speedscope_27_29_30_example_3_events_without_a_clock() {
+fn example_3_events_without_a_clock() {
     for (unit, model) in [("bytes", Unit::Bytes), ("none", Unit::Count)] {
         let text = format!(
             r#"{{"shared":{{"frames":[{{"name":"outer"}},{{"name":"inner"}}]}},
@@ -1233,7 +1233,7 @@ fn speedscope_27_29_30_example_3_events_without_a_clock() {
 }
 
 #[test]
-fn speedscope_12_33_example_4_track_kinds_side_by_side() {
+fn example_4_track_kinds_side_by_side() {
     let text = r#"{"shared":{"frames":[{"name":"paint"}]},
  "profiles":[
   {"type":"sampled","name":"CPU","unit":"none","startValue":0,"endValue":2,
@@ -1253,14 +1253,14 @@ fn speedscope_12_33_example_4_track_kinds_side_by_side() {
     assert_eq!(p.domain(cpu), 0..2);
     assert_eq!(p.domain(spans), 0..1_000_000);
     assert!(p.notes().is_empty() && p.preferred().is_none());
-    // SPEEDSCOPE-33: without a profile on the clock the origin is 0.
+    // without a profile on the clock the origin is 0.
     let alone = file(ABC, &sampled("none", "5", "9", "[0]", "1"));
     let p = forced(&alone).unwrap();
     assert_eq!((p.origin(), p.duration()), (0, 0));
 }
 
 #[test]
-fn speedscope_28_a_close_names_the_innermost_open_frame() {
+fn a_close_names_the_innermost_open_frame() {
     const MATCH: &str = "speedscope close must match the last open frame";
     const OPEN: &str = "speedscope profile ends with open frames";
     // two frames with one name: they are one symbol and still two indices.
@@ -1296,7 +1296,7 @@ fn speedscope_28_a_close_names_the_innermost_open_frame() {
 }
 
 #[test]
-fn speedscope_29_30_stretches_and_calls_of_no_width() {
+fn stretches_and_calls_of_no_width() {
     // a parent and a child of no width at one tick, then idle time, then
     // a call whose whole width belongs to its child.
     let short = "O0@2 O1@2 C1@2.4 C0@2.4 O2@5 O1@5 C1@8 C2@8 O0@9 C0@9";
@@ -1309,7 +1309,7 @@ fn speedscope_29_30_stretches_and_calls_of_no_width() {
     assert_eq!(rows(&p, t), [(3, vec!["c", "b"], 3)]);
     // one mark for each call of no width, in the order they opened.
     assert_eq!(marks(&p, t), [(0, "a"), (0, "b"), (7, "a")]);
-    // SPEEDSCOPE-29: a call with a width is a span.
+    // a call with a width is a span.
     let spans: Vec<_> = t.spans().iter().map(evp_model::Span::range).collect();
     assert_eq!(spans, [3..6, 3..6]);
     assert_eq!((p.origin(), p.duration()), (2, 8));
@@ -1327,7 +1327,7 @@ fn speedscope_29_30_stretches_and_calls_of_no_width() {
 }
 
 #[test]
-fn speedscope_31_both_encodings_hold_1024_frames() {
+fn both_encodings_hold_1024_frames() {
     let stack = |depth: usize| {
         let indices = vec!["0"; depth].join(",");
         file(
@@ -1376,7 +1376,7 @@ fn speedscope_31_both_encodings_hold_1024_frames() {
 // ---- clock ----
 
 #[test]
-fn speedscope_14_42_a_clock_range_must_fit() {
+fn a_clock_range_must_fit() {
     const OVERFLOW: &str = "speedscope clock range or weight overflow";
     // the last tick is a valid place to start.
     let last = "18446744073709551615";
@@ -1415,7 +1415,7 @@ fn speedscope_14_42_a_clock_range_must_fit() {
         forced(&file(ABC, &near)).unwrap().tracks()[0].total(),
         u64::MAX
     );
-    // SPEEDSCOPE-36: weights that add up past 64 bits.
+    // weights that add up past 64 bits.
     let sum = sampled("bytes", "0", "1", "[0],[0]", &format!("{last},1"));
     assert_eq!(flaw(&file(ABC, &sum)), OVERFLOW);
     let sum = sampled("seconds", "0", "1", "[0],[0]", "18446744073.709551615,1e-9");
@@ -1425,7 +1425,7 @@ fn speedscope_14_42_a_clock_range_must_fit() {
 // ---- the default track ----
 
 #[test]
-fn speedscope_43_the_active_profile_is_the_preferred_track() {
+fn the_active_profile_is_the_preferred_track() {
     let profiles = [
         sampled("none", "0", "1", "[0]", "0"),
         sampled("none", "0", "1", "[0]", "1"),
@@ -1444,7 +1444,7 @@ fn speedscope_43_the_active_profile_is_the_preferred_track() {
     // profile 0 is empty and dropped, so profile 2 is track 1.
     assert_eq!(preferred("2"), Some((1, 2)));
     assert_eq!(preferred("1"), Some((0, 1)));
-    // TRACK-10: the active profile left no track.
+    // the active profile left no track.
     assert_eq!(preferred("0"), None);
     // a hint that names no profile is not followed, and not refused.
     for active in [
@@ -1469,7 +1469,7 @@ fn speedscope_43_the_active_profile_is_the_preferred_track() {
 // ---- errors ----
 
 #[test]
-fn speedscope_45_the_first_profile_that_fails_is_the_one_reported() {
+fn the_first_profile_that_fails_is_the_one_reported() {
     const OUTSIDE: &str = "speedscope frame index outside shared.frames";
     const UNIT: &str = "expected a speedscope time unit, bytes or none";
     const MATCH: &str = "speedscope close must match the last open frame";
@@ -1507,7 +1507,7 @@ fn speedscope_45_the_first_profile_that_fails_is_the_one_reported() {
 }
 
 #[test]
-fn speedscope_36_sampled_inputs_that_are_refused() {
+fn sampled_inputs_that_are_refused() {
     let frames = r#"[{"name":"secret"},{"name":"other"}]"#;
     let text = |unit: &str, samples: &str, weights: &str| {
         let profile = sampled(unit, "0", "1", samples, weights).replace("\"s\"", "\"secret\"");
@@ -1606,7 +1606,7 @@ fn speedscope_36_sampled_inputs_that_are_refused() {
 }
 
 #[test]
-fn speedscope_37_evented_inputs_that_are_refused() {
+fn evented_inputs_that_are_refused() {
     let frames = r#"[{"name":"secret"},{"name":"secret"}]"#;
     for (short, expected) in [
         ("O0@0", "speedscope profile ends with open frames"),
@@ -1648,7 +1648,7 @@ fn speedscope_37_evented_inputs_that_are_refused() {
 }
 
 #[test]
-fn json_29_messages_hold_no_text_of_the_input() {
+fn json_messages_hold_no_text_of_the_input() {
     let secret = "s3cret".repeat(20_000);
     let good = sampled("none", "0", "1", "[0]", "1");
     let event = |kind: &str, frame: &str, at: &str| {
@@ -1710,7 +1710,7 @@ fn json_29_messages_hold_no_text_of_the_input() {
 }
 
 #[test]
-fn json_34_a_position_is_counted_in_the_whole_document() {
+fn json_a_position_is_counted_in_the_whole_document() {
     let text = "{\n \"shared\": {\"frames\": [{\"name\": \"é\"}]},\n \"profiles\": [\n  \
                 {\"type\": \"sampled\", \"name\": \"é\", \"unit\": \"none\",\n   \
                 \"startValue\": 0, \"endValue\": 1,\n   \
@@ -1729,7 +1729,7 @@ fn json_34_a_position_is_counted_in_the_whole_document() {
 }
 
 #[test]
-fn json_33_37_nesting_is_bounded_and_the_last_member_counts() {
+fn json_nesting_is_bounded_and_the_last_member_counts() {
     let good = sampled("none", "0", "1", "[0]", "1");
     let nested = |depth: usize| {
         format!(
@@ -1746,7 +1746,7 @@ fn json_33_37_nesting_is_bounded_and_the_last_member_counts() {
     // far past the limit: refused at once, without using the stack.
     let deep = format!(r#"{{"shared":{{"frames":[{}"#, "[".repeat(3_000_000));
     assert!(flaw(&deep).starts_with("invalid speedscope file at line 1, column "));
-    // JSON-37: in every object that is read, the last of a repeated member.
+    // in every object that is read, the last of a repeated member.
     let frames = r#"[{"name":"first","name":"last","file":"a.c","file":null,"line":1,"line":2}]"#;
     let profile = r#"{"type":"evented","type":"sampled","name":"n","name":"m",
         "unit":"seconds","unit":"none","startValue":5,"startValue":0,"endValue":0,"endValue":9,
@@ -1767,7 +1767,7 @@ fn json_33_37_nesting_is_bounded_and_the_last_member_counts() {
 // ---- limits ----
 
 #[test]
-fn speedscope_35_the_frame_table_holds_500_000_frames() {
+fn the_frame_table_holds_500_000_frames() {
     let table = |frames: usize| {
         let mut text = String::from("[");
         for i in 0..frames {
@@ -1789,7 +1789,7 @@ fn speedscope_35_the_frame_table_holds_500_000_frames() {
 }
 
 #[test]
-fn speedscope_35_samples_and_events_are_counted_together() {
+fn samples_and_events_are_counted_together() {
     // samples that weigh nothing leave no record, so only the decoder's
     // own count can stop them.
     let text = |samples: usize| {
@@ -1814,7 +1814,7 @@ fn speedscope_35_samples_and_events_are_counted_together() {
 }
 
 #[test]
-fn speedscope_35_48_the_models_limits_are_the_callers() {
+fn the_models_limits_are_the_callers() {
     let profiles = [
         sampled("none", "0", "9", "[0],[0,1],[0,1,2]", "1,1,1"),
         evented("nanoseconds", "0", "9", &events("O2@1 C2@1 O2@2 C2@3")),
@@ -1869,7 +1869,7 @@ fn speedscope_35_48_the_models_limits_are_the_callers() {
         let error = decode_as(Format::Speedscope, text.as_bytes(), limits).unwrap_err();
         assert_eq!(error.to_string(), expected);
     }
-    // SPEEDSCOPE-45: profiles before the one too many are still read first.
+    // profiles before the one too many are still read first.
     let limits = Limits {
         tracks: 1,
         ..Limits::default()
@@ -1880,7 +1880,7 @@ fn speedscope_35_48_the_models_limits_are_the_callers() {
         error.to_string(),
         "speedscope: speedscope frame index outside shared.frames"
     );
-    // SPEEDSCOPE-48: a profile is a track before it is known to be empty.
+    // a profile is a track before it is known to be empty.
     let empty = [
         sampled("none", "0", "9", "[0]", "0"),
         sampled("none", "0", "9", "[0]", "1"),
@@ -1968,7 +1968,7 @@ fn documents() -> Vec<String> {
 }
 
 #[test]
-fn speedscope_40_json_15_30_documents_cut_short_or_damaged_never_panic() {
+fn documents_cut_short_or_damaged_never_panic() {
     let started = Instant::now();
     let read = |bytes: &[u8]| decode_as(Format::Speedscope, bytes, Limits::default());
     let structural = b"[]{},:\"\\0123456789-+.eEOCnulltrue \n\x00\xff";
@@ -2019,7 +2019,7 @@ fn speedscope_40_json_15_30_documents_cut_short_or_damaged_never_panic() {
 }
 
 #[test]
-fn speedscope_17_47_a_large_file_is_read_in_one_pass_per_sample() {
+fn a_large_file_is_read_in_one_pass_per_sample() {
     // deep stacks that share their callers, and stacks that share nothing.
     let frames = (0..2_000)
         .map(|i| {

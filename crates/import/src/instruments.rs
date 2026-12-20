@@ -24,19 +24,19 @@ pub(crate) const FORMAT: &str = "instruments";
 const EXPORT: &str = "xcrun xctrace export --input FILE.trace --xpath \
      '/trace-toc/run[@number=\"1\"]/data/table[@schema=\"time-profile\"]' --output profile.xml";
 
-/// XML-37: attributes on one element inside a row.
+/// attributes on one element inside a row.
 const MAX_ATTRIBUTES: usize = 32;
-/// XML-37, XML-49: bytes of one attribute value, and of the text of one
+/// bytes of one attribute value, and of the text of one
 /// element that is read, before unescaping.
 const MAX_VALUE: usize = 65_536;
-/// XML-37: bytes of a process label, a binary name and a source file name.
+/// bytes of a process label, a binary name and a source file name.
 const MAX_LABEL: usize = 4096;
 /// SIGNPOST-11
 const MAX_SIGNPOSTS: usize = 4_000_000;
-/// SIGNPOST-11: tracks of signposts for one thread.
+/// tracks of signposts for one thread.
 const MAX_LANES: usize = 8;
 
-/// XML-37: how much the decoder may keep besides the profile.
+/// how much the decoder may keep besides the profile.
 #[derive(Clone, Copy)]
 struct Bounds {
     /// registered ids.
@@ -70,9 +70,9 @@ mod xml {
     use crate::error::Flaw;
     use crate::position::Position;
 
-    /// XML-10: how many elements may be open at once.
+    /// how many elements may be open at once.
     pub(super) const MAX_DEPTH: usize = 32;
-    /// XML-50: bytes between `&` and `;`. `#x10FFFF` needs eight.
+    /// bytes between `&` and `;`. `#x10FFFF` needs eight.
     const MAX_REFERENCE: usize = 16;
 
     pub(super) enum Event<'a> {
@@ -125,7 +125,7 @@ mod xml {
 
     impl<'a> Reader<'a> {
         pub fn new(doc: &'a str) -> Self {
-            // XML-2: leading byte order marks are not content.
+            // leading byte order marks are not content.
             let at = doc.len() - doc.trim_start_matches('\u{feff}').len();
             Self {
                 doc,
@@ -140,18 +140,18 @@ mod xml {
             self.open.len()
         }
 
-        /// XML-41: the position of a byte offset.
+        /// the position of a byte offset.
         pub fn position(&self, at: usize) -> Position {
             Position::of(self.doc, at)
         }
 
-        /// XML-40, XML-41: a message that holds a position and nothing
+        /// a message that holds a position and nothing
         /// of the document.
         pub fn flaw(&self, what: &str, at: usize) -> Flaw {
             format!("{what} at {}", self.position(at)).into()
         }
 
-        /// XML-41: the model refused what the element at `at` holds.
+        /// the model refused what the element at `at` holds.
         pub fn refused(&self, error: evp_model::BuildError, at: usize) -> Flaw {
             Flaw::Build(error, Some(self.position(at).line))
         }
@@ -161,7 +161,7 @@ mod xml {
             self.flaw("truncated XML", self.doc.len())
         }
 
-        /// XML-11, XML-12: something else was due at `at`. Past the last
+        /// something else was due at `at`. Past the last
         /// byte the document was cut short.
         fn unexpected(&self, at: usize) -> Flaw {
             if at >= self.doc.len() {
@@ -235,7 +235,7 @@ mod xml {
             }
         }
 
-        /// XML-11: only whitespace may stand outside the root element.
+        /// only whitespace may stand outside the root element.
         fn outside(&self, start: usize) -> Result<(), Flaw> {
             let text = &self.doc.as_bytes()[start..self.at];
             match text.iter().position(|&b| !is_space(b)) {
@@ -294,7 +294,7 @@ mod xml {
                 if self.byte(close) != Some(b'>') {
                     return Err(self.unexpected(close));
                 }
-                // XML-11: a stray end tag, or one for another element.
+                // a stray end tag, or one for another element.
                 if self.open.pop() != Some(&self.doc[start + 2..end]) {
                     return Err(self.flaw("invalid XML", start));
                 }
@@ -396,7 +396,7 @@ mod xml {
         }
     }
 
-    /// XML-9: append `raw` to `out` with its references resolved. Only
+    /// append `raw` to `out` with its references resolved. Only
     /// the five predefined entities and character references exist. On
     /// failure gives the offset in `raw` of the `&` that cannot be read.
     pub(super) fn unescape(raw: &str, out: &mut String) -> Result<(), usize> {
@@ -418,7 +418,7 @@ mod xml {
     }
 }
 
-/// XML-14, XML-46, XML-47: the elements of a row that mean something.
+/// the elements of a row that mean something.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ElementKind {
     SampleTime,
@@ -434,13 +434,13 @@ enum ElementKind {
     Backtrace,
     Tagged,
     Sentinel,
-    /// SIGNPOST-3: the columns of a signpost.
+    /// the columns of a signpost.
     EventTime,
     EventType,
     SignpostId,
     SignpostName,
     Message,
-    /// XML-44: every other element.
+    /// every other element.
     Other,
 }
 
@@ -469,7 +469,7 @@ impl ElementKind {
         }
     }
 
-    /// XML-15: the elements whose text is a number.
+    /// the elements whose text is a number.
     fn number_name(self) -> Option<&'static str> {
         match self {
             Self::SampleTime => Some("sample-time"),
@@ -492,7 +492,7 @@ impl ElementKind {
 /// A call path, or none for a backtrace without frames (XML-25).
 type Stack = Option<PathId>;
 
-/// XML-17: what an id stands for. It is small because a large export
+/// what an id stands for. It is small because a large export
 /// registers millions of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ElementValue {
@@ -516,11 +516,11 @@ enum ElementValue {
     EventType(Phase),
     SignpostId(u64),
     SignpostName(TextId),
-    /// SIGNPOST-8: none when the signpost says nothing.
+    /// none when the signpost says nothing.
     Message(Option<TextId>),
 }
 
-/// SIGNPOST-3: what a signpost does.
+/// what a signpost does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Phase {
     Begin,
@@ -553,7 +553,7 @@ impl ElementValue {
     }
 }
 
-/// XML-17: the values by id. The export numbers its values from 1 in
+/// the values by id. The export numbers its values from 1 in
 /// document order, so an id is usually an index. XML-16: ids may be
 /// sparse, and an id far ahead of the count goes to a map so that it
 /// cannot ask for a large table.
@@ -602,7 +602,7 @@ struct Process {
 }
 
 impl Process {
-    /// XML-46: the label without the ` (PID)` that the export appends.
+    /// the label without the ` (PID)` that the export appends.
     fn name(&self) -> &str {
         self.label
             .strip_suffix(')')
@@ -621,7 +621,7 @@ struct Labels {
     bytes: Budget,
     processes: Vec<Process>,
     modules: Vec<Box<str>>,
-    /// XML-31: full source paths. They tell files with one name apart
+    /// full source paths. They tell files with one name apart
     /// and go no further (XML-32).
     paths: Vec<Rc<str>>,
     slots: HashMap<Rc<str>, u32>,
@@ -642,7 +642,7 @@ impl Labels {
         }
     }
 
-    /// XML-49: take one entry of `bytes` from the budget. The index it
+    /// take one entry of `bytes` from the budget. The index it
     /// gets is the length of its table, `len`.
     fn spend(&mut self, bytes: usize, len: usize) -> Result<u32, String> {
         // an index that 32 bits cannot hold is an entry too many.
@@ -665,7 +665,7 @@ impl Labels {
         Ok(index)
     }
 
-    /// XML-32, XML-37: a path that was seen before has its slot and
+    /// a path that was seen before has its slot and
     /// costs nothing, even when the budget is spent.
     fn path(&mut self, path: &str) -> Result<u32, String> {
         if let Some(&slot) = self.slots.get(path) {
@@ -691,7 +691,7 @@ enum Element {
         tid: Option<u64>,
         process: Option<u32>,
     },
-    /// XML-33: `extra` when it holds more than one path.
+    /// `extra` when it holds more than one path.
     Source {
         path: Option<u32>,
         extra: bool,
@@ -701,7 +701,7 @@ enum Element {
         source: Option<u32>,
     },
     Backtrace,
-    /// XML-47: the `backtrace` inside, if that is where the frames are.
+    /// the `backtrace` inside, if that is where the frames are.
     Tagged {
         nested: Option<Stack>,
     },
@@ -742,7 +742,7 @@ impl Element {
     }
 }
 
-/// XML-17, XML-18: an element either says what a value is or names one.
+/// an element either says what a value is or names one.
 #[derive(Clone, Copy)]
 enum Role {
     Definition,
@@ -757,7 +757,7 @@ struct OpenElement {
     element: Element,
     /// where its tag starts, for messages.
     at: usize,
-    /// XML-17: the id it registers when it closes.
+    /// the id it registers when it closes.
     id: Option<u32>,
     role: Role,
     /// the length of `Decoder::scratch` when it opened. its label or
@@ -767,7 +767,7 @@ struct OpenElement {
     frames: usize,
 }
 
-/// XML-20: what the direct children of a row gave.
+/// what the direct children of a row gave.
 #[derive(Default)]
 struct Row {
     at: usize,
@@ -784,7 +784,7 @@ struct Row {
     message: Option<TextId>,
 }
 
-/// SIGNPOST-7, SIGNPOST-8: a name or a message of a signpost, as an
+/// a name or a message of a signpost, as an
 /// index into [`Texts`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct TextId(u32);
@@ -826,7 +826,7 @@ impl Texts {
     }
 }
 
-/// SIGNPOST-3: one row of a signpost table.
+/// one row of a signpost table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Signpost {
     time: u64,
@@ -838,11 +838,11 @@ struct Signpost {
     message: Option<TextId>,
 }
 
-/// SIGNPOST-4: what a begin and its end have in common: the process,
+/// what a begin and its end have in common: the process,
 /// the identifier and the name.
 type PairKey = (Option<u64>, u64, TextId);
 
-/// SIGNPOST-4: the begins that wait for their end, as indexes into the
+/// the begins that wait for their end, as indexes into the
 /// signposts. Each waits in two lists, by its key and by its key and
 /// thread, so that an end finds the last begin of its own thread, or
 /// of any, without a search. A begin that left through one list stays
@@ -874,7 +874,7 @@ impl Waiting {
         self.begun += 1;
     }
 
-    /// SIGNPOST-4: the begin that an end on `thread` closes.
+    /// the begin that an end on `thread` closes.
     fn end(&mut self, key: PairKey, thread: u32) -> Option<u32> {
         self.settle(key, thread);
         let own = self.by_thread.get_mut(&(key, thread)).and_then(Vec::pop);
@@ -916,13 +916,13 @@ impl Waiting {
         }
     }
 
-    /// SIGNPOST-9: the begins that never ended.
+    /// the begins that never ended.
     fn unended(&self) -> u64 {
         self.begun - self.ended
     }
 }
 
-/// SIGNPOST-6: of signposts that are equal, the first stays. They are
+/// of signposts that are equal, the first stays. They are
 /// in order of time, so equals are in one run of an instant.
 fn drop_repeats(signposts: &mut Vec<Signpost>) {
     let mut seen: HashSet<Signpost> = HashSet::new();
@@ -951,24 +951,24 @@ struct ThreadKey {
     process: Box<str>,
 }
 
-/// SIGNPOST-4: an interval between a begin and its end.
+/// an interval between a begin and its end.
 #[derive(Clone, Copy)]
 struct Interval {
     start: u64,
     end: u64,
     name: SymbolId,
-    /// SIGNPOST-8: what the begin said.
+    /// what the begin said.
     message: Option<TextId>,
     /// the index of the begin: of two intervals with one range, the
     /// one that began first is the outer.
     begin: u32,
 }
 
-/// SIGNPOST-4 to SIGNPOST-9: the signposts while they are paired, and
+/// the signposts while they are paired, and
 /// what came of them.
 struct Pairing {
     waiting: Waiting,
-    /// SIGNPOST-7: the symbol of each name that an interval has, by
+    /// the symbol of each name that an interval has, by
     /// [`TextId`].
     symbols: Vec<Option<SymbolId>>,
     /// by thread.
@@ -989,10 +989,10 @@ enum RowKind {
     Signpost,
 }
 
-/// XML-6: what the nearest `schema` before a row says of it.
+/// what the nearest `schema` before a row says of it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Schema {
-    /// XML-55: the node has had no schema yet.
+    /// the node has had no schema yet.
     Missing,
     /// XML-7
     Other,
@@ -1004,15 +1004,15 @@ enum Schema {
 struct Decoder<'a> {
     reader: Reader<'a>,
     builder: Builder,
-    /// XML-37: the ids of one export.
+    /// the ids of one export.
     id_budget: Budget,
     ids: Ids,
     labels: Labels,
-    /// XML-3: root elements seen.
+    /// root elements seen.
     roots: usize,
     /// what the rows that come next in this node are.
     schema: Schema,
-    /// XML-8: this node already counts as a table.
+    /// this node already counts as a table.
     counted: bool,
     tables: usize,
     /// the kind of the row that is open, when one is.
@@ -1025,12 +1025,12 @@ struct Decoder<'a> {
     scratch: String,
     /// frames of the open backtraces, innermost frame first (XML-23).
     frames: Vec<SymbolId>,
-    /// XML-25: the path of a sample without frames, once there is one.
+    /// the path of a sample without frames, once there is one.
     no_stack: Option<PathId>,
     stackless: u64,
-    /// XML-56: the schema of the first table of this export.
+    /// the schema of the first table of this export.
     first: Schema,
-    /// SIGNPOST-2: the thread behind each track that a `thread`
+    /// the thread behind each track that a `thread`
     /// element made, by track index, as an index into `threads`.
     thread_of: Vec<u32>,
     threads: Vec<ThreadKey>,
@@ -1047,7 +1047,7 @@ struct Decoder<'a> {
     max_text_bytes: usize,
 }
 
-/// XML-23: frames come innermost first and a path runs the other way.
+/// frames come innermost first and a path runs the other way.
 fn stack(builder: &mut Builder, frames: &[SymbolId]) -> Result<Stack, BuildError> {
     let mut path = PathId::ROOT;
     for &symbol in frames.iter().rev() {
@@ -1124,7 +1124,7 @@ impl<'a> Decoder<'a> {
                 if name != "trace-query-result" {
                     return Err(not_an_export());
                 }
-                // XML-56: another export of the same run. its ids are
+                // another export of the same run. its ids are
                 // its own.
                 self.roots += 1;
                 self.ids = Ids::default();
@@ -1142,7 +1142,7 @@ impl<'a> Decoder<'a> {
             3 => match name {
                 "schema" => self.schema()?,
                 "row" => {
-                    // XML-7: a row of another table is passed over.
+                    // a row of another table is passed over.
                     self.in_row = self.row_kind()?;
                     if self.in_row == Some(RowKind::Signpost)
                         && !std::mem::replace(&mut self.counted, true)
@@ -1154,7 +1154,7 @@ impl<'a> Decoder<'a> {
                         ..Row::default()
                     };
                 }
-                // XML-7: something else.
+                // something else.
                 _ => {}
             },
             // XML-5
@@ -1169,13 +1169,13 @@ impl<'a> Decoder<'a> {
     fn row_kind(&self) -> Result<Option<RowKind>, Flaw> {
         match (self.schema, self.first) {
             (Schema::TimeProfile, _) => Ok(Some(RowKind::Sample)),
-            // SIGNPOST-1: an export of signpost tables names the schema
+            // an export of signpost tables names the schema
             // once, and every table after it that names none holds
             // signposts too.
             (Schema::Signpost, _) | (Schema::Missing, Schema::Signpost) => {
                 Ok(Some(RowKind::Signpost))
             }
-            // XML-55: rows that nothing describes are not passed over.
+            // rows that nothing describes are not passed over.
             // they may be the samples of another run.
             (Schema::Missing, _) => Err(format!(
                 "a table without a schema. Only the first table of an export says \
@@ -1186,7 +1186,7 @@ impl<'a> Decoder<'a> {
         }
     }
 
-    /// XML-6: the name is compared as written. The columns are not read.
+    /// the name is compared as written. The columns are not read.
     fn schema(&mut self) -> Result<(), Flaw> {
         self.schema = Schema::Other;
         while let Some(attribute) = self.reader.attribute()? {
@@ -1230,7 +1230,7 @@ impl<'a> Decoder<'a> {
         self.close_element()
     }
 
-    /// XML-16: an `id` or a `ref`.
+    /// an `id` or a `ref`.
     fn id_or_ref(&self, attribute: Attribute<'_>) -> Result<u32, Flaw> {
         let number = if attribute.raw.contains('&') {
             let mut text = String::new();
@@ -1250,7 +1250,7 @@ impl<'a> Decoder<'a> {
 
     /// An element opened inside a row.
     fn open_element(&mut self, name: &str, at: usize) -> Result<(), Flaw> {
-        // XML-18: a reference holds nothing.
+        // a reference holds nothing.
         if let Some(Role::Reference(_)) = self.open.last().map(|parent| parent.role) {
             return Err(self.reader.flaw(CONFLICT, at));
         }
@@ -1268,11 +1268,11 @@ impl<'a> Decoder<'a> {
                 let what = format!("an attribute value of more than {MAX_VALUE} bytes");
                 return Err(self.reader.flaw(&what, attribute.at));
             }
-            // XML-44: nothing of an unknown element is read.
+            // nothing of an unknown element is read.
             if kind == ElementKind::Other {
                 continue;
             }
-            // XML-16: the attributes that are read.
+            // the attributes that are read.
             let bit = match attribute.name {
                 "id" => 1,
                 "ref" => 2,
@@ -1281,7 +1281,7 @@ impl<'a> Decoder<'a> {
                 "addr" => 16,
                 _ => continue,
             };
-            // XML-50: an attribute stands once on an element.
+            // an attribute stands once on an element.
             if seen & bit != 0 {
                 return Err(self.reader.flaw(INVALID, attribute.at));
             }
@@ -1299,13 +1299,13 @@ impl<'a> Decoder<'a> {
         }
         let mark = self.scratch.len();
         let role = match reference {
-            // XML-18: `ref` is the only attribute.
+            // `ref` is the only attribute.
             Some(_) if attributes.taken() != 1 => return Err(self.reader.flaw(CONFLICT, at)),
             Some(target) => {
                 Role::Reference(self.ids.get(target).filter(|value| value.kind() == kind))
             }
             None => {
-                // XML-31: a frame without a name goes by its address.
+                // a frame without a name goes by its address.
                 let label = label.filter(|name| !name.raw.is_empty()).or(addr);
                 if let Some(Attribute { raw, at, .. }) = label {
                     xml::unescape(raw, &mut self.scratch)
@@ -1340,7 +1340,7 @@ impl<'a> Decoder<'a> {
         if !open.element.kind().has_text() {
             return Ok(());
         }
-        // XML-37, XML-49: checked before the text is copied.
+        // checked before the text is copied.
         if self.scratch.len() - open.mark + raw.len() > MAX_VALUE {
             let what = format!("more than {MAX_VALUE} bytes of text in one element");
             return Err(self.reader.flaw(&what, at));
@@ -1365,7 +1365,7 @@ impl<'a> Decoder<'a> {
         self.scratch.truncate(open.mark);
         self.frames.truncate(open.frames);
         let kind = open.element.kind();
-        // XML-44: an unknown element gives nothing and registers nothing.
+        // an unknown element gives nothing and registers nothing.
         if kind == ElementKind::Other {
             return Ok(());
         }
@@ -1447,7 +1447,7 @@ impl<'a> Decoder<'a> {
                 ElementValue::Path(self.labels.path(path).map_err(|what| flaw(&what))?)
             }
             ElementKind::Binary => {
-                // XML-31: the image without its directories.
+                // the image without its directories.
                 let name = file_name(text);
                 if name.len() > MAX_LABEL {
                     let what = format!("a binary name of more than {MAX_LABEL} bytes");
@@ -1475,7 +1475,7 @@ impl<'a> Decoder<'a> {
                 let id = self.texts.intern(name, self.max_text_bytes);
                 ElementValue::SignpostName(id.ok_or_else(too_much_text)?)
             }
-            // SIGNPOST-8: the message as the export formats it.
+            // the message as the export formats it.
             ElementKind::Message => {
                 if text.len() > MAX_LABEL {
                     let what = format!("a signpost message of more than {MAX_LABEL} bytes");
@@ -1494,7 +1494,7 @@ impl<'a> Decoder<'a> {
                 let Some(name) = kind.number_name() else {
                     return Ok(Some(ElementValue::Sentinel));
                 };
-                // XML-15: digits only, so never through floating point.
+                // digits only, so never through floating point.
                 let number =
                     count(text.trim_matches([' ', '\t', '\n', '\r'])).ok_or_else(|| {
                         flaw(&format!("a {name} that is not an unsigned 64-bit integer"))
@@ -1546,7 +1546,7 @@ impl<'a> Decoder<'a> {
             .builder
             .track(spec)
             .map_err(|error| reader.refused(error, open.at))?;
-        // SIGNPOST-2: two exports define one thread twice.
+        // two exports define one thread twice.
         let key = ThreadKey {
             name: name.into(),
             pid,
@@ -1577,7 +1577,7 @@ impl<'a> Decoder<'a> {
         let module = binary
             .and_then(|i| self.labels.modules.get(i as usize))
             .map_or("", |module| &**module);
-        // XML-32: the file name is kept and the path tells two
+        // the file name is kept and the path tells two
         // files with one name apart. XML-52: no name, no file.
         let file = source
             .and_then(|slot| Some((file_name(self.labels.paths.get(slot as usize)?), slot)))
@@ -1662,7 +1662,7 @@ impl<'a> Decoder<'a> {
                 let Some(ElementValue::Frame(symbol)) = value else {
                     return Err(unresolved());
                 };
-                // XML-24: the model would refuse the path. refuse the
+                // the model would refuse the path. refuse the
                 // frames before they pile up.
                 let depth = self.builder.limits().depth;
                 if self.frames.len() - parent.frames >= usize::from(depth) {
@@ -1689,7 +1689,7 @@ impl<'a> Decoder<'a> {
         Ok(())
     }
 
-    /// XML-20: a direct child of the row.
+    /// a direct child of the row.
     fn column(
         &mut self,
         kind: ElementKind,
@@ -1698,13 +1698,13 @@ impl<'a> Decoder<'a> {
     ) -> Result<(), Flaw> {
         let row = &mut self.row;
         let twice = match (kind, value) {
-            // SIGNPOST-3: a signpost has its time under another name.
+            // a signpost has its time under another name.
             (_, Some(ElementValue::SampleTime(time) | ElementValue::EventTime(time))) => {
                 row.time.replace(time).is_some()
             }
             (_, Some(ElementValue::Weight(weight))) => row.weight.replace(weight).is_some(),
             (_, Some(ElementValue::Thread(track))) => row.track.replace(track).is_some(),
-            // XML-47: either element is the stack of the row.
+            // either element is the stack of the row.
             (_, Some(ElementValue::Backtrace(stack) | ElementValue::Tagged(stack))) => {
                 row.stack.replace(stack).is_some()
             }
@@ -1733,7 +1733,7 @@ impl<'a> Decoder<'a> {
                 row.sentinel = true;
                 false
             }
-            // XML-45: read, and not used.
+            // read, and not used.
             _ => false,
         };
         if twice {
@@ -1742,7 +1742,7 @@ impl<'a> Decoder<'a> {
         Ok(())
     }
 
-    /// XML-25: the path of a sample that has no frames.
+    /// the path of a sample that has no frames.
     fn no_stack_path(&mut self, at: usize) -> Result<PathId, Flaw> {
         self.stackless += 1;
         if let Some(path) = self.no_stack {
@@ -1756,7 +1756,7 @@ impl<'a> Decoder<'a> {
         Ok(*self.no_stack.insert(path))
     }
 
-    /// XML-21: the row closed and becomes a point.
+    /// the row closed and becomes a point.
     fn sample(&mut self) -> Result<(), Flaw> {
         let row = std::mem::take(&mut self.row);
         let (Some(time), Some(weight), Some(track)) = (row.time, row.weight, row.track) else {
@@ -1771,7 +1771,7 @@ impl<'a> Decoder<'a> {
             }
             _ => self.no_stack_path(row.at)?,
         };
-        // XML-22: the model refuses a weight of zero.
+        // the model refuses a weight of zero.
         self.builder
             .point(track, time, weight, path)
             .map_err(|error| self.reader.refused(error, row.at))?;
@@ -1779,7 +1779,7 @@ impl<'a> Decoder<'a> {
         Ok(())
     }
 
-    /// SIGNPOST-3: the row closed and is kept until every row is read.
+    /// the row closed and is kept until every row is read.
     fn signpost(&mut self) -> Result<(), Flaw> {
         let row = std::mem::take(&mut self.row);
         let thread = row
@@ -1808,7 +1808,7 @@ impl<'a> Decoder<'a> {
         Ok(())
     }
 
-    /// SIGNPOST-4: an end closes the begin that waits for it. Says
+    /// an end closes the begin that waits for it. Says
     /// whether one did.
     fn end(
         &mut self,
@@ -1845,7 +1845,7 @@ impl<'a> Decoder<'a> {
         Ok(true)
     }
 
-    /// SIGNPOST-4 to SIGNPOST-9: pair the signposts, which are in order
+    /// pair the signposts, which are in order
     /// of time.
     fn pair(&mut self, signposts: &[Signpost]) -> Result<Pairing, BuildError> {
         let threads = self.threads.len();
@@ -1862,7 +1862,7 @@ impl<'a> Decoder<'a> {
         let mut late: Vec<&Signpost> = Vec::new();
         let mut first = 0;
         for instant in signposts.chunk_by(|a, b| a.time == b.time) {
-            // SIGNPOST-5: the export does not keep the order of the
+            // the export does not keep the order of the
             // signposts of one instant. an end is taken first: it
             // closes what began before, and an interval that begins
             // where another ended touches it.
@@ -1896,7 +1896,7 @@ impl<'a> Decoder<'a> {
                     pairing.waiting.begin(key, signpost.thread, index);
                 }
             }
-            // SIGNPOST-9: what is left ended in the instant it began,
+            // what is left ended in the instant it began,
             // or never began.
             for signpost in late.drain(..) {
                 if !self.end(signposts, signpost, &mut pairing)? {
@@ -1909,13 +1909,13 @@ impl<'a> Decoder<'a> {
         Ok(pairing)
     }
 
-    /// SIGNPOST-4 to SIGNPOST-10: signposts become spans and marks.
+    /// signposts become spans and marks.
     fn place(&mut self) -> Result<(), BuildError> {
         let mut signposts = std::mem::take(&mut self.signposts);
         if signposts.is_empty() {
             return Ok(());
         }
-        // SIGNPOST-5: in order of time. the sort is stable, so equal
+        // in order of time. the sort is stable, so equal
         // signposts of two tables stay next to one another.
         signposts.sort_by_key(|signpost| signpost.time);
         drop_repeats(&mut signposts);
@@ -1933,7 +1933,7 @@ impl<'a> Decoder<'a> {
             if intervals.is_empty() && events.is_empty() {
                 continue;
             }
-            // SIGNPOST-5: the outer of two that start together first,
+            // the outer of two that start together first,
             // and of two with one range the one that began first.
             intervals.sort_unstable_by_key(|interval| {
                 (
@@ -1946,7 +1946,7 @@ impl<'a> Decoder<'a> {
             crossing += moved;
             dropped += left;
         }
-        // SIGNPOST-12: the stacks stay what a question is asked of.
+        // the stacks stay what a question is asked of.
         let busiest = self
             .sampled
             .iter()
@@ -1986,7 +1986,7 @@ impl<'a> Decoder<'a> {
         Ok(())
     }
 
-    /// SIGNPOST-5: the intervals of one thread, the outer first, onto
+    /// the intervals of one thread, the outer first, onto
     /// tracks on which they nest. Gives how many went to a track after
     /// the first, and how many fit none.
     fn lanes(
@@ -2046,7 +2046,7 @@ impl<'a> Decoder<'a> {
             crossing += u64::from(i != 0);
             let lane = &mut lanes[i];
             lane.open_ends.push(interval.end);
-            // SIGNPOST-8: what a begin says is the label of its span.
+            // what a begin says is the label of its span.
             let label = interval.message.map(|message| self.texts.get(message));
             self.builder.span(
                 lane.track,
@@ -2141,7 +2141,7 @@ mod tests {
     }
 
     #[test]
-    fn xml_13_50_the_reader_gives_elements_attributes_and_text() {
+    fn xml_the_reader_gives_elements_attributes_and_text() {
         let doc = "\u{feff}<?xml version=\"1.0\" encoding=\"x\"?>\n<!-- a <b> -->\n\
                    <a x = \"1 > 0\" y='\"q\"'>t<b/><![CDATA[<&>]]><c\n k=\"&lt;\"\t></c >&amp;</a>\n\
                    <?pi?> ";
@@ -2174,7 +2174,7 @@ mod tests {
     }
 
     #[test]
-    fn xml_9_only_predefined_entities_and_character_references_exist() {
+    fn xml_only_predefined_entities_and_character_references_exist() {
         let read = |raw: &str| {
             let mut out = String::from(">");
             unescape(raw, &mut out).map(|()| out)
@@ -2213,7 +2213,7 @@ mod tests {
     }
 
     #[test]
-    fn xml_11_12_41_malformed_and_truncated_documents_give_a_position() {
+    fn xml_malformed_and_truncated_documents_give_a_position() {
         let invalid =
             |line, column| format!("instruments: invalid XML at line {line}, column {column}");
         let truncated =
@@ -2257,7 +2257,7 @@ mod tests {
         ] {
             assert_eq!(events(doc), Err(error), "{doc}");
         }
-        // XML-9: wherever a declaration stands.
+        // wherever a declaration stands.
         for doc in [
             "<!DOCTYPE a>",
             "<?xml version='1.0'?>\n<!DOCTYPE a [<!ENTITY b 'c'>]><a/>",
@@ -2275,7 +2275,7 @@ mod tests {
     }
 
     #[test]
-    fn xml_10_nesting_is_bounded_and_nothing_recurses() {
+    fn xml_nesting_is_bounded_and_nothing_recurses() {
         let nested = |depth: usize| format!("{}{}", "<a>".repeat(depth), "</a>".repeat(depth));
         assert_eq!(events(&nested(32)).unwrap().len(), 64);
         assert_eq!(
@@ -2293,7 +2293,7 @@ mod tests {
     }
 
     #[test]
-    fn xml_16_17_ids_index_a_table_and_far_ids_go_to_a_map() {
+    fn xml_ids_index_a_table_and_far_ids_go_to_a_map() {
         // millions of ids are held, so one must stay small.
         assert!(size_of::<Option<ElementValue>>() <= 16);
         let mut ids = Ids::default();
@@ -2322,7 +2322,7 @@ mod tests {
     const SAMPLE: &str = "<sample-time>1</sample-time><thread fmt=\"t\"/><weight>1</weight>";
 
     #[test]
-    fn xml_37_49_registered_ids_are_bounded() {
+    fn xml_registered_ids_are_bounded() {
         let rows = |ids: usize| {
             let frames = (0..ids).fold(String::new(), |mut frames, id| {
                 write!(frames, "<frame id=\"{id}\" name=\"f\"/>").unwrap();
@@ -2350,7 +2350,7 @@ mod tests {
     }
 
     #[test]
-    fn xml_37_49_processes_binaries_and_source_paths_share_a_budget() {
+    fn xml_processes_binaries_and_source_paths_share_a_budget() {
         let frame = |binary: &str, path: &str| {
             format!(
                 "<frame name=\"f\"><binary name=\"{binary}\"/>\
@@ -2394,7 +2394,7 @@ mod tests {
             "instruments: more than 7 bytes of process, binary and source file names at line 2, \
              column 148"
         );
-        // XML-37: a repeated path is free even when the budget is spent.
+        // a repeated path is free even when the budget is spent.
         let spent = format!(
             "{one}{}",
             row(
@@ -2416,7 +2416,7 @@ mod tests {
     }
 
     #[test]
-    fn xml_46_a_process_name_is_its_label_without_the_pid() {
+    fn xml_a_process_name_is_its_label_without_the_pid() {
         let name = |label: &str, pid| {
             let label = label.into();
             Process { label, pid }.name().to_owned()
