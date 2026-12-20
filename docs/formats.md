@@ -198,7 +198,8 @@ Note: The profile covers 2.028 s.
   left is `[no stack]`.
 - **Names.** `main  (in demo) + 52  [0x100003f24]  demo.c:12` gives
   name `main`, module `demo`, file `demo.c`. The offset, the address
-  and the line are dropped. `???` is named by its address.
+  and the line are dropped. A bracketed address used in place of
+  `???` is marked as absolute in function comparisons.
 - **Not read.** Everything outside the call graph: the header, the
   totals after it, the binary images.
 - **Refused.** No `Call graph:` line (`the call graph is missing`), an
@@ -217,9 +218,10 @@ Note: The profile covers 2.028 s.
 - **Weight.** 1 for each sample. A period, when printed, is ignored
   and a note says so.
 - **Clock.** The sample's timestamp: seconds, one to nine decimals.
-- **Names.** The symbol without `+0xOFFSET`; `[unknown]` becomes the
-  address. Module from the image, ` (deleted)` removed. A frame marked
-  `(inlined)` takes the module of its caller.
+- **Names.** The symbol without `+0xOFFSET`. For `[unknown]`, `??` and
+  `???` the name is the PC, marked as absolute in function comparisons.
+  The module is the image name with any trailing ` (deleted)` removed.
+  A frame marked `(inlined)` takes the module of its caller.
 - **Fields.** A sample needs `comm`, `tid`, `time`, `event` and, for
   each frame, `ip`, `sym` and `dso`. `pid`, `cpu` and `period` are
   optional. Blank lines and `#` lines are skipped.

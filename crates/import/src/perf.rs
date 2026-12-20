@@ -6,7 +6,9 @@ use crate::PERF_EXPORT;
 use crate::demangle::demangle;
 use crate::error::{AtLine, Flaw};
 use crate::text::{count, file_name, lines};
-use evp_model::{Builder, Kind, Limits, PathId, Profile, SymbolRef, TrackId, TrackSpec, Unit};
+use evp_model::{
+    Builder, Kind, Limits, PathId, Profile, SymbolOrigin, SymbolRef, TrackId, TrackSpec, Unit,
+};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -107,6 +109,7 @@ fn header(line: &str) -> Option<Header<'_>> {
 
 struct Frame<'a> {
     name: Cow<'a, str>,
+    origin: SymbolOrigin,
     /// `None` for a frame that perf marks as inlined.
     image: Option<&'a str>,
 }
@@ -143,12 +146,13 @@ fn frame(line: &str) -> Option<Frame<'_>> {
     {
         symbol = name.trim_end();
     }
-    let name = match symbol {
-        "[unknown]" | "??" | "???" => format!("0x{digits}").into(),
-        _ => demangle(symbol),
+    let (name, origin) = match symbol {
+        "[unknown]" | "??" | "???" => (format!("0x{digits}").into(), SymbolOrigin::Absolute),
+        _ => (demangle(symbol), SymbolOrigin::Named),
     };
     Some(Frame {
         name,
+        origin,
         // perf prints `(inlined)` where the image would be.
         image: (image != "inlined").then_some(image),
     })
@@ -228,7 +232,10 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
         for frame in frames.iter().rev() {
             image = frame.image.map_or(image, module);
             let symbol = builder
-                .symbol(SymbolRef::new(&frame.name).module(image))
+                .symbol(SymbolRef {
+                    origin: frame.origin,
+                    ..SymbolRef::new(&frame.name).module(image)
+                })
                 .at(line_number)?;
             path = builder.push(path, symbol).at(line_number)?;
         }

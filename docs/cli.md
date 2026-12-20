@@ -316,8 +316,9 @@ For unnamed pprof frames, `diff` matches the recorded build ID, file
 offset and module when all are available. An alias still renames only
 the module. Named functions match across builds as before.
 
-An unnamed pprof frame can appear as an absolute address. These labels
-match only other address labels in the same module. A library that
+An unnamed pprof, `perf script` or macOS `sample` frame can appear
+as an absolute address. These labels match only other address labels
+in the same module. A library that
 loads at a different address can produce a pair of `new` and `gone`
 rows. The same address can also refer to different code. Both `diff` and
 `report` count these groups across the two selections before the row
