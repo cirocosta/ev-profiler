@@ -381,7 +381,9 @@ conversion.
   record: time = stretch start, weight = stretch length in ns, path = the
   open spans from outermost to innermost. A span interrupted by children
   yields several records. A span with no time of its own yields none but
-  still appears in its children's paths.
+  still appears in its children's paths. The importer gives each span
+  whole to the model, which keeps it and derives these records (model,
+  SPAN-1 to SPAN-4); the rule says what they are.
 - **SPANS-6** Time with no open span yields no record. Gaps stay empty.
 - **SPANS-7** The same symbol nested in itself gives a longer path
   (MODEL-4). It is not merged.

@@ -198,11 +198,12 @@ a clock only. When there is none the command fails with
 `a range needs a clock. No track of this recording has timestamps`.
 
 **PICK-10.** `--during NAME` narrows the selection to the occurrences
-of the span NAME (SEL-10). The spans are looked for on every
-`intervals` track of the recording. When no track has one, the command
+of the span NAME (SEL-10). The spans are looked for on every track
+that has spans (model, SPAN-1). When no track has one, the command
 fails with `no span is named "NAME". The spans command lists the names`.
 `--range` applies as well: an occurrence is cut to the range, and one
-that lies outside it is counted as outside.
+that lies outside it is counted as outside. Occurrences are counted
+one by one, also where two of them overlap and are one window.
 
 **PICK-11.** Spans and samples go together by thread. Two tracks are of
 one thread when both state a `tid` and the two are equal, and their
@@ -430,8 +431,10 @@ with every track, and one row per span name: how many occurrences it
 has (OCCUR-1, OCCUR-2), their time together, the shortest, the longest,
 and the tracks it is on. Rows are in order of time, the largest first,
 then of name. `--limit` applies (40). No selection is made and none is
-printed. A recording without an `intervals` track prints
-`The recording holds no spans: no track of it is of intervals.`
+printed. A recording without a span prints
+`The recording holds no spans: nothing in it says when a named thing began and ended.`
+A track of intervals that were recorded as samples has none (OCCUR-2);
+`--focus` chooses by the functions on a call path.
 
 ```
 Spans by time (3 of 3)
@@ -476,8 +479,9 @@ Coverage: 12 of 12 windows hold samples; the samples weigh 99.99% of the windows
 - `Coverage` gives the sampled windows (COVER-3). It adds
   `, N hold none` for empty windows,
   `, N lie before the first or after the last of the samples` for
-  unrecorded ones, and `, N more lie outside the range` for windows
-  dropped by SEL-11, each only when N is not 0. For `points` tracks of
+  unrecorded ones, and `, N more lie outside the range` for the
+  occurrences that do not reach into the selection (PICK-10), each
+  only when N is not 0. For `points` tracks of
   unit `time` it ends with the share of COVER-4. The noun is `samples`
   for a `points` track and `intervals` otherwise.
 
@@ -533,8 +537,8 @@ choice kept; and the choice as given, each null when it was not:
 `numbers`, `longer_ns`, `label`, `slowest`.
 
 `windows` (COVER-3, COVER-4): `count`; `time_ns`, their length
-together; `sampled`, `empty`, `unrecorded`; `outside`, the windows
-dropped by SEL-11; `samples` and `weight`, what the tracks hold of the
+together; `sampled`, `empty`, `unrecorded`; `outside`, the chosen
+occurrences that do not reach into the selection (PICK-10); `samples` and `weight`, what the tracks hold of the
 windows before the filter; and `ranges_ns`, every window as
 `[start, end]` in order. `range` stays the bounds that the windows lie
 in.

@@ -1,7 +1,7 @@
 //! A finished recording. Nothing in it changes after the builder is done.
 
 use crate::path::Node;
-use crate::{PathId, Symbol, SymbolId, Track, TrackId};
+use crate::{LabelId, PathId, Symbol, SymbolId, Track, TrackId};
 use std::ops::Range;
 
 #[derive(Debug)]
@@ -13,6 +13,7 @@ pub struct Profile {
     pub(crate) origin: i128,
     pub(crate) duration: u64,
     pub(crate) symbols: Vec<Symbol>,
+    pub(crate) labels: Vec<Box<str>>,
     pub(crate) nodes: Vec<Node>,
 }
 
@@ -42,6 +43,11 @@ impl Profile {
     /// What the reader should know about how the recording was read.
     pub fn notes(&self) -> &[String] {
         &self.notes
+    }
+
+    /// SPAN-6: the text of a label.
+    pub fn label(&self, id: LabelId) -> &str {
+        &self.labels[id.index()]
     }
 
     /// CLOCK-2: the tick of the source clock that is 0 here, in nanoseconds.

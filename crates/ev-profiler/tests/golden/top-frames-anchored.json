@@ -6,7 +6,7 @@
     "format": "instruments",
     "origin_ns": "702114500",
     "duration_ns": 1559999792,
-    "functions": 156,
+    "functions": 34,
     "tracks": [
       {
         "number": 1,
@@ -36,7 +36,7 @@
         "pid": 18170,
         "tid": 3003777,
         "samples": 593,
-        "marks": 121,
+        "marks": 1,
         "weight": 390339965,
         "extent_ns": [
           749500,

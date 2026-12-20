@@ -7,11 +7,13 @@ use std::fmt;
 pub struct Limits {
     /// samples and marks together, across all tracks.
     pub records: usize,
+    /// spans, across all tracks.
+    pub spans: usize,
     pub symbols: usize,
     pub paths: usize,
     pub depth: u16,
     pub tracks: usize,
-    /// bytes in one symbol or one track name.
+    /// bytes in one symbol, one track name or one label.
     pub label_bytes: usize,
     /// bytes of all names together.
     pub text_bytes: usize,
@@ -21,6 +23,8 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             records: 4_000_000,
+            // SPAN-4: a span gives at most two samples.
+            spans: 2_000_000,
             symbols: 500_000,
             paths: 2_000_000,
             depth: 1024,
@@ -34,6 +38,7 @@ impl Default for Limits {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Limit {
     Records,
+    Spans,
     Symbols,
     Paths,
     Depth,
@@ -46,6 +51,7 @@ impl fmt::Display for Limit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Records => "samples and marks",
+            Self::Spans => "spans",
             Self::Symbols => "symbols",
             Self::Paths => "call paths",
             Self::Depth => "frames in one call path",

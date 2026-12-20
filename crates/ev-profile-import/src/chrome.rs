@@ -11,8 +11,7 @@ use crate::demangle::demangle;
 use crate::error::Flaw;
 use crate::json::{Json, Kind as Value, scaled_sum};
 use ev_profile::{
-    BuildError, Builder, Kind, Limits, PathId, Profile, SymbolId, SymbolRef, TrackId, TrackSpec,
-    Unit,
+    BuildError, Builder, Kind, Limits, Profile, SymbolId, SymbolRef, TrackId, TrackSpec, Unit,
 };
 use std::borrow::Cow;
 use std::cmp::Reverse;
@@ -272,10 +271,8 @@ struct Single<'a> {
 /// One track of a thread while its spans are placed.
 struct Row {
     track: TrackId,
-    /// the open spans, outermost first: where each ends, and its path.
-    open: Vec<(u64, PathId)>,
-    /// samples cover this row up to here.
-    written: u64,
+    /// where the open spans end, outermost first.
+    open_ends: Vec<u64>,
 }
 
 /// SPANS-12: the tracks of one thread, kept so that the track for a
@@ -293,8 +290,7 @@ impl Placement {
         Self {
             rows: vec![Row {
                 track: main,
-                open: Vec::new(),
-                written: 0,
+                open_ends: Vec::new(),
             }],
             busy: BTreeSet::new(),
             idle: BTreeSet::from([0]),
@@ -303,57 +299,37 @@ impl Placement {
 
     /// SPANS-9: close every span that ends at or before `until`. The
     /// innermost span of a row ends first, so the earliest end of all
-    /// rows is always the next to close. SPANS-5: a span that closes
-    /// owned the time since its row was last written.
-    fn close(&mut self, builder: &mut Builder, until: u64) -> Result<(), BuildError> {
+    /// rows is always the next to close.
+    fn close(&mut self, until: u64) {
         while let Some(&(end, at)) = self.busy.first()
             && end <= until
         {
             self.busy.pop_first();
             let row = &mut self.rows[at];
-            let Some((_, path)) = row.open.pop() else {
-                continue;
-            };
-            if row.written < end {
-                builder.span(row.track, row.written..end, path)?;
-            }
-            row.written = end;
-            match row.open.last() {
-                Some(&(end, _)) => self.busy.insert((end, at)),
+            row.open_ends.pop();
+            match row.open_ends.last() {
+                Some(&end) => self.busy.insert((end, at)),
                 None => self.idle.insert(at),
             };
         }
-        Ok(())
     }
 
     /// SPANS-9: the row for a span, once [`Placement::close`] ran for its
     /// start. `None` when every row holds a span that it would cross.
-    fn find(&mut self, builder: &mut Builder, span: &Span) -> Result<Option<usize>, BuildError> {
+    fn find(&mut self, span: &Span) -> Option<usize> {
         // the innermost span that ends earliest among those that end
         // late enough, and the lowest row among equals.
         if let Some(&(end, at)) = self.busy.range((span.end, 0)..).next() {
             self.busy.remove(&(end, at));
-            let row = &self.rows[at];
-            // SPANS-5: the parent owned the time until its child starts.
-            if let Some(&(_, parent)) = row.open.last()
-                && row.written < span.start
-            {
-                builder.span(row.track, row.written..span.start, parent)?;
-            }
-            return Ok(Some(at));
+            return Some(at);
         }
-        Ok(self.idle.pop_first())
+        self.idle.pop_first()
     }
 
-    /// SPANS-3: open a span on a row, under the span that is open there.
-    fn open(&mut self, builder: &mut Builder, at: usize, span: &Span) -> Result<(), BuildError> {
-        let row = &mut self.rows[at];
-        let parent = row.open.last().map_or(PathId::ROOT, |&(_, path)| path);
-        row.open
-            .push((span.end, builder.push(parent, span.symbol)?));
-        row.written = span.start;
+    /// SPANS-3: open a span on a row, inside the span that is open there.
+    fn open(&mut self, at: usize, span: &Span) {
+        self.rows[at].open_ends.push(span.end);
         self.busy.insert((span.end, at));
-        Ok(())
     }
 }
 
@@ -725,8 +701,8 @@ impl<'a> Trace<'a> {
                 .sort_unstable_by_key(|span| (span.start, Reverse(span.end), span.order));
             let mut rows = Placement::new(main);
             for span in &lane.spans {
-                rows.close(&mut self.builder, span.start)?;
-                let at = if let Some(at) = rows.find(&mut self.builder, span)? {
+                rows.close(span.start);
+                let at = if let Some(at) = rows.find(span) {
                     at
                 } else {
                     // SPANS-8: the span crosses what is open on every row.
@@ -734,15 +710,18 @@ impl<'a> Trace<'a> {
                     let track = spec(&self.names, &name, thread, Kind::Intervals, Unit::Time);
                     rows.rows.push(Row {
                         track: self.builder.track(track)?,
-                        open: Vec::new(),
-                        written: 0,
+                        open_ends: Vec::new(),
                     });
                     self.overlaps += 1;
                     rows.rows.len() - 1
                 };
-                rows.open(&mut self.builder, at, span)?;
+                rows.open(at, span);
+                // SPANS-5: the model bills each stretch of the span to
+                // the innermost span that is open on its track.
+                let track = rows.rows[at].track;
+                self.builder
+                    .span(track, span.start..span.end, span.symbol, None)?;
             }
-            rows.close(&mut self.builder, u64::MAX)?;
         }
         Ok(())
     }

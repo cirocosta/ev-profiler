@@ -152,8 +152,8 @@ struct Header<'a> {
 struct Open {
     index: usize,
     path: PathId,
-    /// where it was opened, on the axis of its track.
-    since: u64,
+    /// its place among the spans of the profile, when it has a clock.
+    span: usize,
 }
 
 /// JSON-6: a member that is null is absent.
@@ -207,6 +207,9 @@ struct Reader {
     /// the shared part is compared and not looked up again.
     stack: Vec<(usize, PathId)>,
     open: Vec<Open>,
+    /// SPEEDSCOPE-29: the frames of the evented profile that is being
+    /// read, in the order they opened.
+    spans: Vec<(std::ops::Range<u64>, SymbolId)>,
     /// SPEEDSCOPE-21
     no_stack: Option<SymbolId>,
     /// SPEEDSCOPE-20
@@ -533,6 +536,7 @@ impl Reader {
     fn evented(&mut self, profile: &Header<'_>, mut events: Json<'_>) -> Result<(), Flaw> {
         let Header { track, scale, .. } = *profile;
         self.open.clear();
+        self.spans.clear();
         // SPEEDSCOPE-26: the exact place no later event may precede.
         let mut floor = profile.start;
         // the place of the event before, on the axis of the track.
@@ -555,15 +559,13 @@ impl Reader {
                 round(after, scale.grain)?
             };
             // SPEEDSCOPE-29: the innermost open frame owns the stretch
-            // since the event before.
+            // since the event before. on a clock the model works that
+            // out from the spans; without one it is a weight.
             if let Some(top) = self.open.last()
                 && now > then
+                && !scale.timed()
             {
-                if scale.timed() {
-                    self.builder.span(track, then..now, top.path)?;
-                } else {
-                    self.builder.add(track, now - then, top.path)?;
-                }
+                self.builder.add(track, now - then, top.path)?;
             }
             then = now;
             let symbol = self.frames[index];
@@ -572,16 +574,29 @@ impl Reader {
                 // it the list of open frames.
                 let parent = self.open.last().map_or(PathId::ROOT, |top| top.path);
                 let path = self.builder.push(parent, symbol)?;
-                let since = now;
-                self.open.push(Open { index, path, since });
+                let span = self.spans.len();
+                if scale.timed() {
+                    // the end is known when the frame closes.
+                    self.spans.push((now..now, symbol));
+                }
+                self.open.push(Open { index, path, span });
                 continue;
             }
             // SPEEDSCOPE-28: by index, not by symbol.
             let top = self.open.pop().filter(|top| top.index == index);
             let top = top.ok_or("speedscope close must match the last open frame")?;
-            // SPEEDSCOPE-30
-            if scale.timed() && top.since == now {
-                self.builder.mark(track, now, symbol)?;
+            if scale.timed() {
+                self.spans[top.span].0.end = now;
+            }
+        }
+        // a frame that opened first is the outer of two with one range,
+        // so the spans are given in the order they opened.
+        for (range, symbol) in self.spans.drain(..) {
+            if range.is_empty() {
+                // SPEEDSCOPE-30
+                self.builder.mark(track, range.start, symbol)?;
+            } else {
+                self.builder.span(track, range, symbol, None)?;
             }
         }
         if self.open.is_empty() {
@@ -643,6 +658,7 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
         left: MAX_ITEMS,
         stack: Vec::new(),
         open: Vec::new(),
+        spans: Vec::new(),
         no_stack: None,
         rounded_away: 0,
         laid_out: false,

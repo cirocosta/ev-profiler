@@ -1,4 +1,4 @@
-../instruments/frames.xml.gz: instruments, 1.56 s recorded, 2 tracks, 156 functions
+../instruments/frames.xml.gz: instruments, 1.56 s recorded, 2 tracks, 34 functions
 
     #  kind       unit  samples     weight  name
     1  points     time      394  394.00 ms  Main Thread (0x2dd581) (frames, pid: 18170)

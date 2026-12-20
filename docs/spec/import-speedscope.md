@@ -268,8 +268,10 @@ the file does not matter.
   innermost open frame owns the stretch between their positions. If a frame
   is open and the stretch is not empty after rounding, it becomes one record
   with the path of the open frames, outermost first.
-  - Timed: a record (stretch start tick, stretch length in ns, path) on the
-    `intervals` track.
+  - Timed: every call whose open and close fall on different ticks is a
+    span of the `intervals` track (model, SPAN-1), given in the order the
+    calls opened, and the records follow from the spans (SPAN-4): a
+    record (stretch start tick, stretch length in ns, path).
   - `bytes` and `none`: a weight of the stretch length added to the
     `aggregate` track.
   A stretch with nothing open produces nothing. On a timed track it stays an

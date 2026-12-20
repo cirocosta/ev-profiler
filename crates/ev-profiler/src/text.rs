@@ -297,7 +297,7 @@ pub fn answer(out: &mut String, answer: &Answer<'_>, selected: &Selected<'_>, mi
 /// TEXT-17
 pub fn span_names(out: &mut String, list: &SpanNames<'_>) {
     if list.total == 0 {
-        out.push_str("\nThe recording holds no spans: no track of it is of intervals.\n");
+        out.push_str("\nThe recording holds no spans: nothing in it says when a named thing began and ended.\n");
         return;
     }
     let _ = writeln!(

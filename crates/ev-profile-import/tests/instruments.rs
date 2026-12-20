@@ -1781,6 +1781,18 @@ fn marks<'a>(p: &'a Profile, t: &Track) -> Vec<(u64, &'a str)> {
         .collect()
 }
 
+/// SIGNPOST-8: the spans of a track: where each starts, its name and
+/// what its begin said.
+fn labels<'a>(p: &'a Profile, t: &Track) -> Vec<(u64, &'a str, Option<&'a str>)> {
+    t.spans()
+        .iter()
+        .map(|span| {
+            let label = span.label.map(|label| p.label(label));
+            (span.start, &*p.symbol(span.symbol).name, label)
+        })
+        .collect()
+}
+
 /// A frame of two phases on the main thread.
 fn frame() -> Vec<String> {
     vec![
@@ -1813,8 +1825,17 @@ fn signpost_1_4_5_8_intervals_become_spans_that_nest() {
             (90, vec!["frame"], 10),
         ]
     );
-    // SIGNPOST-8: what the begin says is a mark where it begins.
-    assert_eq!(marks(&p, t), [(0, "serial=1")]);
+    // SIGNPOST-8: what the begin says is the label of its span, and of
+    // no other span that starts with it.
+    assert_eq!(
+        labels(&p, t),
+        [
+            (0, "frame", Some("serial=1")),
+            (10, "build", None),
+            (40, "paint", None)
+        ]
+    );
+    assert_eq!(marks(&p, t), []);
     // SIGNPOST-10, XML-36: no time profile, no note about one.
     assert_eq!(
         p.notes(),
@@ -1933,8 +1954,8 @@ fn signpost_4_5_begins_and_ends_pair_by_identifier_and_name() {
     };
     assert_eq!(rows(&p, first), [(0, vec!["a"], 100), (160, vec!["a"], 10)]);
     assert_eq!(rows(&p, second), [(50, vec!["a"], 100)]);
-    assert_eq!(marks(&p, first), [(0, "one")]);
-    assert_eq!(marks(&p, second), [(50, "two")]);
+    assert_eq!(labels(&p, first), [(0, "a", Some("one")), (160, "a", None)]);
+    assert_eq!(labels(&p, second), [(50, "a", Some("two"))]);
     assert_eq!(second.thread(), first.thread());
     assert_eq!(
         p.notes()[1],
@@ -1991,11 +2012,201 @@ fn signpost_7_8_names_messages_and_events() {
     // SIGNPOST-8: an event is a mark, with what it says after its name.
     assert_eq!(
         marks(&p, main),
-        [(0, "clock: uptime_ns=94,977"), (5, "a <b>"), (10, "tick")]
+        [(0, "clock: uptime_ns=94,977"), (10, "tick")]
     );
+    assert_eq!(labels(&p, main), [(5, "[no name]", Some("a <b>"))]);
+    // what a begin or an end says is not a function of the recording.
+    let mut symbols: Vec<&str> = p.symbols().iter().map(|s| &*s.name).collect();
+    symbols.sort_unstable();
+    assert_eq!(symbols, ["[no name]", "clock: uptime_ns=94,977", "tick"]);
     // a thread with events only has a track for them.
     assert_eq!(worker.samples().len(), 0);
     assert_eq!(marks(&p, worker), [(25, "tick")]);
+}
+
+#[test]
+fn signpost_5_intervals_that_touch_are_two_whatever_the_order_of_the_instant() {
+    // two frames back to back on one identifier: the second begins at
+    // the tick where the first ends. the export writes the two rows of
+    // that tick in either order.
+    let begin = post(200, MAIN, "Begin", 1, "frame", "serial=2");
+    let end = post(200, MAIN, "End", 1, "frame", "");
+    for instant in [[&end, &begin], [&begin, &end]] {
+        let mut rows = vec![post(100, MAIN, "Begin", 1, "frame", "serial=1")];
+        rows.extend(instant.map(String::clone));
+        rows.push(post(300, MAIN, "End", 1, "frame", ""));
+        let p = read(&signposts(&rows)).unwrap();
+        let t = &p.tracks()[0];
+        assert_eq!(
+            labels(&p, t),
+            [
+                (0, "frame", Some("serial=1")),
+                (100, "frame", Some("serial=2"))
+            ]
+        );
+        assert_eq!(
+            self::rows(&p, t),
+            [(0, vec!["frame"], 100), (100, vec!["frame"], 100)]
+        );
+        assert_eq!(
+            p.notes(),
+            ["Signposts appear as spans on the tracks named signposts (2 intervals)."]
+        );
+    }
+    // a phase ends and the next begins in one tick, inside a frame
+    // that began in the tick of its first phase.
+    let rows = [
+        post(100, MAIN, "Begin", 1, "build", ""),
+        post(100, MAIN, "Begin", 1, "frame", "serial=1"),
+        post(150, MAIN, "Begin", 1, "paint", ""),
+        post(150, MAIN, "End", 1, "build", ""),
+        post(200, MAIN, "End", 1, "frame", ""),
+        post(200, MAIN, "End", 1, "paint", ""),
+    ];
+    let p = read(&signposts(&rows)).unwrap();
+    assert_eq!(track_names(&p), [SIGNPOSTS]);
+    assert_eq!(
+        self::rows(&p, &p.tracks()[0]),
+        [
+            (0, vec!["frame", "build"], 50),
+            (50, vec!["frame", "paint"], 50)
+        ]
+    );
+}
+
+#[test]
+fn signpost_4_an_end_closes_the_begin_of_its_own_thread() {
+    // two threads use one identifier and one name, and their intervals
+    // cross.
+    let rows = [
+        post(100, MAIN, "Begin", 7, "work", "main"),
+        post(105, WORKER, "Begin", 7, "work", "worker"),
+        post(110, MAIN, "End", 7, "work", ""),
+        post(115, WORKER, "End", 7, "work", ""),
+    ];
+    let p = read(&signposts(&rows)).unwrap();
+    let [main, worker] = p.tracks() else {
+        panic!("two tracks")
+    };
+    assert_eq!(labels(&p, main), [(0, "work", Some("main"))]);
+    assert_eq!(self::rows(&p, main), [(0, vec!["work"], 10)]);
+    assert_eq!(labels(&p, worker), [(5, "work", Some("worker"))]);
+    assert_eq!(self::rows(&p, worker), [(5, vec!["work"], 10)]);
+    // an end on a thread that began nothing closes the last begin of
+    // the others, and the interval stays on the thread of its begin.
+    let rows = [
+        post(100, MAIN, "Begin", 7, "work", "first"),
+        post(105, MAIN, "Begin", 7, "work", "second"),
+        post(110, WORKER, "End", 7, "work", ""),
+        post(120, MAIN, "End", 7, "work", ""),
+    ];
+    let p = read(&signposts(&rows)).unwrap();
+    assert_eq!(track_names(&p), [SIGNPOSTS]);
+    assert_eq!(
+        labels(&p, &p.tracks()[0]),
+        [(0, "work", Some("first")), (5, "work", Some("second"))]
+    );
+    assert_eq!(
+        self::rows(&p, &p.tracks()[0]),
+        [
+            (0, vec!["work"], 5),
+            (5, vec!["work", "work"], 5),
+            (10, vec!["work"], 10)
+        ]
+    );
+}
+
+#[test]
+fn signpost_1_xml_7_tables_are_told_apart_by_their_schema_wherever_they_stand() {
+    let frame = frame().join("\n");
+    let other = node("os-log", "<row><time>1</time></row>");
+    for text in [
+        format!("{}{other}", node("os-signpost", &frame)),
+        format!("{other}{}", node("os-signpost", &frame)),
+        format!("{other}{}{other}", node("os-signpost", &frame)),
+    ] {
+        let p = read(&document(&text)).unwrap();
+        assert_eq!(track_names(&p), [SIGNPOSTS], "{text}");
+        assert_eq!(p.tracks()[0].spans().len(), 3);
+    }
+}
+
+#[test]
+fn signpost_8_what_is_not_shown_is_not_kept_as_a_function() {
+    let mut rows = Vec::new();
+    for i in 0..20u64 {
+        rows.push(post(100 + i * 10, MAIN, "Begin", 1, "frame", ""));
+        let took = format!("took {i}");
+        rows.push(post(105 + i * 10, MAIN, "End", 1, "frame", &took));
+    }
+    let text = signposts(&rows);
+    let p = read(&text).unwrap();
+    let names: Vec<&str> = p.symbols().iter().map(|s| &*s.name).collect();
+    assert_eq!(names, ["frame"]);
+    // and takes nothing from the symbols that the model allows.
+    let limits = Limits {
+        symbols: 1,
+        ..Limits::default()
+    };
+    decode_as(Format::Instruments, text.as_bytes(), limits).unwrap();
+    // the text of all signposts together is bounded like the names.
+    let limits = Limits {
+        text_bytes: 64,
+        ..Limits::default()
+    };
+    let error = decode_as(Format::Instruments, text.as_bytes(), limits).unwrap_err();
+    assert!(error.to_string().contains("bytes of names"), "{error}");
+}
+
+#[test]
+fn signpost_4_5_any_order_of_rows_gives_the_intervals_that_were_made() {
+    let mut random = Random(0x0BAD_5EED_1234_5678);
+    for round in 0..500 {
+        let count = 1 + random.below(14);
+        // (thread, name, start, end)
+        let mut made = Vec::new();
+        let mut rows = Vec::new();
+        for id in 0..count {
+            let (thread, tid) = [(MAIN, 1), (WORKER, 2)][random.below(2)];
+            let start = 1000 + u64::try_from(random.below(30)).unwrap();
+            let end = start + u64::try_from(random.below(12)).unwrap();
+            let name = ["a", "b", "c"][random.below(3)];
+            let message = if random.below(3) == 0 { "m" } else { "" };
+            // one identifier for each: nothing is ambiguous.
+            let id = u64::try_from(id).unwrap();
+            rows.push(post(start, thread, "Begin", id, name, message));
+            rows.push(post(end, thread, "End", id, name, ""));
+            made.push((tid, name, start, end));
+        }
+        for i in (1..rows.len()).rev() {
+            rows.swap(i, random.below(i + 1));
+        }
+        let long = made.iter().filter(|made| made.2 != made.3).count();
+        let Ok(p) = read(&signposts(&rows)) else {
+            // nothing but intervals of no length is no recording.
+            assert_eq!(long, 0, "round {round}: {rows:#?}");
+            continue;
+        };
+        let origin = u64::try_from(p.origin()).unwrap();
+        let spans: usize = p.tracks().iter().map(|t| t.spans().len()).sum();
+        let left_out = p.notes().iter().any(|note| note.contains("deep are"));
+        if left_out {
+            continue;
+        }
+        assert_eq!(spans, long, "round {round}: {rows:#?}");
+        let mut got = Vec::new();
+        for t in p.tracks() {
+            let tid = t.thread().tid.unwrap();
+            for span in t.spans() {
+                let name = &*p.symbol(span.symbol).name;
+                got.push((tid, name, span.start + origin, span.end + origin));
+            }
+        }
+        got.sort_unstable();
+        made.retain(|made| made.2 != made.3);
+        made.sort_unstable();
+        assert_eq!(got, made, "round {round}");
+    }
 }
 
 #[test]

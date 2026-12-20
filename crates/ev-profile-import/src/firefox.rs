@@ -1368,7 +1368,7 @@ impl Import {
             match weigh {
                 Weigh::Tracing => {
                     let to = at.saturating_add(start.abs_diff(end));
-                    self.builder.span(track, at..to, path)?;
+                    self.builder.interval(track, at..to, path)?;
                 }
                 Weigh::Samples | Weigh::Bytes => {
                     let weight = u64::try_from(amount).unwrap_or(u64::MAX);

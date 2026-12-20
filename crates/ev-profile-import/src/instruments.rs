@@ -13,7 +13,7 @@ use ev_profile::{
     BuildError, Builder, Limit, Limits, PathId, Profile, SymbolId, SymbolRef, TrackId, TrackSpec,
     Unit,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use xml::{Attribute, Event, Reader};
 
@@ -527,13 +527,13 @@ enum Value {
     EventTime(u64),
     EventType(Phase),
     SignpostId(u64),
-    SignpostName(SymbolId),
+    SignpostName(TextId),
     /// SIGNPOST-8: none when the signpost says nothing.
-    Message(Option<SymbolId>),
+    Message(Option<TextId>),
 }
 
 /// SIGNPOST-3: what a signpost does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Phase {
     Begin,
     End,
@@ -802,20 +802,166 @@ struct Row {
     /// SIGNPOST-3
     phase: Option<Phase>,
     ident: Option<u64>,
-    name: Option<SymbolId>,
-    message: Option<SymbolId>,
+    name: Option<TextId>,
+    message: Option<TextId>,
+}
+
+/// SIGNPOST-7, SIGNPOST-8: a name or a message of a signpost, as an
+/// index into [`Texts`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct TextId(u32);
+
+/// The names and messages of signposts, each text once. They are not
+/// symbols: most are never shown (the message of an end), and the ones
+/// that are become a label of a span, which the model keeps apart from
+/// functions.
+#[derive(Default)]
+struct Texts {
+    by_id: Vec<Box<str>>,
+    ids: HashMap<Box<str>, TextId>,
+    bytes: usize,
+}
+
+impl Texts {
+    /// The id of `text`, or `None` when the texts together would be
+    /// more than `max_bytes`.
+    fn id(&mut self, text: &str, max_bytes: usize) -> Option<TextId> {
+        if let Some(&id) = self.ids.get(text) {
+            return Some(id);
+        }
+        self.bytes = self.bytes.checked_add(text.len())?;
+        if self.bytes > max_bytes {
+            return None;
+        }
+        let id = TextId(u32::try_from(self.by_id.len()).ok()?);
+        self.by_id.push(text.into());
+        self.ids.insert(text.into(), id);
+        Some(id)
+    }
+
+    fn get(&self, id: TextId) -> &str {
+        &self.by_id[id.0 as usize]
+    }
+
+    fn len(&self) -> usize {
+        self.by_id.len()
+    }
 }
 
 /// SIGNPOST-3: one row of a signpost table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Signpost {
     time: u64,
     /// the thread, as an index into [`Decoder::threads`].
     thread: u32,
     phase: Phase,
     ident: u64,
-    name: SymbolId,
-    message: Option<SymbolId>,
+    name: TextId,
+    message: Option<TextId>,
+}
+
+/// SIGNPOST-4: what a begin and its end have in common: the process,
+/// the identifier and the name.
+type PairKey = (Option<u64>, u64, TextId);
+
+/// SIGNPOST-4: the begins that wait for their end, as indexes into the
+/// signposts. Each waits in two lists, by its key and by its key and
+/// thread, so that an end finds the last begin of its own thread, or
+/// of any, without a search. A begin that left through one list stays
+/// in the other until it is at the end of it, and `paired` says so.
+struct Waiting {
+    /// the index of each begin, and its thread.
+    by_key: HashMap<PairKey, Vec<(u32, u32)>>,
+    by_thread: HashMap<(PairKey, u32), Vec<u32>>,
+    /// by index of the signpost.
+    paired: Vec<bool>,
+    begun: u64,
+    ended: u64,
+}
+
+impl Waiting {
+    fn new(signposts: usize) -> Self {
+        Self {
+            by_key: HashMap::new(),
+            by_thread: HashMap::new(),
+            paired: vec![false; signposts],
+            begun: 0,
+            ended: 0,
+        }
+    }
+
+    fn begin(&mut self, key: PairKey, thread: u32, index: u32) {
+        self.by_key.entry(key).or_default().push((index, thread));
+        self.by_thread.entry((key, thread)).or_default().push(index);
+        self.begun += 1;
+    }
+
+    /// SIGNPOST-4: the begin that an end on `thread` closes.
+    fn end(&mut self, key: PairKey, thread: u32) -> Option<u32> {
+        self.settle(key, thread);
+        let own = self.by_thread.get_mut(&(key, thread)).and_then(Vec::pop);
+        let (index, begun_on) = match own {
+            Some(index) => (index, thread),
+            None => self.by_key.get_mut(&key).and_then(Vec::pop)?,
+        };
+        self.paired[index as usize] = true;
+        self.ended += 1;
+        // the other list of this begin, and both stay short.
+        self.settle(key, begun_on);
+        Some(index)
+    }
+
+    /// Drop the begins that were paired from the end of the two lists
+    /// of a key and a thread, and a list that is left empty. Every
+    /// begin is dropped once from each, so the work is paid for when it
+    /// is put there.
+    fn settle(&mut self, key: PairKey, thread: u32) {
+        let paired = &self.paired;
+        if let Some(list) = self.by_thread.get_mut(&(key, thread)) {
+            while list.last().is_some_and(|&index| paired[index as usize]) {
+                list.pop();
+            }
+            if list.is_empty() {
+                self.by_thread.remove(&(key, thread));
+            }
+        }
+        if let Some(list) = self.by_key.get_mut(&key) {
+            while list
+                .last()
+                .is_some_and(|&(index, _)| paired[index as usize])
+            {
+                list.pop();
+            }
+            if list.is_empty() {
+                self.by_key.remove(&key);
+            }
+        }
+    }
+
+    /// SIGNPOST-9: the begins that never ended.
+    fn unended(&self) -> u64 {
+        self.begun - self.ended
+    }
+}
+
+/// SIGNPOST-6: of signposts that are equal, the first stays. They are
+/// in order of time, so equals are in one run of an instant.
+fn drop_repeats(signposts: &mut Vec<Signpost>) {
+    let mut seen: HashSet<Signpost> = HashSet::new();
+    let mut instant = None;
+    signposts.retain(|signpost| {
+        if instant != Some(signpost.time) {
+            instant = Some(signpost.time);
+            // a set that one crowded instant made large is not cleared
+            // again for every instant after it.
+            if seen.capacity() > 64 {
+                seen = HashSet::new();
+            } else {
+                seen.clear();
+            }
+        }
+        seen.insert(*signpost)
+    });
 }
 
 /// A thread of the export, for the tracks of its signposts.
@@ -833,7 +979,36 @@ struct Interval {
     start: u64,
     end: u64,
     name: SymbolId,
-    message: Option<SymbolId>,
+    /// SIGNPOST-8: what the begin said.
+    message: Option<TextId>,
+    /// the index of the begin: of two intervals with one range, the
+    /// one that began first is the outer.
+    begin: u32,
+}
+
+/// SIGNPOST-4 to SIGNPOST-9: the signposts while they are paired, and
+/// what came of them.
+struct Pairing {
+    waiting: Waiting,
+    /// SIGNPOST-7: the symbol of each name that an interval has, by
+    /// [`TextId`].
+    symbols: Vec<Option<SymbolId>>,
+    /// by thread.
+    intervals: Vec<Vec<Interval>>,
+    /// by thread: the time and the label of each event.
+    events: Vec<Vec<(u64, SymbolId)>>,
+    /// intervals with a length.
+    count: u64,
+    /// SIGNPOST-9
+    unmatched: u64,
+    empty: u64,
+}
+
+/// What the kind of a row is, by the schema of its table.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowKind {
+    Sample,
+    Signpost,
 }
 
 /// XML-6: what the nearest `schema` before a row says of it.
@@ -861,7 +1036,8 @@ struct Decoder<'a> {
     /// XML-8: this node already counts as a table.
     counted: bool,
     tables: usize,
-    in_row: bool,
+    /// the kind of the row that is open, when one is.
+    in_row: Option<RowKind>,
     row: Row,
     /// the open elements below the row. XML-10 bounds it.
     open: Vec<Open>,
@@ -884,9 +1060,10 @@ struct Decoder<'a> {
     signpost_tables: usize,
     /// samples per track. SIGNPOST-12 needs the busiest.
     sampled: HashMap<TrackId, u64>,
-    /// SIGNPOST-8: the names and messages of signposts, for the labels
-    /// of events.
-    texts: HashMap<SymbolId, Box<str>>,
+    /// SIGNPOST-7, SIGNPOST-8
+    texts: Texts,
+    /// the bytes of all names together that the model allows.
+    max_text_bytes: usize,
 }
 
 /// XML-23: frames come innermost first and a path runs the other way.
@@ -916,7 +1093,7 @@ impl<'a> Decoder<'a> {
             schema: Schema::Missing,
             counted: false,
             tables: 0,
-            in_row: false,
+            in_row: None,
             row: Row::default(),
             open: Vec::with_capacity(xml::MAX_DEPTH),
             scratch: String::new(),
@@ -930,7 +1107,8 @@ impl<'a> Decoder<'a> {
             signposts: Vec::new(),
             signpost_tables: 0,
             sampled: HashMap::new(),
-            texts: HashMap::new(),
+            texts: Texts::default(),
+            max_text_bytes: limits.text_bytes,
         }
     }
 
@@ -980,44 +1158,49 @@ impl<'a> Decoder<'a> {
             }
             3 => match name {
                 "schema" => self.schema()?,
-                // SIGNPOST-1: an export of signpost tables names the
-                // schema once, and every table of it holds signposts.
-                "row" if self.schema != Schema::TimeProfile && self.first == Schema::Signpost => {
-                    self.schema = Schema::Signpost;
-                    if !std::mem::replace(&mut self.counted, true) {
+                "row" => {
+                    // XML-7: a row of another table is passed over.
+                    self.in_row = self.row_kind()?;
+                    if self.in_row == Some(RowKind::Signpost)
+                        && !std::mem::replace(&mut self.counted, true)
+                    {
                         self.signpost_tables += 1;
                     }
-                    self.in_row = true;
                     self.row = Row {
                         at,
                         ..Row::default()
                     };
                 }
-                // XML-55: rows that nothing describes are not passed
-                // over. they may be the samples of another run.
-                "row" if self.schema == Schema::Missing => {
-                    return Err(format!(
-                        "a table without a schema. Only the first table of an export says \
-                         what it holds, so export one table of one run with: {EXPORT}"
-                    )
-                    .into());
-                }
-                "row" if self.schema == Schema::TimeProfile => {
-                    self.in_row = true;
-                    self.row = Row {
-                        at,
-                        ..Row::default()
-                    };
-                }
-                // XML-7: a row of another table, or something else.
+                // XML-7: something else.
                 _ => {}
             },
             // XML-5
             _ if matches!(name, "schema" | "row") => return Err(self.reader.flaw(INVALID, at)),
-            _ if self.in_row => self.enter(name, at)?,
+            _ if self.in_row.is_some() => self.enter(name, at)?,
             _ => {}
         }
         Ok(())
+    }
+
+    /// What the rows of the table that is open are, by its schema.
+    fn row_kind(&self) -> Result<Option<RowKind>, Flaw> {
+        match (self.schema, self.first) {
+            (Schema::TimeProfile, _) => Ok(Some(RowKind::Sample)),
+            // SIGNPOST-1: an export of signpost tables names the schema
+            // once, and every table after it that names none holds
+            // signposts too.
+            (Schema::Signpost, _) | (Schema::Missing, Schema::Signpost) => {
+                Ok(Some(RowKind::Signpost))
+            }
+            // XML-55: rows that nothing describes are not passed over.
+            // they may be the samples of another run.
+            (Schema::Missing, _) => Err(format!(
+                "a table without a schema. Only the first table of an export says \
+                 what it holds, so export one table of one run with: {EXPORT}"
+            )
+            .into()),
+            (Schema::Other, _) => Ok(None),
+        }
     }
 
     /// XML-6: the name is compared as written. The columns are not read.
@@ -1050,15 +1233,15 @@ impl<'a> Decoder<'a> {
     }
 
     fn closed(&mut self) -> Result<(), Flaw> {
-        if !self.in_row {
+        let Some(kind) = self.in_row else {
             return Ok(());
-        }
+        };
         // the row itself is at depth 3.
         if self.reader.depth() == 2 {
-            self.in_row = false;
-            return match self.schema {
-                Schema::Signpost => self.signpost(),
-                _ => self.sample(),
+            self.in_row = None;
+            return match kind {
+                RowKind::Signpost => self.signpost(),
+                RowKind::Sample => self.sample(),
             };
         }
         self.leave()
@@ -1227,6 +1410,14 @@ impl<'a> Decoder<'a> {
         let at = open.at;
         let flaw = |what: &str| reader.flaw(what, at);
         let refused = |error: BuildError| reader.refused(error, at);
+        let max_text_bytes = self.max_text_bytes;
+        let too_much_text = || {
+            let max = max_text_bytes as u64;
+            refused(BuildError::Limit {
+                limit: Limit::TextBytes,
+                max,
+            })
+        };
         Ok(Some(match open.element {
             Element::Leaf(Kind::Other) => return Ok(None),
             Element::Leaf(Kind::Path) => {
@@ -1264,9 +1455,8 @@ impl<'a> Decoder<'a> {
                 }
                 // SIGNPOST-7
                 let name = if name.is_empty() { "[no name]" } else { name };
-                let symbol = self.builder.symbol(SymbolRef::new(name)).map_err(refused)?;
-                self.texts.entry(symbol).or_insert_with(|| name.into());
-                Value::SignpostName(symbol)
+                let id = self.texts.id(name, self.max_text_bytes);
+                Value::SignpostName(id.ok_or_else(too_much_text)?)
             }
             // SIGNPOST-8: the message as the export formats it.
             Element::Leaf(Kind::Message) => {
@@ -1278,9 +1468,8 @@ impl<'a> Decoder<'a> {
                 Value::Message(if text.is_empty() {
                     None
                 } else {
-                    let symbol = self.builder.symbol(SymbolRef::new(text)).map_err(refused)?;
-                    self.texts.entry(symbol).or_insert_with(|| text.into());
-                    Some(symbol)
+                    let id = self.texts.id(text, self.max_text_bytes);
+                    Some(id.ok_or_else(too_much_text)?)
                 })
             }
             Element::Leaf(kind) => {
@@ -1591,66 +1780,140 @@ impl<'a> Decoder<'a> {
         Ok(())
     }
 
+    /// SIGNPOST-4: an end closes the begin that waits for it. Says
+    /// whether one did.
+    fn end(
+        &mut self,
+        signposts: &[Signpost],
+        end: &Signpost,
+        pairing: &mut Pairing,
+    ) -> Result<bool, BuildError> {
+        let pid = self.threads[end.thread as usize].pid;
+        let key = (pid, end.ident, end.name);
+        let Some(begin_index) = pairing.waiting.end(key, end.thread) else {
+            return Ok(false);
+        };
+        let begin = &signposts[begin_index as usize];
+        // SIGNPOST-9
+        if begin.time == end.time {
+            pairing.empty += 1;
+            return Ok(true);
+        }
+        pairing.count += 1;
+        let symbol = &mut pairing.symbols[begin.name.0 as usize];
+        let name = if let Some(name) = *symbol {
+            name
+        } else {
+            let name = SymbolRef::new(self.texts.get(begin.name));
+            *symbol.insert(self.builder.symbol(name)?)
+        };
+        pairing.intervals[begin.thread as usize].push(Interval {
+            start: begin.time,
+            end: end.time,
+            name,
+            message: begin.message,
+            begin: begin_index,
+        });
+        Ok(true)
+    }
+
+    /// SIGNPOST-4 to SIGNPOST-9: pair the signposts, which are in order
+    /// of time.
+    fn pair(&mut self, signposts: &[Signpost]) -> Result<Pairing, BuildError> {
+        let threads = self.threads.len();
+        let mut pairing = Pairing {
+            waiting: Waiting::new(signposts.len()),
+            symbols: vec![None; self.texts.len()],
+            intervals: vec![Vec::new(); threads],
+            events: vec![Vec::new(); threads],
+            count: 0,
+            unmatched: 0,
+            empty: 0,
+        };
+        // ends that no begin from before their instant waits for.
+        let mut late: Vec<&Signpost> = Vec::new();
+        let mut first = 0;
+        for instant in signposts.chunk_by(|a, b| a.time == b.time) {
+            // SIGNPOST-5: the export does not keep the order of the
+            // signposts of one instant. an end is taken first: it
+            // closes what began before, and an interval that begins
+            // where another ended touches it.
+            for signpost in instant {
+                match signpost.phase {
+                    Phase::Begin => {}
+                    Phase::End => {
+                        if !self.end(signposts, signpost, &mut pairing)? {
+                            late.push(signpost);
+                        }
+                    }
+                    Phase::Event => {
+                        // SIGNPOST-8
+                        let name = self.texts.get(signpost.name);
+                        let label = match signpost.message {
+                            None => self.builder.symbol(SymbolRef::new(name))?,
+                            Some(message) => {
+                                let label = format!("{name}: {}", self.texts.get(message));
+                                self.builder.symbol(SymbolRef::new(&label))?
+                            }
+                        };
+                        pairing.events[signpost.thread as usize].push((signpost.time, label));
+                    }
+                }
+            }
+            for (index, signpost) in instant.iter().enumerate() {
+                if signpost.phase == Phase::Begin {
+                    let index = u32::try_from(first + index).expect("MAX_SIGNPOSTS fits u32");
+                    let pid = self.threads[signpost.thread as usize].pid;
+                    let key = (pid, signpost.ident, signpost.name);
+                    pairing.waiting.begin(key, signpost.thread, index);
+                }
+            }
+            // SIGNPOST-9: what is left ended in the instant it began,
+            // or never began.
+            for signpost in late.drain(..) {
+                if !self.end(signposts, signpost, &mut pairing)? {
+                    pairing.unmatched += 1;
+                }
+            }
+            first += instant.len();
+        }
+        pairing.unmatched += pairing.waiting.unended();
+        Ok(pairing)
+    }
+
     /// SIGNPOST-4 to SIGNPOST-10: signposts become spans and marks.
     fn place(&mut self) -> Result<(), BuildError> {
         let mut signposts = std::mem::take(&mut self.signposts);
         if signposts.is_empty() {
             return Ok(());
         }
-        // SIGNPOST-5: in order of time; a begin before an end of the
-        // same instant, so that an interval of no length pairs up.
-        signposts.sort();
-        // SIGNPOST-6: a second table of the same category repeats the
-        // rows of the first.
-        signposts.dedup();
-        let threads = self.threads.len();
-        let mut intervals: Vec<Vec<Interval>> = vec![Vec::new(); threads];
-        let mut events: Vec<Vec<(u64, SymbolId)>> = vec![Vec::new(); threads];
-        // SIGNPOST-4: what began and has not ended, by process,
-        // identifier and name. the last to begin ends first.
-        let mut open: HashMap<(Option<u64>, u64, SymbolId), Vec<Signpost>> = HashMap::new();
-        let (mut unmatched, mut empty, mut count) = (0u64, 0u64, 0u64);
-        for signpost in &signposts {
-            let pid = self.threads[signpost.thread as usize].pid;
-            let key = (pid, signpost.ident, signpost.name);
-            match signpost.phase {
-                Phase::Begin => open.entry(key).or_default().push(*signpost),
-                Phase::End => match open.get_mut(&key).and_then(Vec::pop) {
-                    // SIGNPOST-9
-                    Some(begin) if begin.time == signpost.time => empty += 1,
-                    Some(begin) => {
-                        count += 1;
-                        intervals[begin.thread as usize].push(Interval {
-                            start: begin.time,
-                            end: signpost.time,
-                            name: begin.name,
-                            message: begin.message,
-                        });
-                    }
-                    None => unmatched += 1,
-                },
-                Phase::Event => {
-                    // SIGNPOST-8
-                    let label = match signpost.message {
-                        None => signpost.name,
-                        Some(message) => {
-                            let text = |id| self.texts.get(&id).map_or("", |text| &**text);
-                            let label = format!("{}: {}", text(signpost.name), text(message));
-                            self.builder.symbol(SymbolRef::new(&label))?
-                        }
-                    };
-                    events[signpost.thread as usize].push((signpost.time, label));
-                }
-            }
-        }
-        unmatched += open.values().map(|begun| begun.len() as u64).sum::<u64>();
+        // SIGNPOST-5: in order of time. the sort is stable, so equal
+        // signposts of two tables stay next to one another.
+        signposts.sort_by_key(|signpost| signpost.time);
+        drop_repeats(&mut signposts);
+        let Pairing {
+            intervals,
+            events,
+            count,
+            unmatched,
+            empty,
+            ..
+        } = self.pair(&signposts)?;
+        drop(signposts);
         let (mut crossing, mut dropped) = (0u64, 0u64);
         for (thread, (mut intervals, events)) in intervals.into_iter().zip(events).enumerate() {
             if intervals.is_empty() && events.is_empty() {
                 continue;
             }
-            // SIGNPOST-5: the outer of two that start together first.
-            intervals.sort_by_key(|i| (i.start, std::cmp::Reverse(i.end)));
+            // SIGNPOST-5: the outer of two that start together first,
+            // and of two with one range the one that began first.
+            intervals.sort_unstable_by_key(|interval| {
+                (
+                    interval.start,
+                    std::cmp::Reverse(interval.end),
+                    interval.begin,
+                )
+            });
             let (moved, left) = self.lanes(thread, &intervals, &events)?;
             crossing += moved;
             dropped += left;
@@ -1706,26 +1969,8 @@ impl<'a> Decoder<'a> {
     ) -> Result<(u64, u64), BuildError> {
         struct Lane {
             track: TrackId,
-            /// the open intervals, outermost first: where each ends
-            /// and the path down to it.
-            open: Vec<(u64, PathId)>,
-            /// up to where the lane has been written.
-            at: u64,
-        }
-        /// The intervals that end by `until` close, innermost first,
-        /// and each is given the stretch since the lane was written.
-        fn close(builder: &mut Builder, lane: &mut Lane, until: u64) -> Result<(), BuildError> {
-            while let Some(&(end, path)) = lane.open.last() {
-                if end > until {
-                    break;
-                }
-                if end > lane.at {
-                    builder.span(lane.track, lane.at..end, path)?;
-                    lane.at = end;
-                }
-                lane.open.pop();
-            }
-            Ok(())
+            /// where the open intervals end, outermost first.
+            open_ends: Vec<u64>,
         }
         let key = self.threads[thread].clone();
         let mut lanes: Vec<Lane> = Vec::new();
@@ -1742,15 +1987,19 @@ impl<'a> Decoder<'a> {
             builder.track(spec)
         };
         for interval in intervals {
-            let mut placed = None;
-            for (i, lane) in lanes.iter_mut().enumerate() {
-                close(&mut self.builder, lane, interval.start)?;
-                if lane.open.last().is_none_or(|&(end, _)| end >= interval.end) {
-                    placed = Some(i);
-                    break;
+            // the first lane where nothing is open, or where the
+            // innermost open interval ends no earlier than this one.
+            let fits = lanes.iter_mut().position(|lane| {
+                while lane
+                    .open_ends
+                    .last()
+                    .is_some_and(|&end| end <= interval.start)
+                {
+                    lane.open_ends.pop();
                 }
-            }
-            let i = match placed {
+                lane.open_ends.last().is_none_or(|&end| end >= interval.end)
+            });
+            let i = match fits {
                 Some(i) => i,
                 // SIGNPOST-11
                 None if lanes.len() == MAX_LANES => {
@@ -1761,30 +2010,22 @@ impl<'a> Decoder<'a> {
                     let track = track(&mut self.builder, lanes.len())?;
                     lanes.push(Lane {
                         track,
-                        open: Vec::new(),
-                        at: interval.start,
+                        open_ends: Vec::new(),
                     });
                     lanes.len() - 1
                 }
             };
             crossing += u64::from(i != 0);
             let lane = &mut lanes[i];
-            let parent = lane.open.last().map_or(PathId::ROOT, |&(_, path)| path);
-            // the stretch before a child begins is its parent's own.
-            if parent != PathId::ROOT && interval.start > lane.at {
-                self.builder
-                    .span(lane.track, lane.at..interval.start, parent)?;
-            }
-            lane.at = interval.start;
-            let path = self.builder.push(parent, interval.name)?;
-            lane.open.push((interval.end, path));
-            // SIGNPOST-8: what a begin says labels its interval.
-            if let Some(message) = interval.message {
-                self.builder.mark(lane.track, interval.start, message)?;
-            }
-        }
-        for lane in &mut lanes {
-            close(&mut self.builder, lane, u64::MAX)?;
+            lane.open_ends.push(interval.end);
+            // SIGNPOST-8: what a begin says is the label of its span.
+            let label = interval.message.map(|message| self.texts.get(message));
+            self.builder.span(
+                lane.track,
+                interval.start..interval.end,
+                interval.name,
+                label,
+            )?;
         }
         if !events.is_empty() {
             let first = match lanes.first() {

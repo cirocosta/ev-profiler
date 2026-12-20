@@ -1,0 +1,235 @@
+//! Spans as the builder takes them and as a profile keeps them. Rule
+//! ids are from docs/spec/model.md (SPAN).
+
+use ev_profile::{
+    BuildError, Builder, Kind, Limit, Limits, PathId, Profile, SymbolId, SymbolRef, TrackId,
+    TrackSpec, Unit,
+};
+use std::ops::Range;
+
+fn symbol(b: &mut Builder, name: &str) -> SymbolId {
+    b.symbol(SymbolRef::new(name)).unwrap()
+}
+
+fn intervals(b: &mut Builder, name: &str) -> TrackId {
+    b.track(TrackSpec::new(name, Kind::Intervals, Unit::Time))
+        .unwrap()
+}
+
+/// The names on a path, outermost first.
+fn names(p: &Profile, path: PathId) -> Vec<&str> {
+    let frames = p.frames(path);
+    frames
+        .iter()
+        .map(|&symbol| &*p.symbol(symbol).name)
+        .collect()
+}
+
+/// The samples of the first track: where, how long, and the path.
+fn samples(p: &Profile) -> Vec<(Range<u64>, Vec<&str>)> {
+    p.tracks()[0]
+        .samples()
+        .iter()
+        .map(|s| (s.at..s.at + s.weight, names(p, s.path)))
+        .collect()
+}
+
+#[test]
+fn span_1_a_span_needs_a_range_and_a_track_of_intervals() {
+    let mut b = Builder::new("test");
+    let f = symbol(&mut b, "f");
+    let path = b.path(&[f]).unwrap();
+    let track = intervals(&mut b, "spans");
+    assert_eq!(b.span(track, 5..5, f, None), Err(BuildError::NoWeight));
+    #[allow(clippy::reversed_empty_ranges)]
+    let reversed = b.span(track, 9..2, f, None);
+    assert_eq!(reversed, Err(BuildError::Reversed));
+    let points = b
+        .track(TrackSpec::new("points", Kind::Points, Unit::Time))
+        .unwrap();
+    assert_eq!(
+        b.span(points, 0..5, f, None),
+        Err(BuildError::WrongKind {
+            track: Kind::Points,
+            sample: Kind::Intervals
+        })
+    );
+    // a track takes spans or samples, whichever came first.
+    b.span(track, 0..5, f, None).unwrap();
+    let mixed = BuildError::SpansAndSamples {
+        track: "spans".to_owned(),
+    };
+    assert_eq!(b.interval(track, 5..9, path), Err(mixed));
+    let slices = intervals(&mut b, "slices");
+    b.interval(slices, 0..5, path).unwrap();
+    assert_eq!(
+        b.span(slices, 5..9, f, None).unwrap_err().to_string(),
+        "track \"slices\" was given spans and samples"
+    );
+}
+
+#[test]
+fn span_2_to_5_spans_nest_and_the_innermost_owns_each_tick() {
+    let mut b = Builder::new("test");
+    let [frame, build, paint, text] =
+        ["frame", "build", "paint", "text"].map(|n| symbol(&mut b, n));
+    let track = intervals(&mut b, "spans");
+    // not in order: the builder puts them in order.
+    for (range, name, label) in [
+        (40..90, paint, None),
+        (10..100, frame, Some("serial=1")),
+        (50..60, text, None),
+        (10..40, build, None),
+        (70..90, text, None),
+        (100..120, frame, Some("serial=2")),
+    ] {
+        b.span(track, range, name, label).unwrap();
+    }
+    let p = b.finish().unwrap();
+    // CLOCK-1: the first tick of the recording is 0.
+    assert_eq!(p.origin(), 10);
+    let spans: Vec<_> = p.tracks()[0]
+        .spans()
+        .iter()
+        .map(|s| {
+            (
+                s.range(),
+                names(&p, s.path),
+                s.depth,
+                s.label.map(|label| p.label(label)),
+            )
+        })
+        .collect();
+    assert_eq!(
+        spans,
+        [
+            (0..90, vec!["frame"], 0, Some("serial=1")),
+            (0..30, vec!["frame", "build"], 1, None),
+            (30..80, vec!["frame", "paint"], 1, None),
+            (40..50, vec!["frame", "paint", "text"], 2, None),
+            (60..80, vec!["frame", "paint", "text"], 2, None),
+            (90..110, vec!["frame"], 0, Some("serial=2")),
+        ]
+    );
+    // SPAN-4: a sample for each stretch that no span inside covers.
+    assert_eq!(
+        samples(&p),
+        [
+            (0..30, vec!["frame", "build"]),
+            (30..40, vec!["frame", "paint"]),
+            (40..50, vec!["frame", "paint", "text"]),
+            (50..60, vec!["frame", "paint"]),
+            (60..80, vec!["frame", "paint", "text"]),
+            (80..90, vec!["frame"]),
+            (90..110, vec!["frame"]),
+        ]
+    );
+    // every tick of an outermost span is in one sample.
+    assert_eq!(p.tracks()[0].total(), 110);
+}
+
+#[test]
+fn span_2_of_two_with_one_range_the_first_given_is_the_outer() {
+    let mut b = Builder::new("test");
+    let [outer, inner] = ["outer", "inner"].map(|n| symbol(&mut b, n));
+    let track = intervals(&mut b, "spans");
+    b.span(track, 0..10, outer, None).unwrap();
+    b.span(track, 0..10, inner, None).unwrap();
+    let p = b.finish().unwrap();
+    assert_eq!(samples(&p), [(0..10, vec!["outer", "inner"])]);
+    let depths: Vec<u32> = p.tracks()[0].spans().iter().map(|s| s.depth).collect();
+    assert_eq!(depths, [0, 1]);
+}
+
+#[test]
+fn span_2_a_span_that_crosses_another_is_refused() {
+    let mut b = Builder::new("test");
+    let f = symbol(&mut b, "f");
+    let track = intervals(&mut b, "spans");
+    b.span(track, 100..200, f, None).unwrap();
+    b.span(track, 150..250, f, None).unwrap();
+    let error = b.finish().unwrap_err();
+    assert_eq!(
+        error,
+        BuildError::Crossing {
+            track: "spans".to_owned(),
+            at: 150
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "a span that starts at 150 ns crosses the one around it on track \"spans\""
+    );
+    // touching is not crossing.
+    let mut b = Builder::new("test");
+    let f = symbol(&mut b, "f");
+    let track = intervals(&mut b, "spans");
+    b.span(track, 100..200, f, None).unwrap();
+    b.span(track, 200..250, f, None).unwrap();
+    assert_eq!(b.finish().unwrap().tracks()[0].spans().len(), 2);
+}
+
+#[test]
+fn span_6_labels_are_stored_once_and_are_not_symbols() {
+    let mut b = Builder::new("test");
+    let f = symbol(&mut b, "f");
+    let track = intervals(&mut b, "spans");
+    b.span(track, 0..10, f, Some("cause=input")).unwrap();
+    b.span(track, 10..20, f, Some("cause=input")).unwrap();
+    b.span(track, 20..30, f, Some("")).unwrap();
+    let p = b.finish().unwrap();
+    let spans = p.tracks()[0].spans();
+    assert_eq!(spans[0].label, spans[1].label);
+    assert_eq!(p.label(spans[0].label.unwrap()), "cause=input");
+    // an empty text is a label too: the recording said it.
+    assert_eq!(p.label(spans[2].label.unwrap()), "");
+    assert_eq!(p.symbols().len(), 1);
+}
+
+#[test]
+fn limit_1_spans_and_labels_have_ceilings() {
+    let limits = Limits {
+        spans: 2,
+        label_bytes: 8,
+        text_bytes: 12,
+        ..Limits::default()
+    };
+    let mut b = Builder::with_limits("test", limits);
+    let f = symbol(&mut b, "f");
+    let track = intervals(&mut b, "t");
+    let over = |limit, max| Err(BuildError::Limit { limit, max });
+    assert_eq!(
+        b.span(track, 0..1, f, Some("123456789")),
+        over(Limit::LabelBytes, 8)
+    );
+    // 2 bytes of names are spent, and a label of 8 takes 8 more.
+    b.span(track, 0..1, f, Some("12345678")).unwrap();
+    assert_eq!(
+        b.span(track, 1..2, f, Some("abc")),
+        over(Limit::TextBytes, 12)
+    );
+    // the same text again costs nothing.
+    b.span(track, 1..2, f, Some("12345678")).unwrap();
+    assert_eq!(b.span(track, 2..3, f, None), over(Limit::Spans, 2));
+}
+
+#[test]
+fn limit_1_the_samples_of_spans_count_as_records() {
+    let limits = Limits {
+        records: 2,
+        ..Limits::default()
+    };
+    let mut b = Builder::with_limits("test", limits);
+    let f = symbol(&mut b, "f");
+    let track = intervals(&mut b, "t");
+    // the outer span gets two samples and the inner one a third.
+    b.span(track, 0..30, f, None).unwrap();
+    b.span(track, 10..20, f, None).unwrap();
+    assert_eq!(
+        b.finish().unwrap_err(),
+        BuildError::Limit {
+            limit: Limit::Records,
+            max: 2
+        }
+    );
+}

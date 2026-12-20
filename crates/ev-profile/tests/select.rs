@@ -34,9 +34,9 @@ fn recursive() -> (Profile, [SymbolId; 2], [PathId; 3]) {
     let az = b.path(&[a, z]).unwrap();
     let za = b.path(&[z, a]).unwrap();
     let t = b.track(track("work", Kind::Intervals, Unit::Time)).unwrap();
-    b.span(t, 10..25, aa).unwrap();
-    b.span(t, 25..31, az).unwrap();
-    b.span(t, 41..57, za).unwrap();
+    b.interval(t, 10..25, aa).unwrap();
+    b.interval(t, 25..31, az).unwrap();
+    b.interval(t, 41..57, za).unwrap();
     (b.finish().unwrap(), [a, z], [aa, az, za])
 }
 
@@ -110,7 +110,7 @@ fn sel_2_3_4_ranges_lie_on_one_clock_and_never_come_from_a_weight() {
         .track(track("folded", Kind::Aggregate, Unit::Time))
         .unwrap();
     b.point(cpu, 112, 92, path).unwrap();
-    b.span(wall, 100..110, path).unwrap();
+    b.interval(wall, 100..110, path).unwrap();
     b.mark(wall, 110, f).unwrap();
     b.mark(wall, 120, f).unwrap();
     b.add(folded, 100_000, path).unwrap();
@@ -209,7 +209,7 @@ fn sel_1_4_8_what_cannot_be_selected_together() {
     let bytes = b.track(track("f", Kind::Points, Unit::Bytes)).unwrap();
     b.point(bytes, 9, 1, path).unwrap();
     let spans = b.track(track("g", Kind::Intervals, Unit::Time)).unwrap();
-    b.span(spans, 10..11, path).unwrap();
+    b.interval(spans, 10..11, path).unwrap();
     let folded = b.track(track("h", Kind::Aggregate, Unit::Samples)).unwrap();
     b.add(folded, 3, path).unwrap();
     let more = b.track(track("i", Kind::Aggregate, Unit::Samples)).unwrap();

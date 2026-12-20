@@ -12,6 +12,8 @@ Rules carry ids so tests can cite them. `ev-profile` implements this file.
 | Call path | A chain of symbols from the outermost caller to a leaf. Paths are interned as a tree: a path is its parent path plus one symbol. |
 | Track | One series of measurements: a thread, an event lane, or one value type of a profile. |
 | Sample | One measurement on a track: a position, a weight, a call path. |
+| Span | One time a named thing was open on an `intervals` track: a frame, a phase, a signpost interval, a duration event, a call. It has a symbol, a start, an end and optionally a label. |
+| Label | Text that the recording gives one span, such as `serial=412`. It is not a symbol and is never counted as a function. |
 | Mark | A named instant on a timed track. It has no weight. |
 | Note | A sentence for the reader about how the recording was read. |
 | Tick | One nanosecond on the recording clock, counted from the origin. |
@@ -82,6 +84,35 @@ A track has a name, a kind, a unit and optionally an event.
   format itself would show first. If that track is dropped, the profile
   has no preferred track.
 
+## Spans
+
+An `intervals` track is filled in one of two ways. A recording that says
+when things began and ended gives spans, and the samples follow from
+them. A recording that only has measurements with a length gives the
+samples themselves, and the track has no spans.
+
+- **SPAN-1** A span has a symbol, a half-open range of ticks that is not
+  empty, and optionally a label. A track takes spans or samples, not
+  both; the other is an error.
+- **SPAN-2** The spans of one track nest. Two of them are apart (they
+  may touch), or one lies inside the other. Of two with the same range,
+  the one given first is the outer. A span that starts inside another
+  and ends after it crosses it, and that is an error at build time: the
+  importer puts it on another track.
+- **SPAN-3** The path of a span is the symbols of the spans around it,
+  outermost first, and then its own. Its depth is the number of spans
+  around it.
+- **SPAN-4** Building derives the samples of the track: at every tick
+  the innermost open span runs exclusively, so it gets one sample for
+  each stretch of its range that no span inside it covers, with its
+  path. Every rule about samples and costs then holds for the track as
+  for any other.
+- **SPAN-5** The spans of a track are kept in order of start, the outer
+  of two that start together first.
+- **SPAN-6** A label is text of at most the bytes of one name. Equal
+  texts are stored once. Labels count toward the bytes of all names
+  together.
+
 ## The clock
 
 - **CLOCK-1** All timed tracks of a profile share one clock.
@@ -112,11 +143,12 @@ names the limit and its value.
 | Limit | Default |
 | --- | --- |
 | Samples plus marks, per profile | 4,000,000 |
+| Spans, per profile | 2,000,000 |
 | Symbols | 500,000 |
 | Call paths | 2,000,000 |
 | Depth | 1,024 |
 | Tracks | 8,192 |
-| Bytes in one symbol or track name | 64 KiB |
+| Bytes in one symbol, track name or label | 64 KiB |
 | Bytes of all names together | 64 MiB |
 | Notes | 32, each at most 4,096 bytes; more are dropped silently |
 
@@ -204,25 +236,20 @@ samples is not read as an answer from many.
 
 ## Occurrences
 
-A span is a name on the paths of an `intervals` track: a frame, a phase,
-a signpost interval, a duration event. An occurrence is one time it was
-open. Occurrences are where windows come from when the question is
-"what ran during X".
+An occurrence is one time a named span was open. Occurrences are where
+windows come from when the question is "what ran during X".
 
-- **OCCUR-1** An occurrence of a span on one track is a longest run of
-  samples in which every path has a frame that matches the span, and
-  each sample starts at the tick where the one before ends. The run
-  covers the span's own time and the time of what was open inside it.
-- **OCCUR-2** Two occurrences that touch are one. The model keeps what
-  was innermost at each tick and not where a span was closed and opened
-  again, so the two cannot be told apart.
+- **OCCUR-1** An occurrence of a name on one track is a span whose
+  symbol has that name and that does not lie inside another span of
+  that name on the track. The module of the symbol is not asked: two
+  categories that both have a `paint` are one name.
+- **OCCUR-2** Two spans that touch are two occurrences. A track of
+  samples without spans (SPAN-1) has no occurrences: nothing in it says
+  where one thing ended and the next began.
 - **OCCUR-3** Occurrences of a set of tracks are numbered from 1 in
   order of start; of two that start together, the one on the track
   named first.
-- **OCCUR-4** The label of an occurrence is the label of the first mark
-  on its track at its first tick, when there is one. Importers put
-  there what the recording says of this one occurrence, such as a
-  frame's serial.
+- **OCCUR-4** The label of an occurrence is the label of its span.
 - **OCCUR-5** A choice keeps the occurrences that satisfy all of: one
   of the given numbers; at least a given length; a label equal to a
   given text. Of those it then keeps a given count of the longest, the
@@ -294,12 +321,16 @@ The bottom-up view starts from where cost was observed and walks out.
 - Draws of a toolkit trace were a field of the profile. They belong to
   the frame recording crate.
 - Limits were constants. They are now values.
+- An `intervals` track held exclusive segments only, and a span was
+  what could be read back from the names on their paths. Two spans that
+  touched could not be told apart, and what a recording said of one
+  span (a frame's serial) was a mark that happened to stand at its
+  first tick. Spans are now kept as given (SPAN-1 to SPAN-6).
 
 ## Open questions
 
-- Interval tracks keep exclusive segments only. A span that was
-  interrupted by children cannot be listed as one instance with its full
-  duration. The frame recording work needs instances; decide there
-  whether the model stores them.
+- Spans carry one label. A frame has more to say of itself than one
+  text (a serial, a cause, a verdict); the frame recording work decides
+  whether a span gets typed values.
 - Whether thread CPU deltas should become a second weight on the sample
   instead of a side column.

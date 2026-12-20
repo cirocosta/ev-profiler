@@ -198,12 +198,12 @@ fn track_5_6_samples_need_a_path_a_weight_and_a_total_that_fits() {
     let spans = b.track(track("t", Kind::Intervals, Unit::Time)).unwrap();
     assert_eq!(b.add(count, 1, PathId::ROOT), Err(BuildError::NoPath));
     assert_eq!(b.add(count, 0, path), Err(BuildError::NoWeight));
-    assert_eq!(b.span(spans, 1..1, path), Err(BuildError::NoWeight));
+    assert_eq!(b.interval(spans, 1..1, path), Err(BuildError::NoWeight));
     #[allow(clippy::reversed_empty_ranges)]
     let reversed = 2..1;
-    assert_eq!(b.span(spans, reversed, path), Err(BuildError::Reversed));
+    assert_eq!(b.interval(spans, reversed, path), Err(BuildError::Reversed));
     assert_eq!(
-        b.span(count, 0..1, path),
+        b.interval(count, 0..1, path),
         Err(BuildError::WrongKind {
             track: Kind::Aggregate,
             sample: Kind::Intervals
@@ -309,8 +309,8 @@ fn clock_1_to_4_timed_tracks_share_a_rebased_clock() {
     let base = u64::MAX - 42;
     b.point(cpu, base + 7, 2, path).unwrap();
     b.point(cpu, base + 3, 1, path).unwrap();
-    b.span(work, base + 6..base + 20, path).unwrap();
-    b.span(work, base + 1..base + 6, path).unwrap();
+    b.interval(work, base + 6..base + 20, path).unwrap();
+    b.interval(work, base + 1..base + 6, path).unwrap();
     b.add(bytes, 8, path).unwrap();
     b.add(bytes, 5, path).unwrap();
     b.mark(marks, base, f).unwrap();
@@ -377,8 +377,8 @@ fn clock_6_intervals_on_one_track_do_not_overlap() {
     let t = b
         .track(track("spans", Kind::Intervals, Unit::Time))
         .unwrap();
-    b.span(t, 14..22, path).unwrap();
-    b.span(t, 21..23, path).unwrap();
+    b.interval(t, 14..22, path).unwrap();
+    b.interval(t, 21..23, path).unwrap();
     assert_eq!(
         b.finish().unwrap_err(),
         BuildError::Overlap {
@@ -396,8 +396,8 @@ fn clock_6_touching_intervals_are_not_an_overlap() {
     let t = b
         .track(track("spans", Kind::Intervals, Unit::Time))
         .unwrap();
-    b.span(t, 4..12, path).unwrap();
-    b.span(t, 12..13, path).unwrap();
+    b.interval(t, 4..12, path).unwrap();
+    b.interval(t, 12..13, path).unwrap();
     assert_eq!(b.finish().unwrap().duration(), 9);
 }
 
@@ -439,6 +439,7 @@ fn clock_7_the_last_tick_is_a_valid_origin_but_not_a_valid_offset() {
 fn limit_1_each_table_has_a_ceiling_that_names_itself() {
     let limits = Limits {
         records: 3,
+        spans: 2,
         symbols: 2,
         paths: 3,
         depth: 2,

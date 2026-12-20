@@ -57,7 +57,7 @@ fn threads() -> Profile {
     for _ in 0..4 {
         b.add(heap, 64, pg).unwrap();
     }
-    b.span(wall, 100..104, pf).unwrap();
+    b.interval(wall, 100..104, pf).unwrap();
     b.finish().unwrap()
 }
 

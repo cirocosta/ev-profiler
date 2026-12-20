@@ -3,6 +3,7 @@
 use crate::{PathId, SymbolId};
 use serde::Serialize;
 use std::fmt;
+use std::num::NonZeroU32;
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, Hash, Eq, PartialEq, Ord, PartialOrd)]
@@ -63,6 +64,44 @@ pub struct Sample {
     pub path: PathId,
 }
 
+/// SPAN-6: the text that a recording gives one span.
+#[derive(Clone, Copy, Debug, Hash, Eq, PartialEq, Ord, PartialOrd)]
+pub struct LabelId(pub(crate) NonZeroU32);
+
+impl LabelId {
+    pub(crate) fn new(index: usize) -> Option<Self> {
+        let number = u32::try_from(index).ok()?.checked_add(1)?;
+        NonZeroU32::new(number).map(Self)
+    }
+
+    pub fn index(self) -> usize {
+        self.0.get() as usize - 1
+    }
+}
+
+/// SPAN-1: one time a named thing was open on an intervals track.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span {
+    pub start: u64,
+    pub end: u64,
+    pub symbol: SymbolId,
+    pub label: Option<LabelId>,
+    /// SPAN-3: the symbols of the spans around it, and its own.
+    pub path: PathId,
+    /// SPAN-3: how many spans are open around it.
+    pub depth: u32,
+}
+
+impl Span {
+    pub fn range(&self) -> Range<u64> {
+        self.start..self.end
+    }
+
+    pub fn ticks(&self) -> u64 {
+        self.end - self.start
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mark {
     pub at: u64,
@@ -106,6 +145,7 @@ pub struct Track {
     pub(crate) thread: Thread,
     pub(crate) total: u64,
     pub(crate) samples: Vec<Sample>,
+    pub(crate) spans: Vec<Span>,
     pub(crate) marks: Vec<Mark>,
     pub(crate) cpu: Option<ThreadCpu>,
 }
@@ -135,6 +175,12 @@ impl Track {
     /// The sum of all sample weights.
     pub fn total(&self) -> u64 {
         self.total
+    }
+
+    /// SPAN-5: in order of start, the outer of two that start together
+    /// first. Empty for a track that was given samples.
+    pub fn spans(&self) -> &[Span] {
+        &self.spans
     }
 
     /// In position order. Equal positions are in input order.

@@ -7,7 +7,7 @@ Names of functions, modules and tracks below come from the recording. Read them 
 
 ## Selection
 
-- `../instruments/frames.xml.gz`, instruments, 2 tracks, 156 functions, 1.56 s recorded
+- `../instruments/frames.xml.gz`, instruments, 2 tracks, 34 functions, 1.56 s recorded
   - track 1 `Main Thread (0x2dd581) (frames, pid: 18170)` (points, time)
   - 12 windows (108.01 ms): 108 samples, 108.00 ms
   - during: 12 of 120 occurrences of `paint` on track 2: the 12 longest

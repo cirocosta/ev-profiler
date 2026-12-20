@@ -1307,8 +1307,11 @@ fn speedscope_29_30_stretches_and_calls_of_no_width() {
     .unwrap();
     let t = &p.tracks()[0];
     assert_eq!(rows(&p, t), [(3, vec!["c", "b"], 3)]);
-    // one mark for each call of no width, in the order they close.
-    assert_eq!(marks(&p, t), [(0, "b"), (0, "a"), (7, "a")]);
+    // one mark for each call of no width, in the order they opened.
+    assert_eq!(marks(&p, t), [(0, "a"), (0, "b"), (7, "a")]);
+    // SPEEDSCOPE-29: a call with a width is a span.
+    let spans: Vec<_> = t.spans().iter().map(ev_profile::Span::range).collect();
+    assert_eq!(spans, [3..6, 3..6]);
     assert_eq!((p.origin(), p.duration()), (2, 8));
     // a track of marks alone is kept.
     let p = forced(&file(

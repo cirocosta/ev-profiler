@@ -27,6 +27,11 @@ pub enum BuildError {
     ClockOverflow,
     /// two intervals on one track cover the same tick.
     Overlap { track: String, at: u64 },
+    /// SPAN-2: a span that starts inside another and ends after it.
+    /// `at` is where it starts, on the clock of the recording.
+    Crossing { track: String, at: u64 },
+    /// SPAN-1: a track was given spans and samples.
+    SpansAndSamples { track: String },
     /// a mark on a track that has no clock.
     MarkWithoutClock,
     /// thread CPU deltas that do not fit their track.
@@ -54,6 +59,13 @@ impl fmt::Display for BuildError {
                 f,
                 "intervals overlap on track \"{track}\" at {at} ns from its start"
             ),
+            Self::Crossing { track, at } => write!(
+                f,
+                "a span that starts at {at} ns crosses the one around it on track \"{track}\""
+            ),
+            Self::SpansAndSamples { track } => {
+                write!(f, "track \"{track}\" was given spans and samples")
+            }
             Self::MarkWithoutClock => f.write_str("a track without a clock cannot hold marks"),
             Self::ThreadCpu(why) => write!(f, "thread CPU deltas {why}"),
             Self::Empty => f.write_str("no samples, intervals or marks that can be used"),

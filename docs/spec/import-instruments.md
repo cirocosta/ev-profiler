@@ -1017,18 +1017,29 @@ Rules:
   `id` and `ref` like every element (XML-17, XML-18). Nothing else of
   the row is read.
 - **SIGNPOST-4** A `Begin` and an `End` are one interval when process,
-  identifier and name are equal. Of several begins that wait, the last
-  ends first. The interval belongs to the thread of its begin.
-- **SIGNPOST-5** Signposts are taken in order of time; at one instant a
-  begin comes before an end. The intervals of a thread are placed in
-  order of start, the longer first of two that start together. An
-  interval goes onto the first of the thread's signpost tracks where
-  nothing is open, or where the innermost open interval ends no earlier
-  than it does. On a track, intervals therefore nest, and each stretch
-  of the clock becomes one `intervals` sample whose path is the open
-  intervals from the outermost to the innermost (the model's
-  "exclusive" spans). An interval that crosses another on its thread is
-  on a later track, whole.
+  identifier and name are equal. An end closes the last begin that
+  waits on its own thread, and when none does, the last that waits on
+  any thread: two threads that use one identifier and one name keep
+  their own intervals, and an interval may still end on another thread
+  than it began on. The interval belongs to the thread of its begin.
+- **SIGNPOST-5** Signposts are taken in order of time. The export does
+  not keep the order of the signposts of one instant (a real export
+  has `Begin paint` before `End hash` at one tick, and the reverse), so
+  within an instant every end is taken before every begin: an end
+  closes what began earlier, and an interval that begins at the tick
+  where another of its key ended touches it and is a second interval.
+  An end that no earlier begin waits for is then paired with a begin of
+  its own instant: an interval of no length (SIGNPOST-9). The intervals
+  of a thread are placed in order of start, the longer first of two
+  that start together, and of two with one range the one that began
+  first in the file. An interval goes onto the first of the thread's
+  signpost tracks where nothing is open, or where the innermost open
+  interval ends no earlier than it does. On a track, intervals
+  therefore nest, and each is one span of the model (SPAN-1), whose
+  samples the model derives (SPAN-4): each stretch of the clock is one
+  `intervals` sample whose path is the open intervals from the
+  outermost to the innermost. An interval that crosses another on its
+  thread is on a later track, whole.
 - **SIGNPOST-6** Signposts that are equal in time, thread, type,
   identifier, name and message count once.
 - **SIGNPOST-7** Track names are `signposts · THREAD` for the first
@@ -1037,12 +1048,15 @@ Rules:
   signpost's name, or `[no name]` when it is blank. A name is at most
   4096 bytes.
 - **SIGNPOST-8** The message of a signpost is the `fmt` of its
-  `os-log-metadata`, trimmed, at most 4096 bytes. A `Begin` with a
-  message puts a mark with that text where its interval starts: the
-  label of the occurrence (model, OCCUR-4). The message of an `End` is
-  not used. An `Event` is a mark on the first signpost track of its
-  thread, labelled `NAME` or `NAME: MESSAGE`. A thread with events and
-  no intervals has that track for its marks.
+  `os-log-metadata`, trimmed, at most 4096 bytes. The message of a
+  `Begin` is the label of its span (model, SPAN-6, OCCUR-4). The
+  message of an `End` is not used. An `Event` is a mark on the first
+  signpost track of its thread, labelled `NAME` or `NAME: MESSAGE`. A
+  thread with events and no intervals has that track for its marks.
+  Names and messages are not symbols until something shows them: the
+  name of an interval and the label of an event are, and nothing else.
+  All of them together are at most the bytes of names that the model
+  allows (LIMIT-1).
 - **SIGNPOST-9** Left out and counted: a begin that never ends, an end
   that nothing began, and an interval of no length.
 - **SIGNPOST-10** Notes, each only when its count is not 0. The note of

@@ -6,9 +6,10 @@ use crate::limits::{MAX_NOTE_BYTES, MAX_NOTES};
 use crate::path::{Node, mark_outermost};
 use crate::symbol::Interner;
 use crate::{
-    BuildError, Kind, Limit, Limits, Mark, PathId, Profile, Sample, SymbolId, SymbolRef, Thread,
-    ThreadCpu, Track, TrackId, Unit,
+    BuildError, Kind, LabelId, Limit, Limits, Mark, PathId, Profile, Sample, Span, SymbolId,
+    SymbolRef, Thread, ThreadCpu, Track, TrackId, Unit,
 };
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -62,7 +63,10 @@ pub struct Builder {
     limits: Limits,
     records_left: usize,
     text_left: usize,
+    spans_left: usize,
     symbols: Interner,
+    // SPAN-6: each text once.
+    labels: HashMap<Box<str>, LabelId>,
     nodes: Vec<Node>,
     paths: HashMap<u64, PathId, Seeded>,
     tracks: Vec<Track>,
@@ -90,7 +94,9 @@ impl Builder {
             limits,
             records_left: limits.records,
             text_left: limits.text_bytes,
+            spans_left: limits.spans,
             symbols: Interner::new(),
+            labels: HashMap::new(),
             nodes: vec![Node::ROOT],
             paths: HashMap::with_hasher(Seeded::new()),
             tracks: Vec::new(),
@@ -206,6 +212,7 @@ impl Builder {
             },
             total: 0,
             samples: Vec::new(),
+            spans: Vec::new(),
             marks: Vec::new(),
             cpu: None,
         });
@@ -242,6 +249,12 @@ impl Builder {
                 sample: kind,
             });
         }
+        // SPAN-1
+        if !track.spans.is_empty() {
+            return Err(BuildError::SpansAndSamples {
+                track: track.name.to_string(),
+            });
+        }
         if kind == Kind::Aggregate {
             sample.at = track.total;
         }
@@ -253,8 +266,9 @@ impl Builder {
         Ok(())
     }
 
-    /// The leaf of `path` ran exclusively from `range.start` to `range.end`.
-    pub fn span(
+    /// The leaf of `path` ran exclusively from `range.start` to
+    /// `range.end`: one sample of an intervals track that has no spans.
+    pub fn interval(
         &mut self,
         track: TrackId,
         range: Range<u64>,
@@ -266,6 +280,144 @@ impl Builder {
             .ok_or(BuildError::Reversed)?;
         let at = range.start;
         self.sample(track, Kind::Intervals, Sample { at, weight, path })
+    }
+
+    /// SPAN-6: the id of a label's text.
+    fn label(&mut self, text: &str) -> Result<LabelId, BuildError> {
+        if let Some(&id) = self.labels.get(text) {
+            return Ok(id);
+        }
+        if text.len() > self.limits.label_bytes {
+            return Err(over(Limit::LabelBytes, self.limits.label_bytes));
+        }
+        self.spend_text(text.len())?;
+        // the bytes of all names bound the count far below 32 bits.
+        let id = LabelId::new(self.labels.len()).ok_or(BuildError::Unknown("label"))?;
+        self.labels.insert(text.into(), id);
+        Ok(id)
+    }
+
+    /// SPAN-1: `symbol` was open from `range.start` to `range.end` on an
+    /// intervals track. The samples of the track follow from its spans
+    /// when the recording is done (SPAN-4).
+    pub fn span(
+        &mut self,
+        track: TrackId,
+        range: Range<u64>,
+        symbol: SymbolId,
+        label: Option<&str>,
+    ) -> Result<(), BuildError> {
+        if symbol.index() >= self.symbols.len() {
+            return Err(BuildError::Unknown("symbol"));
+        }
+        match range.start.cmp(&range.end) {
+            std::cmp::Ordering::Less => {}
+            std::cmp::Ordering::Equal => return Err(BuildError::NoWeight),
+            std::cmp::Ordering::Greater => return Err(BuildError::Reversed),
+        }
+        let label = label.map(|text| self.label(text)).transpose()?;
+        let held = self
+            .tracks
+            .get_mut(track.index())
+            .ok_or(BuildError::Unknown("track"))?;
+        if held.kind != Kind::Intervals {
+            return Err(BuildError::WrongKind {
+                track: held.kind,
+                sample: Kind::Intervals,
+            });
+        }
+        if !held.samples.is_empty() {
+            return Err(BuildError::SpansAndSamples {
+                track: held.name.to_string(),
+            });
+        }
+        self.spans_left = self
+            .spans_left
+            .checked_sub(1)
+            .ok_or_else(|| over(Limit::Spans, self.limits.spans))?;
+        held.spans.push(Span {
+            start: range.start,
+            end: range.end,
+            symbol,
+            label,
+            // SPAN-3: known when every span of the track is.
+            path: PathId::ROOT,
+            depth: 0,
+        });
+        Ok(())
+    }
+
+    /// SPAN-2 to SPAN-5: put the spans of every track in order, find
+    /// what is around each, and derive the samples.
+    fn nest_spans(&mut self) -> Result<(), BuildError> {
+        for index in 0..self.tracks.len() {
+            if self.tracks[index].spans.is_empty() {
+                continue;
+            }
+            let id = TrackId(u32::try_from(index).expect("the track limit fits u32"));
+            let mut spans = std::mem::take(&mut self.tracks[index].spans);
+            // SPAN-5. the sort is stable: of two with the same range
+            // the one given first stays first, and is the outer.
+            spans.sort_by_key(|span| (span.start, Reverse(span.end)));
+            // the spans that are open, outermost first: where each
+            // ends, and its path.
+            let mut open: Vec<(u64, PathId)> = Vec::new();
+            // samples cover the track up to here.
+            let mut written = 0;
+            for span in &mut spans {
+                // what ended before this one starts owned the time
+                // since the track was last written.
+                while let Some(&(end, path)) = open.last()
+                    && end <= span.start
+                {
+                    self.own(id, written..end, path)?;
+                    written = end;
+                    open.pop();
+                }
+                let around = open.last().copied();
+                if let Some((end, path)) = around {
+                    // SPAN-2
+                    if span.end > end {
+                        return Err(BuildError::Crossing {
+                            track: self.tracks[index].name.to_string(),
+                            at: span.start,
+                        });
+                    }
+                    // SPAN-4: the one around it ran until it started.
+                    self.own(id, written..span.start, path)?;
+                }
+                let parent = around.map_or(PathId::ROOT, |(_, path)| path);
+                span.path = self.push(parent, span.symbol)?;
+                span.depth = u32::try_from(open.len()).expect("the depth limit fits u32");
+                open.push((span.end, span.path));
+                written = span.start;
+            }
+            while let Some((end, path)) = open.pop() {
+                self.own(id, written..end, path)?;
+                written = end;
+            }
+            self.tracks[index].spans = spans;
+        }
+        Ok(())
+    }
+
+    /// SPAN-4: one derived sample, when the stretch is not empty.
+    fn own(&mut self, track: TrackId, range: Range<u64>, path: PathId) -> Result<(), BuildError> {
+        if range.start >= range.end {
+            return Ok(());
+        }
+        let held = self.reserve(track)?;
+        let weight = range.end - range.start;
+        held.total = held
+            .total
+            .checked_add(weight)
+            .ok_or(BuildError::TotalOverflow)?;
+        held.samples.push(Sample {
+            at: range.start,
+            weight,
+            path,
+        });
+        Ok(())
     }
 
     /// `path` was observed at tick `at`, with a statistical weight.
@@ -333,7 +485,8 @@ impl Builder {
         }
     }
 
-    pub fn finish(self) -> Result<Profile, BuildError> {
+    pub fn finish(mut self) -> Result<Profile, BuildError> {
+        self.nest_spans()?;
         let Self {
             format,
             mut tracks,
@@ -341,9 +494,15 @@ impl Builder {
             clock,
             preferred,
             symbols,
+            labels,
             mut nodes,
             ..
         } = self;
+        // each label at the place its id says.
+        let mut texts = vec![Box::<str>::default(); labels.len()];
+        for (text, id) in labels {
+            texts[id.index()] = text;
+        }
         // TRACK-9. the preferred track moves down by the tracks dropped
         // before it, and is forgotten if it was dropped itself.
         let used = |t: &Track| !t.samples.is_empty() || !t.marks.is_empty();
@@ -379,6 +538,7 @@ impl Builder {
             origin: i128::from(origin),
             duration,
             symbols: symbols.symbols,
+            labels: texts,
             nodes,
         })
     }
@@ -432,6 +592,11 @@ fn normalize(tracks: &mut [Track], mut earliest: Option<u64>) -> Result<u64, Bui
                 // CLOCK-7
                 return Err(BuildError::ClockOverflow);
             }
+        }
+        // the samples of a track with spans start and end with them.
+        for span in &mut track.spans {
+            span.start -= origin;
+            span.end -= origin;
         }
         for mark in &mut track.marks {
             mark.at -= origin;

@@ -234,10 +234,9 @@ fn text_17_18_the_spans_of_a_recording_and_their_occurrences() {
     // a recording without spans says so.
     let ran = run(&["spans", "cpu.pprof"]);
     assert_eq!(ran.status, 0);
-    assert!(
-        ran.out
-            .ends_with("The recording holds no spans: no track of it is of intervals.\n")
-    );
+    assert!(ran.out.ends_with(
+        "The recording holds no spans: nothing in it says when a named thing began and ended.\n"
+    ));
 }
 
 #[test]

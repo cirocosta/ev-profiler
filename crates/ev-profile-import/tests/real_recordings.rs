@@ -105,8 +105,20 @@ fn signposts_of_a_real_run_choose_the_samples_of_its_slow_frames() {
     assert_eq!(samples.thread(), spans.thread());
     assert_eq!(samples.thread().pid, Some(18170));
     assert_eq!(profile.preferred().map(ev_profile::TrackId::index), Some(0));
-    // each frame says its serial where it begins.
-    assert_eq!(spans.marks().len(), 121);
+    // each frame says its serial, and that is the label of its span:
+    // the only mark is the event that anchors the clock.
+    assert_eq!(spans.marks().len(), 1);
+    let frames: Vec<_> = spans
+        .spans()
+        .iter()
+        .filter(|span| *profile.symbol(span.symbol).name == *"frame")
+        .map(|span| span.label.map(|label| profile.label(label)))
+        .collect();
+    assert_eq!(frames.len(), 120);
+    assert_eq!(
+        (frames[0], frames[119]),
+        (Some("serial=1"), Some("serial=120"))
+    );
 
     let asked = Pick {
         during: Some("paint"),
@@ -118,7 +130,7 @@ fn signposts_of_a_real_run_choose_the_samples_of_its_slow_frames() {
     };
     let picked = pick(&profile, &asked).unwrap();
     let narrowed = picked.during.as_ref().unwrap();
-    assert_eq!((narrowed.found, narrowed.chosen.len()), (120, 12));
+    assert_eq!((narrowed.found, narrowed.chosen), (120, 12));
     // the windows and the weights that during.py finds in the export.
     let oracle = include_str!("fixtures/instruments/frames.during.txt");
     let (windows, weights): (Vec<_>, Vec<_>) =
