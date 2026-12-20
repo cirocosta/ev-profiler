@@ -70,6 +70,15 @@ with the path as given and `: `. A usage error adds the line
 | Option | Meaning |
 | --- | --- |
 | `--format NAME` | read the files as this format (DETECT-33). `ev-profiler formats` lists the names. |
+| `--run N` | the run of an Instruments `.trace` bundle to read (CMD-13) |
+
+**CMD-13.** A FILE that is a directory is an Instruments `.trace`
+bundle, read through `xctrace export` on macOS
+(`import-instruments.md`, BUNDLE rules). A bundle of one run needs no
+option. A bundle of several runs needs `--run N`, counted from 1, and
+the error that asks for it lists the runs. `diff` and `report` with two
+files take `--before-run N` for the first file where it differs.
+`--run` with a file that is not a bundle is an error.
 
 **CMD-8.** Options that select (PICK rules):
 

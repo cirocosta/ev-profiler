@@ -11,6 +11,7 @@ use ev_profile::query::{
 };
 use ev_profile::{Costs, Profile, query};
 use ev_profile_import::{Format, MAX_BYTES, Options};
+use ev_profile_record::xctrace::{self, Export};
 use serde::Serialize;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -28,8 +29,8 @@ fn at(path: &Path, error: impl std::fmt::Display) -> Failure {
     Failure(format!("{}: {error}", text::safe(&path)))
 }
 
-/// CMD-4
-fn load(path: &Path, format: Option<Format>) -> Result<Profile, Failure> {
+/// CMD-4, CMD-13
+fn load(path: &Path, format: Option<Format>, run: Option<u32>) -> Result<Profile, Failure> {
     let options = Options {
         format,
         ..Options::default()
@@ -43,6 +44,21 @@ fn load(path: &Path, format: Option<Format>) -> Result<Profile, Failure> {
             .read_to_end(&mut bytes)
             .map_err(|error| at(path, error))?;
         ev_profile_import::decode("", &bytes, &options)
+    } else if path.is_dir() {
+        // BUNDLE-1: a directory is a bundle or nothing. xcode turns it
+        // into the export that the decoder reads.
+        let xml = xctrace::time_profile(path, run, &Export::default())
+            .map_err(|error| at(path, error))?;
+        let options = Options {
+            format: Some(Format::Instruments),
+            ..options
+        };
+        ev_profile_import::decode("", &xml, &options)
+    } else if let Some(run) = run {
+        return Err(at(
+            path,
+            format!("run {run} was asked for, but only a .trace bundle has runs"),
+        ));
     } else {
         ev_profile_import::open(path, &options)
     }
@@ -225,10 +241,17 @@ fn run(args: &Args) -> Result<Vec<u8>, Failure> {
         .into_bytes());
     }
     let mut loaded = Vec::new();
-    for path in &args.files {
+    for (i, path) in args.files.iter().enumerate() {
+        // CMD-13: the first of two files is the one before.
+        let before = i == 0 && args.files.len() == 2;
+        let run = if before {
+            args.before_run.or(args.run)
+        } else {
+            args.run
+        };
         loaded.push(Loaded {
             path: path.to_string_lossy().into_owned(),
-            profile: load(path, args.format)?,
+            profile: load(path, args.format, run)?,
         });
     }
     match (args.command, &loaded[..]) {

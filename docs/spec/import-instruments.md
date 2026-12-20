@@ -881,3 +881,57 @@ New:
     narrows weakness 3: the bundle import has to export each run on its
     own, with the run number in the query, and the query of BUNDLE-5
     has to change.
+
+### The bundle rules in the rewrite
+
+`ev-profile-record` runs the export (`xctrace::time_profile`) and
+`ev-profiler` hands the result to the decoder. BUNDLE-1 to BUNDLE-4,
+BUNDLE-7 (but see BUNDLE-17), BUNDLE-9, BUNDLE-10, BUNDLE-12 and
+BUNDLE-14 hold as written. Checked on real bundles of one run with
+xctrace 27.3; the rules for several runs are checked against a real
+export of two runs and a stand-in for the tool.
+
+- **BUNDLE-15** Replaces the query of BUNDLE-5 and the last sentence of
+  BUNDLE-13 (weaknesses 3 and 23). A bundle is read one run at a time.
+  - With a run number `N` (`--run N`) the query is
+    `/trace-toc/run[@number="N"]/data/table[@schema="time-profile"]`.
+  - Without one the query is the one of BUNDLE-5, for every run. The
+    export names the run of each table in the `xpath` of its `node`
+    (`//trace-toc[1]/run[2]/...`). When it holds tables of more than
+    one run, the import fails and lists them:
+    `the bundle holds 2 runs with a time profile (1, 2): choose one with --run`.
+    A bundle of one run costs one export, and the table of contents is
+    never asked for: each call of the tool takes about two seconds.
+  - A run number for a path that is not a bundle is an error.
+- **BUNDLE-16** Replaces BUNDLE-6 (`record.md`, weakness 16). The export
+  runs first with the environment as it is, so the Xcode that
+  `xcode-select` or `DEVELOPER_DIR` names is the one used. Only when
+  that run fails, `DEVELOPER_DIR` is not set and
+  `/Applications/Xcode.app/Contents/Developer/usr/bin/xctrace` is a
+  file, the export runs once more with `DEVELOPER_DIR` set to that
+  Xcode. With the Command Line Tools active the first run fails in a
+  few milliseconds.
+- **BUNDLE-17** Replaces the messages of BUNDLE-2, BUNDLE-8 and
+  BUNDLE-11 and the "discarded" of BUNDLE-7. Standard error is read, at
+  most 64 KiB of it, and the last line of it that is not blank is the
+  reason given for a failure:
+  `xctrace export failed (exit status: 10): Export failed: ...`.
+
+  | Case | Message |
+  | --- | --- |
+  | not macOS | `an Instruments .trace bundle is read with Xcode, on macOS. Export it there: <command of XML-39>` |
+  | the path cannot be resolved | `cannot open the bundle (<reason>)` |
+  | a directory that is no bundle | `a directory is read only when it is an Instruments .trace bundle` |
+  | `xcrun` cannot be started | `xcrun cannot be started (<reason>). Export by hand: <command>` |
+  | more output than the bound | `xctrace export printed more than 268435456 bytes` |
+  | too slow | `xctrace export did not finish within 120 seconds` |
+  | the tool fails | `xctrace export failed (<status>): <its last line>` |
+
+  The time and size bounds are values of the library call, so a caller
+  can raise them (weakness 17). The command line uses the defaults.
+
+Still open: no bundle is checked in as a fixture (a bundle is a
+directory of binary files that only Xcode reads, and a test run has no
+Xcode), tables other than the time profile, and a run chosen by
+anything but its number.
+

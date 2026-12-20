@@ -27,8 +27,9 @@ for a program. Both come from the same selection: `--track`, `--range`,
 
 Formats that are read: Go pprof, folded stacks, macOS `sample`, Linux
 `perf script`, speedscope, Chrome traces, V8 CPU profiles, Firefox
-Profiler and Samply profiles, and the time-profile table that
-`xctrace export` writes for an Instruments trace. Gzip is read as is.
+Profiler and Samply profiles, and Instruments traces: a `.trace`
+bundle directly on a Mac with Xcode (`--run N` picks a run), or the
+time-profile table that `xctrace export` writes. Gzip is read as is.
 The format is found from the content; `--format` names it when that
 fails. Each decoder is specified in [docs/spec](docs/spec) and checked
 against a real recording where one could be made.
@@ -43,4 +44,5 @@ make check   # format, lints, rustdoc and tests
 | --- | --- |
 | `ev-profile` | the model, selections, costs, and the answers that are printed |
 | `ev-profile-import` | one decoder per format, detection, gzip |
+| `ev-profile-record` | the system recorders as bounded subprocesses: `xctrace` today |
 | `ev-profiler` | the command line |

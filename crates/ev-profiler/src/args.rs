@@ -65,7 +65,7 @@ impl Command {
     fn takes(self, option: &str) -> bool {
         let reads = !matches!(self, Self::Formats | Self::Help);
         match option {
-            "format" | "track" | "range" | "focus" | "ignore" => reads,
+            "format" | "run" | "track" | "range" | "focus" | "ignore" => reads,
             "json" => !matches!(self, Self::Folded | Self::Report | Self::Help),
             "limit" => reads && self != Self::Folded,
             "sort" => matches!(self, Self::Top | Self::Diff | Self::Report),
@@ -73,7 +73,9 @@ impl Command {
             "min" => matches!(self, Self::Tree | Self::Callers),
             "depth" => matches!(self, Self::Tree | Self::Callers | Self::Stacks),
             "function" => self == Self::Callers,
-            "before-track" | "before-range" | "alias" => matches!(self, Self::Diff | Self::Report),
+            "before-track" | "before-range" | "before-run" | "alias" => {
+                matches!(self, Self::Diff | Self::Report)
+            }
             _ => false,
         }
     }
@@ -87,6 +89,9 @@ pub struct Args {
     pub command: Command,
     pub files: Vec<PathBuf>,
     pub format: Option<Format>,
+    /// CMD-13: the run of a `.trace` bundle.
+    pub run: Option<u32>,
+    pub before_run: Option<u32>,
     pub track: Tracks,
     pub before_track: Option<Tracks>,
     pub range: Option<Bounds>,
@@ -145,6 +150,7 @@ A FILE of - is standard input. Gzip is read as is.
 
 Reading:
   --format NAME          read the files as this format instead of detecting it
+  --run N                the run of an Instruments .trace bundle to read
 
 Selecting:
   --track LIST           track numbers joined by commas, or all
@@ -164,6 +170,7 @@ Output:
 
 Comparing:
   --before-track LIST    tracks of BEFORE, where they differ from --track
+  --before-run N         the run of BEFORE, where it differs from --run
   --before-range A..B    range of BEFORE, where it differs from --range
   --alias OLD=NEW        read module OLD of BEFORE as NEW; may be repeated
 
@@ -251,7 +258,15 @@ fn number(option: &str, text: &str, least: usize) -> Result<usize, Usage> {
     }
 }
 
-/// CMD-1 to CMD-12. `args` are the arguments after the program name.
+/// CMD-13: runs are numbered from 1.
+fn run(option: &str, text: &str) -> Result<u32, Usage> {
+    match text.parse() {
+        Ok(n) if n >= 1 => Ok(n),
+        _ => usage(format!("--{option} takes a run number from 1: {text}")),
+    }
+}
+
+/// CMD-1 to CMD-13. `args` are the arguments after the program name.
 #[allow(clippy::too_many_lines)] // one arm per option
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, Usage> {
     let args: Vec<OsString> = args.into_iter().collect();
@@ -273,6 +288,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, Usage> 
         command,
         files: Vec::new(),
         format: None,
+        run: None,
+        before_run: None,
         track: Tracks::Default,
         before_track: None,
         range: None,
@@ -358,6 +375,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, Usage> 
                     ))
                 })?);
             }
+            "run" => out.run = Some(run(name, &value)?),
+            "before-run" => out.before_run = Some(run(name, &value)?),
             "track" => out.track = tracks(&value)?,
             "before-track" => out.before_track = Some(tracks(&value)?),
             "range" => out.range = Some(range(&value)?),
@@ -499,6 +518,8 @@ mod tests {
             ("top x --wat", "unknown option --wat"),
             ("top x -x", "unknown option -x"),
             ("top x --limit", "--limit needs a value"),
+            ("top x --run 0", "--run takes a run number from 1: 0"),
+            ("top x --before-run 2", "top does not take --before-run"),
             (
                 "top x --by crate",
                 "--by takes function, module or file: crate",

@@ -63,7 +63,7 @@ follows the spec.
 flowchart TD
     cli["ev-profiler (binary)"] --> import["ev-profile-import"]
     cli --> view["ev-profile-view"]
-    cli --> record["recorders: xctrace, perf"]
+    cli --> record["ev-profile-record"]
     import --> core["ev-profile"]
     view --> core
     view --> ui["ev-ui"]
@@ -77,7 +77,8 @@ flowchart TD
 | `ev-profile-import` | One decoder per format, format detection, gzip. | `ev-profile` and the parsers each format needs. |
 | `ev-profile-frames` | The frame recording format: writer, reader, validation, presentation verdicts. | `ev-profile`. No toolkit types, so any application can link it. |
 | `ev-profile-view` | Flame graph, timeline, tables as ev-ui components. | `ev-profile`, `ev-ui`. |
-| `ev-profiler` | The binary: argument parsing, recorders, output. | All of the above. |
+| `ev-profile-record` | The system recorders as bounded subprocesses: `xctrace` (export of a `.trace` bundle today, recording next), then `perf`. It decodes nothing. | The standard library. |
+| `ev-profiler` | The binary: argument parsing and output. | All of the above. |
 
 The toolkit crates are pinned by git revision, all at the same revision,
 as the other ev applications pin them.

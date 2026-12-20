@@ -1,0 +1,12 @@
+[package]
+name = "ev-profile-record"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "the system recorders: run them, bound them, and get their output"
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true

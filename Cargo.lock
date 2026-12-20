@@ -41,11 +41,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ev-profile-record"
+version = "0.1.0"
+
+[[package]]
 name = "ev-profiler"
 version = "0.1.0"
 dependencies = [
  "ev-profile",
  "ev-profile-import",
+ "ev-profile-record",
  "serde",
  "serde_json",
 ]
