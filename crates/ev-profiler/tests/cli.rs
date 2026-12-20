@@ -291,6 +291,63 @@ fn text_19_pick_10_to_12_costs_during_the_slow_occurrences_of_a_span() {
 }
 
 #[test]
+fn pick_13_spans_of_another_file_lined_up_by_an_anchor() {
+    // the workload's own log of its frames, on the uptime clock, and
+    // the instant at which it read that clock and emitted a signpost:
+    // 94977036182750 ns there, 702864000 ns into the trace.
+    const SPANS: &str = "../instruments/frames.spans.json";
+    const ANCHOR: &str = "94977036182750ns=702864000ns";
+    let with = |more: &[&'static str]| {
+        let mut args = vec![
+            "top", FRAMES, "--during", "paint", "--longer", "4ms", "--limit", "5",
+        ];
+        args.extend_from_slice(more);
+        args
+    };
+    let anchored = with(&["--spans", SPANS, "--anchor", ANCHOR]);
+    golden("top-frames-anchored.txt", &anchored, b"");
+    let json = with(&["--spans", SPANS, "--anchor", ANCHOR, "--json"]);
+    golden("top-frames-anchored.json", &json, b"");
+    // the log and the signposts of the run say the same of its samples.
+    let functions = |out: &str| out[out.find("\nFunctions").unwrap()..].to_owned();
+    assert_eq!(
+        functions(&run(&anchored).out),
+        functions(&run(&with(&[])).out)
+    );
+    // an anchor that is 2 ms off shows in the coverage.
+    let off = with(&["--spans", SPANS, "--anchor", "94977036182750ns=704864000ns"]);
+    let ran = run(&off);
+    assert!(
+        ran.out
+            .contains("the samples weigh 77.77% of the windows' time"),
+        "{}",
+        ran.out
+    );
+    // and one that is seconds off leaves nothing to ask.
+    let ran = run(&with(&[
+        "--spans",
+        SPANS,
+        "--anchor",
+        "94977036182750ns=9s",
+    ]));
+    assert_eq!((ran.status, ran.out.as_str()), (1, ""));
+    assert!(
+        ran.err
+            .trim_end()
+            .ends_with("no window lies inside the selection"),
+        "{}",
+        ran.err
+    );
+    let ran = run(&with(&["--spans", "missing.json", "--anchor", "0=0"]));
+    assert_eq!(ran.status, 1);
+    assert!(
+        ran.err.starts_with("ev-profiler: missing.json: "),
+        "{}",
+        ran.err
+    );
+}
+
+#[test]
 fn md_1_to_7_reports_in_markdown() {
     golden(
         "report-cpu.md",

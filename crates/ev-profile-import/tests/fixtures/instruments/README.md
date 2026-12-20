@@ -49,3 +49,10 @@ Python standard library: the paints of at least 4 ms, and the weight per
 leaf function of the samples inside them. The test compares the windows
 and the costs of a narrowed selection with it.
 
+`frames.log` is what the same run of `frames.c` wrote of its frames, on
+the uptime clock of the machine, and `frames.spans.json` is that log as
+a Chrome trace of spans (`spans.py`). The first line of the log is the
+anchor: the workload read the clock (94977036182750 ns) and emitted the
+`clock` signpost, which the trace stamped 702864000 ns. With that pair
+the log selects the same samples as the signposts do.
+

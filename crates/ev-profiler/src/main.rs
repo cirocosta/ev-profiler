@@ -7,8 +7,8 @@ mod text;
 
 use args::{Args, Bounds, Command, Parsed, Usage};
 use ev_profile::query::{
-    CallerRows, Cut, Diff, Functions, Pick, Recording, SCHEMA, Selected, Side, SpanNames, SpanRows,
-    Stacks, Tracks, Tree,
+    CallerRows, Cut, Diff, Elsewhere, Functions, Pick, Recording, SCHEMA, Selected, Side,
+    SpanNames, SpanRows, Stacks, Tracks, Tree,
 };
 use ev_profile::{Costs, Profile, query};
 use ev_profile_import::{Format, MAX_BYTES, Options};
@@ -85,6 +85,7 @@ impl<'a> Asked<'a> {
         args: &'a Args,
         tracks: &Tracks,
         range: Option<Bounds>,
+        spans: Option<Elsewhere<'a>>,
     ) -> Result<Self, Failure> {
         let pick = Pick {
             tracks: tracks.clone(),
@@ -93,6 +94,7 @@ impl<'a> Asked<'a> {
             ignore: args.ignore.as_deref(),
             during: args.during.as_deref(),
             choice: args.choice.clone(),
+            spans,
         };
         let picked = query::pick(&loaded.profile, &pick)
             .map_err(|error| at(Path::new(&loaded.path), error))?;
@@ -166,8 +168,8 @@ struct Single<'a, T: Serialize> {
 }
 
 #[derive(Serialize)]
-struct OccurrencesAnswer<'a> {
-    occurrences: SpanRows<'a>,
+struct OccurrencesAnswer {
+    occurrences: SpanRows,
 }
 
 /// TEXT-17
@@ -271,6 +273,23 @@ fn run(args: &Args) -> Result<Vec<u8>, Failure> {
             profile: load(path, args.format, run)?,
         });
     }
+    // CMD-15: the recording that has the spans, and the instant that
+    // lines it up with the one that is asked.
+    let elsewhere = match &args.spans {
+        Some(path) => Some(Loaded {
+            path: path.to_string_lossy().into_owned(),
+            profile: load(path, None, None)?,
+        }),
+        None => None,
+    };
+    let spans = elsewhere
+        .as_ref()
+        .zip(args.anchor)
+        .map(|(other, anchor)| Elsewhere {
+            profile: &other.profile,
+            path: &other.path,
+            anchor,
+        });
     // TEXT-17: the names of the spans are a fact of the recording, and
     // no selection is made for them.
     if args.command == Command::Spans && args.during.is_none() {
@@ -296,12 +315,12 @@ fn run(args: &Args) -> Result<Vec<u8>, Failure> {
             return diff(args, before, after).map(String::into_bytes);
         }
         (Command::Report, [one]) => {
-            let asked = Asked::new(one, args, &args.track, args.range)?;
+            let asked = Asked::new(one, args, &args.track, args.range, spans)?;
             return Ok(markdown::report(&asked.part(args)).into_bytes());
         }
         _ => {}
     }
-    let asked = Asked::new(&loaded[0], args, &args.track, args.range)?;
+    let asked = Asked::new(&loaded[0], args, &args.track, args.range, spans)?;
     Ok(answer(args, &asked))
 }
 
@@ -398,8 +417,9 @@ fn diff(args: &Args, before: &Loaded, after: &Loaded) -> Result<String, Failure>
         args,
         args.before_track.as_ref().unwrap_or(&args.track),
         args.before_range.or(args.range),
+        None,
     )?;
-    let after = Asked::new(after, args, &args.track, args.range)?;
+    let after = Asked::new(after, args, &args.track, args.range, None)?;
     let diff = query::diff(
         before.side(),
         after.side(),

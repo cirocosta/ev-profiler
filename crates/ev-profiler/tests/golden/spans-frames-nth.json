@@ -71,6 +71,8 @@
     "filter": null,
     "during": {
       "name": "frame",
+      "file": null,
+      "anchor_ns": null,
       "tracks": [
         2
       ],

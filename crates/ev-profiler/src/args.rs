@@ -71,6 +71,8 @@ impl Command {
         match option {
             "format" | "run" | "track" | "range" | "focus" | "ignore" | "during" | "longer"
             | "slowest" | "nth" | "labelled" => reads,
+            // CMD-15: an anchor ties one recording to the spans.
+            "spans" | "anchor" => reads && !matches!(self, Self::Diff),
             "json" => !matches!(self, Self::Folded | Self::Report | Self::Help),
             "limit" => reads && self != Self::Folded,
             "sort" => matches!(self, Self::Top | Self::Diff | Self::Report),
@@ -105,6 +107,11 @@ pub struct Args {
     pub during: Option<String>,
     /// CMD-14: which occurrences of the span.
     pub choice: Choice,
+    /// CMD-15: the recording that has the spans, when it is another.
+    pub spans: Option<PathBuf>,
+    /// CMD-15: one instant on the clock of the spans and on the clock
+    /// of the recording, in nanoseconds.
+    pub anchor: Option<(u64, u64)>,
     pub focus: Option<String>,
     pub ignore: Option<String>,
     pub function: Option<String>,
@@ -173,6 +180,10 @@ Selecting:
   --slowest N            of those, the N longest
   --nth LIST             of those, by number as the spans command counts them
   --labelled TEXT        of those, the ones whose label is TEXT
+  --spans FILE           take the spans of --during from another recording
+  --anchor THERE=HERE    with --spans: one instant, as a time on the clock of
+                         the spans and on the clock of FILE, each as its
+                         file writes it
   --focus TEXT           keep stacks with a function whose name contains TEXT
   --ignore TEXT          drop stacks with a function whose name contains TEXT
 
@@ -313,6 +324,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, Usage> 
         before_range: None,
         during: None,
         choice: Choice::default(),
+        spans: None,
+        anchor: None,
         focus: None,
         ignore: None,
         function: None,
@@ -420,6 +433,18 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, Usage> 
                 })?);
             }
             "labelled" => out.choice.label = Some(value),
+            "spans" => out.spans = Some(value.into()),
+            "anchor" => {
+                let pair = value
+                    .split_once('=')
+                    .and_then(|(there, here)| Some((time(there)?, time(here)?)));
+                out.anchor = Some(pair.ok_or_else(|| {
+                    Usage(format!(
+                        "--anchor takes THERE=HERE, two times with units ns, us, ms or s, \
+                         such as 94977036182750ns=702.864ms: {value}"
+                    ))
+                })?);
+            }
             "before-range" => out.before_range = Some(range(&value)?),
             "focus" => out.focus = needle(value)?,
             "ignore" => out.ignore = needle(value)?,
@@ -497,6 +522,23 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, Usage> 
     if out.during.is_none() && !out.choice.is_all() {
         return usage("--longer, --slowest, --nth and --labelled need --during NAME");
     }
+    // CMD-15: two clocks are never taken for one without being told.
+    match (&out.spans, out.anchor) {
+        (Some(_), None) => {
+            return usage(
+                "--spans needs --anchor THERE=HERE: one instant on the clock of the spans \
+                 and on the clock of FILE",
+            );
+        }
+        (None, Some(_)) => return usage("--anchor needs --spans FILE"),
+        (Some(_), Some(_)) if out.during.is_none() => {
+            return usage("--spans needs --during NAME");
+        }
+        (Some(_), Some(_)) if out.files.len() == 2 => {
+            return usage("--spans goes with one recording, and report has two");
+        }
+        _ => {}
+    }
     Ok(Parsed::Run(Box::new(out)))
 }
 
@@ -562,6 +604,26 @@ mod tests {
             ("top x --wat", "unknown option --wat"),
             ("top x -x", "unknown option -x"),
             ("top x --limit", "--limit needs a value"),
+            (
+                "top x --during paint --spans s.json",
+                "--spans needs --anchor THERE=HERE: one instant on the clock of the spans and on \
+                 the clock of FILE",
+            ),
+            ("top x --anchor 1=2", "--anchor needs --spans FILE"),
+            (
+                "top x --spans s --anchor 1=2",
+                "--spans needs --during NAME",
+            ),
+            (
+                "report a b --during p --spans s --anchor 1=2",
+                "--spans goes with one recording, and report has two",
+            ),
+            ("diff a b --spans s", "diff does not take --spans"),
+            (
+                "top x --during p --spans s --anchor 1",
+                "--anchor takes THERE=HERE, two times with units ns, us, ms or s, such as \
+                 94977036182750ns=702.864ms: 1",
+            ),
             (
                 "top x --slowest 3",
                 "--longer, --slowest, --nth and --labelled need --during NAME",

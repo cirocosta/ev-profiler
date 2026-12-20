@@ -1,0 +1,19 @@
+../instruments/frames.xml.gz: instruments, 1.56 s recorded, 2 tracks, 156 functions
+
+     #  kind       unit  samples     weight  name
+  >  1  points     time      394  394.00 ms  Main Thread (0x2dd581) (frames, pid: 18170)
+     2  intervals  time      593  390.34 ms  signposts · Main Thread (0x2dd581) (frames, pid: 18170)
+
+Selection: track 1, 12 windows (108.02 ms): 108 samples, 108.00 ms
+During: 12 of 120 occurrences of "paint" on track 1 of "../instruments/frames.spans.json": at least 4.00 ms
+Anchor: 94977036182750 ns on the clock of "../instruments/frames.spans.json" is 702864000 ns on the clock of this recording
+Coverage: 12 of 12 windows hold samples; the samples weigh 99.98% of the windows' time
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (5 of 6)
+        own    own%      total   total%  function
+  100.00 ms  92.59%  108.00 ms  100.00%  spin  frames
+    7.00 ms   6.48%    7.00 ms    6.48%  mach_absolute_time  libsystem_kernel.dylib
+    1.00 ms   0.93%    8.00 ms    7.41%  now  frames
+       0 ns   0.00%  108.00 ms  100.00%  start  dyld
+       0 ns   0.00%  108.00 ms  100.00%  main  frames

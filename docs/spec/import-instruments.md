@@ -1068,8 +1068,14 @@ os_signpost_interval_end(log, id, "frame");
 - the category `PointsOfInterest`, or the recording needs the
   `os_signpost` instrument.
 
+When the spans are in a file of the application's own, an `Event`
+signpost is the anchor that lines the two up (`cli.md`, PICK-13): the
+application reads the clock of its file and emits the signpost in the
+same breath, and the pair is the reading and the signpost's
+`event-time`. In the fixture: `--anchor 94977036182750ns=702864000ns`.
+
 Still open: signposts on Linux (`perf` has no equal; the frame recording
 of milestone 3 carries its own clock anchors), the backtrace of a
-signpost, a span recording in a file of its own lined up by an anchor
-that the user states, and choosing occurrences by a range of serials.
+signpost, an anchor that is read from the two files and not stated, and
+choosing occurrences by a range of serials.
 

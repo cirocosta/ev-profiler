@@ -225,13 +225,23 @@ pub fn narrowed(selected: &Selected<'_>, quote: impl Fn(&str) -> String) -> Vec<
         } else {
             format!(": {}", choice.join(", "))
         };
+        // PICK-13
+        let file = during
+            .file
+            .map_or(String::new(), |file| format!(" of {}", quote(file)));
         lines.push(format!(
-            "During: {} of {} of {} on {}{choice}",
+            "During: {} of {} of {} on {}{file}{choice}",
             during.chosen,
             count(during.occurrences, "occurrence"),
             quote(during.name),
             numbers(&during.tracks),
         ));
+        if let (Some(file), Some([there, here])) = (during.file, during.anchor_ns) {
+            lines.push(format!(
+                "Anchor: {there} ns on the clock of {} is {here} ns on the clock of this recording",
+                quote(file)
+            ));
+        }
     }
     if let Some(windows) = &selected.windows {
         let noun = match selected.kind {
@@ -307,7 +317,7 @@ pub fn span_names(out: &mut String, list: &SpanNames<'_>) {
 }
 
 /// TEXT-18
-pub fn occurrences(out: &mut String, list: &SpanRows<'_>, selected: &Selected<'_>) {
+pub fn occurrences(out: &mut String, list: &SpanRows, selected: &Selected<'_>) {
     let _ = writeln!(
         out,
         "\nOccurrences in order of start ({} of {})",
@@ -331,7 +341,7 @@ pub fn occurrences(out: &mut String, list: &SpanRows<'_>, selected: &Selected<'_
             time(end - start),
             row.samples.to_string(),
             weight(selected.unit, row.weight),
-            row.label.map(safe).unwrap_or_default(),
+            row.label.as_deref().map(safe).unwrap_or_default(),
         ]);
     }
     table.render(out);

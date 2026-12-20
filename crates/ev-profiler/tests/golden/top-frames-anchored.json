@@ -1,0 +1,196 @@
+{
+  "schema": 1,
+  "command": "top",
+  "recording": {
+    "path": "../instruments/frames.xml.gz",
+    "format": "instruments",
+    "origin_ns": "702114500",
+    "duration_ns": 1559999792,
+    "functions": 156,
+    "tracks": [
+      {
+        "number": 1,
+        "name": "Main Thread (0x2dd581) (frames, pid: 18170)",
+        "kind": "points",
+        "unit": "time",
+        "event": null,
+        "process": "frames",
+        "pid": 18170,
+        "tid": 3003777,
+        "samples": 394,
+        "marks": 0,
+        "weight": 394000000,
+        "extent_ns": [
+          0,
+          1559999792
+        ],
+        "cpu": null
+      },
+      {
+        "number": 2,
+        "name": "signposts · Main Thread (0x2dd581) (frames, pid: 18170)",
+        "kind": "intervals",
+        "unit": "time",
+        "event": null,
+        "process": "frames",
+        "pid": 18170,
+        "tid": 3003777,
+        "samples": 593,
+        "marks": 121,
+        "weight": 390339965,
+        "extent_ns": [
+          749500,
+          1550116916
+        ],
+        "cpu": null
+      }
+    ],
+    "preferred": 1,
+    "notes": [
+      "Time Profiler assigns a statistical weight to each point sample.",
+      "Signposts appear as spans on the tracks named signposts (360 intervals).",
+      "Samples without a backtrace appear as [no stack] (1)."
+    ]
+  },
+  "selection": {
+    "tracks": [
+      1
+    ],
+    "compatible": [],
+    "kind": "points",
+    "unit": "time",
+    "event": null,
+    "range": [
+      0,
+      1559999792
+    ],
+    "explicit": false,
+    "samples": 108,
+    "marks": 0,
+    "weight": 108000000,
+    "filter": null,
+    "during": {
+      "name": "paint",
+      "file": "../instruments/frames.spans.json",
+      "anchor_ns": [
+        94977036182750,
+        702864000
+      ],
+      "tracks": [
+        1
+      ],
+      "occurrences": 120,
+      "chosen": 12,
+      "numbers": null,
+      "longer_ns": 4000000,
+      "label": null,
+      "slowest": null
+    },
+    "windows": {
+      "count": 12,
+      "time_ns": 108017291,
+      "sampled": 12,
+      "empty": 0,
+      "unrecorded": 0,
+      "outside": 0,
+      "samples": 108,
+      "weight": 108000000,
+      "ranges_ns": [
+        [
+          112634375,
+          121635666
+        ],
+        [
+          245039291,
+          254039875
+        ],
+        [
+          374397500,
+          383401500
+        ],
+        [
+          503466166,
+          512466916
+        ],
+        [
+          629287000,
+          638288375
+        ],
+        [
+          759063833,
+          768064833
+        ],
+        [
+          888415500,
+          897416083
+        ],
+        [
+          1017496833,
+          1026498333
+        ],
+        [
+          1150111291,
+          1159112791
+        ],
+        [
+          1280651875,
+          1289652791
+        ],
+        [
+          1411408916,
+          1420411958
+        ],
+        [
+          1541116500,
+          1550117250
+        ]
+      ]
+    }
+  },
+  "functions": {
+    "sort": "own",
+    "count": 6,
+    "rows": [
+      {
+        "name": "spin",
+        "module": "frames",
+        "file": "frames.c",
+        "line": 0,
+        "own": 100000000,
+        "total": 108000000
+      },
+      {
+        "name": "mach_absolute_time",
+        "module": "libsystem_kernel.dylib",
+        "file": "",
+        "line": 0,
+        "own": 7000000,
+        "total": 7000000
+      },
+      {
+        "name": "now",
+        "module": "frames",
+        "file": "frames.c",
+        "line": 0,
+        "own": 1000000,
+        "total": 8000000
+      },
+      {
+        "name": "start",
+        "module": "dyld",
+        "file": "",
+        "line": 0,
+        "own": 0,
+        "total": 108000000
+      },
+      {
+        "name": "main",
+        "module": "frames",
+        "file": "frames.c",
+        "line": 0,
+        "own": 0,
+        "total": 108000000
+      }
+    ]
+  }
+}

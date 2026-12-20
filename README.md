@@ -60,6 +60,8 @@ The spans come from the recording itself. On macOS they are signposts
 `PointsOfInterest`): Instruments stamps them with the clock, the
 process and the thread of its samples, and a `.trace` bundle is read
 with both. Chrome traces and speedscope files have spans of their own.
+Spans in a file of their own, such as a draw trace, are lined up with
+`--spans FILE --anchor THERE=HERE`: one instant that both recorded.
 The `Coverage` line says how many of the windows hold a sample at all,
 and how many lie where nothing was recorded. What an application emits
 is in [docs/spec/import-instruments.md](docs/spec/import-instruments.md),

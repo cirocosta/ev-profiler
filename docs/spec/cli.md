@@ -97,6 +97,19 @@ reads takes them.
 are a usage error. In `diff` and in `report` with two files the options
 apply to both files.
 
+**CMD-15.** Options that take the spans of `--during` from another
+recording of the same run (PICK-13). Every command that reads one
+recording takes them; `diff` and `report` with two files do not.
+
+| Option | Meaning |
+| --- | --- |
+| `--spans FILE` | the recording that has the spans. Its format is detected. |
+| `--anchor THERE=HERE` | one instant that both recorded: THERE on the clock of the spans, HERE on the clock of FILE. Each is a time as its file writes it, with a unit as in PICK-6 |
+
+Each needs the other and `--during`. Two clocks are never taken for
+one without being told: files that share a clock say so with
+`--anchor 0=0`.
+
 **CMD-8.** Options that select (PICK rules):
 
 | Option | Meaning |
@@ -199,6 +212,24 @@ nothing the command fails with
 `none of the N occurrences of "NAME" is chosen. The spans command lists them`.
 When every chosen occurrence lies outside the range the command fails
 with `no window lies inside the selection`.
+
+**PICK-13.** With `--spans OTHER`, the spans are looked for in OTHER
+only, and PICK-10 to PICK-12 apply with OTHER's tracks in the place of
+the recording's own `intervals` tracks. Threads match across the two
+files by PICK-11. Track numbers of occurrences are OTHER's.
+
+The anchor says where OTHER's clock is on the recording's. Both
+recordings count ticks from their first one and know what that tick
+was on the clock of their file (`origin_ns`). A tick `t` of OTHER is
+the tick `t + (origin of OTHER - THERE) + (HERE - origin of the
+recording)` of the recording. An occurrence that begins before the
+recording's first tick is cut there. One that ends before it is counted
+as outside (COVER-4), like one that lies beyond the range.
+
+The anchor is the user's to state, and a wrong one gives a wrong
+answer that looks right. Coverage is the check: samples that weigh much
+less than the windows' time, or windows that hold none, say that the
+spans are not where the anchor puts them.
 
 ## The human form
 
@@ -429,6 +460,10 @@ Coverage: 12 of 12 windows hold samples; the samples weigh 99.99% of the windows
   tracks they are on, and the choice in the order number, length,
   label, rank: `number 3, 7`, `at least T`, `labelled "TEXT"`,
   `the N longest`.
+- With `--spans`, `During` names the file after the tracks
+  (`on track 1 of "draw.json"`), and a line `Anchor` follows it:
+  `Anchor: THERE ns on the clock of "draw.json" is HERE ns on the clock of this recording`,
+  both in whole nanoseconds.
 - `Coverage` gives the sampled windows (COVER-3). It adds
   `, N hold none` for empty windows,
   `, N lie before the first or after the last of the samples` for
@@ -481,8 +516,10 @@ floating point values: shares are for the reader to compute.
 
 **JSON-OUT-13.** A narrowed selection has both members.
 
-`during`: `name`; `tracks`, the numbers of the tracks whose occurrences
-were used; `occurrences`, how many they hold; `chosen`, how many the
+`during`: `name`; `file` and `anchor_ns`, null without `--spans`, else
+the path as given and `[there, here]` in nanoseconds; `tracks`, the
+numbers of the tracks whose occurrences were used, in `file` when there
+is one; `occurrences`, how many they hold; `chosen`, how many the
 choice kept; and the choice as given, each null when it was not:
 `numbers`, `longer_ns`, `label`, `slowest`.
 
