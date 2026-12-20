@@ -899,7 +899,7 @@ export of two runs and a stand-in for the tool.
     export names the run of each table in the `xpath` of its `node`
     (`//trace-toc[1]/run[2]/...`). When it holds tables of more than
     one run, the import fails and lists them:
-    `the bundle holds 2 runs with a time profile (1, 2): choose one with --run`.
+    `the bundle holds 2 runs (1, 2): choose one with --run` (BUNDLE-20).
     A bundle of one run costs one export, and the table of contents is
     never asked for: each call of the tool takes about two seconds.
   - A run number for a path that is not a bundle is an error.
@@ -1088,6 +1088,15 @@ Rules:
     caller is given the failure. The command line prints it as a
     warning (`cli.md`, CMD-13), because a question about spans would
     otherwise find none without a word.
+- **BUNDLE-20** A run may have signposts and no time profile: a
+  recording with the `os_signpost` instrument alone. The two tables are
+  told apart alike. A time profile that the tool refuses with
+  `did not match anything` is absent, and when the signposts were read
+  they are the recording: its spans (SIGNPOST-1). When neither table
+  was read the import fails, with what the signposts failed with when
+  that is something else than their absence, and else with the refusal
+  of the time profile. The runs of BUNDLE-15 are those of either table:
+  signposts of a second run are not read on the clock of the first.
 
 ### What an application emits
 

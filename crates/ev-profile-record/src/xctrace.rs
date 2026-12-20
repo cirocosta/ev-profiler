@@ -106,9 +106,11 @@ impl Xctrace {
 /// One run of a bundle, as `xctrace export` writes it.
 #[derive(Debug)]
 pub struct Exported {
-    /// the time profile, and after it the signposts when they were
-    /// read (BUNDLE-18): two documents, one after the other.
+    /// the time profile, and after it the signposts, each when it was
+    /// read (BUNDLE-18): one document after the other.
     pub xml: Vec<u8>,
+    /// BUNDLE-20: whether the run has a time profile.
+    pub time_profile: bool,
     pub signposts: Signposts,
 }
 
@@ -163,7 +165,7 @@ impl fmt::Display for ExportError {
                 let list: Vec<_> = runs.iter().map(ToString::to_string).collect();
                 write!(
                     f,
-                    "the bundle holds {} runs with a time profile ({}): choose one with --run",
+                    "the bundle holds {} runs ({}): choose one with --run",
                     runs.len(),
                     list.join(", ")
                 )
@@ -213,10 +215,15 @@ fn resolve(bundle: &Path) -> Result<PathBuf, ExportError> {
     }
 }
 
+/// BUNDLE-18, BUNDLE-20: whether a failure of the tool says that the
+/// run has no such table.
+fn no_table(error: &RunError) -> bool {
+    matches!(error, RunError::Failed { complaint, .. } if complaint.contains(NO_TABLE))
+}
+
 /// One run of a bundle as the XML that `xctrace export` writes: the
-/// time profile, and after it the signposts when the run has any
-/// (BUNDLE-18). Without `run`, the bundle must hold one run with a
-/// time profile.
+/// time profile, and after it the signposts, each when the run has it
+/// (BUNDLE-18, BUNDLE-20). Without `run`, the bundle must hold one run.
 pub fn export_run(
     bundle: &Path,
     run: Option<u32>,
@@ -233,28 +240,51 @@ pub fn export_run(
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         (profile, signposts)
     });
-    let mut xml = profile.map_err(ExportError::Run)?;
-    let found = runs(&xml);
+    // BUNDLE-18: a table that is too large or too slow is an error,
+    // because the bounds are the caller's to raise.
+    let signposts = match signposts {
+        Err(error @ (RunError::TooMuch(_) | RunError::TooLong(_))) => {
+            return Err(ExportError::Run(error));
+        }
+        other => other,
+    };
+    let (mut xml, time_profile) = match (profile, &signposts) {
+        (Ok(xml), _) => (xml, true),
+        // BUNDLE-20: signposts alone are a recording of spans.
+        (Err(error), Ok(_)) if no_table(&error) => (Vec::new(), false),
+        // neither table was read. a run without a time profile is no
+        // failure by itself, so what the signposts failed with is.
+        (Err(error), Err(other)) if no_table(&error) && !no_table(other) => {
+            return Err(ExportError::Run(signposts.unwrap_err()));
+        }
+        (Err(error), _) => return Err(ExportError::Run(error)),
+    };
+    // BUNDLE-20: the runs of the bundle are those of either table.
+    let mut found = runs(&xml);
+    if let Ok(signposts) = &signposts {
+        found.extend(runs(signposts));
+        found.sort_unstable();
+        found.dedup();
+    }
     if run.is_none() && found.len() > 1 {
         return Err(ExportError::AmbiguousRun(found));
     }
     let signposts = match signposts {
         Ok(signposts) => {
-            xml.push(b'\n');
+            if time_profile {
+                xml.push(b'\n');
+            }
             xml.extend_from_slice(&signposts);
             Signposts::Read
         }
-        Err(RunError::Failed { complaint, .. }) if complaint.contains(NO_TABLE) => {
-            Signposts::Absent
-        }
-        // BUNDLE-18: a table that is too large or too slow is an
-        // error, because the bounds are the caller's to raise.
-        Err(error @ (RunError::TooMuch(_) | RunError::TooLong(_))) => {
-            return Err(ExportError::Run(error));
-        }
+        Err(error) if no_table(&error) => Signposts::Absent,
         Err(error) => Signposts::Failed(error),
     };
-    Ok(Exported { xml, signposts })
+    Ok(Exported {
+        xml,
+        time_profile,
+        signposts,
+    })
 }
 
 /// [`export_run`] with the tool that [`Xctrace::locate`] finds.
@@ -299,7 +329,7 @@ mod tests {
         assert!(ExportError::NotMac.to_string().ends_with(EXPORT));
         assert_eq!(
             ExportError::AmbiguousRun(vec![1, 2, 5]).to_string(),
-            "the bundle holds 3 runs with a time profile (1, 2, 5): choose one with --run"
+            "the bundle holds 3 runs (1, 2, 5): choose one with --run"
         );
         let start = || RunError::Start(io::Error::from(io::ErrorKind::NotFound));
         let message = ExportError::Run(start()).to_string();

@@ -150,6 +150,70 @@ printf '<%s>' "$query""#;
     );
 }
 
+/// A tool whose run has signposts and no time profile: a recording
+/// with the `os_signpost` instrument alone.
+const SIGNPOSTS_ALONE: &str = r#"case "$*" in *time-profile*)
+  echo "Export failed: The XPath expression did not match anything in this trace's table of contents." >&2
+  exit 10;;
+esac
+printf signposts"#;
+
+#[test]
+fn bundle_20_a_run_of_signposts_alone_is_a_recording_of_spans() {
+    let stage = Stage::raw("alone", SIGNPOSTS_ALONE);
+    let exported = stage.export("run.trace", None).unwrap();
+    assert!(!exported.time_profile);
+    assert!(matches!(exported.signposts, Signposts::Read));
+    assert_eq!(exported.xml, b"signposts");
+    // a run with neither is the failure of the tool, as before.
+    let nothing = r#"echo "Export failed: The XPath expression did not match anything in this trace's table of contents." >&2; exit 10"#;
+    let stage = Stage::raw("neither", nothing);
+    let error = stage.profile("run.trace", Some(4)).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .starts_with("xctrace export failed (exit status: 10): Export failed: The XPath"),
+        "{error}"
+    );
+    // no time profile, and the signposts could not be read: that
+    // failure is the one to tell.
+    let script = r#"case "$*" in *time-profile*)
+  echo "The XPath expression did not match anything" >&2; exit 10;;
+esac
+echo crashed >&2; exit 139"#;
+    let stage = Stage::raw("alone-crash", script);
+    let error = stage.profile("run.trace", None).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "xctrace export failed (exit status: 139): crashed"
+    );
+}
+
+#[test]
+fn bundle_20_the_runs_of_both_tables_are_the_runs_of_the_bundle() {
+    // run 1 has a time profile and signposts, run 2 signposts alone:
+    // without a choice the signposts of run 2 would be read on the
+    // clock of run 1.
+    let one = "<node xpath='//trace-toc[1]/run[1]/data[1]/table[17]'></node>";
+    let script = format!(
+        r#"case "$*" in *os-signpost*) printf '%s' "{TWO}";; *) printf '%s' "{one}";; esac"#
+    );
+    let stage = Stage::raw("runs-both", &script);
+    let error = stage.profile("run.trace", None).unwrap_err();
+    assert!(
+        matches!(&error, ExportError::AmbiguousRun(runs) if runs == &[1, 2]),
+        "{error}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "the bundle holds 2 runs (1, 2): choose one with --run"
+    );
+    assert_eq!(
+        stage.profile("run.trace", Some(1)).unwrap(),
+        format!("{one}\n{TWO}")
+    );
+}
+
 #[test]
 fn bundle_3_4_only_a_trace_directory_reaches_the_tool() {
     // the script would fail the test by its output if it ran.
