@@ -1,0 +1,16 @@
+240	mix
+237	parse
+160	(anonymous)
+90	render
+6	compileForInternalLoader
+3	readInput
+3	wrapSafe
+2	(program)
+1	draw
+1	getAllBuiltinModuleIds
+1	normalizeString
+1	requireBuiltin
+1	resolve
+1	set
+1	setupEventsource
+1	wrappedFn

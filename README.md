@@ -25,10 +25,13 @@ for a program. Both come from the same selection: `--track`, `--range`,
 `--focus`, `--ignore`. The rules are in
 [docs/spec/cli.md](docs/spec/cli.md).
 
-Formats that are read today: Go pprof, folded stacks, macOS `sample`,
-Linux `perf script`, speedscope. Gzip is read as is. Chrome traces, V8
-CPU profiles, Firefox Profiler and Samply profiles and Instruments
-exports are being written.
+Formats that are read: Go pprof, folded stacks, macOS `sample`, Linux
+`perf script`, speedscope, Chrome traces, V8 CPU profiles, Firefox
+Profiler and Samply profiles, and the time-profile table that
+`xctrace export` writes for an Instruments trace. Gzip is read as is.
+The format is found from the content; `--format` names it when that
+fails. Each decoder is specified in [docs/spec](docs/spec) and checked
+against a real recording where one could be made.
 
 ## Work on it
 
