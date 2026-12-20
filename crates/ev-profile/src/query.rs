@@ -169,11 +169,18 @@ fn same_thread(a: &Track, b: &Track) -> bool {
 pub fn default_track(profile: &Profile, clocked: bool) -> Option<TrackId> {
     let usable = |id: &TrackId| !clocked || profile.track(*id).kind() != Kind::Aggregate;
     profile.preferred().filter(usable).or_else(|| {
-        profile.track_ids().filter(usable).max_by_key(|&id| {
-            let track = profile.track(id);
-            (track.samples().len(), track.marks().len(), Reverse(id))
-        })
+        profile
+            .track_ids()
+            .filter(usable)
+            .max_by_key(|&id| busiest(profile, id))
     })
+}
+
+/// PICK-2: the order in which a track is chosen when none is named:
+/// the most samples, then the most marks, then the lowest number.
+fn busiest(profile: &Profile, id: TrackId) -> (usize, usize, Reverse<TrackId>) {
+    let track = profile.track(id);
+    (track.samples().len(), track.marks().len(), Reverse(id))
 }
 
 /// PICK-10: the tracks on which a span of this name is open at some
@@ -287,8 +294,10 @@ pub fn pick<'p>(profile: &'p Profile, pick: &Pick<'_>) -> Result<Picked<'p>, Pic
                         .any(|&span| same_thread(track, source.track(span)))
             };
             let near = profile.preferred().filter(sampled).or_else(|| {
-                let most = |&id: &TrackId| (profile.track(id).samples().len(), Reverse(id));
-                profile.track_ids().filter(sampled).max_by_key(most)
+                profile
+                    .track_ids()
+                    .filter(sampled)
+                    .max_by_key(|&id| busiest(profile, id))
             });
             let head = near
                 .or_else(|| default_track(profile, clocked))

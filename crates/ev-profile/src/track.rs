@@ -170,6 +170,14 @@ impl Track {
         first.min(last)..last
     }
 
+    /// COVER-3: from the first sample to the end of the last. Marks
+    /// are not part of it: an application can leave one long after
+    /// the recorder of the samples stopped.
+    pub fn sampled(&self) -> Option<Range<u64>> {
+        let (first, last) = (self.samples.first()?, self.samples.last()?);
+        Some(first.at..self.end(*last))
+    }
+
     fn end(&self, sample: Sample) -> u64 {
         match self.kind {
             Kind::Points => sample.at + 1,

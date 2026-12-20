@@ -656,3 +656,76 @@ fn pick_13_spans_of_another_recording_line_up_by_one_instant() {
         }
     );
 }
+
+#[test]
+fn cover_3_a_mark_after_the_last_sample_is_not_recorded_time() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(SymbolRef::new("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let spec = TrackSpec::new("t", Kind::Points, Unit::Time);
+    let t = b.track(spec).unwrap();
+    b.point(t, 0, 1, path).unwrap();
+    b.point(t, 10, 1, path).unwrap();
+    // an event of the application, long after the sampler stopped.
+    b.mark(t, 1000, f).unwrap();
+    let p = b.finish().unwrap();
+    let coverage = |window: Range<u64>| {
+        let c = Selection::track(&p, t)
+            .within(&[window])
+            .unwrap()
+            .coverage();
+        (c.sampled, c.empty, c.unrecorded)
+    };
+    assert_eq!(coverage(500..600), (0, 0, 1));
+    assert_eq!(coverage(3..8), (0, 1, 0));
+    assert_eq!(coverage(10..11), (1, 0, 0));
+    assert_eq!(coverage(11..12), (0, 0, 1));
+}
+
+#[test]
+fn cover_4_sel_13_an_interval_in_two_windows_is_one_sample_held() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(SymbolRef::new("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let spec = TrackSpec::new("t", Kind::Intervals, Unit::Time);
+    let t = b.track(spec).unwrap();
+    b.span(t, 0..10, path).unwrap();
+    b.span(t, 10..12, path).unwrap();
+    let p = b.finish().unwrap();
+    let selection = Selection::track(&p, t)
+        .within(&[0..3, 5..8, 9..11])
+        .unwrap();
+    // the first interval reaches into all three windows, and the
+    // second into the last.
+    assert_eq!(Costs::of(&selection).samples(), 2);
+    let coverage = selection.coverage();
+    assert_eq!((coverage.samples, coverage.weight), (2, 3 + 3 + 2));
+    assert_eq!((coverage.windows, coverage.sampled), (3, 3));
+}
+
+#[test]
+fn pick_11_ties_among_the_threads_of_the_span_go_to_the_most_marks() {
+    let mut b = Builder::new("test");
+    let paint = b.symbol(SymbolRef::new("paint")).unwrap();
+    let f = b.symbol(SymbolRef::new("f")).unwrap();
+    let (in_paint, in_f) = (b.path(&[paint]).unwrap(), b.path(&[f]).unwrap());
+    let spec = |name, kind, tid| TrackSpec::new(name, kind, Unit::Time).thread(Some(1), Some(tid));
+    let one = b.track(spec("one", Kind::Points, 1)).unwrap();
+    let two = b.track(spec("two", Kind::Points, 2)).unwrap();
+    let spans_one = b.track(spec("spans one", Kind::Intervals, 1)).unwrap();
+    let spans_two = b.track(spec("spans two", Kind::Intervals, 2)).unwrap();
+    for track in [one, two] {
+        b.point(track, 5, 1, in_f).unwrap();
+    }
+    b.mark(two, 6, paint).unwrap();
+    for track in [spans_one, spans_two] {
+        b.span(track, 0..10, in_paint).unwrap();
+    }
+    let p = b.finish().unwrap();
+    // PICK-2 without a span, and the same order with one.
+    let plain = pick(&p, &Pick::default()).unwrap();
+    assert_eq!(plain.selection.track_ids()[0].index() + 1, 2);
+    let asked = during("paint", Tracks::Default, Choice::default());
+    let picked = pick(&p, &asked).unwrap();
+    assert_eq!(picked.selection.track_ids()[0].index() + 1, 2);
+}

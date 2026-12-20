@@ -187,13 +187,17 @@ samples is not read as an answer from many.
 - **COVER-3** Each window of the selection is one of:
   - sampled: the tracks hold at least one sample in it;
   - empty: they hold none, and the window touches the stretch from the
-    first to the last sample of the selected tracks together;
+    first sample to the end of the last sample of the selected tracks
+    together. Marks are not part of that stretch: an application can
+    leave one long after the recorder of the samples stopped;
   - unrecorded: they hold none, and the window lies before that first
     or after that last sample. The recorder was not running, or the
     thread did nothing it could sample.
 - **COVER-4** Coverage also gives the number of windows, their length
   together, the windows dropped as outside (SEL-11), and the samples
-  and weight held. Where the tracks are `points` of unit `time`, weight
+  and weight held. A sample that reaches into two windows is one sample
+  (SEL-13), so the samples held and the samples of the selection are
+  the same number when there is no filter. Where the tracks are `points` of unit `time`, weight
   over length is the share of the windows that the samples stand for. A
   thread that runs through a window gives about 100%; above 100% is
   the grain of the sampler at the edges.

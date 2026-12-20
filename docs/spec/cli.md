@@ -208,7 +208,7 @@ that lies outside it is counted as outside.
 one thread when both state a `tid` and the two are equal, and their
 `pid`s are equal.
 - Without `--track`, the track is chosen by PICK-2 among the `points`
-  tracks of a thread that has the span. When there is none, PICK-9
+  tracks of a thread that has the span, ties included. When there is none, PICK-9
   applies.
 - When a selected track is of a thread that has the span, only the
   occurrences on that thread's tracks are used. Otherwise the

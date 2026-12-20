@@ -87,6 +87,16 @@ fn normal(windows: &[Range<u64>]) -> Vec<Range<u64>> {
     out
 }
 
+/// SEL-13: windows are in order and apart, so a sample that reaches
+/// into two of them is met twice in a row. `counted` is the end of the
+/// samples that earlier windows of one track met; this gives how many
+/// at the head of `inside` they met already, and moves `counted` on.
+pub(crate) fn seen_before(counted: &mut usize, inside: &Range<usize>) -> usize {
+    let again = counted.saturating_sub(inside.start).min(inside.len());
+    *counted = (*counted).max(inside.end);
+    again
+}
+
 /// COVER-1 to COVER-4: what the selected tracks hold of the windows of
 /// a selection, before its filter.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -257,27 +267,36 @@ impl<'p> Selection<'p> {
 
     /// COVER-1 to COVER-4
     pub fn coverage(&self) -> Coverage {
-        // COVER-3: from the first to the last sample of any track.
-        let recorded = self
-            .tracks()
-            .filter(|track| !track.samples().is_empty())
-            .map(|track| {
-                let extent = track.extent();
-                track.samples()[0].at..extent.end
-            })
-            .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
-            .unwrap_or(0..0);
+        let windows = self.windows();
         let mut coverage = Coverage {
+            windows: windows.len(),
             outside: self.outside,
             ..Coverage::default()
         };
-        for window in self.windows() {
-            let (samples, weight) = self.held(window);
-            coverage.windows += 1;
+        // whether any track holds a sample in each window.
+        let mut holds = vec![false; windows.len()];
+        for track in self.tracks() {
+            let mut counted = 0;
+            for (window, holds) in windows.iter().zip(&mut holds) {
+                let inside = track.samples_in(window);
+                *holds |= !inside.is_empty();
+                // SEL-13: a sample that reaches into two windows is
+                // one sample.
+                coverage.samples += inside.len() - seen_before(&mut counted, &inside);
+                for &sample in &track.samples()[inside] {
+                    coverage.weight += track.weight_in(sample, window);
+                }
+            }
+        }
+        // COVER-3: from the first to the last sample of any track.
+        let recorded = self
+            .tracks()
+            .filter_map(Track::sampled)
+            .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
+            .unwrap_or(0..0);
+        for (window, holds) in windows.iter().zip(holds) {
             coverage.ticks += window.end - window.start;
-            coverage.samples += samples;
-            coverage.weight += weight;
-            if samples != 0 {
+            if holds {
                 coverage.sampled += 1;
             } else if window.start < recorded.end && recorded.start < window.end {
                 coverage.empty += 1;

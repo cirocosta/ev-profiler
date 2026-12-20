@@ -3,6 +3,7 @@
 //! and passes over the call paths that never follow a child list,
 //! however the result is then viewed.
 
+use crate::select::seen_before;
 use crate::{PathId, Profile, Selection, SymbolId};
 use std::cmp::Reverse;
 
@@ -67,17 +68,12 @@ impl Costs {
         self.unfiltered = Unfiltered::default();
         // COST-1, SEL-12
         for track in selection.tracks() {
-            // SEL-13: windows are in order and apart, so a sample that
-            // reaches into two of them is seen twice in a row. samples
-            // below `counted` were counted.
-            let mut counted = 0usize;
+            let mut counted = 0;
             for window in selection.windows() {
                 self.marks += track.marks_in(window).len();
                 let inside = track.samples_in(window);
-                // the samples at the head of this window that the
-                // window before has counted: at most one.
-                let again = counted.saturating_sub(inside.start).min(inside.len());
-                counted = counted.max(inside.end);
+                // SEL-13
+                let again = seen_before(&mut counted, &inside);
                 self.unfiltered.samples += inside.len() - again;
                 let mut kept = 0;
                 for (i, &sample) in track.samples()[inside].iter().enumerate() {
