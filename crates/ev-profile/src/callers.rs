@@ -27,6 +27,9 @@ struct Site {
     // the ancestor of `leaf` that is `steps` frames out from it.
     at: PathId,
     steps: usize,
+    // the last frame of `at`, which is what rows are grouped by. kept
+    // here so that sorting reads the sites and not the call paths.
+    symbol: Option<SymbolId>,
 }
 
 pub struct Callers {
@@ -43,6 +46,7 @@ impl Callers {
                     leaf,
                     at: leaf,
                     steps: 0,
+                    symbol: None,
                 })
                 .collect(),
         };
@@ -75,15 +79,16 @@ impl Callers {
                 site.at = profile.parent(site.at);
                 site.steps += 1;
             }
+            site.symbol = profile.leaf(site.at);
         }
-        sites.sort_unstable_by_key(|site| (profile.leaf(site.at), site.leaf));
+        sites.sort_unstable_by_key(|site| (site.symbol, site.leaf));
         let mut rows = Vec::new();
         let mut first = range.start;
-        for group in sites.chunk_by(|a, b| profile.leaf(a.at) == profile.leaf(b.at)) {
+        for group in sites.chunk_by(|a, b| a.symbol == b.symbol) {
             let covered = first..first + group.len();
             first = covered.end;
             // CALL-3: these paths end here. their weight stays on the parent.
-            let Some(symbol) = profile.leaf(group[0].at) else {
+            let Some(symbol) = group[0].symbol else {
                 continue;
             };
             let heaviest = group

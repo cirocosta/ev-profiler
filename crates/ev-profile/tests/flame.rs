@@ -65,7 +65,7 @@ fn frames(profile: &Profile, path: PathId) -> String {
 fn flame(profile: &Profile, range: Option<Range<u64>>) -> (Costs, Flame) {
     let tracks: Vec<_> = profile.track_ids().collect();
     let costs = Costs::of(&Selection::new(profile, &tracks, range).unwrap());
-    let flame = Flame::of(profile, &costs);
+    let flame = Flame::of(&costs);
     (costs, flame)
 }
 
@@ -89,8 +89,8 @@ fn symbol(profile: &Profile, name: &str) -> SymbolId {
         .unwrap()
 }
 
-fn site(profile: &Profile, flame: &Flame, name: &str) -> Option<String> {
-    flame
+fn site(profile: &Profile, costs: &Costs, name: &str) -> Option<String> {
+    costs
         .site(symbol(profile, name))
         .map(|path| frames(profile, path))
 }
@@ -128,8 +128,8 @@ fn flame_2_to_8_rows_offsets_and_the_gap_of_own_cost() {
 fn flame_9_10_a_function_has_one_site_and_every_path_is_found() {
     let p = gap();
     let (costs, flame) = flame(&p, None);
-    assert_eq!(site(&p, &flame, "c").unwrap(), "b > c");
-    assert_eq!(site(&p, &flame, "a").unwrap(), "a");
+    assert_eq!(site(&p, &costs, "c").unwrap(), "b > c");
+    assert_eq!(site(&p, &costs, "a").unwrap(), "a");
     // every bar is found again from its path alone.
     for r in 0..flame.rows() {
         for bar in flame.row(r) {
@@ -143,20 +143,20 @@ fn flame_9_10_a_function_has_one_site_and_every_path_is_found() {
 #[test]
 fn flame_11_a_narrower_selection_moves_every_bar() {
     let p = gap();
-    let (_, mut narrow) = flame(&p, Some(12..15));
+    let (mut costs, mut narrow) = flame(&p, Some(12..15));
     assert_eq!(narrow.total(), 3);
     assert_eq!(row(&p, narrow.row(0)), bars(&[("a", 0, 2), ("b", 2, 3)]));
     assert_eq!(
         row(&p, narrow.row(1)),
         bars(&[("a > a", 0, 2), ("b > c", 2, 3)])
     );
-    assert_eq!(site(&p, &narrow, "c").unwrap(), "a > a > c");
+    assert_eq!(site(&p, &costs, "c").unwrap(), "a > a > c");
     // FLAME-7, and no state of the selection before leaks.
     let tracks: Vec<_> = p.track_ids().collect();
-    let only_a = Costs::of(&Selection::new(&p, &tracks, Some(0..12)).unwrap());
-    narrow.rebuild(&p, &only_a);
+    costs.rebuild(&Selection::new(&p, &tracks, Some(0..12)).unwrap());
+    narrow.rebuild(&costs);
     assert_eq!((narrow.total(), narrow.rows()), (12, 1));
-    assert_eq!(site(&p, &narrow, "c"), None);
+    assert_eq!(site(&p, &costs, "c"), None);
     let c = p.path_ids().find(|&path| frames(&p, path) == "b > c");
     assert_eq!(narrow.locate(&p, c.unwrap()), None);
 }
@@ -179,10 +179,10 @@ fn flame_4_siblings_that_tie_keep_the_order_of_their_ids() {
         row(&p, all.row(1)),
         bars(&[("parent > x", 0, 4), ("parent > y", 4, 8)])
     );
-    let (_, start) = flame(&p, Some(0..2));
+    let (costs, start) = flame(&p, Some(0..2));
     assert_eq!(row(&p, start.row(1)), bars(&[("parent > y", 0, 4)]));
-    assert_eq!(site(&p, &start, "x"), None);
-    assert_eq!(site(&p, &start, "y").unwrap(), "parent > y");
+    assert_eq!(site(&p, &costs, "x"), None);
+    assert_eq!(site(&p, &costs, "y").unwrap(), "parent > y");
 }
 
 /// Worked example C.
@@ -214,8 +214,8 @@ fn flame_4_9_15_a_mixed_tree() {
         row(&p, flame.row(3)),
         bars(&[("A > B > F > G", 0, 11), ("A > B > F > F", 11, 15)])
     );
-    assert_eq!(site(&p, &flame, "F").unwrap(), "A > B > F");
-    assert_eq!(site(&p, &flame, "B").unwrap(), "A > B");
+    assert_eq!(site(&p, &costs, "F").unwrap(), "A > B > F");
+    assert_eq!(site(&p, &costs, "B").unwrap(), "A > B");
     // FLAME-14: the first hot function is where the view starts.
     assert_eq!(&*p.symbol(costs.hot()[0]).name, "F");
     assert_eq!(flame.first_row(), 0);
@@ -281,5 +281,5 @@ fn flame_7_an_empty_layout_answers_everything() {
     assert_eq!(flame.draw(0, &(0..10), 100, &mut out), 0);
     let p = gap();
     assert_eq!(flame.locate(&p, PathId::ROOT), None);
-    assert_eq!(flame.site(symbol(&p, "a")), None);
+    assert_eq!(Costs::default().site(symbol(&p, "a")), None);
 }

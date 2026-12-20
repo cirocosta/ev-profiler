@@ -18,16 +18,42 @@ pub struct Cost {
 #[derive(Debug, Default)]
 pub struct Costs {
     paths: Vec<Cost>,
-    // the children of path i are children[start[i]..start[i + 1]].
-    start: Vec<usize>,
+    // the children of path i are children[kids[i].0..][..kids[i].1].
+    kids: Vec<(u32, u32)>,
     children: Vec<PathId>,
-    symbols: Vec<Cost>,
+    // the paths with a cost, the root left out, children before their
+    // parents. what a rebuild wrote is found again through this list,
+    // so the next rebuild clears that and nothing else.
+    touched: Vec<PathId>,
+    // one bit per path, set for the paths that a rebuild has met.
+    met: Vec<u64>,
+    symbols: Vec<Function>,
     functions: Vec<SymbolId>,
     hot: usize,
     depth: u16,
     samples: usize,
     marks: usize,
     unfiltered: Unfiltered,
+}
+
+/// What the paths that end in one function add up to.
+#[derive(Clone, Copy, Debug)]
+struct Function {
+    cost: Cost,
+    // FLAME-9: of those paths the one with the most own cost, then
+    // the most total, then the first seen, and its cost.
+    site: PathId,
+    most: Cost,
+}
+
+impl Default for Function {
+    fn default() -> Self {
+        Self {
+            cost: Cost::default(),
+            site: PathId::ROOT,
+            most: Cost::default(),
+        }
+    }
 }
 
 /// An order for the function list.
@@ -58,14 +84,13 @@ impl Costs {
     }
 
     /// Compute again for another selection, keeping the allocations.
+    /// The work follows the samples of the selection and the paths
+    /// that they and their callers are on, not the paths of the
+    /// recording.
     pub fn rebuild(&mut self, selection: &Selection<'_>) {
         let profile = selection.profile();
         let n = profile.path_count();
-        self.paths.clear();
-        self.paths.resize(n, Cost::default());
-        self.samples = 0;
-        self.marks = 0;
-        self.unfiltered = Unfiltered::default();
+        self.forget(profile);
         // COST-1, SEL-12
         for track in selection.tracks() {
             let mut counted = 0;
@@ -80,7 +105,9 @@ impl Costs {
                     let weight = track.weight_in(sample, window);
                     self.unfiltered.weight += weight;
                     if selection.keeps(sample.path) {
-                        self.paths[sample.path.index()].own += weight;
+                        let path = sample.path.index();
+                        self.paths[path].own += weight;
+                        self.met[path >> 6] |= 1 << (path & 63);
                         kept += usize::from(i >= again);
                     }
                 }
@@ -89,66 +116,144 @@ impl Costs {
         }
         // COST-2: a child's id is above its parent's, so going down the
         // ids meets every child before its parent.
-        self.start.clear();
-        self.start.resize(n + 1, 0);
-        self.depth = 0;
-        self.symbols.clear();
-        self.symbols
-            .resize(profile.symbols().len(), Cost::default());
-        for path in profile.path_ids().rev() {
-            let cost = &mut self.paths[path.index()];
-            cost.total += cost.own;
-            let Cost { own, total } = *cost;
-            if total != 0 {
-                let node = &profile.nodes[path.index()];
-                self.paths[node.parent.index()].total += total;
-                self.start[node.parent.index()] += 1;
-                self.depth = self.depth.max(node.depth);
-                // COST-5, COST-6: the path's total is final here, and
-                // of the paths that end in one function only the
-                // outermost on each stack add to the function's total.
-                let function = &mut self.symbols[node.symbol.index()];
-                function.own += own;
-                if node.outermost {
-                    function.total += total;
+        if self.unfiltered.samples >= n / 2 {
+            // most paths have a cost: every path is asked.
+            for index in (1..n).rev() {
+                self.climb(profile, index);
+            }
+        } else {
+            for word in (0..self.met.len()).rev() {
+                // a parent may be in the word of its child, below it:
+                // the word is held here and takes those bits itself.
+                let mut bits = self.met[word];
+                while bits != 0 {
+                    let bit = bits.ilog2();
+                    bits ^= 1 << bit;
+                    let index = word * 64 + bit as usize;
+                    if index == 0 {
+                        break;
+                    }
+                    let Some(parent) = self.climb(profile, index) else {
+                        continue;
+                    };
+                    if parent >> 6 == word {
+                        bits |= 1 << (parent & 63);
+                    } else {
+                        self.met[parent >> 6] |= 1 << (parent & 63);
+                    }
                 }
             }
         }
-        for i in 1..=n {
-            self.start[i] += self.start[i - 1];
+        self.arrange(profile);
+    }
+
+    /// Clear what the last rebuild wrote: one path at a time while
+    /// that is less work than all of them at once.
+    fn forget(&mut self, profile: &Profile) {
+        let n = profile.path_count();
+        if self.paths.len() == n && self.touched.len() < n / 8 {
+            for &path in self.touched.iter().chain([&PathId::ROOT]) {
+                self.paths[path.index()] = Cost::default();
+                self.kids[path.index()] = (0, 0);
+            }
+        } else {
+            self.paths.clear();
+            self.paths.resize(n, Cost::default());
+            self.kids.clear();
+            self.kids.resize(n, (0, 0));
+        }
+        if self.symbols.len() == profile.symbols().len() {
+            for function in &self.functions {
+                self.symbols[function.index()] = Function::default();
+            }
+        } else {
+            self.symbols.clear();
+            self.symbols
+                .resize(profile.symbols().len(), Function::default());
+        }
+        self.touched.clear();
+        self.functions.clear();
+        self.met.clear();
+        self.met.resize(n.div_ceil(64), 0);
+        self.samples = 0;
+        self.marks = 0;
+        self.depth = 0;
+        self.unfiltered = Unfiltered::default();
+    }
+
+    /// The children of every path with a cost, and the functions, in
+    /// their orders.
+    fn arrange(&mut self, profile: &Profile) {
+        // the root first and then up the ids: where the children of
+        // each path go. the count becomes the cursor.
+        let mut next = 0u32;
+        for path in [PathId::ROOT].iter().chain(self.touched.iter().rev()) {
+            let (start, count) = &mut self.kids[path.index()];
+            *start = next;
+            next += std::mem::take(count);
         }
         self.children.clear();
-        self.children.resize(self.start[n], PathId::ROOT);
-        for path in profile.path_ids() {
-            if self.paths[path.index()].total != 0 {
-                let cursor = &mut self.start[profile.parent(path).index()];
-                *cursor -= 1;
-                self.children[*cursor] = path;
-            }
+        self.children.resize(next as usize, PathId::ROOT);
+        for &path in self.touched.iter().rev() {
+            let (start, count) = &mut self.kids[profile.parent(path).index()];
+            self.children[(*start + *count) as usize] = path;
+            *count += 1;
         }
         // COST-4
         let paths = &self.paths;
-        for edges in self.start.windows(2) {
-            self.children[edges[0]..edges[1]].sort_unstable_by(|a, b| {
-                let (a_total, b_total) = (paths[a.index()].total, paths[b.index()].total);
-                b_total.cmp(&a_total).then(a.cmp(b))
-            });
+        for path in [PathId::ROOT].iter().chain(&self.touched) {
+            let (start, count) = self.kids[path.index()];
+            if count > 1 {
+                self.children[start as usize..][..count as usize].sort_unstable_by(|a, b| {
+                    let (a_total, b_total) = (paths[a.index()].total, paths[b.index()].total);
+                    b_total.cmp(&a_total).then(a.cmp(b))
+                });
+            }
         }
         // COST-7
         let symbols = &self.symbols;
-        self.functions.clear();
-        self.functions.extend(
-            profile
-                .symbol_ids()
-                .filter(|f| symbols[f.index()].total != 0),
-        );
         self.functions.sort_unstable_by_key(|f| {
-            let cost = symbols[f.index()];
+            let cost = symbols[f.index()].cost;
             (Reverse(cost.own), Reverse(cost.total), *f)
         });
         self.hot = self
             .functions
-            .partition_point(|f| symbols[f.index()].own != 0);
+            .partition_point(|f| symbols[f.index()].cost.own != 0);
+    }
+
+    /// The total of a path is final: hand it to the parent and to the
+    /// function. Gives the parent of a path that has a cost.
+    #[inline]
+    fn climb(&mut self, profile: &Profile, index: usize) -> Option<usize> {
+        let cost = &mut self.paths[index];
+        cost.total += cost.own;
+        let Cost { own, total } = *cost;
+        if total == 0 {
+            return None;
+        }
+        let node = &profile.nodes[index];
+        let parent = node.parent.index();
+        self.paths[parent].total += total;
+        self.kids[parent].1 += 1;
+        self.depth = self.depth.max(node.depth);
+        // COST-5, COST-6: of the paths that end in one function only
+        // the outermost on each stack add to the function's total.
+        let path = PathId(u32::try_from(index).expect("the path limit fits u32"));
+        let function = &mut self.symbols[node.symbol.index()];
+        function.cost.own += own;
+        if node.outermost {
+            if function.cost.total == 0 {
+                self.functions.push(node.symbol);
+            }
+            function.cost.total += total;
+        }
+        // ids go down, so of two equals the one seen first stays.
+        if (own, total) >= (function.most.own, function.most.total) {
+            function.site = path;
+            function.most = Cost { own, total };
+        }
+        self.touched.push(path);
+        Some(parent)
     }
 
     /// COST-3: the weight of the whole selection.
@@ -181,7 +286,8 @@ impl Costs {
 
     /// COST-4: the callees of a path that have a cost, heaviest first.
     pub fn children(&self, path: PathId) -> &[PathId] {
-        &self.children[self.start[path.index()]..self.start[path.index() + 1]]
+        let (start, count) = self.kids[path.index()];
+        &self.children[start as usize..][..count as usize]
     }
 
     /// How many paths have a cost.
@@ -198,7 +304,15 @@ impl Costs {
     }
 
     pub fn function(&self, symbol: SymbolId) -> Cost {
-        self.symbols[symbol.index()]
+        self.symbols[symbol.index()].cost
+    }
+
+    /// FLAME-9: where "go to this function" leads: of the paths that
+    /// end in it and have a cost, the one with the largest own cost,
+    /// then the largest total, then the smallest id.
+    pub fn site(&self, function: SymbolId) -> Option<PathId> {
+        let site = self.symbols.get(function.index())?.site;
+        (site != PathId::ROOT).then_some(site)
     }
 
     /// COST-7: every function with a cost, in default order.

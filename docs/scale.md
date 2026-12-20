@@ -28,6 +28,15 @@ below are from an Apple M-series laptop, release build, 2026-12-20.
 - `top and tree` is a 100-row function table plus a 1,000-row call tree
   from costs that exist.
 
+Two more at the limits, measured later on the same machine under load
+(the whole selection took 56 to 81 ms in those runs, so read them
+against that, not against the 53 ms above):
+
+| what | time |
+| --- | --- |
+| the flame graph of everything, from costs that exist | 28 to 41 ms |
+| costs and flame graph of a ten-thousandth of the clock (390 samples) | 0.09 ms |
+
 ## What it says
 
 1. Decoding is bound by the text, not by the model: around 500 MiB/s.
@@ -35,12 +44,19 @@ below are from an Apple M-series laptop, release build, 2026-12-20.
 2. A profile is small next to its text: a tenth or less.
 3. Answers from existing costs are far inside a frame (0.9 ms at the
    limits against 8.3 ms).
-4. Computing costs is not. At the limits a new range takes 22 ms and
-   the whole selection 53 ms, three to seven frames at 120 Hz. For a
-   text-sized recording it is 2 to 3 ms, inside a frame but most of the
-   4 ms the charter allows the CPU. The time goes to passes over every
-   call path of the recording (clearing, adding up, ordering children),
-   not to the samples in the range.
+4. Computing costs of a wide selection is not. At the limits a tenth
+   of the clock takes 22 ms and the whole selection 53 ms, three to
+   seven frames at 120 Hz, and the flame graph of everything as much
+   again. For a text-sized recording it is 2 to 3 ms, inside a frame
+   but most of the 4 ms the charter allows the CPU.
+5. A small range is cheap. The costs follow the samples of the
+   selection and the call paths they and their callers are on: a
+   ten-thousandth of the clock at the limits takes 0.09 ms. Before
+   that it took about 5 ms, whatever the range, for passes over every
+   call path of the recording (clearing, adding up, ordering
+   children). When the selection holds at least half as many samples
+   as the recording has paths, the pass over every path is still the
+   faster one and is the one taken.
 
 The first measurement had these at 65 ms, 166 ms and 6 ms. Most of it
 was a depth-first walk that folded paths into functions. Whether a path
@@ -59,6 +75,8 @@ so that a slow machine passes and a quadratic change does not.
 | Memory a profile adds | below the size of its text |
 | Costs of a text-sized recording, allocations kept | below 100 ms |
 | Costs at the limits, from nothing | below 2 s |
+| Flame graph of everything at the limits | below 2 s |
+| Costs and flame graph of a ten-thousandth of the clock at the limits | below 2 ms |
 | Function table and call tree at the limits | below 50 ms |
 
 ## Consequences for the viewer
@@ -69,8 +87,9 @@ Two things follow for the viewer milestone, and one for the core:
 - A change of range or filter computes costs off the frame path and
   swaps the result in. Frames in between draw the costs they have.
 - Pan, zoom, scroll and hover never change costs. They read them.
-- The core should make a small range cheap: cost proportional to the
-  call paths that the range touches, not to all of them. Open.
+- A small range is cheap in the core (item 5 above). A wide one is
+  not, and has no way to be cancelled yet: the viewer needs that
+  before it computes costs while the user drags.
 
 Still to measure: recordings of real programs in every format
 (Instruments exports are the largest in practice), and the JSON and XML

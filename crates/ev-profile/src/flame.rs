@@ -7,7 +7,7 @@
 //! shown range, which is two binary searches and the bars it draws.
 
 use crate::axis::{edge, unit_of};
-use crate::{Costs, PathId, Profile, SymbolId};
+use crate::{Costs, PathId, Profile};
 use std::ops::Range;
 
 /// FLAME-2: a call path and where it lies on the weight axis. It covers
@@ -47,35 +47,31 @@ pub struct Flame {
     bars: Vec<Bar>,
     starts: Vec<usize>,
     total: u64,
-    // FLAME-9, by symbol. the root stands for none.
-    sites: Vec<PathId>,
 }
 
 impl Flame {
-    pub fn of(profile: &Profile, costs: &Costs) -> Self {
+    pub fn of(costs: &Costs) -> Self {
         let mut flame = Self::default();
-        flame.rebuild(profile, costs);
+        flame.rebuild(costs);
         flame
     }
 
     /// Lay out again for other costs, keeping the allocations. The work
     /// follows the number of paths that have a cost (FLAME-25).
-    pub fn rebuild(&mut self, profile: &Profile, costs: &Costs) {
+    pub fn rebuild(&mut self, costs: &Costs) {
         self.total = costs.total();
         self.bars.clear();
         self.starts.clear();
         self.starts.push(0);
-        self.sites.clear();
-        self.sites.resize(profile.symbols().len(), PathId::ROOT);
         // FLAME-3: the root spans everything and is in no row.
-        self.place(profile, costs, PathId::ROOT, 0);
+        self.place(costs, PathId::ROOT, 0);
         let mut row = 0;
         // FLAME-6: the children of one row, in its order, are the next.
         while self.starts[row] < self.bars.len() {
             self.starts.push(self.bars.len());
             for i in self.starts[row]..self.starts[row + 1] {
                 let Bar { path, offset, .. } = self.bars[i];
-                self.place(profile, costs, path, offset);
+                self.place(costs, path, offset);
             }
             row += 1;
         }
@@ -84,7 +80,7 @@ impl Flame {
     /// FLAME-4, FLAME-5: the children of a path from its left edge, in
     /// the order of COST-4. What they leave free at the right is the
     /// path's own cost.
-    fn place(&mut self, profile: &Profile, costs: &Costs, parent: PathId, mut offset: u64) {
+    fn place(&mut self, costs: &Costs, parent: PathId, mut offset: u64) {
         for &path in costs.children(parent) {
             let cost = costs.path(path);
             self.bars.push(Bar {
@@ -93,16 +89,6 @@ impl Flame {
                 total: cost.total,
             });
             offset += cost.total;
-            // FLAME-9: most own cost, then most total, then first seen.
-            let symbol = profile.leaf(path).expect("not the root");
-            let site = &mut self.sites[symbol.index()];
-            let rank = |path: PathId| {
-                let cost = costs.path(path);
-                (cost.own, cost.total, std::cmp::Reverse(path))
-            };
-            if *site == PathId::ROOT || rank(path) > rank(*site) {
-                *site = path;
-            }
         }
     }
 
@@ -134,13 +120,6 @@ impl Flame {
         let first = bars.partition_point(|bar| bar.end() <= range.start);
         let last = bars.partition_point(|bar| bar.offset < range.end);
         &bars[first.min(last)..last]
-    }
-
-    /// FLAME-9: where "go to this function" leads: of the paths that
-    /// end in it, the one with the largest own cost.
-    pub fn site(&self, function: SymbolId) -> Option<PathId> {
-        let site = *self.sites.get(function.index())?;
-        (site != PathId::ROOT).then_some(site)
     }
 
     /// FLAME-10: the bar of a path, or none when the path has no cost
@@ -209,7 +188,18 @@ fn draw(bars: &[Bar], shown: &Range<u64>, width: u32, out: &mut Vec<Drawn>) -> u
         // to the first that reaches it: they share the fate of this one.
         // offsets and ends ascend, so that bar is found by bisection.
         let reach = unit_of(shown, width, left + 1);
-        let skipped = bars[i..].partition_point(|bar| bar.end() < reach).max(1);
+        // the bars of one pixel lie side by side in memory, so the
+        // search doubles its step from here before it bisects: a
+        // bisection of the whole row would leave the cache each time.
+        let rest = &bars[i..];
+        let mut far = 1;
+        while far < rest.len() && rest[far].end() < reach {
+            far *= 2;
+        }
+        let near = far / 2;
+        let skipped =
+            near + rest[near..far.min(rest.len())].partition_point(|bar| bar.end() < reach);
+        let skipped = skipped.max(1);
         hidden += skipped;
         i += skipped;
     }

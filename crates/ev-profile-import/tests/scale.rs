@@ -6,6 +6,7 @@
 //! like real ones: deep stacks that share long prefixes, a few thousand
 //! functions, several threads. The budgets are in docs/scale.md.
 
+use ev_profile::flame::Flame;
 use ev_profile::query::RowLimit;
 use ev_profile::query::{Cut, Pick, Tracks, functions, pick, tree};
 use ev_profile::{
@@ -200,9 +201,11 @@ fn measure(label: &str, format: Format, bytes: &[u8]) -> Measured {
     Measured { profile, line }
 }
 
-/// A profile as large as the limits allow, made without a decoder:
-/// what the answers cost when a recording is as big as it can be.
-fn at_the_limits() -> String {
+const SAMPLES_AT_THE_LIMITS: usize = 3_900_000;
+
+/// A profile as large as the limits allow, made without a decoder, and
+/// how long it took to finish.
+fn largest_profile() -> (Profile, Duration) {
     let limits = Limits::default();
     let mut random = Random(0x9E37_79B9_7F4A_7C15);
     let mut builder = Builder::with_limits("limits", limits);
@@ -229,8 +232,7 @@ fn at_the_limits() -> String {
                 .unwrap()
         })
         .collect();
-    let samples = 3_900_000;
-    for i in 0..samples {
+    for i in 0..SAMPLES_AT_THE_LIMITS {
         let path = paths[1 + random.below(paths.len() - 1)].0;
         builder
             .point(tracks[i % 16], i as u64 * 250, 1000, path)
@@ -238,7 +240,13 @@ fn at_the_limits() -> String {
     }
     let started = Instant::now();
     let profile = builder.finish().unwrap();
-    let finish = started.elapsed();
+    (profile, started.elapsed())
+}
+
+/// What the answers cost when a recording is as big as it can be.
+fn at_the_limits() -> String {
+    let (profile, finish) = largest_profile();
+    let samples = SAMPLES_AT_THE_LIMITS;
     let all: Vec<_> = profile.track_ids().collect();
     let whole = Selection::new(&profile, &all, None).unwrap();
     let started = Instant::now();
@@ -262,9 +270,37 @@ fn at_the_limits() -> String {
         + tree(&profile, &costs, cut).rows.len();
     let answers = started.elapsed();
     assert!(rows > 100);
+    // the flame graph of everything, from the costs of everything.
+    costs.rebuild(&whole);
+    let started = Instant::now();
+    let mut flame = Flame::of(&costs);
+    let layout = started.elapsed();
+    // a brush over a ten-thousandth of the recording. the least of a
+    // few runs: this is short enough for the machine to disturb.
+    let sliver = profile.duration() / 10_000;
+    let narrow = Selection::new(&profile, &all, Some(sliver * 4000..sliver * 4001)).unwrap();
+    let small = (0..5)
+        .map(|_| {
+            let started = Instant::now();
+            costs.rebuild(&narrow);
+            flame.rebuild(&costs);
+            started.elapsed()
+        })
+        .min()
+        .unwrap();
+    assert!(costs.samples() > 100 && flame.rows() > 1);
     assert!(
         first < Duration::from_secs(2),
         "costs at the limits take {first:?}"
+    );
+    assert!(
+        layout < Duration::from_secs(2),
+        "the flame graph at the limits takes {layout:?}"
+    );
+    // what a small range costs follows the range, not the recording.
+    assert!(
+        small < Duration::from_millis(2),
+        "a small range at the limits takes {small:?}"
     );
     assert!(
         answers < Duration::from_millis(50),
@@ -272,13 +308,17 @@ fn at_the_limits() -> String {
     );
     let ms = |d: Duration| d.as_secs_f64() * 1000.0;
     format!(
-        "| at the limits | - | {samples} | {} | {} | {:.0} ms (finish) | - | - | {:.1} ms | {:.1} ms (a tenth) | {:.2} ms |",
+        "| at the limits | - | {samples} | {} | {} | {:.0} ms (finish) | - | - | {:.1} ms | {:.1} ms (a tenth) | {:.2} ms |\n\n\
+         at the limits: the flame graph of everything {:.1} ms; costs and flame graph of \
+         a ten-thousandth of the clock {:.3} ms",
         profile.path_count(),
         profile.symbols().len(),
         ms(finish),
         ms(first),
         ms(again),
         ms(answers),
+        ms(layout),
+        ms(small),
     )
 }
 

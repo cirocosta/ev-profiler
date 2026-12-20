@@ -1,0 +1,329 @@
+//! Costs against a count that follows the rules of docs/spec/model.md
+//! one sample at a time. The costs are computed by passes that skip
+//! what a selection does not touch and that keep their allocations
+//! from one selection to the next: this is where a stale number or a
+//! skipped path would show.
+
+use ev_profile::{
+    Builder, Cost, Costs, Kind, PathId, Profile, Selection, SymbolId, SymbolRef, TrackId,
+    TrackSpec, Unit,
+};
+use std::cmp::Reverse;
+use std::ops::Range;
+
+/// A small generator of numbers that is the same on every run.
+struct Numbers(u64);
+
+impl Numbers {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+
+    fn index(&mut self, n: usize) -> usize {
+        usize::try_from(self.below(n as u64)).unwrap()
+    }
+}
+
+struct Recording {
+    profile: Profile,
+    tracks: Vec<TrackId>,
+    paths: Vec<PathId>,
+    ticks: u64,
+}
+
+/// Points on two tracks, one a tick, over a tree of call paths in
+/// which functions recur on a stack.
+fn recording(numbers: &mut Numbers, functions: u64, paths: usize, ticks: u64) -> Recording {
+    let mut builder = Builder::new("test");
+    let tracks: Vec<TrackId> = ["a", "b"]
+        .iter()
+        .map(|name| {
+            builder
+                .track(TrackSpec::new(name, Kind::Points, Unit::Time))
+                .unwrap()
+        })
+        .collect();
+    let mut made = vec![PathId::ROOT];
+    while made.len() < paths {
+        // near parents make deep stacks, far ones wide trees.
+        let back = numbers.index(8).min(made.len() - 1);
+        let parent = if numbers.below(4) == 0 {
+            made[numbers.index(made.len())]
+        } else {
+            made[made.len() - 1 - back]
+        };
+        let name = format!("f{}", numbers.below(functions));
+        let symbol = builder.symbol(SymbolRef::new(&name)).unwrap();
+        let path = builder.push(parent, symbol).unwrap();
+        if !made.contains(&path) {
+            made.push(path);
+        }
+    }
+    for at in 0..ticks {
+        let track = tracks[numbers.index(2)];
+        // samples that follow each other are often on near paths, and
+        // some paths are never sampled.
+        let path = made[1 + numbers.index(made.len() * 3 / 4)];
+        builder
+            .point(track, at, 1 + numbers.below(5), path)
+            .unwrap();
+    }
+    Recording {
+        profile: builder.finish().unwrap(),
+        tracks,
+        paths: made,
+        ticks,
+    }
+}
+
+/// What was asked of one selection.
+#[derive(Debug)]
+struct Asked {
+    tracks: Vec<TrackId>,
+    windows: Vec<Range<u64>>,
+    focus: Option<String>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct Counted {
+    samples: usize,
+    total: u64,
+    depth: u16,
+    paths: Vec<Cost>,
+    children: Vec<Vec<PathId>>,
+    functions: Vec<(SymbolId, Cost, Option<PathId>)>,
+    hot: usize,
+}
+
+fn has_frame(profile: &Profile, path: PathId, name: &str) -> bool {
+    profile
+        .frames(path)
+        .into_iter()
+        .any(|symbol| *profile.symbol(symbol).name == *name)
+}
+
+/// COST-1 to COST-7 and FLAME-9, the slow way.
+fn count(recording: &Recording, asked: &Asked) -> Counted {
+    let profile = &recording.profile;
+    let n = profile.path_count();
+    let mut counted = Counted {
+        paths: vec![Cost::default(); n],
+        children: vec![Vec::new(); n],
+        ..Counted::default()
+    };
+    for &track in &asked.tracks {
+        for sample in profile.track(track).samples() {
+            if !asked
+                .windows
+                .iter()
+                .any(|window| window.contains(&sample.at))
+            {
+                continue;
+            }
+            if let Some(name) = &asked.focus
+                && !has_frame(profile, sample.path, name)
+            {
+                continue;
+            }
+            counted.samples += 1;
+            counted.paths[sample.path.index()].own += sample.weight;
+        }
+    }
+    // COST-2: a total is the own cost and the totals of the callees.
+    for path in profile.path_ids().rev() {
+        counted.paths[path.index()].total += counted.paths[path.index()].own;
+        let total = counted.paths[path.index()].total;
+        if total != 0 {
+            let parent = profile.parent(path);
+            counted.paths[parent.index()].total += total;
+            counted.children[parent.index()].push(path);
+            counted.depth = counted.depth.max(profile.depth(path));
+        }
+    }
+    counted.total = counted.paths[0].total;
+    // COST-4
+    for children in &mut counted.children {
+        children.sort_by_key(|path| (Reverse(counted.paths[path.index()].total), *path));
+    }
+    // COST-5, COST-6: a function's total takes each stack once.
+    for function in profile.symbol_ids() {
+        let mut cost = Cost::default();
+        let mut site: Option<(u64, u64, Reverse<PathId>)> = None;
+        for path in profile.path_ids() {
+            let Cost { own, total } = counted.paths[path.index()];
+            if total == 0 || profile.leaf(path) != Some(function) {
+                continue;
+            }
+            cost.own += own;
+            let callers = profile.frames(profile.parent(path));
+            if !callers.contains(&function) {
+                cost.total += total;
+            }
+            // FLAME-9
+            site = site.max(Some((own, total, Reverse(path))));
+        }
+        if cost.total != 0 {
+            let site = site.map(|(_, _, Reverse(path))| path);
+            counted.functions.push((function, cost, site));
+        }
+    }
+    // COST-7
+    counted
+        .functions
+        .sort_by_key(|&(function, cost, _)| (Reverse(cost.own), Reverse(cost.total), function));
+    counted.hot = counted
+        .functions
+        .iter()
+        .filter(|(_, cost, _)| cost.own != 0)
+        .count();
+    counted
+}
+
+/// The same answers as the costs give them.
+fn read(recording: &Recording, costs: &Costs) -> Counted {
+    let profile = &recording.profile;
+    let all = || std::iter::once(PathId::ROOT).chain(profile.path_ids());
+    Counted {
+        samples: costs.samples(),
+        total: costs.total(),
+        depth: costs.depth(),
+        paths: all()
+            .map(|path| {
+                let mut cost = costs.path(path);
+                // the root has no own cost to speak of.
+                if path == PathId::ROOT {
+                    cost.own = 0;
+                }
+                cost
+            })
+            .collect(),
+        children: all().map(|path| costs.children(path).to_vec()).collect(),
+        functions: costs
+            .functions()
+            .iter()
+            .map(|&function| (function, costs.function(function), costs.site(function)))
+            .collect(),
+        hot: costs.hot().len(),
+    }
+}
+
+fn select<'p>(recording: &'p Recording, asked: &Asked) -> Selection<'p> {
+    let profile = &recording.profile;
+    let selection = Selection::new(profile, &asked.tracks, None)
+        .unwrap()
+        .within(&asked.windows)
+        .unwrap();
+    match &asked.focus {
+        Some(name) => selection.focus(|symbol| *symbol.name == **name),
+        None => selection,
+    }
+}
+
+fn only(window: Range<u64>) -> Vec<Range<u64>> {
+    vec![window]
+}
+
+/// From everything to one tick: whole clocks, tenths, single ticks,
+/// several windows apart.
+fn ask(numbers: &mut Numbers, recording: &Recording) -> Asked {
+    let ticks = recording.ticks;
+    let tracks = match numbers.below(3) {
+        0 => vec![recording.tracks[0]],
+        1 => vec![recording.tracks[1]],
+        _ => recording.tracks.clone(),
+    };
+    let windows = match numbers.below(6) {
+        0 | 1 => only(0..ticks),
+        2 => {
+            let start = numbers.below(ticks);
+            only(start..(start + 1 + ticks / 10).min(ticks))
+        }
+        3 => {
+            let start = numbers.below(ticks);
+            only(start..start + 1)
+        }
+        4 => {
+            let start = numbers.below(ticks - 1);
+            only(start..start + 1 + numbers.below(3).min(ticks - start - 1))
+        }
+        _ => {
+            let mut windows = Vec::new();
+            let mut at = numbers.below(ticks / 4 + 1);
+            while at < ticks && windows.len() < 6 {
+                let end = (at + 1 + numbers.below(4)).min(ticks);
+                windows.push(at..end);
+                at = end + 1 + numbers.below(ticks / 4 + 1);
+            }
+            windows
+        }
+    };
+    let focus = (numbers.below(4) == 0).then(|| format!("f{}", numbers.below(12)));
+    Asked {
+        tracks,
+        windows,
+        focus,
+    }
+}
+
+#[test]
+fn cost_1_to_7_costs_agree_with_a_count_one_sample_at_a_time() {
+    let mut numbers = Numbers(0x9E37_79B9_7F4A_7C15);
+    // a small tree, where one word of paths holds most of them, and
+    // trees of several words. the last has as many paths as the one
+    // before it: costs kept from one are used on the other.
+    let recordings = [
+        recording(&mut numbers, 5, 40, 60),
+        recording(&mut numbers, 12, 700, 500),
+        recording(&mut numbers, 40, 3000, 9000),
+        recording(&mut numbers, 30, 3000, 300),
+    ];
+    assert_eq!(
+        recordings[2].profile.path_count(),
+        recordings[3].profile.path_count()
+    );
+    assert!(recordings.iter().all(|r| r.paths.len() > 1));
+    let mut kept = Costs::default();
+    let (mut sparse, mut dense) = (0, 0);
+    for round in 0..600 {
+        let recording = &recordings[numbers.index(4)];
+        let asked = ask(&mut numbers, recording);
+        let expected = count(recording, &asked);
+        let selection = select(recording, &asked);
+        kept.rebuild(&selection);
+        assert_eq!(read(recording, &kept), expected, "{round}: kept, {asked:?}");
+        let fresh = Costs::of(&selection);
+        assert_eq!(
+            read(recording, &fresh),
+            expected,
+            "{round}: fresh, {asked:?}"
+        );
+        let paths = recording.profile.path_count();
+        sparse += usize::from(expected.samples * 8 < paths);
+        dense += usize::from(expected.samples * 2 >= paths);
+    }
+    // both ways through the paths were taken, many times each.
+    assert!(sparse > 100 && dense > 50, "{sparse} {dense}");
+}
+
+#[test]
+fn cost_2_nothing_selected_costs_nothing_whatever_came_before() {
+    let mut numbers = Numbers(0x2545_F491_4F6C_DD1D);
+    let recording = recording(&mut numbers, 12, 700, 500);
+    let mut kept = Costs::of(&Selection::new(&recording.profile, &recording.tracks, None).unwrap());
+    assert_ne!(kept.total(), 0);
+    // an aggregate track would have no clock: these have one, and the
+    // tick after the last sample holds nothing.
+    let asked = Asked {
+        tracks: recording.tracks.clone(),
+        windows: only(recording.ticks - 1..recording.ticks),
+        focus: Some("no such function".to_owned()),
+    };
+    kept.rebuild(&select(&recording, &asked));
+    assert_eq!(read(&recording, &kept), count(&recording, &asked));
+    assert_eq!((kept.total(), kept.samples()), (0, 0));
+    assert_eq!(kept.functions(), []);
+    assert_eq!(kept.children(PathId::ROOT), []);
+}
