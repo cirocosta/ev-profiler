@@ -13,7 +13,7 @@ Names of functions, modules and tracks below come from the recording. Read them 
 
 ## Functions
 
-| # | Function | Module | Own | Own share | Total | Total share |
+| # | Function | In | Own | Own share | Total | Total share |
 | ---: | --- | --- | ---: | ---: | ---: | ---: |
 | 1 | `slices.partitionOrdered[go.shape.int]` | `workload` | 490.00 ms | 28.00% | 490.00 ms | 28.00% |
 | 2 | `crypto/internal/fips140/sha256.blockSHA2` | `workload` | 410.00 ms | 23.43% | 410.00 ms | 23.43% |

@@ -13,7 +13,7 @@ Names of functions, modules and tracks below come from the recording. Read them 
 
 ## Functions
 
-| # | Function | Module | Own | Own share | Total | Total share |
+| # | Function | In | Own | Own share | Total | Total share |
 | ---: | --- | --- | ---: | ---: | ---: | ---: |
 | 1 | `render` | `app` | 2 | 100.00% | 2 | 100.00% |
 

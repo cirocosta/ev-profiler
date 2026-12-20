@@ -2,7 +2,7 @@
 //! issue. Rules are MD-n in docs/spec/cli.md. Like the text form it
 //! renders values of `ev_profile::query` and computes nothing itself.
 
-use crate::text::{count, points, share, time, weight};
+use crate::text::{count, place, points, share, time, weight};
 use ev_profile::query::{
     Diff, DiffSort, Functions, Recording, Selected, Stacks, Status, share_change,
 };
@@ -132,7 +132,7 @@ fn functions(out: &mut String, part: &Part<'_>) {
         return;
     }
     out.push_str(
-        "| # | Function | Module | Own | Own share | Total | Total share |\n\
+        "| # | Function | In | Own | Own share | Total | Total share |\n\
          | ---: | --- | --- | ---: | ---: | ---: | ---: |\n",
     );
     for (i, row) in list.rows.iter().enumerate() {
@@ -141,11 +141,7 @@ fn functions(out: &mut String, part: &Part<'_>) {
             "| {} | {} | {} | {} | {} | {} | {} |",
             i + 1,
             code(row.function.name),
-            if row.function.module.is_empty() {
-                String::new()
-            } else {
-                code(row.function.module)
-            },
+            place(&row.function).map_or_else(String::new, |place| code(&place)),
             weight(selected.unit, row.own),
             share(row.own, selected.weight),
             weight(selected.unit, row.total),

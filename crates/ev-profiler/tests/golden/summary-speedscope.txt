@@ -8,7 +8,7 @@ Selection: track 2, all of it: 3 intervals, 12.00 ms
 
 Functions by own cost (2 of 2)
       own    own%     total   total%  function
-  7.50 ms  62.50%   7.50 ms   62.50%  render
-  4.50 ms  37.50%  12.00 ms  100.00%  main
+  7.50 ms  62.50%   7.50 ms   62.50%  render  ui.rs:40
+  4.50 ms  37.50%  12.00 ms  100.00%  main  main.rs:3
 
 Note: Sampled profiles hold no timestamps. Each sample is placed at startValue plus the weights before it.

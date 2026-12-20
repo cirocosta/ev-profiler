@@ -239,8 +239,10 @@ Functions by own cost (20 of 23)
 ```
 
 Number columns are right-aligned and as wide as their widest cell. The
-function is the name and, after two spaces, the module when there is
-one. The heading names the order and says how many rows of how many are
+function is the name and, after two spaces, where it lives: the module
+when there is one, and otherwise the last part of the file's path with
+`:LINE` when the line is known (`workload.js:16`). A recording of a
+script has files and no modules. The heading names the order and says how many rows of how many are
 shown. `summary` always orders by own cost and lists functions with own
 cost only; `top` lists every function with a cost, in the order asked
 for. An empty selection prints `The selection holds no samples.` in
@@ -448,8 +450,9 @@ it each selected track with its kind and unit, the range with samples
 and weight as in TEXT-7, and the filter as in TEXT-7.
 
 **MD-5.** `## Functions` is a table of the functions with the largest
-own cost, `--limit` rows: rank, function, module, own cost, own share,
-total cost, total share. A line under it says how many of how many are
+own cost, `--limit` rows: rank, function, `In`, own cost, own share,
+total cost, total share. The column `In` is where the function lives, as
+in TEXT-10. A line under it says how many of how many are
 shown and that total shares overlap.
 
 **MD-6.** `## Heaviest stacks` lists the five call paths with the

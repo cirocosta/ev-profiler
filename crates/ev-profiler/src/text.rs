@@ -121,12 +121,27 @@ impl Table {
     }
 }
 
-/// TEXT-10: a name and, when there is one, its module.
+/// TEXT-10: where a function lives, in few words: its module, or else
+/// the last part of its file and the line when that is known. A
+/// recording of a script has files and no modules.
+pub fn place(function: &Function<'_>) -> Option<String> {
+    if !function.module.is_empty() {
+        return Some(function.module.to_owned());
+    }
+    let file = function.file.trim_end_matches('/');
+    let file = file.rsplit_once('/').map_or(file, |(_, last)| last);
+    match (file.is_empty(), function.line) {
+        (true, _) => None,
+        (false, 0) => Some(file.to_owned()),
+        (false, line) => Some(format!("{file}:{line}")),
+    }
+}
+
+/// TEXT-10: a name and, when it is known, where the function lives.
 fn function(function: &Function<'_>) -> String {
-    if function.module.is_empty() {
-        safe(function.name)
-    } else {
-        format!("{}  {}", safe(function.name), safe(function.module))
+    match place(function) {
+        Some(place) => format!("{}  {}", safe(function.name), safe(&place)),
+        None => safe(function.name),
     }
 }
 
@@ -574,6 +589,27 @@ pub fn diff(out: &mut String, diff: &Diff<'_>, before: &Selected<'_>, after: &Se
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_10_a_function_says_where_it_lives() {
+        let at = |module, file, line| {
+            place(&Function {
+                name: "f",
+                module,
+                file,
+                line,
+            })
+        };
+        assert_eq!(at("libc.so.6", "src/a.c", 3).as_deref(), Some("libc.so.6"));
+        assert_eq!(
+            at("", "file:///work/app.js", 16).as_deref(),
+            Some("app.js:16")
+        );
+        assert_eq!(at("", "src/ui.rs", 0).as_deref(), Some("ui.rs"));
+        assert_eq!(at("", "node:fs", 7).as_deref(), Some("node:fs:7"));
+        assert_eq!(at("", "dir/", 1).as_deref(), Some("dir:1"));
+        assert_eq!(at("", "", 9), None);
+    }
 
     #[test]
     fn text_2_names_cannot_break_a_line_or_reorder_it() {

@@ -28,7 +28,7 @@ The selections differ in weight (38.34 ms, 148.16 ms): share shows the mix, chan
 
 ## After: functions
 
-| # | Function | Module | Own | Own share | Total | Total share |
+| # | Function | In | Own | Own share | Total | Total share |
 | ---: | --- | --- | ---: | ---: | ---: | ---: |
 | 1 | `runtime.chanrecv1` | `workload` | 88.11 ms | 59.47% | 88.11 ms | 59.47% |
 | 2 | `sync.(*Mutex).Lock` | `workload` | 38.25 ms | 25.82% | 38.25 ms | 25.82% |
@@ -38,7 +38,7 @@ The selections differ in weight (38.34 ms, 148.16 ms): share shows the mix, chan
 
 ## Before: functions
 
-| # | Function | Module | Own | Own share | Total | Total share |
+| # | Function | In | Own | Own share | Total | Total share |
 | ---: | --- | --- | ---: | ---: | ---: | ---: |
 | 1 | `sync.(*Mutex).Unlock` | `workload` | 38.32 ms | 99.96% | 38.32 ms | 99.96% |
 | 2 | `runtime.unlock` | `workload` | 16.00 us | 0.04% | 16.00 us | 0.04% |
