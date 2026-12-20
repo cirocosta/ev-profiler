@@ -1,0 +1,16 @@
+stdin: perf-script, 3.00 ms recorded, 3 tracks, 5 functions
+
+     #  kind    unit     samples  weight  name
+  >  1  points  samples        3       3  main 10/10  cycles:u
+     2  points  samples        1       1  pool 10/11  cycles:u
+     3  points  samples        1       1  pool 10/11  instructions:u
+
+Selection: track 1, all of it: 3 samples, weight 3
+1 more track measures the same: --track all
+
+Functions by own cost (2 of 2)
+  own    own%  total  total%  function
+    2  66.67%      2  66.67%  render  app
+    1  33.33%      1  33.33%  parse  app
+
+Note: Each perf observation counts once. Event periods are ignored.

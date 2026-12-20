@@ -1,0 +1,332 @@
+//! The command line. It reads recordings, asks the model one question
+//! and prints the answer as text or JSON. Rules are in docs/spec/cli.md.
+
+mod args;
+mod text;
+
+use args::{Args, Bounds, Command, Parsed, Usage};
+use ev_profile::query::{
+    CallerRows, Cut, Diff, Functions, Pick, Recording, SCHEMA, Selected, Side, Tracks, Tree,
+};
+use ev_profile::{Costs, Profile, query};
+use ev_profile_import::{Format, MAX_BYTES, Options};
+use serde::Serialize;
+use std::io::{self, Read, Write};
+use std::path::Path;
+use std::process::ExitCode;
+
+/// CMD-6: what went wrong, as the one line that is printed.
+struct Failure(String);
+
+fn at(path: &Path, error: impl std::fmt::Display) -> Failure {
+    let path = if path.as_os_str() == "-" {
+        "stdin".into()
+    } else {
+        path.to_string_lossy()
+    };
+    Failure(format!("{}: {error}", text::safe(&path)))
+}
+
+/// CMD-4
+fn load(path: &Path, format: Option<Format>) -> Result<Profile, Failure> {
+    let options = Options {
+        format,
+        ..Options::default()
+    };
+    if path.as_os_str() == "-" {
+        let mut bytes = Vec::new();
+        // one byte past the limit, so that too much is seen as too much.
+        io::stdin()
+            .lock()
+            .take(MAX_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| at(path, error))?;
+        ev_profile_import::decode("", &bytes, &options)
+    } else {
+        ev_profile_import::open(path, &options)
+    }
+    .map_err(|error| at(path, error))
+}
+
+/// One recording with its selection and costs.
+struct Loaded {
+    path: String,
+    profile: Profile,
+}
+
+struct Asked<'a> {
+    loaded: &'a Loaded,
+    pick: Pick<'a>,
+    picked: query::Picked<'a>,
+    costs: Costs,
+}
+
+impl<'a> Asked<'a> {
+    fn new(
+        loaded: &'a Loaded,
+        args: &'a Args,
+        tracks: &Tracks,
+        range: Option<Bounds>,
+    ) -> Result<Self, Failure> {
+        let pick = Pick {
+            tracks: tracks.clone(),
+            range,
+            focus: args.focus.as_deref(),
+            ignore: args.ignore.as_deref(),
+        };
+        let picked = query::pick(&loaded.profile, &pick)
+            .map_err(|error| at(Path::new(&loaded.path), error))?;
+        let costs = Costs::of(&picked.selection);
+        Ok(Self {
+            loaded,
+            pick,
+            picked,
+            costs,
+        })
+    }
+
+    fn recording(&self) -> Recording<'a> {
+        Recording::of(&self.loaded.profile, &self.loaded.path)
+    }
+
+    fn selected(&self) -> Selected<'a> {
+        Selected::of(&self.picked, &self.pick, &self.costs)
+    }
+
+    fn side(&'a self) -> Side<'a> {
+        Side {
+            profile: &self.loaded.profile,
+            selection: &self.picked.selection,
+            costs: &self.costs,
+        }
+    }
+
+    /// CMD-9: `--min`, `--depth` and `--limit` for a tree.
+    fn cut(&self, args: &Args, depth: usize) -> Cut {
+        let millionths = u128::from(args.min.unwrap_or(10_000));
+        let min = (u128::from(self.costs.total()) * millionths).div_ceil(1_000_000);
+        Cut {
+            min_weight: u64::try_from(min).expect("a share of a 64-bit weight"),
+            depth: args.depth.unwrap_or(depth),
+            limit: args.limit.unwrap_or(60),
+        }
+    }
+
+    /// TEXT-6, TEXT-7: what every text output starts with.
+    fn head(&self, out: &mut String, all: bool) -> Selected<'a> {
+        let selected = self.selected();
+        text::recording(out, &self.recording(), &selected.tracks, all);
+        out.push('\n');
+        text::selection(out, &selected);
+        selected
+    }
+}
+
+/// JSON-OUT-2
+#[derive(Serialize)]
+struct Single<'a, T: Serialize> {
+    schema: u32,
+    command: &'static str,
+    recording: Recording<'a>,
+    selection: Selected<'a>,
+    #[serde(flatten)]
+    answer: T,
+}
+
+#[derive(Serialize)]
+struct FunctionsAnswer<'a> {
+    functions: Functions<'a>,
+}
+
+#[derive(Serialize)]
+struct TreeAnswer<'a> {
+    tree: Tree<'a>,
+}
+
+#[derive(Serialize)]
+struct CallersAnswer<'a> {
+    callers: CallerRows<'a>,
+}
+
+#[derive(Serialize)]
+struct SideOut<'a> {
+    recording: Recording<'a>,
+    selection: Selected<'a>,
+}
+
+#[derive(Serialize)]
+struct DiffOut<'a> {
+    schema: u32,
+    command: &'static str,
+    before: SideOut<'a>,
+    after: SideOut<'a>,
+    diff: Diff<'a>,
+}
+
+#[derive(Serialize)]
+struct FormatsOut {
+    schema: u32,
+    command: &'static str,
+    formats: Vec<&'static str>,
+}
+
+/// JSON-OUT-1
+fn json(value: &impl Serialize) -> String {
+    let mut text = serde_json::to_string_pretty(value).expect("plain values serialize");
+    text.push('\n');
+    text
+}
+
+fn single<T: Serialize>(args: &Args, asked: &Asked<'_>, answer: T) -> String {
+    json(&Single {
+        schema: SCHEMA,
+        command: args.command.name(),
+        recording: asked.recording(),
+        selection: asked.selected(),
+        answer,
+    })
+}
+
+fn run(args: &Args) -> Result<Vec<u8>, Failure> {
+    if args.command == Command::Formats {
+        let formats: Vec<_> = Format::ALL.into_iter().map(Format::name).collect();
+        return Ok(if args.json {
+            json(&FormatsOut {
+                schema: SCHEMA,
+                command: args.command.name(),
+                formats,
+            })
+        } else {
+            formats.join("\n") + "\n"
+        }
+        .into_bytes());
+    }
+    let mut loaded = Vec::new();
+    for path in &args.files {
+        loaded.push(Loaded {
+            path: path.to_string_lossy().into_owned(),
+            profile: load(path, args.format)?,
+        });
+    }
+    if args.command == Command::Diff {
+        return diff(args, &loaded[0], &loaded[1]).map(String::into_bytes);
+    }
+    let asked = Asked::new(&loaded[0], args, &args.track, args.range)?;
+    let profile = &asked.loaded.profile;
+    let mut out = String::new();
+    match args.command {
+        Command::Summary | Command::Top => {
+            let summary = args.command == Command::Summary;
+            let limit = args.limit.unwrap_or(20);
+            let functions = query::functions(profile, &asked.costs, args.sort, summary, limit);
+            if args.json {
+                return Ok(single(args, &asked, FunctionsAnswer { functions }).into_bytes());
+            }
+            let selected = asked.head(&mut out, summary);
+            text::functions(&mut out, &functions, &selected);
+            if summary && !profile.notes().is_empty() {
+                out.push('\n');
+                for note in profile.notes() {
+                    out.push_str("Note: ");
+                    out.push_str(&text::safe(note));
+                    out.push('\n');
+                }
+            }
+        }
+        Command::Tree => {
+            let tree = query::tree(profile, &asked.costs, asked.cut(args, 64));
+            if args.json {
+                return Ok(single(args, &asked, TreeAnswer { tree }).into_bytes());
+            }
+            let selected = asked.head(&mut out, false);
+            text::tree(&mut out, &tree, &selected, args.min.unwrap_or(10_000));
+        }
+        Command::Callers => {
+            let wanted = args.function.as_deref().unwrap_or("");
+            let callers = query::callers(
+                profile,
+                &asked.costs,
+                |symbol| symbol.name.contains(wanted),
+                asked.cut(args, 8),
+            );
+            if args.json {
+                return Ok(single(args, &asked, CallersAnswer { callers }).into_bytes());
+            }
+            let selected = asked.head(&mut out, false);
+            text::callers(&mut out, &callers, &selected, args.min.unwrap_or(10_000));
+        }
+        Command::Folded => {
+            let mut bytes = Vec::new();
+            query::folded(profile, &asked.costs, &mut bytes).expect("writing to memory");
+            return Ok(bytes);
+        }
+        Command::Diff | Command::Formats | Command::Help => unreachable!("handled above"),
+    }
+    Ok(out.into_bytes())
+}
+
+/// DIFF-1 to DIFF-9
+fn diff(args: &Args, before: &Loaded, after: &Loaded) -> Result<String, Failure> {
+    let before = Asked::new(
+        before,
+        args,
+        args.before_track.as_ref().unwrap_or(&args.track),
+        args.before_range.or(args.range),
+    )?;
+    let after = Asked::new(after, args, &args.track, args.range)?;
+    let diff = query::diff(
+        before.side(),
+        after.side(),
+        &args.aliases,
+        args.diff_sort,
+        args.limit.unwrap_or(20),
+    )
+    .map_err(|error| Failure(error.to_string()))?;
+    if args.json {
+        fn side<'a>(asked: &Asked<'a>) -> SideOut<'a> {
+            SideOut {
+                recording: asked.recording(),
+                selection: asked.selected(),
+            }
+        }
+        return Ok(json(&DiffOut {
+            schema: SCHEMA,
+            command: args.command.name(),
+            before: side(&before),
+            after: side(&after),
+            diff,
+        }));
+    }
+    let mut out = String::from("Before\n");
+    let selected_before = before.head(&mut out, false);
+    out.push_str("\nAfter\n");
+    let selected_after = after.head(&mut out, false);
+    text::diff(&mut out, &diff, &selected_before, &selected_after);
+    Ok(out)
+}
+
+fn main() -> ExitCode {
+    let parsed = match args::parse(std::env::args_os().skip(1)) {
+        Ok(parsed) => parsed,
+        Err(Usage(message)) => {
+            eprintln!("ev-profiler: {message}\nTry: ev-profiler help");
+            return ExitCode::from(2);
+        }
+    };
+    let out = match parsed {
+        Parsed::Help => Ok(args::HELP.as_bytes().to_vec()),
+        Parsed::Version => Ok(format!("ev-profiler {}\n", env!("CARGO_PKG_VERSION")).into_bytes()),
+        Parsed::Run(args) => run(&args),
+    };
+    match out {
+        Ok(bytes) => {
+            // a reader that went away, such as `head`, is not a failure.
+            let _ = io::stdout().lock().write_all(&bytes);
+            ExitCode::SUCCESS
+        }
+        Err(Failure(message)) => {
+            eprintln!("ev-profiler: {message}");
+            ExitCode::from(1)
+        }
+    }
+}

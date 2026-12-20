@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "command": "formats",
+  "formats": [
+    "pprof",
+    "folded",
+    "sample",
+    "perf-script",
+    "chrome-trace",
+    "cpuprofile",
+    "firefox",
+    "speedscope",
+    "instruments"
+  ]
+}

@@ -1,0 +1,3 @@
+main.contend.func1;sync.(*Mutex).Unlock 38324111
+runtime.gcBgMarkWorker;runtime.gcMarkDone;runtime.gcMarkTermination;runtime.forEachP;runtime.systemstack;runtime.forEachP.func1;runtime.forEachPInternal;runtime.unlock 10249
+runtime.mcall;runtime.asyncPreempt2.func1;runtime.gopreempt_m;runtime.goschedImpl;runtime.schedule;runtime.findRunnable;runtime.runSafePointFn;runtime.unlock 5750

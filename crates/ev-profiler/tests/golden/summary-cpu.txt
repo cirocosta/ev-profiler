@@ -1,0 +1,33 @@
+cpu.pprof: pprof, 2 tracks, 47 functions
+
+     #  kind       unit     samples  weight  name
+     1  aggregate  samples      108     175  samples
+  >  2  aggregate  time         108  1.75 s  cpu
+
+Selection: track 2, all of it: 108 stacks, 1.75 s
+
+Functions by own cost (20 of 23)
+        own    own%      total  total%  function
+  490.00 ms  28.00%  490.00 ms  28.00%  slices.partitionOrdered[go.shape.int]  workload
+  410.00 ms  23.43%  410.00 ms  23.43%  crypto/internal/fips140/sha256.blockSHA2  workload
+  210.00 ms  12.00%  700.00 ms  40.00%  crypto/internal/fips140/sha256.(*Digest).Write  workload
+  100.00 ms   5.71%  100.00 ms   5.71%  main.fib  workload
+   90.00 ms   5.14%  660.00 ms  37.71%  crypto/internal/fips140/sha256.(*Digest).checkSum  workload
+   50.00 ms   2.86%  770.00 ms  44.00%  crypto/internal/fips140/sha256.(*Digest).Sum  workload
+   40.00 ms   2.29%  460.00 ms  26.29%  crypto/internal/fips140/sha256.block  workload
+   40.00 ms   2.29%   60.00 ms   3.43%  crypto/internal/fips140.RecordApproved  workload
+   40.00 ms   2.29%   40.00 ms   2.29%  slices.insertionSortOrdered[go.shape.int]  workload
+   40.00 ms   2.29%   40.00 ms   2.29%  crypto/internal/fips140/sha256.(*Digest).Reset  workload
+   30.00 ms   1.71%     1.01 s  57.71%  main.hash  workload
+   30.00 ms   1.71%   70.00 ms   4.00%  crypto/internal/fips140/sha256.New  workload
+   30.00 ms   1.71%   50.00 ms   2.86%  slices.medianOrdered[go.shape.int]  workload
+   30.00 ms   1.71%   30.00 ms   1.71%  runtime.memmove  workload
+   20.00 ms   1.14%   20.00 ms   1.14%  runtime.pthread_cond_signal  workload
+   20.00 ms   1.14%   20.00 ms   1.14%  slices.order2Ordered[go.shape.int]  workload
+   20.00 ms   1.14%   20.00 ms   1.14%  crypto/internal/fips140.getIndicator  workload
+   10.00 ms   0.57%  600.00 ms  34.29%  main.order  workload
+   10.00 ms   0.57%  590.00 ms  33.71%  slices.pdqsortOrdered[go.shape.int]  workload
+   10.00 ms   0.57%   10.00 ms   0.57%  internal/byteorder.BEPutUint32  workload
+
+Note: Sampled every 10000000 nanoseconds of cpu.
+Note: The profile covers 2.028 s.

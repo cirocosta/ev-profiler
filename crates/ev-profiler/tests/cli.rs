@@ -1,0 +1,349 @@
+//! The binary from the outside: exit status, the two streams, and the
+//! exact text and JSON for recordings in the repository. Rule ids are
+//! from docs/spec/cli.md.
+//!
+//! The expected outputs are files in tests/golden. To rewrite them
+//! after a deliberate change, run the tests with `UPDATE_GOLDEN=1`, read
+//! the diff, and remember JSON-OUT-2: a member that is removed, renamed
+//! or changes meaning raises `schema`.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+struct Ran {
+    status: i32,
+    out: String,
+    err: String,
+}
+
+/// Run in the directory of the Go profiles, so that paths in the output
+/// are short and the same on every machine.
+fn run_with(args: &[&str], stdin: &[u8]) -> Ran {
+    let fixtures =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ev-profile-import/tests/fixtures/pprof");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ev-profiler"))
+        .args(args)
+        .current_dir(fixtures)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(stdin).unwrap();
+    let output = child.wait_with_output().unwrap();
+    Ran {
+        status: output.status.code().unwrap(),
+        out: String::from_utf8(output.stdout).unwrap(),
+        err: String::from_utf8(output.stderr).unwrap(),
+    }
+}
+
+fn run(args: &[&str]) -> Ran {
+    run_with(args, b"")
+}
+
+/// A successful run whose standard output is the golden file `name`.
+fn golden(name: &str, args: &[&str], stdin: &[u8]) {
+    let ran = run_with(args, stdin);
+    assert_eq!((ran.status, ran.err.as_str()), (0, ""), "{args:?}");
+    // TEXT-1
+    assert!(
+        ran.out.ends_with('\n') && !ran.out.contains(" \n"),
+        "{args:?}"
+    );
+    if ran.out.starts_with('{') {
+        let value: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+        assert_eq!(value["schema"], 1, "{args:?}");
+    }
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden")
+        .join(name);
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        std::fs::write(&path, &ran.out).unwrap();
+    }
+    let expected = std::fs::read_to_string(&path).unwrap_or_default();
+    assert_eq!(
+        ran.out,
+        expected,
+        "{args:?} differs from {}",
+        path.display()
+    );
+}
+
+/// Two threads under one event, one under another, and a period column.
+const PERF: &str = "\
+main 10/10 [000] 5.000000000: 1 cycles:u:
+    1 parse (/bin/app)
+    2 main (/bin/app)
+
+main 10/10 [000] 5.001000000: 1 cycles:u:
+    3 render (/bin/app)
+    2 main (/bin/app)
+
+main 10/10 [000] 5.002500000: 1 cycles:u:
+    3 render (/bin/app)
+    2 main (/bin/app)
+
+pool 10/11 [001] 5.001500000: 1 cycles:u:
+    4 work (/bin/app)
+    5 start (/lib/libc.so.6)
+
+pool 10/11 [001] 5.003000000: 1 instructions:u:
+    4 work (/bin/app)
+    5 start (/lib/libc.so.6)
+";
+
+#[test]
+fn text_6_to_11_summary_of_a_go_cpu_profile() {
+    golden("summary-cpu.txt", &["cpu.pprof"], b"");
+    golden(
+        "summary-cpu.json",
+        &["summary", "cpu.pprof", "--json", "--limit", "3"],
+        b"",
+    );
+}
+
+#[test]
+fn text_10_top_in_another_order_on_another_track() {
+    let args = [
+        "top",
+        "allocs.pprof",
+        "--sort",
+        "total",
+        "--limit",
+        "6",
+        "--track",
+        "4",
+    ];
+    golden("top-allocs.txt", &args, b"");
+    golden("top-allocs.json", &[&args[..], &["--json"]].concat(), b"");
+}
+
+#[test]
+fn text_12_tree_cut_by_share_and_rows() {
+    let args = ["tree", "cpu.pprof", "--min", "5", "--limit", "12"];
+    golden("tree-cpu.txt", &args, b"");
+    golden("tree-cpu.json", &[&args[..], &["--json"]].concat(), b"");
+}
+
+#[test]
+fn text_13_callers_of_one_function() {
+    let args = [
+        "callers",
+        "cpu.pprof",
+        "--function",
+        "blockSHA2",
+        "--depth",
+        "4",
+    ];
+    golden("callers-cpu.txt", &args, b"");
+    golden("callers-cpu.json", &[&args[..], &["--json"]].concat(), b"");
+}
+
+#[test]
+fn diff_8_9_two_recordings_side_by_side() {
+    let args = ["diff", "mutex.pprof", "block.pprof", "--limit", "4"];
+    golden("diff-mutex-block.txt", &args, b"");
+    golden(
+        "diff-mutex-block.json",
+        &[&args[..], &["--json"]].concat(),
+        b"",
+    );
+    golden(
+        "diff-weight.txt",
+        &[
+            "diff",
+            "mutex.pprof",
+            "block.pprof",
+            "--sort",
+            "weight",
+            "--focus",
+            "sync.",
+        ],
+        b"",
+    );
+}
+
+#[test]
+fn text_14_folded_stacks_go_out_and_come_back_in() {
+    golden("folded-mutex.txt", &["folded", "mutex.pprof"], b"");
+    let folded = run(&["folded", "cpu.pprof"]).out;
+    let direct = run(&["top", "cpu.pprof", "--json", "--limit", "0"]).out;
+    let again = run_with(
+        &["top", "-", "--json", "--limit", "0", "--format", "folded"],
+        folded.as_bytes(),
+    )
+    .out;
+    let rows = |text: &str| -> Vec<(String, u64, u64)> {
+        let value: serde_json::Value = serde_json::from_str(text).unwrap();
+        value["functions"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["name"].as_str().unwrap().to_owned(),
+                    row["own"].as_u64().unwrap(),
+                    row["total"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(rows(&direct).len(), 47);
+    assert_eq!(rows(&direct), rows(&again));
+}
+
+#[test]
+fn cmd_4_pick_5_to_7_a_clocked_recording_from_standard_input() {
+    golden("summary-perf.txt", &["-"], PERF.as_bytes());
+    golden("summary-perf.json", &["-", "--json"], PERF.as_bytes());
+    golden(
+        "top-perf-range.txt",
+        &[
+            "top", "-", "--track", "all", "--range", "1ms..", "--ignore", "parse",
+        ],
+        PERF.as_bytes(),
+    );
+    golden(
+        "tree-perf.txt",
+        &["tree", "--track=1,2", "-", "--min", "0"],
+        PERF.as_bytes(),
+    );
+    golden(
+        "summary-empty.txt",
+        &["-", "--focus", "nothing"],
+        PERF.as_bytes(),
+    );
+}
+
+#[test]
+fn cmd_3_json_out_10_help_version_and_formats() {
+    let help = run(&["--help"]);
+    assert_eq!((help.status, help.err.as_str()), (0, ""));
+    assert!(
+        help.out
+            .starts_with("ev-profiler: read, query and compare profiles\n")
+    );
+    assert_eq!(run(&["help"]).out, help.out);
+    assert_eq!(run(&["top", "cpu.pprof", "-h"]).out, help.out);
+    // every option the parser knows is in the help.
+    for option in [
+        "format",
+        "track",
+        "range",
+        "focus",
+        "ignore",
+        "json",
+        "limit",
+        "sort",
+        "min",
+        "depth",
+        "function",
+        "before-track",
+        "before-range",
+        "alias",
+        "help",
+        "version",
+    ] {
+        assert!(help.out.contains(&format!("--{option}")), "{option}");
+    }
+    let version = run(&["--version"]);
+    assert_eq!(
+        version.out,
+        format!("ev-profiler {}\n", env!("CARGO_PKG_VERSION"))
+    );
+    golden("formats.txt", &["formats"], b"");
+    golden("formats.json", &["formats", "--json"], b"");
+}
+
+#[test]
+fn cmd_5_6_failures_say_one_line_and_print_nothing() {
+    for (args, status, message) in [
+        (
+            &["top"][..],
+            2,
+            "ev-profiler: top needs a file\nTry: ev-profiler help\n",
+        ),
+        (
+            &["cpu.pprof", "--wat"],
+            2,
+            "ev-profiler: unknown option --wat\nTry: ev-profiler help\n",
+        ),
+        (
+            &["missing.pprof"],
+            1,
+            "ev-profiler: missing.pprof: cannot read the recording (No such file or directory (os error 2))\n",
+        ),
+        (
+            &["cpu.pprof", "--track", "3"],
+            1,
+            "ev-profiler: cpu.pprof: track 3 is not in 1..=2\n",
+        ),
+        (
+            &["cpu.pprof", "--track", "1,2"],
+            1,
+            "ev-profiler: cpu.pprof: tracks 1 and 2 differ in kind, unit or event and cannot be added\n",
+        ),
+        (
+            &["cpu.pprof", "--range", "1..2"],
+            1,
+            "ev-profiler: cpu.pprof: a range needs a clock. No track of this recording has timestamps\n",
+        ),
+        (
+            &["cpu.pprof", "--format", "folded"],
+            1,
+            "ev-profiler: cpu.pprof: expected a UTF-8 text recording or a gzip of one\n",
+        ),
+        (
+            &["diff", "cpu.pprof", "block.pprof"],
+            1,
+            "ev-profiler: the selections count different events: cpu before, delay after\n",
+        ),
+        (
+            &["diff", "cpu.pprof", "cpu.pprof", "--alias", "nope=workload"],
+            1,
+            "ev-profiler: no function is in module nope\n",
+        ),
+    ] {
+        let ran = run(args);
+        assert_eq!(
+            (ran.status, ran.out.as_str(), ran.err.as_str()),
+            (status, "", message),
+            "{args:?}"
+        );
+    }
+    let ran = run_with(&["-", "--range", "9s.."], PERF.as_bytes());
+    assert_eq!(
+        (ran.status, ran.err.as_str()),
+        (
+            1,
+            "ev-profiler: stdin: the range is outside the recording (0..3000001 ns)\n"
+        )
+    );
+    let ran = run_with(&["-"], b"not a profile");
+    assert_eq!(ran.status, 1);
+    assert!(
+        ran.err
+            .starts_with("ev-profiler: stdin: the recording's format was not recognized.")
+    );
+    assert_eq!(ran.err.lines().count(), 1);
+}
+
+#[test]
+fn diff_1_3_a_recording_does_not_differ_from_itself() {
+    let ran = run(&[
+        "diff",
+        "cpu.pprof",
+        "cpu.pprof",
+        "--alias",
+        "workload=workload",
+    ]);
+    assert_eq!(ran.status, 0);
+    assert!(
+        ran.out
+            .ends_with("\nChange in own cost, by share (0 of 0 changed; 47 unchanged)\n"),
+        "{}",
+        ran.out
+    );
+}

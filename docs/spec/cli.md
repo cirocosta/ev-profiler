@@ -183,37 +183,44 @@ in integers and rounded half up. A part that is not zero never prints as
 **TEXT-6.** Every text output starts with the recording block:
 
 ```
-cpu.pprof: pprof, 1.75 s recorded, 2 tracks, 131 functions
+stdin: perf-script, 3.00 ms recorded, 3 tracks, 5 functions
 
-      #  kind       unit     samples     weight  name
-      1  aggregate  samples      175        175  samples
-   >  2  aggregate  time         175     1.75 s  cpu
+     #  kind    unit     samples  weight  name
+  >  1  points  samples        3       3  main 10/10  cycles:u
+     2  points  samples        1       1  pool 10/11  cycles:u
+     3  points  samples        1       1  pool 10/11  instructions:u
 ```
 
 The first line is the path as given (`-` prints as `stdin`), the format
 name, the length of the recording clock (left out when no track has a
 clock), the number of tracks and the number of distinct functions. The
-table lists every track. `>` marks the selected ones. `weight` is the
-whole track, whatever the range. When more than 12 tracks exist and the
+table lists every track. `>` marks the selected ones. `samples` is the
+number of records of the track and `weight` their sum, for the whole
+track, whatever the range. Every line of a table starts with two
+spaces, and two spaces separate its columns. When more than 12 tracks exist and the
 command is not `summary`, only the selected tracks are listed, followed
 by `(N more tracks; ev-profiler summary lists them)`.
 
 **TEXT-7.** The selection line follows after a blank line:
 
 ```
-Selection: track 2, all of it: 175 samples, 1.75 s
-Selection: tracks 1,3 from 5.00 ms to 12.00 ms: 81 samples, 3 marks, 6.10 ms
+Selection: track 2, all of it: 108 stacks, 1.75 s
+Selection: tracks 1,2 from 1.00 ms to 3.00 ms: 3 samples, 1 mark, weight 3
 ```
 
-Marks are named when there are any. With a filter, a second line says
+The records are called samples on a `points` track, intervals on an
+`intervals` track and stacks on an `aggregate` one. A weight of unit
+`samples` or `count` is introduced by the word `weight`. Marks are
+named when there are any. With a filter, a second line says
 what it kept:
 
 ```
-Filter: focus "parse", ignore "alloc": 40 of 175 samples, 22.86% of the weight
+Filter: focus "sync.": 2 of 4 stacks, 40.53% of the weight
 ```
 
 **TEXT-8.** When PICK-5 applies, the next line is
-`N more tracks measure the same: --track all`.
+`2 more tracks measure the same: --track all`, or
+`1 more track measures the same: --track all`.
 
 **TEXT-9.** A points track of unit `time` adds the line
 `Time is the statistical weight of samples, not a measured duration.`
@@ -222,9 +229,10 @@ Filter: focus "parse", ignore "alloc": 40 of 175 samples, 22.86% of the weight
 blank line:
 
 ```
-Functions by own cost (20 of 131)
-        own    own%       total  total%  function
-  490.00 ms  28.00%   490.00 ms  28.00%  slices.partitionOrdered[go.shape.int]  workload
+Functions by own cost (20 of 23)
+        own    own%      total  total%  function
+  490.00 ms  28.00%  490.00 ms  28.00%  slices.partitionOrdered[go.shape.int]  workload
+  410.00 ms  23.43%  410.00 ms  23.43%  crypto/internal/fips140/sha256.blockSHA2  workload
 ```
 
 Number columns are right-aligned and as wide as their widest cell. The
@@ -233,7 +241,9 @@ one. The heading names the order and says how many rows of how many are
 shown. `summary` always orders by own cost and lists functions with own
 cost only; `top` lists every function with a cost, in the order asked
 for. An empty selection prints `The selection holds no samples.` in
-place of the table.
+place of the table, here and in `tree` and `callers`. The examples in
+this spec are taken from the files in `crates/ev-profiler/tests/golden`,
+which pin the exact text.
 
 **TEXT-11.** `summary` ends with the notes of the recording, each as a
 line `Note: TEXT`, after a blank line. Other commands do not print
@@ -243,11 +253,15 @@ notes.
 child first (COST-4):
 
 ```
-Call tree (14 of 96 paths, down to 1% of the selection)
-      total  total%        own  function
-     1.75 s 100.00%          -  (all)
-     1.61 s  92.00%          -    runtime.main  workload
-     1.61 s  92.00%   20.00 ms      main.main  workload
+Call tree (12 of 91 paths, down to 5% of the selection)
+      total   total%        own  function
+     1.75 s  100.00%          -  (all)
+     1.71 s   97.71%          -    runtime.main  workload
+     1.71 s   97.71%          -      main.main  workload
+     1.01 s   57.71%   30.00 ms        main.hash  workload
+  600.00 ms   34.29%   10.00 ms        main.order  workload
+  590.00 ms   33.71%          -          sort.Ints  workload
+                                           (1 more, 590.00 ms)
 ```
 
 Each level indents the function by two spaces. An own cost of 0 prints
@@ -255,7 +269,10 @@ as `-`. A path is listed when its total is at least `--min` of the
 selection and its depth is at most `--depth`, up to `--limit` rows.
 Under a path whose children were left out for any of the three reasons,
 a line at child depth says `(N more, WEIGHT)`, with the number of
-children left out and their summed total.
+children left out and their summed total. The line is printed only when
+that sum is at least `--min` of the selection: what `--min` itself cut
+below one small child is in the heading's count and in JSON, not in a
+line of its own.
 
 **TEXT-13.** `callers` prints, for each starting function, the function
 and under it the chains of callers, nearest caller first:
@@ -263,9 +280,10 @@ and under it the chains of callers, nearest caller first:
 ```
 Callers (bottom-up, down to 1% of the selection)
         own    own%  function
-  490.00 ms  28.00%  slices.partitionOrdered[go.shape.int]  workload
-  490.00 ms  28.00%    slices.pdqsortOrdered[go.shape.int]  workload
-  310.00 ms  17.71%      slices.Sort[go.shape.[]int,go.shape.int]  workload
+  410.00 ms  23.43%  crypto/internal/fips140/sha256.blockSHA2  workload
+  410.00 ms  23.43%    crypto/internal/fips140/sha256.block  workload
+  410.00 ms  23.43%      crypto/internal/fips140/sha256.(*Digest).Write  workload
+                           (1 more, 410.00 ms)
 ```
 
 A row's cost is the own cost of the starting function that was observed
@@ -388,15 +406,15 @@ measure are not rows; they are counted.
 then fails with `one selection holds no samples`; `--sort weight`
 still works and share cells print `-`.
 
-**DIFF-8.** Text. After the two recording blocks and selection lines,
-labelled `Before` and `After`:
+**DIFF-8.** Text. Each side prints a line `Before` or `After`, its
+recording block and its selection lines. Then:
 
 ```
-Change in own cost, by share (12 of 87 changed; 40 unchanged)
-      before       after      change    share  function
-   120.00 ms   310.00 ms  +190.00 ms  +10.86pp  main.parse  workload
-   400.00 ms   380.00 ms   -20.00 ms   -1.14pp  main.sort  workload
-           -    80.00 ms   +80.00 ms   +4.57pp  main.cache  workload  (new)
+Change in own cost, by weight (3 of 3 changed; 4 unchanged)
+    before     after     change      share  function
+  38.32 ms         -  -38.32 ms  -100.00pp  sync.(*Mutex).Unlock  workload  (gone)
+         -  38.25 ms  +38.25 ms   +63.71pp  sync.(*Mutex).Lock  workload  (new)
+         -  21.79 ms  +21.79 ms   +36.29pp  sync.(*WaitGroup).Wait  workload  (new)
 ```
 
 A cost of 0 prints as `-`. A function with no cost at all on one side

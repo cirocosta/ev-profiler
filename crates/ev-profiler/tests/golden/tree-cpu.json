@@ -1,0 +1,233 @@
+{
+  "schema": 1,
+  "command": "tree",
+  "recording": {
+    "path": "cpu.pprof",
+    "format": "pprof",
+    "origin_ns": "0",
+    "duration_ns": 0,
+    "functions": 47,
+    "tracks": [
+      {
+        "number": 1,
+        "name": "samples",
+        "kind": "aggregate",
+        "unit": "samples",
+        "event": "samples",
+        "process": null,
+        "pid": null,
+        "tid": null,
+        "samples": 108,
+        "marks": 0,
+        "weight": 175,
+        "extent_ns": null,
+        "cpu": null
+      },
+      {
+        "number": 2,
+        "name": "cpu",
+        "kind": "aggregate",
+        "unit": "time",
+        "event": "cpu",
+        "process": null,
+        "pid": null,
+        "tid": null,
+        "samples": 108,
+        "marks": 0,
+        "weight": 1750000000,
+        "extent_ns": null,
+        "cpu": null
+      }
+    ],
+    "preferred": 2,
+    "notes": [
+      "Sampled every 10000000 nanoseconds of cpu.",
+      "The profile covers 2.028 s."
+    ]
+  },
+  "selection": {
+    "tracks": [
+      2
+    ],
+    "compatible": [],
+    "kind": "aggregate",
+    "unit": "time",
+    "event": "cpu",
+    "range": [
+      0,
+      1750000000
+    ],
+    "explicit": false,
+    "samples": 108,
+    "marks": 0,
+    "weight": 1750000000,
+    "filter": null
+  },
+  "tree": {
+    "min_weight": 87500000,
+    "depth": 64,
+    "count": 91,
+    "omitted": {
+      "count": 2,
+      "weight": 40000000
+    },
+    "rows": [
+      {
+        "name": "runtime.main",
+        "module": "workload",
+        "file": "runtime/proc.go",
+        "line": 153,
+        "depth": 0,
+        "own": 0,
+        "total": 1710000000,
+        "omitted": {
+          "count": 0,
+          "weight": 0
+        }
+      },
+      {
+        "name": "main.main",
+        "module": "workload",
+        "file": "example.com/workload/main.go",
+        "line": 80,
+        "depth": 1,
+        "own": 0,
+        "total": 1710000000,
+        "omitted": {
+          "count": 1,
+          "weight": 100000000
+        }
+      },
+      {
+        "name": "main.hash",
+        "module": "workload",
+        "file": "example.com/workload/main.go",
+        "line": 26,
+        "depth": 2,
+        "own": 30000000,
+        "total": 1010000000,
+        "omitted": {
+          "count": 0,
+          "weight": 0
+        }
+      },
+      {
+        "name": "crypto/sha256.Sum256",
+        "module": "workload",
+        "file": "crypto/sha256/sha256.go",
+        "line": 53,
+        "depth": 3,
+        "own": 0,
+        "total": 980000000,
+        "omitted": {
+          "count": 1,
+          "weight": 70000000
+        }
+      },
+      {
+        "name": "crypto/internal/fips140/sha256.(*Digest).Sum",
+        "module": "workload",
+        "file": "crypto/internal/fips140/sha256/sha256.go",
+        "line": 200,
+        "depth": 4,
+        "own": 50000000,
+        "total": 770000000,
+        "omitted": {
+          "count": 1,
+          "weight": 60000000
+        }
+      },
+      {
+        "name": "crypto/internal/fips140/sha256.(*Digest).checkSum",
+        "module": "workload",
+        "file": "crypto/internal/fips140/sha256/sha256.go",
+        "line": 211,
+        "depth": 5,
+        "own": 90000000,
+        "total": 660000000,
+        "omitted": {
+          "count": 1,
+          "weight": 10000000
+        }
+      },
+      {
+        "name": "crypto/internal/fips140/sha256.(*Digest).Write",
+        "module": "workload",
+        "file": "crypto/internal/fips140/sha256/sha256.go",
+        "line": 172,
+        "depth": 6,
+        "own": 90000000,
+        "total": 560000000,
+        "omitted": {
+          "count": 1,
+          "weight": 10000000
+        }
+      },
+      {
+        "name": "crypto/internal/fips140/sha256.block",
+        "module": "workload",
+        "file": "crypto/internal/fips140/sha256/sha256block_arm64.go",
+        "line": 23,
+        "depth": 7,
+        "own": 40000000,
+        "total": 460000000,
+        "omitted": {
+          "count": 1,
+          "weight": 10000000
+        }
+      },
+      {
+        "name": "crypto/internal/fips140/sha256.blockSHA2",
+        "module": "workload",
+        "file": "crypto/internal/fips140/sha256/sha256block_arm64.s",
+        "line": 15,
+        "depth": 8,
+        "own": 410000000,
+        "total": 410000000,
+        "omitted": {
+          "count": 0,
+          "weight": 0
+        }
+      },
+      {
+        "name": "crypto/internal/fips140/sha256.(*Digest).Write",
+        "module": "workload",
+        "file": "crypto/internal/fips140/sha256/sha256.go",
+        "line": 172,
+        "depth": 4,
+        "own": 120000000,
+        "total": 140000000,
+        "omitted": {
+          "count": 1,
+          "weight": 20000000
+        }
+      },
+      {
+        "name": "main.order",
+        "module": "workload",
+        "file": "example.com/workload/main.go",
+        "line": 35,
+        "depth": 2,
+        "own": 10000000,
+        "total": 600000000,
+        "omitted": {
+          "count": 0,
+          "weight": 0
+        }
+      },
+      {
+        "name": "sort.Ints",
+        "module": "workload",
+        "file": "sort/sort.go",
+        "line": 170,
+        "depth": 3,
+        "own": 0,
+        "total": 590000000,
+        "omitted": {
+          "count": 1,
+          "weight": 590000000
+        }
+      }
+    ]
+  }
+}

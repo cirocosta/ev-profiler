@@ -1,0 +1,15 @@
+cpu.pprof: pprof, 2 tracks, 47 functions
+
+     #  kind       unit     samples  weight  name
+     1  aggregate  samples      108     175  samples
+  >  2  aggregate  time         108  1.75 s  cpu
+
+Selection: track 2, all of it: 108 stacks, 1.75 s
+
+Callers (bottom-up, down to 1% of the selection)
+        own    own%  function
+  410.00 ms  23.43%  crypto/internal/fips140/sha256.blockSHA2  workload
+  410.00 ms  23.43%    crypto/internal/fips140/sha256.block  workload
+  410.00 ms  23.43%      crypto/internal/fips140/sha256.(*Digest).Write  workload
+  410.00 ms  23.43%        crypto/internal/fips140/sha256.(*Digest).checkSum  workload
+                             (1 more, 410.00 ms)

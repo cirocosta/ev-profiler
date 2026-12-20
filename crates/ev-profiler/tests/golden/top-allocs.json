@@ -1,0 +1,150 @@
+{
+  "schema": 1,
+  "command": "top",
+  "recording": {
+    "path": "allocs.pprof",
+    "format": "pprof",
+    "origin_ns": "0",
+    "duration_ns": 0,
+    "functions": 83,
+    "tracks": [
+      {
+        "number": 1,
+        "name": "alloc_objects",
+        "kind": "aggregate",
+        "unit": "count",
+        "event": "alloc_objects",
+        "process": null,
+        "pid": null,
+        "tid": null,
+        "samples": 39,
+        "marks": 0,
+        "weight": 3866,
+        "extent_ns": null,
+        "cpu": null
+      },
+      {
+        "number": 2,
+        "name": "alloc_space",
+        "kind": "aggregate",
+        "unit": "bytes",
+        "event": "alloc_space",
+        "process": null,
+        "pid": null,
+        "tid": null,
+        "samples": 39,
+        "marks": 0,
+        "weight": 202702020,
+        "extent_ns": null,
+        "cpu": null
+      },
+      {
+        "number": 3,
+        "name": "inuse_objects",
+        "kind": "aggregate",
+        "unit": "count",
+        "event": "inuse_objects",
+        "process": null,
+        "pid": null,
+        "tid": null,
+        "samples": 10,
+        "marks": 0,
+        "weight": 2583,
+        "extent_ns": null,
+        "cpu": null
+      },
+      {
+        "number": 4,
+        "name": "inuse_space",
+        "kind": "aggregate",
+        "unit": "bytes",
+        "event": "inuse_space",
+        "process": null,
+        "pid": null,
+        "tid": null,
+        "samples": 10,
+        "marks": 0,
+        "weight": 8254603,
+        "extent_ns": null,
+        "cpu": null
+      }
+    ],
+    "preferred": 2,
+    "notes": [
+      "Sampled every 4096 bytes of space.",
+      "39 samples carry labels. Labels are not used."
+    ]
+  },
+  "selection": {
+    "tracks": [
+      4
+    ],
+    "compatible": [],
+    "kind": "aggregate",
+    "unit": "bytes",
+    "event": "inuse_space",
+    "range": [
+      0,
+      8254603
+    ],
+    "explicit": false,
+    "samples": 10,
+    "marks": 0,
+    "weight": 8254603,
+    "filter": null
+  },
+  "functions": {
+    "sort": "total",
+    "count": 37,
+    "rows": [
+      {
+        "name": "main.allocate",
+        "module": "workload",
+        "file": "example.com/workload/main.go",
+        "line": 45,
+        "own": 8208902,
+        "total": 8208902
+      },
+      {
+        "name": "runtime.main",
+        "module": "workload",
+        "file": "runtime/proc.go",
+        "line": 153,
+        "own": 0,
+        "total": 8208902
+      },
+      {
+        "name": "main.main",
+        "module": "workload",
+        "file": "example.com/workload/main.go",
+        "line": 80,
+        "own": 0,
+        "total": 8208902
+      },
+      {
+        "name": "runtime.mallocgc",
+        "module": "workload",
+        "file": "runtime/malloc.go",
+        "line": 1067,
+        "own": 41597,
+        "total": 45701
+      },
+      {
+        "name": "runtime.newobject",
+        "module": "workload",
+        "file": "runtime/malloc.go",
+        "line": 2140,
+        "own": 0,
+        "total": 32795
+      },
+      {
+        "name": "runtime.wakep",
+        "module": "workload",
+        "file": "runtime/proc.go",
+        "line": 3227,
+        "own": 0,
+        "total": 20311
+      }
+    ]
+  }
+}

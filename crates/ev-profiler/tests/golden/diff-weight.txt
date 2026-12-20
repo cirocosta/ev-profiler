@@ -1,0 +1,27 @@
+Before
+mutex.pprof: pprof, 2 tracks, 17 functions
+
+     #  kind       unit   samples    weight  name
+     1  aggregate  count        3       778  contentions
+  >  2  aggregate  time         3  38.34 ms  delay
+
+Selection: track 2, all of it: 1 stack, 38.32 ms
+Filter: focus "sync.": 1 of 3 stacks, 99.96% of the weight
+
+After
+block.pprof: pprof, 2 tracks, 14 functions
+
+     #  kind       unit   samples     weight  name
+     1  aggregate  count        4        789  contentions
+  >  2  aggregate  time         4  148.16 ms  delay
+
+Selection: track 2, all of it: 2 stacks, 60.05 ms
+Filter: focus "sync.": 2 of 4 stacks, 40.53% of the weight
+
+The selections differ in weight (38.32 ms, 60.05 ms): share shows the mix, change shows the cost.
+
+Change in own cost, by weight (3 of 3 changed; 4 unchanged)
+    before     after     change      share  function
+  38.32 ms         -  -38.32 ms  -100.00pp  sync.(*Mutex).Unlock  workload  (gone)
+         -  38.25 ms  +38.25 ms   +63.71pp  sync.(*Mutex).Lock  workload  (new)
+         -  21.79 ms  +21.79 ms   +36.29pp  sync.(*WaitGroup).Wait  workload  (new)

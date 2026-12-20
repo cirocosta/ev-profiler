@@ -1,0 +1,17 @@
+stdin: perf-script, 3.00 ms recorded, 3 tracks, 5 functions
+
+     #  kind    unit     samples  weight  name
+  >  1  points  samples        3       3  main 10/10  cycles:u
+  >  2  points  samples        1       1  pool 10/11  cycles:u
+     3  points  samples        1       1  pool 10/11  instructions:u
+
+Selection: tracks 1,2, all of it: 4 samples, weight 4
+
+Call tree (5 of 5 paths, down to 0% of the selection)
+  total   total%  own  function
+      4  100.00%    -  (all)
+      3   75.00%    -    main  app
+      2   50.00%    2      render  app
+      1   25.00%    1      parse  app
+      1   25.00%    -    start  libc.so.6
+      1   25.00%    1      work  app

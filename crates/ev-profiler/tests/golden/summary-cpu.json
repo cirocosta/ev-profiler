@@ -1,0 +1,96 @@
+{
+  "schema": 1,
+  "command": "summary",
+  "recording": {
+    "path": "cpu.pprof",
+    "format": "pprof",
+    "origin_ns": "0",
+    "duration_ns": 0,
+    "functions": 47,
+    "tracks": [
+      {
+        "number": 1,
+        "name": "samples",
+        "kind": "aggregate",
+        "unit": "samples",
+        "event": "samples",
+        "process": null,
+        "pid": null,
+        "tid": null,
+        "samples": 108,
+        "marks": 0,
+        "weight": 175,
+        "extent_ns": null,
+        "cpu": null
+      },
+      {
+        "number": 2,
+        "name": "cpu",
+        "kind": "aggregate",
+        "unit": "time",
+        "event": "cpu",
+        "process": null,
+        "pid": null,
+        "tid": null,
+        "samples": 108,
+        "marks": 0,
+        "weight": 1750000000,
+        "extent_ns": null,
+        "cpu": null
+      }
+    ],
+    "preferred": 2,
+    "notes": [
+      "Sampled every 10000000 nanoseconds of cpu.",
+      "The profile covers 2.028 s."
+    ]
+  },
+  "selection": {
+    "tracks": [
+      2
+    ],
+    "compatible": [],
+    "kind": "aggregate",
+    "unit": "time",
+    "event": "cpu",
+    "range": [
+      0,
+      1750000000
+    ],
+    "explicit": false,
+    "samples": 108,
+    "marks": 0,
+    "weight": 1750000000,
+    "filter": null
+  },
+  "functions": {
+    "sort": "own",
+    "count": 23,
+    "rows": [
+      {
+        "name": "slices.partitionOrdered[go.shape.int]",
+        "module": "workload",
+        "file": "slices/zsortordered.go",
+        "line": 137,
+        "own": 490000000,
+        "total": 490000000
+      },
+      {
+        "name": "crypto/internal/fips140/sha256.blockSHA2",
+        "module": "workload",
+        "file": "crypto/internal/fips140/sha256/sha256block_arm64.s",
+        "line": 15,
+        "own": 410000000,
+        "total": 410000000
+      },
+      {
+        "name": "crypto/internal/fips140/sha256.(*Digest).Write",
+        "module": "workload",
+        "file": "crypto/internal/fips140/sha256/sha256.go",
+        "line": 172,
+        "own": 210000000,
+        "total": 700000000
+      }
+    ]
+  }
+}

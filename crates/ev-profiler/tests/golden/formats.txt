@@ -1,0 +1,9 @@
+pprof
+folded
+sample
+perf-script
+chrome-trace
+cpuprofile
+firefox
+speedscope
+instruments

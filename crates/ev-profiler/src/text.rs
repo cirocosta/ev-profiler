@@ -1,0 +1,603 @@
+//! The human form. Rules are TEXT-n and DIFF-8 in docs/spec/cli.md.
+//! Everything here renders a value of `ev_profile::query`; nothing is
+//! computed from the profile, so text and JSON cannot disagree.
+
+use ev_profile::query::{
+    CallerRows, Diff, DiffSort, Function, Functions, Omitted, Recording, Selected, Status, Tree,
+    share_change,
+};
+use ev_profile::{Kind, Sort, Unit};
+use std::fmt::Write as _;
+
+/// TEXT-2: a name from a recording, made safe to print on one line.
+pub fn safe(name: &str) -> String {
+    name.chars()
+        .map(|c| match c {
+            '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => {
+                '\u{FFFD}'
+            }
+            c if c.is_control() => '\u{FFFD}',
+            c => c,
+        })
+        .collect()
+}
+
+/// `value / unit` with two decimals, rounded half up, as hundredths.
+fn hundredths(value: u64, unit: u64) -> u128 {
+    (u128::from(value) * 100 + u128::from(unit) / 2) / u128::from(unit)
+}
+
+/// TEXT-4: the largest unit that leaves a whole part below `step`.
+fn scaled(value: u64, step: u64, units: [&str; 4]) -> String {
+    if value < step {
+        return format!("{value} {}", units[0]);
+    }
+    let mut unit = step;
+    let mut name = 1;
+    // rounding can reach the next unit: 999.999 ms is 1.00 s.
+    while name < 3 && hundredths(value, unit) >= u128::from(step) * 100 {
+        unit *= step;
+        name += 1;
+    }
+    let h = hundredths(value, unit);
+    format!("{}.{:02} {}", h / 100, h % 100, units[name])
+}
+
+pub fn time(ns: u64) -> String {
+    scaled(ns, 1000, ["ns", "us", "ms", "s"])
+}
+
+/// TEXT-3, TEXT-4: a weight in its unit.
+pub fn weight(unit: Unit, value: u64) -> String {
+    match unit {
+        Unit::Time => time(value),
+        Unit::Bytes => scaled(value, 1024, ["B", "KiB", "MiB", "GiB"]),
+        Unit::Samples | Unit::Count => value.to_string(),
+    }
+}
+
+/// TEXT-5
+pub fn share(part: u64, whole: u64) -> String {
+    if whole == 0 {
+        return "-".to_owned();
+    }
+    let (part_wide, whole_wide) = (u128::from(part), u128::from(whole));
+    let h = (part_wide * 10_000 + whole_wide / 2) / whole_wide;
+    match h {
+        0 if part != 0 => "<0.01%".to_owned(),
+        10_000 if part < whole => "99.99%".to_owned(),
+        h => format!("{}.{:02}%", h / 100, h % 100),
+    }
+}
+
+/// TEXT-3
+fn count(n: usize, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
+/// Rows of cells. Every column is as wide as its widest cell; the last
+/// is left as it is, so no line ends in spaces (TEXT-1).
+struct Table {
+    /// one flag per column but the last: right-aligned.
+    right: Vec<bool>,
+    rows: Vec<Vec<String>>,
+}
+
+impl Table {
+    fn new(right: &[bool], header: &[&str]) -> Self {
+        Self {
+            right: right.to_vec(),
+            rows: vec![header.iter().map(|&cell| cell.to_owned()).collect()],
+        }
+    }
+
+    fn row(&mut self, cells: Vec<String>) {
+        self.rows.push(cells);
+    }
+
+    fn render(&self, out: &mut String) {
+        let width = |column: usize| {
+            self.rows
+                .iter()
+                .map(|row| row[column].chars().count())
+                .max()
+                .unwrap_or(0)
+        };
+        let widths: Vec<usize> = (0..self.right.len()).map(width).collect();
+        for row in &self.rows {
+            let mut line = String::new();
+            for (cell, (&width, &right)) in row.iter().zip(widths.iter().zip(&self.right)) {
+                let pad = " ".repeat(width - cell.chars().count());
+                let _ = if right {
+                    write!(line, "  {pad}{cell}")
+                } else {
+                    write!(line, "  {cell}{pad}")
+                };
+            }
+            let _ = write!(line, "  {}", row[self.right.len()]);
+            out.push_str(line.trim_end());
+            out.push('\n');
+        }
+    }
+}
+
+/// TEXT-10: a name and, when there is one, its module.
+fn function(function: &Function<'_>) -> String {
+    if function.module.is_empty() {
+        safe(function.name)
+    } else {
+        format!("{}  {}", safe(function.name), safe(function.module))
+    }
+}
+
+fn numbers(tracks: &[usize]) -> String {
+    let list: Vec<String> = tracks.iter().map(ToString::to_string).collect();
+    format!(
+        "track{} {}",
+        if tracks.len() == 1 { "" } else { "s" },
+        list.join(",")
+    )
+}
+
+/// TEXT-6. `all` lists every track, however many there are.
+pub fn recording(out: &mut String, recording: &Recording<'_>, selected: &[usize], all: bool) {
+    let path = if recording.path == "-" {
+        "stdin"
+    } else {
+        recording.path
+    };
+    let _ = write!(out, "{}: {}", safe(path), recording.format);
+    if recording.duration_ns != 0 {
+        let _ = write!(out, ", {} recorded", time(recording.duration_ns));
+    }
+    let _ = writeln!(
+        out,
+        ", {}, {}\n",
+        count(recording.tracks.len(), "track"),
+        count(recording.functions, "function")
+    );
+    let listed = all || recording.tracks.len() <= 12;
+    let mut table = Table::new(
+        &[false, true, false, false, true, true],
+        &["", "#", "kind", "unit", "samples", "weight", "name"],
+    );
+    for track in &recording.tracks {
+        let chosen = selected.contains(&track.number);
+        if !listed && !chosen {
+            continue;
+        }
+        table.row(vec![
+            if chosen { ">" } else { "" }.to_owned(),
+            track.number.to_string(),
+            track.kind.to_string(),
+            track.unit.to_string(),
+            track.samples.to_string(),
+            weight(track.unit, track.weight),
+            safe(track.name),
+        ]);
+    }
+    table.render(out);
+    if !listed {
+        let hidden = recording.tracks.len() - selected.len();
+        let _ = writeln!(
+            out,
+            "  ({hidden} more tracks; ev-profiler summary lists them)"
+        );
+    }
+}
+
+/// TEXT-7 to TEXT-9
+pub fn selection(out: &mut String, selected: &Selected<'_>) {
+    let _ = write!(out, "Selection: {}", numbers(&selected.tracks));
+    if selected.explicit {
+        let [start, end] = selected.range;
+        let _ = write!(out, " from {} to {}", time(start), time(end));
+    } else {
+        out.push_str(", all of it");
+    }
+    let noun = match selected.kind {
+        Kind::Points => "sample",
+        Kind::Intervals => "interval",
+        Kind::Aggregate => "stack",
+    };
+    let _ = write!(out, ": {}", count(selected.samples, noun));
+    if selected.marks != 0 {
+        let _ = write!(out, ", {}", count(selected.marks, "mark"));
+    }
+    let total = weight(selected.unit, selected.weight);
+    let _ = match selected.unit {
+        Unit::Time | Unit::Bytes => writeln!(out, ", {total}"),
+        Unit::Samples | Unit::Count => writeln!(out, ", weight {total}"),
+    };
+    if let Some(filter) = &selected.filter {
+        let mut parts = Vec::new();
+        if let Some(text) = filter.focus {
+            parts.push(format!("focus \"{}\"", safe(text)));
+        }
+        if let Some(text) = filter.ignore {
+            parts.push(format!("ignore \"{}\"", safe(text)));
+        }
+        let _ = writeln!(
+            out,
+            "Filter: {}: {} of {}, {} of the weight",
+            parts.join(", "),
+            selected.samples,
+            count(filter.samples, noun),
+            share(selected.weight, filter.weight)
+        );
+    }
+    if selected.default && !selected.compatible.is_empty() {
+        let _ = writeln!(
+            out,
+            "{} measure{} the same: --track all",
+            count(selected.compatible.len(), "more track"),
+            if selected.compatible.len() == 1 {
+                "s"
+            } else {
+                ""
+            }
+        );
+    }
+    if selected.kind == Kind::Points && selected.unit == Unit::Time {
+        out.push_str("Time is the statistical weight of samples, not a measured duration.\n");
+    }
+}
+
+/// TEXT-10
+pub fn functions(out: &mut String, list: &Functions<'_>, selected: &Selected<'_>) {
+    if selected.weight == 0 {
+        out.push_str("\nThe selection holds no samples.\n");
+        return;
+    }
+    let order = match list.sort {
+        Sort::Own => "own cost",
+        Sort::Total => "total cost",
+        Sort::Name => "name",
+    };
+    let _ = writeln!(
+        out,
+        "\nFunctions by {order} ({} of {})",
+        list.rows.len(),
+        list.count
+    );
+    let mut table = Table::new(&[true; 4], &["own", "own%", "total", "total%", "function"]);
+    for row in &list.rows {
+        table.row(vec![
+            weight(selected.unit, row.own),
+            share(row.own, selected.weight),
+            weight(selected.unit, row.total),
+            share(row.total, selected.weight),
+            function(&row.function),
+        ]);
+    }
+    table.render(out);
+}
+
+/// The cells of a row that only says what was left out. TEXT-12: said
+/// only when it adds up to something `--min` would have shown.
+fn omitted(
+    unit: Unit,
+    depth: usize,
+    left: Omitted,
+    min_weight: u64,
+    columns: usize,
+) -> Option<Vec<String>> {
+    (left.count != 0 && left.weight >= min_weight).then(|| {
+        let mut cells = vec![String::new(); columns];
+        cells.push(format!(
+            "{}({} more, {})",
+            "  ".repeat(depth),
+            left.count,
+            weight(unit, left.weight)
+        ));
+        cells
+    })
+}
+
+fn or_dash(unit: Unit, value: u64) -> String {
+    if value == 0 {
+        "-".to_owned()
+    } else {
+        weight(unit, value)
+    }
+}
+
+/// The share that `--min` stands for, as it was typed.
+fn min(millionths: u32) -> String {
+    let text = format!("{}.{:04}", millionths / 10_000, millionths % 10_000);
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// Print rows in depth-first order, each followed, once its subtree is
+/// done, by the line that says what was left out under it.
+fn nested<R>(
+    table: &mut Table,
+    rows: &[R],
+    top: Omitted,
+    shift: usize,
+    row: impl Fn(&R) -> (usize, Omitted, Vec<String>),
+    left: impl Fn(usize, Omitted) -> Option<Vec<String>>,
+) {
+    // rows whose subtree is still open, with what they left out.
+    let mut open: Vec<(usize, Omitted)> = Vec::new();
+    let close = |table: &mut Table, open: &mut Vec<(usize, Omitted)>, down_to: usize| {
+        while open.last().is_some_and(|&(depth, _)| depth >= down_to) {
+            let (depth, omitted) = open.pop().expect("checked");
+            if let Some(cells) = left(depth + 1 + shift, omitted) {
+                table.row(cells);
+            }
+        }
+    };
+    for item in rows {
+        let (depth, omitted, cells) = row(item);
+        close(table, &mut open, depth);
+        table.row(cells);
+        open.push((depth, omitted));
+    }
+    close(table, &mut open, 0);
+    if let Some(cells) = left(shift, top) {
+        table.row(cells);
+    }
+}
+
+/// TEXT-12
+pub fn tree(out: &mut String, tree: &Tree<'_>, selected: &Selected<'_>, millionths: u32) {
+    if selected.weight == 0 {
+        out.push_str("\nThe selection holds no samples.\n");
+        return;
+    }
+    let unit = selected.unit;
+    let _ = writeln!(
+        out,
+        "\nCall tree ({} of {}, down to {}% of the selection)",
+        tree.rows.len(),
+        count(tree.count, "path"),
+        min(millionths)
+    );
+    let mut table = Table::new(&[true; 3], &["total", "total%", "own", "function"]);
+    table.row(vec![
+        weight(unit, selected.weight),
+        share(selected.weight, selected.weight),
+        "-".to_owned(),
+        "(all)".to_owned(),
+    ]);
+    nested(
+        &mut table,
+        &tree.rows,
+        tree.omitted,
+        1,
+        |row| {
+            let cells = vec![
+                weight(unit, row.total),
+                share(row.total, selected.weight),
+                or_dash(unit, row.own),
+                format!("{}{}", "  ".repeat(row.depth + 1), function(&row.function)),
+            ];
+            (row.depth, row.omitted, cells)
+        },
+        |depth, left| omitted(unit, depth, left, tree.min_weight, 3),
+    );
+    table.render(out);
+}
+
+/// TEXT-13
+pub fn callers(out: &mut String, list: &CallerRows<'_>, selected: &Selected<'_>, millionths: u32) {
+    if selected.weight == 0 {
+        out.push_str("\nThe selection holds no samples.\n");
+        return;
+    }
+    let unit = selected.unit;
+    let _ = writeln!(
+        out,
+        "\nCallers (bottom-up, down to {}% of the selection)",
+        min(millionths)
+    );
+    if list.rows.is_empty() && list.omitted.count == 0 {
+        out.push_str("No function with a cost of its own matches.\n");
+        return;
+    }
+    let mut table = Table::new(&[true; 2], &["own", "own%", "function"]);
+    nested(
+        &mut table,
+        &list.rows,
+        list.omitted,
+        0,
+        |row| {
+            let cells = vec![
+                weight(unit, row.weight),
+                share(row.weight, selected.weight),
+                format!("{}{}", "  ".repeat(row.depth), function(&row.function)),
+            ];
+            (row.depth, row.omitted, cells)
+        },
+        |depth, left| omitted(unit, depth, left, list.min_weight, 2),
+    );
+    table.render(out);
+}
+
+/// DIFF-8: a share change in percentage points, from its numerator
+/// over the product of the two selection weights.
+fn points(grew: bool, size: u128, whole: u128) -> String {
+    let sign = if grew { '+' } else { '-' };
+    // weights near the 64-bit limit: give up digits, never the sign.
+    let (size, whole) = if size.leading_zeros() < 14 {
+        (size >> 14, (whole >> 14).max(1))
+    } else {
+        (size, whole)
+    };
+    let h = (size * 10_000 + whole / 2) / whole;
+    match (size, h) {
+        (0, _) => "0.00pp".to_owned(),
+        (_, 0) => format!("{sign}<0.01pp"),
+        (_, h) => format!("{sign}{}.{:02}pp", h / 100, h % 100),
+    }
+}
+
+/// DIFF-8
+pub fn diff(out: &mut String, diff: &Diff<'_>, before: &Selected<'_>, after: &Selected<'_>) {
+    let unit = after.unit;
+    let (whole_b, whole_a) = (before.weight, after.weight);
+    if whole_b.abs_diff(whole_a) > whole_b.max(whole_a) / 10 {
+        let _ = writeln!(
+            out,
+            "\nThe selections differ in weight ({}, {}): share shows the mix, change shows the cost.",
+            weight(unit, whole_b),
+            weight(unit, whole_a)
+        );
+    }
+    let measure = match diff.sort {
+        DiffSort::Share => "share",
+        DiffSort::Weight => "weight",
+    };
+    let _ = writeln!(
+        out,
+        "\nChange in own cost, by {measure} ({} of {} changed; {} unchanged)",
+        diff.rows.len(),
+        diff.changed,
+        diff.unchanged
+    );
+    if diff.rows.is_empty() {
+        return;
+    }
+    let mut table = Table::new(
+        &[true; 4],
+        &["before", "after", "change", "share", "function"],
+    );
+    for row in &diff.rows {
+        let (b, a) = (row.before.own, row.after.own);
+        let change = match a.cmp(&b) {
+            std::cmp::Ordering::Equal => "0".to_owned(),
+            std::cmp::Ordering::Greater => format!("+{}", weight(unit, a - b)),
+            std::cmp::Ordering::Less => format!("-{}", weight(unit, b - a)),
+        };
+        let share = if whole_b == 0 || whole_a == 0 {
+            "-".to_owned()
+        } else {
+            let (grew, size) = share_change(b, whole_b, a, whole_a);
+            points(grew, size, u128::from(whole_b) * u128::from(whole_a))
+        };
+        let mut name = if row.module.is_empty() {
+            safe(row.name)
+        } else {
+            format!("{}  {}", safe(row.name), safe(row.module))
+        };
+        match row.status {
+            Status::New => name.push_str("  (new)"),
+            Status::Gone => name.push_str("  (gone)"),
+            Status::Changed => {}
+        }
+        table.row(vec![
+            or_dash(unit, b),
+            or_dash(unit, a),
+            change,
+            share,
+            name,
+        ]);
+    }
+    table.render(out);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_2_names_cannot_break_a_line_or_reorder_it() {
+        assert_eq!(safe("a\tb\nc\u{1b}[31m"), "a\u{FFFD}b\u{FFFD}c\u{FFFD}[31m");
+        assert_eq!(
+            safe("x\u{202E}y\u{2066}z\u{200F}"),
+            "x\u{FFFD}y\u{FFFD}z\u{FFFD}"
+        );
+        assert_eq!(safe("函数 λ <T as U>::f"), "函数 λ <T as U>::f");
+    }
+
+    #[test]
+    fn text_4_weights_use_the_largest_unit_with_a_whole_part() {
+        for (ns, text) in [
+            (0, "0 ns"),
+            (999, "999 ns"),
+            (1_000, "1.00 us"),
+            (1_005, "1.01 us"),
+            (1_004, "1.00 us"),
+            (999_994, "999.99 us"),
+            (999_995, "1.00 ms"),
+            (1_750_000_000, "1.75 s"),
+            (999_999_999, "1.00 s"),
+            (3_600_000_000_000, "3600.00 s"),
+            (u64::MAX, "18446744073.71 s"),
+        ] {
+            assert_eq!(time(ns), text, "{ns}");
+        }
+        for (bytes, text) in [
+            (1023, "1023 B"),
+            (1024, "1.00 KiB"),
+            (1536, "1.50 KiB"),
+            (202_702_020, "193.31 MiB"),
+            (1_048_575, "1.00 MiB"),
+            (5 << 30, "5.00 GiB"),
+            (5 << 40, "5120.00 GiB"),
+        ] {
+            assert_eq!(weight(Unit::Bytes, bytes), text, "{bytes}");
+        }
+        assert_eq!(weight(Unit::Samples, 1_234_567), "1234567");
+        assert_eq!(weight(Unit::Count, 0), "0");
+    }
+
+    #[test]
+    fn text_5_a_share_is_never_rounded_to_none_or_to_all() {
+        for (part, whole, text) in [
+            (0, 7, "0.00%"),
+            (7, 7, "100.00%"),
+            (3, 7, "42.86%"),
+            (1, 7, "14.29%"),
+            (1, 8, "12.50%"),
+            (1, 800, "0.13%"),
+            (1, 20_000, "0.01%"),
+            (1, 20_001, "<0.01%"),
+            (1, u64::MAX, "<0.01%"),
+            (19_999, 20_000, "99.99%"),
+            (u64::MAX - 1, u64::MAX, "99.99%"),
+            (u64::MAX, u64::MAX, "100.00%"),
+            (5, 0, "-"),
+            (0, 0, "-"),
+        ] {
+            assert_eq!(share(part, whole), text, "{part}/{whole}");
+        }
+    }
+
+    #[test]
+    fn diff_8_a_change_in_share_keeps_its_sign_at_any_size() {
+        assert_eq!(points(true, 1086, 10_000), "+10.86pp");
+        assert_eq!(points(false, 1, 100), "-1.00pp");
+        assert_eq!(points(true, 1, 1_000_000), "+<0.01pp");
+        assert_eq!(points(false, 1, 1_000_000), "-<0.01pp");
+        assert_eq!(points(true, 0, 5), "0.00pp");
+        let whole = u128::from(u64::MAX) * u128::from(u64::MAX);
+        assert_eq!(points(false, whole, whole), "-100.00pp");
+        assert_eq!(points(true, whole / 3, whole), "+33.33pp");
+    }
+
+    #[test]
+    fn text_1_3_tables_align_and_leave_no_trailing_space() {
+        let mut table = Table::new(&[true, false], &["n", "kind", "name"]);
+        table.row(vec!["100".into(), "a".into(), String::new()]);
+        table.row(vec!["7".into(), "long".into(), "x  y".into()]);
+        let mut out = String::new();
+        table.render(&mut out);
+        assert_eq!(out, "    n  kind  name\n  100  a\n    7  long  x  y\n");
+        assert_eq!(
+            (count(1, "track"), count(0, "track"), count(2, "mark")),
+            ("1 track".into(), "0 tracks".into(), "2 marks".into())
+        );
+        assert_eq!(
+            (min(10_000), min(25_000), min(1), min(0), min(1_000_000)),
+            (
+                "1".into(),
+                "2.5".into(),
+                "0.0001".into(),
+                "0".into(),
+                "100".into()
+            )
+        );
+    }
+}

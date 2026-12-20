@@ -1,0 +1,19 @@
+[package]
+name = "ev-profiler"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "read, query and compare profiles from the command line"
+
+[[bin]]
+name = "ev-profiler"
+doctest = false
+
+[dependencies]
+ev-profile = { workspace = true }
+ev-profile-import = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

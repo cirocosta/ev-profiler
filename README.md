@@ -4,10 +4,38 @@ A profiler for people who are deep into performance work. Record with the
 system's recorder, open any common profile format, ask precise questions
 from the command line, and explore the recording in a window.
 
-The project is at its start. Read the [charter](docs/charter.md) for the
-goal, the decisions behind it and the milestones. Behavior specs live in
-[docs/spec](docs/spec).
+The project is at its start: the headless core is being built. Read the
+[charter](docs/charter.md) for the goal, the decisions behind it and the
+milestones. Behavior specs live in [docs/spec](docs/spec).
+
+## Use
+
+```sh
+cargo run -p ev-profiler -- cpu.pprof            # what was recorded, and the hottest functions
+cargo run -p ev-profiler -- tree cpu.pprof       # the call tree, heaviest first
+cargo run -p ev-profiler -- callers cpu.pprof    # who calls the hot functions
+cargo run -p ev-profiler -- diff before after    # what changed between two recordings
+cargo run -p ev-profiler -- help
+```
+
+Every command prints text for a person, or with `--json` exact integers
+for a program. Both come from the same selection: `--track`, `--range`,
+`--focus`, `--ignore`. The rules are in
+[docs/spec/cli.md](docs/spec/cli.md).
+
+Formats that are read today: Go pprof, folded stacks, macOS `sample`,
+Linux `perf script`. Gzip is read as is. Chrome traces, V8 CPU
+profiles, Firefox Profiler and Samply profiles, speedscope and
+Instruments exports are being written.
+
+## Work on it
 
 ```sh
 make check   # format, lints, rustdoc and tests
 ```
+
+| Crate | Holds |
+| --- | --- |
+| `ev-profile` | the model, selections, costs, and the answers that are printed |
+| `ev-profile-import` | one decoder per format, detection, gzip |
+| `ev-profiler` | the command line |
