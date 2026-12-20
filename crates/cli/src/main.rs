@@ -515,11 +515,23 @@ fn record(
         timeout: Duration::from_secs(120),
         max_bytes: MAX_BYTES,
     };
-    let bytes = perf::record(dir, program, args, bounds).map_err(|e| match e {
+    let output = perf::record(dir, program, args, bounds).map_err(|e| match e {
         RecordError::Directory(_) | RecordError::Start(_) => at(dir, e),
         _ if raw.is_file() => at(&raw, e),
         _ => at(dir, e),
     })?;
+    match output.stderr {
+        Some(tail) if !tail.is_empty() => {
+            eprintln!(
+                "ev-profiler: perf script stderr (last {} bytes): {}",
+                tail.len(),
+                text::sanitize(String::from_utf8_lossy(&tail).trim())
+            );
+        }
+        None => eprintln!("ev-profiler: perf script diagnostics unavailable"),
+        Some(_) => {}
+    }
+    let bytes = output.stdout;
     let profile = evp_import::decode_as(Format::PerfScript, &bytes, evp_import::Limits::default())
         .map_err(|e| at(&raw, e))?;
     let n = profile

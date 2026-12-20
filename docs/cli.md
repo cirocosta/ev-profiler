@@ -66,6 +66,11 @@ standard error covers every track. `top` by itself selects one track.
 The export uses nanosecond times and includes CPU IDs. It leaves Rust
 demangling to the reader and skips inline expansion.
 
+Even a successful export can report lost events or invalid callchains.
+The CLI shows the last 64 KiB of export diagnostics on standard error
+and keeps them out of the sample file. A quiet export does not establish
+that every event was captured.
+
 A nonzero recorder or workload status stops the command before
 export. An export that fails, exceeds 120 seconds or 256 MiB, contains
 no samples or fails to decode also gives exit status 1. Any raw file

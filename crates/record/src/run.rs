@@ -143,6 +143,23 @@ fn tail(mut stream: impl Read) -> Vec<u8> {
 /// Run `command` with no standard input and give its standard output.
 /// The child is killed and reaped on every way out but success.
 pub fn capture(command: &mut Command, bounds: Bounds) -> Result<Vec<u8>, RunError> {
+    run(command, bounds, false).map(|output| output.stdout)
+}
+
+/// Standard output and the optional tail of standard error.
+#[derive(Debug)]
+pub struct Captured {
+    pub stdout: Vec<u8>,
+    /// absent when the diagnostic stream did not close in time or
+    /// when the caller requested only standard output.
+    pub stderr: Option<Vec<u8>>,
+}
+
+pub(crate) fn run(
+    command: &mut Command,
+    bounds: Bounds,
+    diagnostics_requested: bool,
+) -> Result<Captured, RunError> {
     let deadline = Instant::now() + bounds.timeout;
     let child = command
         .stdin(Stdio::null())
@@ -182,10 +199,20 @@ pub fn capture(command: &mut Command, bounds: Bounds) -> Result<Vec<u8>, RunErro
         }
         thread::sleep(EXIT_POLL);
     };
+    // a descendant may still own stderr. diagnostics share the same
+    // deadline as stdout and the process itself.
+    let diagnostics = || complaint.recv_timeout(COMPLAINT_WAIT.min(left())).ok();
     if status.success() {
-        return Ok(output.bytes);
+        return Ok(Captured {
+            stdout: output.bytes,
+            stderr: if diagnostics_requested {
+                diagnostics()
+            } else {
+                None
+            },
+        });
     }
-    let text = complaint.recv_timeout(COMPLAINT_WAIT).unwrap_or_default();
+    let text = diagnostics().unwrap_or_default();
     Err(RunError::Failed {
         status,
         complaint: last_line(&text),
@@ -289,6 +316,24 @@ mod tests {
             error.to_string().starts_with("failed (signal: 9"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn diagnostics_are_bounded_even_on_success() {
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            "head -c 300000 /dev/zero >&2; printf lost >&2; printf ok",
+        ]);
+        let bounds = Bounds {
+            timeout: LONG,
+            max_bytes: 2,
+        };
+        let output = run(&mut command, bounds, true).unwrap();
+        assert_eq!(output.stdout, b"ok");
+        let tail = output.stderr.unwrap();
+        assert_eq!(tail.len(), MAX_COMPLAINT);
+        assert!(tail.ends_with(b"lost"));
     }
 
     #[test]

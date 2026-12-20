@@ -647,6 +647,23 @@ fn recording_requires_an_explicit_launch_boundary() {
 }
 
 #[cfg(target_os = "linux")]
+fn check_diagnostics(warning: std::process::Output, dir: &std::path::Path, file: &std::path::Path) {
+    use std::fs;
+    let message = String::from_utf8(warning.stderr).unwrap();
+    assert!(warning.status.success(), "{message}");
+    assert!(
+        message.contains("lost chunks") && message.contains("invalid callchain"),
+        "{message}"
+    );
+    assert!(!message.contains('\x1b'));
+    assert_eq!(fs::read(dir.join("warning/perf.data")).unwrap(), b"raw");
+    assert_eq!(
+        fs::read(dir.join("warning/samples.perf")).unwrap(),
+        fs::read(file).unwrap()
+    );
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn record_launches_once_and_keeps_the_raw_capture_on_failure() {
     use std::ffi::OsStr;
@@ -694,6 +711,9 @@ if [ "$1" = record ]; then
     exit 0
 fi
 test "$1" = script
+if [ "$MODE" = warning ]; then
+    printf 'lost chunks\ninvalid callchain\033[31m\n' >&2
+fi
 case "$MODE" in
     empty) exit 0 ;;
     malformed) echo invalid ;;
@@ -715,6 +735,7 @@ esac
     let file = folder.join("samples.perf");
     let top = run(&["top", file.to_str().unwrap(), "--track", "all"]);
     assert!(top.out.contains("2 samples"), "{}", top.out);
+    check_diagnostics(launch("warning", "warning"), &dir, &file);
     let again = launch("my run", "");
     assert_eq!(again.status.code(), Some(1));
     assert_eq!(again.stdout, b"");

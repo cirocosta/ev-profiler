@@ -2,7 +2,7 @@
 //! Only the export is subject to a timeout. The command runs on the
 //! caller's streams for as long as it needs.
 
-use crate::run::{Bounds, RunError, capture};
+use crate::run::{Bounds, Captured, RunError, run as capture_output};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::DirBuilder;
@@ -45,14 +45,14 @@ impl std::error::Error for RecordError {
 }
 
 /// Record one command into a new private directory. Keep any `perf.data`
-/// that perf creates, including on export failure. The returned bytes
+/// that perf creates, including on export failure. The returned stdout bytes
 /// still need to be decoded as perf-script.
 pub fn record(
     dir: &Path,
     program: &OsStr,
     args: &[OsString],
     bounds: Bounds,
-) -> Result<Vec<u8>, RecordError> {
+) -> Result<Captured, RecordError> {
     run(OsStr::new("perf"), dir, program, args, bounds)
 }
 
@@ -62,7 +62,7 @@ fn run(
     program: &OsStr,
     args: &[OsString],
     bounds: Bounds,
-) -> Result<Vec<u8>, RecordError> {
+) -> Result<Captured, RecordError> {
     // perf can rename an existing capture to perf.data.old. Never
     // give it an existing destination. Keep the command's cwd intact.
     let dir = std::path::absolute(dir).map_err(RecordError::Directory)?;
@@ -93,14 +93,14 @@ fn run(
         .args(["script", "--ns", "--no-inline", "--no-demangle", "-F"])
         .args(["comm,pid,tid,cpu,time,event,ip,sym,dso", "-i"])
         .arg(&raw);
-    let text = capture(&mut script, bounds).map_err(RecordError::Export)?;
-    if text.split(|b| *b == b'\n').all(|line| {
+    let output = capture_output(&mut script, bounds, true).map_err(RecordError::Export)?;
+    if output.stdout.split(|b| *b == b'\n').all(|line| {
         let line = line.trim_ascii_start();
         line.is_empty() || line.starts_with(b"#")
     }) {
         return Err(RecordError::Empty);
     }
-    Ok(text)
+    Ok(output)
 }
 
 #[cfg(test)]
