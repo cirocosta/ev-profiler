@@ -1,0 +1,215 @@
+# The profile model
+
+What a recording becomes once it is read, and what can be asked of it.
+Rules carry ids so tests can cite them. `ev-profile` implements this file.
+
+## Vocabulary
+
+| Term | Meaning |
+| --- | --- |
+| Profile | One recording: symbols, call paths, tracks, a clock, notes. Immutable once built. |
+| Symbol | A function or named event: `name`, `module`, `file`, `line`. |
+| Call path | A chain of symbols from the outermost caller to a leaf. Paths are interned as a tree: a path is its parent path plus one symbol. |
+| Track | One series of measurements: a thread, an event lane, or one value type of a profile. |
+| Sample | One measurement on a track: a position, a weight, a call path. |
+| Mark | A named instant on a timed track. It has no weight. |
+| Note | A sentence for the reader about how the recording was read. |
+| Tick | One nanosecond on the recording clock, counted from the origin. |
+
+## Symbols
+
+- **SYM-1** A symbol is identified by all four fields together. Two symbols
+  with the same name in different modules, files or lines are distinct.
+- **SYM-2** `name` is not empty after trimming. `module` and `file` may be
+  empty and `line` may be 0. Each means "not known".
+- **SYM-3** `module` is the unit of code the symbol belongs to: a binary
+  image, a library, a script, or an event category. `file` and `line`
+  locate the definition of the function, not the line that was running.
+- **SYM-4** An importer may give a symbol a private discriminator so that
+  two source files with the same display path stay distinct within one
+  import. The discriminator is not part of the finished profile.
+- **SYM-5** Names are stored as given. Demangling is the importer's job
+  and happens before the name is interned, so two mangled names that
+  demangle to the same text are one symbol.
+
+## Call paths
+
+- **PATH-1** The root path is empty and has depth 0. Every other path has
+  a parent and one symbol, and depth = parent depth + 1.
+- **PATH-2** Interning the same parent and symbol twice returns the same
+  path. A path's id is larger than its parent's id.
+- **PATH-3** Recursion is kept. `a > a` and `a` are different paths.
+- **PATH-4** Depth is limited (default 1024). Extending a path at the
+  limit is an error.
+
+## Tracks
+
+A track has a name, a kind, a unit and optionally an event.
+
+| Kind | A sample means | Position | Weight |
+| --- | --- | --- | --- |
+| `intervals` | The leaf of this path ran exclusively for this span. | Start tick. | Length in ticks. |
+| `points` | This path was observed at this instant. | The tick. | Statistical cost in the track's unit. |
+| `aggregate` | This path accumulated this much. There is no clock. | Sum of earlier weights, in input order. | Cost in the track's unit. |
+
+| Unit | Weight is |
+| --- | --- |
+| `time` | Nanoseconds. |
+| `samples` | Observations. |
+| `bytes` | Bytes. |
+| `count` | Occurrences of something else, such as objects or events. |
+
+- **TRACK-1** An `intervals` track has unit `time`.
+- **TRACK-2** A track's name is not empty after trimming.
+- **TRACK-3** The event names what a hardware or software counter
+  counted, with its modifiers, such as `cycles:u`. Tracks with different
+  events never mix.
+- **TRACK-4** A track may say which thread and process it belongs to
+  (`tid`, `pid`, process name). Importers fill what the format states.
+- **TRACK-5** A sample has a non-root path and a weight above zero.
+- **TRACK-6** A track's total is the sum of its sample weights. A total
+  that does not fit 64 bits is an error.
+- **TRACK-7** Marks exist only on timed tracks (not `aggregate`). A mark's
+  label is a symbol.
+- **TRACK-8** A timed track may carry thread CPU deltas: for each sample,
+  the CPU time the thread used since the previous sample, or "missing".
+  A measured zero is not missing. The column also records the raw sum the
+  format reported and how many values were missing.
+- **TRACK-9** After building, tracks with neither samples nor marks are
+  dropped. A profile with no tracks left is an error.
+
+## The clock
+
+- **CLOCK-1** All timed tracks of a profile share one clock.
+- **CLOCK-2** The origin is the earliest tick among all samples, marks
+  and declared clock ticks (CLOCK-5). Building subtracts it from every
+  position, so the recording starts at tick 0. The profile keeps the
+  origin so that output can state the original time.
+- **CLOCK-3** Timed samples and marks are sorted by position. Equal
+  positions keep input order. Thread CPU deltas move with their samples.
+- **CLOCK-4** The duration is the largest end among timed tracks: for a
+  point or mark, its tick + 1; for an interval, its end. Declared clock
+  ticks extend it the same way as points.
+- **CLOCK-5** An importer can declare a tick that carries no cost, such
+  as a sample without a stack, so the clock still covers it.
+- **CLOCK-6** Intervals on one track do not overlap. An overlap is an
+  error at build time.
+- **CLOCK-7** A position at the last representable tick is valid as an
+  origin. A position that leaves no room for tick + 1 after rebasing is
+  an error.
+- **CLOCK-8** An `aggregate` track has its own axis from 0 to its total,
+  in units of weight. It is not on the clock.
+
+## Limits
+
+Each has a default that callers can change. Reaching one is an error that
+names the limit and its value.
+
+| Limit | Default |
+| --- | --- |
+| Samples plus marks, per profile | 4,000,000 |
+| Symbols | 500,000 |
+| Call paths | 2,000,000 |
+| Depth | 1,024 |
+| Tracks | 8,192 |
+| Bytes in one symbol or track name | 64 KiB |
+| Bytes of all names together | 64 MiB |
+| Notes | 32, each at most 4,096 bytes; more are dropped silently |
+
+- **LIMIT-1** Limits are checked as data arrives, before memory for it
+  is committed.
+- **LIMIT-2** The defaults are provisional. Milestone 1 sets them from
+  measurement of real recordings.
+
+## Selections
+
+A selection is what every question is asked of: some tracks and a range.
+
+- **SEL-1** A selection names one or more tracks. They must agree in
+  kind, unit and event. A single track is always valid.
+- **SEL-2** On timed tracks the range is half-open, in ticks. Without a
+  range, the selection covers the whole clock (0 to the duration), even
+  for a track that starts late or ends early.
+- **SEL-3** A requested range is clipped to the clock at its end. A range
+  that is empty after clipping is an error.
+- **SEL-4** On an `aggregate` track the range is in units of weight. A
+  time range on an aggregate track is an error. A selection of several
+  aggregate tracks covers each in full.
+- **SEL-5** A point belongs to the range that contains its tick. At a
+  shared boundary it belongs only to the range on its right.
+- **SEL-6** An interval or an aggregate sample contributes only the part
+  of its weight that lies inside the range.
+- **SEL-7** A point contributes all of its weight or none. Its weight
+  never widens or narrows its position.
+- **SEL-8** Selecting several tracks adds their contributions. Positions
+  stay on the shared clock. No order or disjointness is required.
+- **SEL-9** A track's extent is where its own content lies: from its
+  first sample or mark to the end of its last (tick + 1 for points and
+  marks). It is reported, not used as the default range.
+
+## Costs
+
+- **COST-1** Each sample contributes its selected weight once, to its
+  own path, as that path's self cost.
+- **COST-2** A path's total cost is its self cost plus the totals of its
+  children.
+- **COST-3** The selection total is the root's total. It equals the sum
+  of all self costs.
+- **COST-4** A path's children are listed by total, largest first, then
+  by id. Paths with a zero total are not listed.
+- **COST-5** A function's self cost is the sum of the self costs of all
+  paths that end in its symbol.
+- **COST-6** A function's total cost counts a sample once, however often
+  the function appears on the path. It is the sum of the totals of its
+  outermost occurrences.
+- **COST-7** The function list holds every symbol with a nonzero total,
+  including pure callers. Default order: self largest first, then total
+  largest first, then id.
+- **COST-8** The sum of all functions' self costs equals the selection
+  total.
+
+## Callers
+
+The bottom-up view starts from where cost was observed and walks out.
+
+- **CALL-1** Its first level has one row per function with self cost,
+  weighted by that self cost.
+- **CALL-2** Under a row, the next level groups the same samples by the
+  symbol one step further from the leaf. A row's weight is the sum of
+  the self costs of the leaves it covers.
+- **CALL-3** A sample whose path ends at that step adds no row. Its
+  weight stays on the parent row.
+- **CALL-4** Rows at one level are listed by weight, largest first, then
+  by symbol id.
+- **CALL-5** A recursive caller is a row like any other. It carries only
+  the weight of the leaves below it.
+
+## Filters
+
+- **FILT-1** A selection can be narrowed to samples whose path contains
+  a matching symbol (focus), and can drop samples whose path contains a
+  matching symbol (ignore).
+- **FILT-2** A filtered selection keeps the unfiltered total and sample
+  count, so output can state the share that the filter kept.
+
+## Differences from the old model
+
+- A symbol had `name` and a free-form `detail`. It now has `module`,
+  `file` and `line`, so output can group and match by module.
+- Combining tracks made a temporary track and required disjoint times,
+  no marks and no CPU deltas. A selection now names several tracks
+  directly (SEL-8).
+- Demangling ran after interning, so two legacy Rust symbols that differ
+  only in their hash were two rows with the same name (SYM-5).
+- Draws of a toolkit trace were a field of the profile. They belong to
+  the frame recording crate.
+- Limits were constants. They are now values.
+
+## Open questions
+
+- Interval tracks keep exclusive segments only. A span that was
+  interrupted by children cannot be listed as one instance with its full
+  duration. The frame recording work needs instances; decide there
+  whether the model stores them.
+- Whether thread CPU deltas should become a second weight on the sample
+  instead of a side column.
