@@ -445,6 +445,42 @@ fn text_13_callers_start_at_hot_functions_and_walk_outward() {
 }
 
 #[test]
+fn text_15_the_heaviest_stacks_from_the_leaf_outward() {
+    let p = work();
+    let costs = Costs::of(&pick(&p, &Pick::default()).unwrap().selection);
+    let rows = |limit, depth| {
+        let out = ev_profile::query::stacks(&p, &costs, limit, depth);
+        assert_eq!(out.count, 6);
+        out.rows
+            .iter()
+            .map(|row| {
+                let frames: Vec<_> = row.frames.iter().map(|f| f.name).collect();
+                (row.own, frames.join(" < "), row.omitted)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        rows(3, 8),
+        [
+            (40, "read < parse < main".to_owned(), 0),
+            (30, "draw < render < main".to_owned(), 0),
+            (15, "read < render < main".to_owned(), 0),
+        ]
+    );
+    assert_eq!(rows(1, 2), [(40, "read < parse".to_owned(), 1)]);
+    let all = rows(0, 1);
+    assert_eq!(all.len(), 6);
+    assert_eq!(
+        all[3..],
+        [
+            (10, "parse".to_owned(), 1),
+            (4, "main".to_owned(), 0),
+            (1, "idle".to_owned(), 0)
+        ]
+    );
+}
+
+#[test]
 fn text_14_folded_output_reads_back_as_folded_stacks() {
     let p = stacks(&[
         ("main;a b;x;y", 3),

@@ -34,6 +34,7 @@ later milestones and are not in this spec.
 | `top` | 1 | functions by cost |
 | `tree` | 1 | the call tree, heaviest first |
 | `callers` | 1 | hot functions with the chains of callers that lead to them |
+| `stacks` | 1 | the call stacks with the largest own cost |
 | `diff` | 2: before, after | what changed between two selections |
 | `folded` | 1 | the selection as folded stacks |
 | `formats` | 0 | the names of the input formats |
@@ -83,11 +84,11 @@ with the path as given and `: `. A usage error adds the line
 | Option | Commands | Meaning | Default |
 | --- | --- | --- | --- |
 | `--json` | all but `folded`, `help` | print the machine form | text |
-| `--limit N` | `summary`, `top`, `tree`, `callers`, `diff` | at most N rows; `0` is no limit | 20; `tree` and `callers` 60 |
+| `--limit N` | `summary`, `top`, `tree`, `callers`, `stacks`, `diff` | at most N rows; `0` is no limit | 20; `tree` and `callers` 60; `stacks` 10 |
 | `--sort KEY` | `top` | `own`, `total` or `name` | `own` |
 | `--sort KEY` | `diff` | `share` or `weight` | `share` |
 | `--min PERCENT` | `tree`, `callers` | leave out rows below this share of the selection | `1` |
-| `--depth N` | `tree`, `callers` | at most N levels | 64; `callers` 8 |
+| `--depth N` | `tree`, `callers`, `stacks` | at most N levels | 64; `callers` 8; `stacks` 12 |
 
 `--min` takes a decimal number from 0 to 100 with at most 4 fractional
 digits. It is converted without floating point.
@@ -296,6 +297,23 @@ exact integer. In a frame, `;` prints as `:` and whitespace runs as one
 space, so the output reads back as folded stacks (FOLDED-2, FOLDED-4).
 Nothing else is printed: no recording block, no selection line.
 
+**TEXT-15.** `stacks` prints the call paths with the largest own cost,
+heaviest first; ties go to the path seen first. Each is its leaf with
+the cost, then its callers from the nearest outward, indented by two
+spaces, up to `--depth` frames. When frames are left out, a last line
+says `(N more frames)`.
+
+```
+Heaviest stacks (3 of 38, leaf first)
+        own    own%  function
+  410.00 ms  23.43%  crypto/internal/fips140/sha256.blockSHA2  workload
+                       crypto/internal/fips140/sha256.block  workload
+                       crypto/internal/fips140/sha256.(*Digest).Write  workload
+                       (6 more frames)
+  120.00 ms   6.86%  crypto/internal/fips140/sha256.(*Digest).Write  workload
+                       crypto/sha256.Sum256  workload
+```
+
 ## The machine form
 
 **JSON-OUT-1.** `--json` prints one JSON object and a line feed. Keys
@@ -359,6 +377,11 @@ itself has `omitted` too, for root frames that are not listed.
 itself has `omitted` for starting functions that are not listed.
 
 **JSON-OUT-9.** `diff` adds `diff` (DIFF-9).
+
+**JSON-OUT-11.** `stacks` adds `stacks`: `{"count", "rows"}`. `count`
+is the number of call paths with an own cost. A row is `own`, `frames`
+(functions from the leaf outward, at most `--depth`) and `omitted`, the
+number of frames further out.
 
 **JSON-OUT-10.** `formats --json` prints `{"schema", "command",
 "formats": [NAME...]}`.

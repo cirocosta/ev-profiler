@@ -1,0 +1,179 @@
+{
+  "schema": 1,
+  "command": "stacks",
+  "recording": {
+    "path": "cpu.pprof",
+    "format": "pprof",
+    "origin_ns": "0",
+    "duration_ns": 0,
+    "functions": 47,
+    "tracks": [
+      {
+        "number": 1,
+        "name": "samples",
+        "kind": "aggregate",
+        "unit": "samples",
+        "event": "samples",
+        "process": null,
+        "pid": null,
+        "tid": null,
+        "samples": 108,
+        "marks": 0,
+        "weight": 175,
+        "extent_ns": null,
+        "cpu": null
+      },
+      {
+        "number": 2,
+        "name": "cpu",
+        "kind": "aggregate",
+        "unit": "time",
+        "event": "cpu",
+        "process": null,
+        "pid": null,
+        "tid": null,
+        "samples": 108,
+        "marks": 0,
+        "weight": 1750000000,
+        "extent_ns": null,
+        "cpu": null
+      }
+    ],
+    "preferred": 2,
+    "notes": [
+      "Sampled every 10000000 nanoseconds of cpu.",
+      "The profile covers 2.028 s."
+    ]
+  },
+  "selection": {
+    "tracks": [
+      2
+    ],
+    "compatible": [],
+    "kind": "aggregate",
+    "unit": "time",
+    "event": "cpu",
+    "range": [
+      0,
+      1750000000
+    ],
+    "explicit": false,
+    "samples": 108,
+    "marks": 0,
+    "weight": 1750000000,
+    "filter": null
+  },
+  "stacks": {
+    "count": 38,
+    "rows": [
+      {
+        "own": 410000000,
+        "frames": [
+          {
+            "name": "crypto/internal/fips140/sha256.blockSHA2",
+            "module": "workload",
+            "file": "crypto/internal/fips140/sha256/sha256block_arm64.s",
+            "line": 15
+          },
+          {
+            "name": "crypto/internal/fips140/sha256.block",
+            "module": "workload",
+            "file": "crypto/internal/fips140/sha256/sha256block_arm64.go",
+            "line": 23
+          },
+          {
+            "name": "crypto/internal/fips140/sha256.(*Digest).Write",
+            "module": "workload",
+            "file": "crypto/internal/fips140/sha256/sha256.go",
+            "line": 172
+          },
+          {
+            "name": "crypto/internal/fips140/sha256.(*Digest).checkSum",
+            "module": "workload",
+            "file": "crypto/internal/fips140/sha256/sha256.go",
+            "line": 211
+          },
+          {
+            "name": "crypto/internal/fips140/sha256.(*Digest).Sum",
+            "module": "workload",
+            "file": "crypto/internal/fips140/sha256/sha256.go",
+            "line": 200
+          }
+        ],
+        "omitted": 4
+      },
+      {
+        "own": 120000000,
+        "frames": [
+          {
+            "name": "crypto/internal/fips140/sha256.(*Digest).Write",
+            "module": "workload",
+            "file": "crypto/internal/fips140/sha256/sha256.go",
+            "line": 172
+          },
+          {
+            "name": "crypto/sha256.Sum256",
+            "module": "workload",
+            "file": "crypto/sha256/sha256.go",
+            "line": 53
+          },
+          {
+            "name": "main.hash",
+            "module": "workload",
+            "file": "example.com/workload/main.go",
+            "line": 26
+          },
+          {
+            "name": "main.main",
+            "module": "workload",
+            "file": "example.com/workload/main.go",
+            "line": 80
+          },
+          {
+            "name": "runtime.main",
+            "module": "workload",
+            "file": "runtime/proc.go",
+            "line": 153
+          }
+        ],
+        "omitted": 0
+      },
+      {
+        "own": 120000000,
+        "frames": [
+          {
+            "name": "slices.partitionOrdered[go.shape.int]",
+            "module": "workload",
+            "file": "slices/zsortordered.go",
+            "line": 137
+          },
+          {
+            "name": "slices.pdqsortOrdered[go.shape.int]",
+            "module": "workload",
+            "file": "slices/zsortordered.go",
+            "line": 63
+          },
+          {
+            "name": "slices.pdqsortOrdered[go.shape.int]",
+            "module": "workload",
+            "file": "slices/zsortordered.go",
+            "line": 63
+          },
+          {
+            "name": "slices.pdqsortOrdered[go.shape.int]",
+            "module": "workload",
+            "file": "slices/zsortordered.go",
+            "line": 63
+          },
+          {
+            "name": "slices.pdqsortOrdered[go.shape.int]",
+            "module": "workload",
+            "file": "slices/zsortordered.go",
+            "line": 63
+          }
+        ],
+        "omitted": 7
+      }
+    ]
+  }
+}

@@ -1,0 +1,27 @@
+cpu.pprof: pprof, 2 tracks, 47 functions
+
+     #  kind       unit     samples  weight  name
+     1  aggregate  samples      108     175  samples
+  >  2  aggregate  time         108  1.75 s  cpu
+
+Selection: track 2, all of it: 108 stacks, 1.75 s
+
+Heaviest stacks (3 of 38, leaf first)
+        own    own%  function
+  410.00 ms  23.43%  crypto/internal/fips140/sha256.blockSHA2  workload
+                       crypto/internal/fips140/sha256.block  workload
+                       crypto/internal/fips140/sha256.(*Digest).Write  workload
+                       crypto/internal/fips140/sha256.(*Digest).checkSum  workload
+                       crypto/internal/fips140/sha256.(*Digest).Sum  workload
+                       (4 more frames)
+  120.00 ms   6.86%  crypto/internal/fips140/sha256.(*Digest).Write  workload
+                       crypto/sha256.Sum256  workload
+                       main.hash  workload
+                       main.main  workload
+                       runtime.main  workload
+  120.00 ms   6.86%  slices.partitionOrdered[go.shape.int]  workload
+                       slices.pdqsortOrdered[go.shape.int]  workload
+                       slices.pdqsortOrdered[go.shape.int]  workload
+                       slices.pdqsortOrdered[go.shape.int]  workload
+                       slices.pdqsortOrdered[go.shape.int]  workload
+                       (7 more frames)

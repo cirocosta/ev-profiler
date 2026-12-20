@@ -3,8 +3,8 @@
 //! computed from the profile, so text and JSON cannot disagree.
 
 use ev_profile::query::{
-    CallerRows, Diff, DiffSort, Function, Functions, Omitted, Recording, Selected, Status, Tree,
-    share_change,
+    CallerRows, Diff, DiffSort, Function, Functions, Omitted, Recording, Selected, Stacks, Status,
+    Tree, share_change,
 };
 use ev_profile::{Kind, Sort, Unit};
 use std::fmt::Write as _;
@@ -412,6 +412,40 @@ pub fn callers(out: &mut String, list: &CallerRows<'_>, selected: &Selected<'_>,
         },
         |depth, left| omitted(unit, depth, left, list.min_weight, 2),
     );
+    table.render(out);
+}
+
+/// TEXT-15
+pub fn stacks(out: &mut String, list: &Stacks<'_>, selected: &Selected<'_>) {
+    if selected.weight == 0 {
+        out.push_str("\nThe selection holds no samples.\n");
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "\nHeaviest stacks ({} of {}, leaf first)",
+        list.rows.len(),
+        list.count
+    );
+    let mut table = Table::new(&[true; 2], &["own", "own%", "function"]);
+    for row in &list.rows {
+        for (i, frame) in row.frames.iter().enumerate() {
+            let (own, part) = if i == 0 {
+                (
+                    weight(selected.unit, row.own),
+                    share(row.own, selected.weight),
+                )
+            } else {
+                (String::new(), String::new())
+            };
+            let indent = if i == 0 { "" } else { "  " };
+            table.row(vec![own, part, format!("{indent}{}", function(frame))]);
+        }
+        if row.omitted != 0 {
+            let more = format!("  ({})", count(row.omitted, "more frame"));
+            table.row(vec![String::new(), String::new(), more]);
+        }
+    }
     table.render(out);
 }
 

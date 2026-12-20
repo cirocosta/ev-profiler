@@ -13,6 +13,7 @@ pub enum Command {
     Top,
     Tree,
     Callers,
+    Stacks,
     Diff,
     Folded,
     Formats,
@@ -20,11 +21,12 @@ pub enum Command {
 }
 
 impl Command {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Summary,
         Self::Top,
         Self::Tree,
         Self::Callers,
+        Self::Stacks,
         Self::Diff,
         Self::Folded,
         Self::Formats,
@@ -37,6 +39,7 @@ impl Command {
             Self::Top => "top",
             Self::Tree => "tree",
             Self::Callers => "callers",
+            Self::Stacks => "stacks",
             Self::Diff => "diff",
             Self::Folded => "folded",
             Self::Formats => "formats",
@@ -62,7 +65,8 @@ impl Command {
             "json" => !matches!(self, Self::Folded | Self::Help),
             "limit" => reads && self != Self::Folded,
             "sort" => matches!(self, Self::Top | Self::Diff),
-            "min" | "depth" => matches!(self, Self::Tree | Self::Callers),
+            "min" => matches!(self, Self::Tree | Self::Callers),
+            "depth" => matches!(self, Self::Tree | Self::Callers | Self::Stacks),
             "function" => self == Self::Callers,
             "before-track" | "before-range" | "alias" => self == Self::Diff,
             _ => false,
@@ -122,6 +126,7 @@ Commands:
   top FILE            functions by cost
   tree FILE           the call tree, heaviest first
   callers FILE        hot functions and the chains of callers that lead to them
+  stacks FILE         the call stacks with the largest own cost
   diff BEFORE AFTER   what changed between two recordings
   folded FILE         the selection as folded stacks
   formats             the names of the input formats
@@ -144,7 +149,7 @@ Output:
   --limit N              at most N rows; 0 is no limit
   --sort KEY             top: own, total, name. diff: share, weight
   --min PERCENT          tree, callers: leave out rows below this share (1)
-  --depth N              tree, callers: at most N levels
+  --depth N              tree, callers, stacks: at most N levels
   --function TEXT        callers: start at functions whose name contains TEXT
 
 Comparing:

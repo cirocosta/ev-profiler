@@ -14,6 +14,7 @@ milestones. Behavior specs live in [docs/spec](docs/spec).
 cargo run -p ev-profiler -- cpu.pprof            # what was recorded, and the hottest functions
 cargo run -p ev-profiler -- tree cpu.pprof       # the call tree, heaviest first
 cargo run -p ev-profiler -- callers cpu.pprof    # who calls the hot functions
+cargo run -p ev-profiler -- stacks cpu.pprof     # the heaviest call stacks
 cargo run -p ev-profiler -- diff before after    # what changed between two recordings
 cargo run -p ev-profiler -- help
 ```

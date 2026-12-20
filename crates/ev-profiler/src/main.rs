@@ -6,7 +6,7 @@ mod text;
 
 use args::{Args, Bounds, Command, Parsed, Usage};
 use ev_profile::query::{
-    CallerRows, Cut, Diff, Functions, Pick, Recording, SCHEMA, Selected, Side, Tracks, Tree,
+    CallerRows, Cut, Diff, Functions, Pick, Recording, SCHEMA, Selected, Side, Stacks, Tracks, Tree,
 };
 use ev_profile::{Costs, Profile, query};
 use ev_profile_import::{Format, MAX_BYTES, Options};
@@ -149,6 +149,11 @@ struct CallersAnswer<'a> {
 }
 
 #[derive(Serialize)]
+struct StacksAnswer<'a> {
+    stacks: Stacks<'a>,
+}
+
+#[derive(Serialize)]
 struct SideOut<'a> {
     recording: Recording<'a>,
     selection: Selected<'a>,
@@ -254,6 +259,15 @@ fn run(args: &Args) -> Result<Vec<u8>, Failure> {
             }
             let selected = asked.head(&mut out, false);
             text::callers(&mut out, &callers, &selected, args.min.unwrap_or(10_000));
+        }
+        Command::Stacks => {
+            let limit = args.limit.unwrap_or(10);
+            let stacks = query::stacks(profile, &asked.costs, limit, args.depth.unwrap_or(12));
+            if args.json {
+                return Ok(single(args, &asked, StacksAnswer { stacks }).into_bytes());
+            }
+            let selected = asked.head(&mut out, false);
+            text::stacks(&mut out, &stacks, &selected);
         }
         Command::Folded => {
             let mut bytes = Vec::new();

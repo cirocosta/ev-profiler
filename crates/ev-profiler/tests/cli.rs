@@ -142,6 +142,13 @@ fn text_13_callers_of_one_function() {
 }
 
 #[test]
+fn text_15_the_heaviest_stacks() {
+    let args = ["stacks", "cpu.pprof", "--limit", "3", "--depth", "5"];
+    golden("stacks-cpu.txt", &args, b"");
+    golden("stacks-cpu.json", &[&args[..], &["--json"]].concat(), b"");
+}
+
+#[test]
 fn diff_8_9_two_recordings_side_by_side() {
     let args = ["diff", "mutex.pprof", "block.pprof", "--limit", "4"];
     golden("diff-mutex-block.txt", &args, b"");
