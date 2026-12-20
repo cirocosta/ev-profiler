@@ -153,3 +153,40 @@ pub fn decode_as(format: Format, bytes: &[u8], limits: Limits) -> Result<Profile
     }
     .map_err(|flaw| flaw.in_format(format.name()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The formats, written once more. The `match` does not compile
+    /// when a format is missing here, and then the comparison below
+    /// fails until `Format::ALL` has it too.
+    macro_rules! every_format {
+        ($($variant:ident),* $(,)?) => {{
+            let _ = |format: Format| match format {
+                $(Format::$variant => ()),*
+            };
+            [$(Format::$variant),*]
+        }};
+    }
+
+    #[test]
+    fn all_holds_every_format_once_and_each_is_found_by_its_name() {
+        let every = every_format!(
+            Pprof,
+            Folded,
+            Sample,
+            PerfScript,
+            ChromeTrace,
+            CpuProfile,
+            Firefox,
+            Speedscope,
+            Instruments,
+        );
+        assert_eq!(Format::ALL, every);
+        // a name that two formats share would hide the second one.
+        for format in Format::ALL {
+            assert_eq!(Format::from_name(format.name()), Some(format));
+        }
+    }
+}
