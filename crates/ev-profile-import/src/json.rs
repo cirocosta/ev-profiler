@@ -460,50 +460,65 @@ impl<'a> Decimal<'a> {
             exponent,
         })
     }
-
-    /// The value times ten to `power`, as an integer magnitude, and the
-    /// digits that fall below the units place.
-    fn shift(&self, power: u32) -> Option<(u64, impl Iterator<Item = u8>)> {
-        let digits = || self.whole.iter().chain(self.fraction).map(|b| b - b'0');
-        let len = self.whole.len() + self.fraction.len();
-        // how many of the digits stand left of the point.
-        let point = i64::try_from(self.whole.len()).ok()? + self.exponent + i64::from(power);
-        let kept = usize::try_from(point.max(0)).ok()?;
-        let mut value = 0u64;
-        for digit in digits().take(kept) {
-            value = value.checked_mul(10)?.checked_add(u64::from(digit))?;
-        }
-        // the point lies beyond the last digit: zeros fill the gap.
-        for _ in len..kept {
-            if value == 0 {
-                break;
-            }
-            value = value.checked_mul(10)?;
-        }
-        // the point lies before the first digit: zeros come first.
-        let gap = usize::try_from((-point).max(0)).ok()?;
-        let below = std::iter::repeat_n(0, gap).chain(digits().skip(kept));
-        Some((value, below))
-    }
 }
 
 /// JSON-22: the value times ten to `power`, rounded half up on the
 /// magnitude. Gives the sign and the magnitude, or `None` when the text
 /// is not a number or the result does not fit (JSON-25).
 pub(crate) fn scaled(text: &str, power: u32) -> Option<(bool, u64)> {
-    let decimal = Decimal::new(text)?;
-    let (value, mut below) = decimal.shift(power)?;
-    let up = below.next().is_some_and(|digit| digit >= 5);
-    Some((decimal.negative, value.checked_add(u64::from(up))?))
+    let wide = scaled_wide(text, power)?;
+    Some((wide.negative, u64::try_from(wide.magnitude).ok()?))
 }
 
 /// JSON-23: a value that must be whole, in any spelling.
 pub(crate) fn whole(text: &str) -> Option<(bool, u64)> {
+    let wide = scaled_wide(text, 0).filter(|wide| wide.exact)?;
+    Some((wide.negative, u64::try_from(wide.magnitude).ok()?))
+}
+
+/// A number converted by [`scaled_wide`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Wide {
+    pub negative: bool,
+    pub magnitude: u128,
+    /// no digit but zero was dropped below the last place kept.
+    pub exact: bool,
+}
+
+/// JSON-22 at 128 bits, for a decoder that keeps digits below its unit
+/// and adds values up before it rounds them. It also says whether the
+/// rounding dropped anything, which tells a whole value (JSON-23) and
+/// tells zero from a value too small to keep. The work follows the
+/// length of the text, never the size of the exponent.
+pub(crate) fn scaled_wide(text: &str, power: u32) -> Option<Wide> {
     let decimal = Decimal::new(text)?;
-    let (value, mut below) = decimal.shift(0)?;
-    below
-        .all(|digit| digit == 0)
-        .then_some((decimal.negative, value))
+    let digits = || {
+        let all = decimal.whole.iter().chain(decimal.fraction);
+        all.map(|b| b - b'0')
+    };
+    let len = decimal.whole.len() + decimal.fraction.len();
+    // how many of the digits stand left of the point.
+    let point = i64::try_from(decimal.whole.len()).ok()? + decimal.exponent + i64::from(power);
+    let kept = usize::try_from(point.max(0)).ok()?;
+    let mut magnitude = 0u128;
+    for digit in digits().take(kept) {
+        magnitude = magnitude.checked_mul(10)?.checked_add(u128::from(digit))?;
+    }
+    // the point lies beyond the last digit: zeros fill the gap.
+    for _ in len..kept {
+        if magnitude == 0 {
+            break;
+        }
+        magnitude = magnitude.checked_mul(10)?;
+    }
+    // with the point before the first digit, the digit that decides
+    // the rounding is one of the zeros in between.
+    let up = point >= 0 && digits().nth(kept).is_some_and(|digit| digit >= 5);
+    Some(Wide {
+        negative: decimal.negative,
+        magnitude: magnitude.checked_add(u128::from(up))?,
+        exact: digits().skip(kept).all(|digit| digit == 0),
+    })
 }
 
 #[cfg(test)]
@@ -754,5 +769,81 @@ mod tests {
             assert_eq!(whole(text).map(|(_, value)| value), expected, "{text}");
         }
         assert_eq!(whole("-3.0"), Some((true, 3)));
+    }
+
+    #[test]
+    fn json_25_an_exponent_costs_nothing_to_convert() {
+        // each of these once walked as many zeros as the exponent says.
+        let started = std::time::Instant::now();
+        for _ in 0..1000 {
+            assert_eq!(whole("1e-99999999999"), None);
+            assert_eq!(whole("0e-2147483647"), Some((false, 0)));
+            assert_eq!(scaled("9e-2147483647", 9), Some((false, 0)));
+            assert_eq!(scaled("1e2147483647", 0), None);
+            assert_eq!(
+                scaled_wide("0.0e99999999999", 27).map(|w| w.magnitude),
+                Some(0)
+            );
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn json_22_25_wide_conversion_keeps_128_bits_and_says_what_it_dropped() {
+        let wide = |text, power| scaled_wide(text, power).map(|w| (w.magnitude, w.exact));
+        // wherever the result fits 64 bits it is the result of `scaled`.
+        for (text, power) in [
+            ("1.2346", 3),
+            ("0.0005", 3),
+            ("0.00049999999999999999999999", 3),
+            ("1.700000000123456004e15", 3),
+            ("18446744073709551.615", 3),
+            ("0e99999999999999999999", 0),
+            ("1e-99999999999999999999", 0),
+            ("5e-1", 0),
+            ("4.9e-1", 0),
+            ("0012.50", 1),
+            ("12355e-2", 1),
+            ("-1.5", 0),
+        ] {
+            let narrow = scaled(text, power).unwrap();
+            let w = scaled_wide(text, power).unwrap();
+            assert_eq!((w.negative, w.magnitude), (narrow.0, u128::from(narrow.1)));
+        }
+        for (text, power, expected) in [
+            (
+                "1700000000.123456789",
+                27,
+                Some((1_700_000_000_123_456_789 * 10u128.pow(18), true)),
+            ),
+            ("18446744073709551616", 0, Some((1 << 64, true))),
+            (
+                "340282366920938463463374607431768211455",
+                0,
+                Some((u128::MAX, true)),
+            ),
+            ("340282366920938463463374607431768211455.5", 0, None),
+            ("340282366920938463463374607431768211456", 0, None),
+            ("1e200", 0, None),
+            ("1e99999999999999999999", 0, None),
+            ("0.000e400", 6, Some((0, true))),
+            // exact says what `whole` says, also for a point far to the left.
+            ("1024.0", 0, Some((1024, true))),
+            ("1.5e1", 0, Some((15, true))),
+            ("1.00001", 0, Some((1, false))),
+            ("1.5", 0, Some((2, false))),
+            ("0.5", 0, Some((1, false))),
+            ("0.05", 0, Some((0, false))),
+            ("1e-200", 0, Some((0, false))),
+            ("9e-99999999999999999999", 27, Some((0, false))),
+            ("0e-99999999999999999999", 27, Some((0, true))),
+            ("-0.0", 9, Some((0, true))),
+        ] {
+            assert_eq!(wide(text, power), expected, "{text} e{power}");
+        }
+        assert!(scaled_wide("-0", 0).unwrap().negative);
+        for bad in ["", "-", "1e", "1.2.3", "\"12\"", "+1"] {
+            assert_eq!(scaled_wide(bad, 0), None, "{bad}");
+        }
     }
 }
