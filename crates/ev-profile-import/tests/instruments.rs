@@ -1069,7 +1069,6 @@ fn xml_3_8_39_messages_name_the_export_command() {
             &expected,
         ),
         (String::new(), &expected),
-        (format!("{}<trace-query-result/>", table(ROW)), &expected),
         (format!("{}<other/>", table(ROW)), &expected),
         // XML-8
         ("<trace-query-result/>".to_owned(), &none),
@@ -1740,4 +1739,419 @@ fn xml_17_21_a_long_table_is_read_row_by_row() {
     assert_eq!((p.symbols().len(), p.path_count()), (127, 129));
     // a guard against quadratic work, far above what the read takes.
     assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
+}
+
+// ---- signposts ----
+
+const MAIN: &str =
+    r#"<thread fmt="Main"><tid>1</tid><process fmt="demo (6)"><pid>6</pid></process></thread>"#;
+const WORKER: &str =
+    r#"<thread fmt="Worker"><tid>2</tid><process fmt="demo (6)"><pid>6</pid></process></thread>"#;
+const SIGNPOSTS: &str = "signposts \u{b7} Main \u{b7} demo (6)";
+
+/// One row of a signpost table. An empty message is the sentinel that
+/// the export writes for a signpost that says nothing.
+fn post(time: u64, thread: &str, kind: &str, id: u64, name: &str, message: &str) -> String {
+    let message = if message.is_empty() {
+        "<sentinel/>".to_owned()
+    } else {
+        format!(
+            "<os-log-metadata fmt=\"{message}\"><narrative-text>x</narrative-text>\
+             <uint64>1</uint64></os-log-metadata>"
+        )
+    };
+    format!(
+        "<row><event-time>{time}</event-time>{thread}<process fmt=\"demo (6)\"/>\
+         <event-type>{kind}</event-type><string>Process</string>\
+         <os-signpost-identifier>{id}</os-signpost-identifier>\
+         <signpost-name>{name}</signpost-name><format-string>f</format-string>\
+         <sentinel/><subsystem>dev.demo</subsystem><category>PointsOfInterest</category>\
+         {message}<return-location><uuid>U</uuid></return-location></row>"
+    )
+}
+
+fn signposts(rows: &[String]) -> String {
+    document(&node("os-signpost", &rows.join("\n")))
+}
+
+fn marks<'a>(p: &'a Profile, t: &Track) -> Vec<(u64, &'a str)> {
+    t.marks()
+        .iter()
+        .map(|m| (m.at, &*p.symbol(m.label).name))
+        .collect()
+}
+
+/// A frame of two phases on the main thread.
+fn frame() -> Vec<String> {
+    vec![
+        post(100, MAIN, "Begin", 1, "frame", "serial=1"),
+        post(110, MAIN, "Begin", 1, "build", ""),
+        post(140, MAIN, "End", 1, "build", ""),
+        post(140, MAIN, "Begin", 1, "paint", ""),
+        post(190, MAIN, "End", 1, "paint", ""),
+        post(200, MAIN, "End", 1, "frame", ""),
+    ]
+}
+
+#[test]
+fn signpost_1_4_5_8_intervals_become_spans_that_nest() {
+    let p = read(&signposts(&frame())).unwrap();
+    // the threads that the rows define hold no samples and are dropped.
+    assert_eq!(track_names(&p), [SIGNPOSTS]);
+    let t = &p.tracks()[0];
+    assert_eq!((t.kind(), t.unit()), (Kind::Intervals, Unit::Time));
+    assert_eq!((t.thread().pid, t.thread().tid), (Some(6), Some(1)));
+    assert_eq!(&*t.thread().process, "demo");
+    // SIGNPOST-5: each stretch belongs to the innermost interval. the
+    // clock starts at the first signpost.
+    assert_eq!(
+        rows(&p, t),
+        [
+            (0, vec!["frame"], 10),
+            (10, vec!["frame", "build"], 30),
+            (40, vec!["frame", "paint"], 50),
+            (90, vec!["frame"], 10),
+        ]
+    );
+    // SIGNPOST-8: what the begin says is a mark where it begins.
+    assert_eq!(marks(&p, t), [(0, "serial=1")]);
+    // SIGNPOST-10, XML-36: no time profile, no note about one.
+    assert_eq!(
+        p.notes(),
+        ["Signposts appear as spans on the tracks named signposts (3 intervals)."]
+    );
+    assert_eq!(p.preferred(), None);
+}
+
+#[test]
+fn signpost_1_6_12_xml_56_two_exports_of_one_run_in_one_file() {
+    // the second table of an export has no schema, and here it repeats
+    // the first by reference, as the export of a real run does.
+    let numbered: Vec<String> = frame()
+        .iter()
+        .enumerate()
+        .map(|(i, row)| row.replacen("<row>", &format!("<row id=\"{}\">", i + 1), 1))
+        .collect();
+    let again: String = frame().concat();
+    let both = document(&format!(
+        "{}<node xpath='//trace-toc[1]/run[1]/data[1]/table[11]'>{again}</node>",
+        node("os-signpost", &numbered.join("\n"))
+    ));
+    // ROW defines ids 1 to 13, and so may the signposts.
+    let samples = format!(
+        "<row><sample-time id=\"1\">150</sample-time>{}<weight>7</weight>\
+         <backtrace><frame id=\"2\" name=\"f\"/></backtrace></row>\
+         <row><sample-time>160</sample-time>{}<weight>7</weight><backtrace><frame ref=\"2\"/>\
+         </backtrace></row>",
+        MAIN.replacen("<thread ", "<thread id=\"3\" ", 1),
+        "<thread ref=\"3\"/>"
+    );
+    let events = both.replacen("<event-time>", "<event-time id=\"1\">", 1);
+    for text in [
+        format!("{}{events}", table(&samples)),
+        format!("{events}{}", table(&samples)),
+    ] {
+        let p = read(&text).unwrap();
+        let mut names = track_names(&p);
+        names.sort_unstable();
+        assert_eq!(names, ["Main \u{b7} demo (6)", SIGNPOSTS], "{text}");
+        let spans = p.tracks().iter().find(|t| t.name() == SIGNPOSTS).unwrap();
+        let points = p.tracks().iter().find(|t| t.name() != SIGNPOSTS).unwrap();
+        // SIGNPOST-6: every signpost is there twice and counts once.
+        assert_eq!(spans.samples().len(), 4);
+        assert_eq!(spans.total(), 100);
+        // SIGNPOST-2: the spans and the samples are of one thread, on
+        // one clock.
+        assert_eq!(spans.thread(), points.thread());
+        assert_eq!(rows(&p, points), [(50, vec!["f"], 7), (60, vec!["f"], 7)]);
+        // SIGNPOST-12: the stacks are what a question is asked of.
+        let preferred = p.preferred().map(|id| p.track(id).name());
+        assert_eq!(preferred, Some("Main \u{b7} demo (6)"));
+        assert_eq!(p.notes().len(), 2);
+    }
+    // XML-56: an export after the first may be empty, and two time
+    // profiles are still one too many.
+    let p = read(&format!("{}<trace-query-result/>", table(ROW))).unwrap();
+    assert_eq!(p.tracks().len(), 1);
+    let twice = error(&format!("{}{}", table(ROW), table(ROW)));
+    assert!(
+        twice.starts_with("multiple Time Profiler tables"),
+        "{twice}"
+    );
+    // what is not an export still ends the import.
+    let other = error(&format!("{}<other/>", table(ROW)));
+    assert!(
+        other.starts_with("expected an xctrace XML export"),
+        "{other}"
+    );
+    // XML-55 holds for an export of time profiles: its second table is
+    // not taken for signposts.
+    let unnamed = error(&document(&format!(
+        "{}<node>{}</node>",
+        node("time-profile", ROW),
+        frame().concat()
+    )));
+    assert!(unnamed.starts_with("a table without a schema"), "{unnamed}");
+}
+
+#[test]
+fn signpost_4_5_begins_and_ends_pair_by_identifier_and_name() {
+    // the same name twice on one identifier: the last to begin ends
+    // first.
+    let nested = [
+        post(0, MAIN, "Begin", 1, "b", ""),
+        post(10, MAIN, "Begin", 1, "b", ""),
+        post(20, MAIN, "End", 1, "b", ""),
+        post(30, MAIN, "End", 1, "b", ""),
+    ];
+    let p = read(&signposts(&nested)).unwrap();
+    assert_eq!(
+        rows(&p, &p.tracks()[0]),
+        [
+            (0, vec!["b"], 10),
+            (10, vec!["b", "b"], 10),
+            (20, vec!["b"], 10)
+        ]
+    );
+    // two identifiers whose intervals cross: the later one has a track
+    // of its own, and both keep their whole length.
+    let crossing = [
+        post(0, MAIN, "Begin", 1, "a", "one"),
+        post(50, MAIN, "Begin", 2, "a", "two"),
+        post(100, MAIN, "End", 1, "a", ""),
+        post(150, MAIN, "End", 2, "a", ""),
+        post(160, MAIN, "Begin", 1, "a", ""),
+        post(170, MAIN, "End", 1, "a", ""),
+    ];
+    let p = read(&signposts(&crossing)).unwrap();
+    assert_eq!(
+        track_names(&p),
+        [SIGNPOSTS, "signposts 2 \u{b7} Main \u{b7} demo (6)"]
+    );
+    let [first, second] = p.tracks() else {
+        panic!("two tracks")
+    };
+    assert_eq!(rows(&p, first), [(0, vec!["a"], 100), (160, vec!["a"], 10)]);
+    assert_eq!(rows(&p, second), [(50, vec!["a"], 100)]);
+    assert_eq!(marks(&p, first), [(0, "one")]);
+    assert_eq!(marks(&p, second), [(50, "two")]);
+    assert_eq!(second.thread(), first.thread());
+    assert_eq!(
+        p.notes()[1],
+        "Signpost intervals that cross another on their thread are on a track of their own (1)."
+    );
+    // an interval belongs to the thread that began it, and two that
+    // start together nest by length whatever their order.
+    let threads = [
+        post(0, WORKER, "Begin", 7, "inner", ""),
+        post(0, WORKER, "Begin", 7, "outer", ""),
+        post(40, MAIN, "End", 7, "inner", ""),
+        post(90, MAIN, "End", 7, "outer", ""),
+    ];
+    let p = read(&signposts(&threads)).unwrap();
+    assert_eq!(track_names(&p), ["signposts \u{b7} Worker \u{b7} demo (6)"]);
+    assert_eq!(
+        rows(&p, &p.tracks()[0]),
+        [(0, vec!["outer", "inner"], 40), (40, vec!["outer"], 50)]
+    );
+    // the same identifier and name in two processes are two intervals.
+    let other = MAIN
+        .replace("demo (6)", "other (9)")
+        .replace("<pid>6", "<pid>9");
+    let processes = [
+        post(0, MAIN, "Begin", 1, "a", ""),
+        post(10, &other, "Begin", 1, "a", ""),
+        post(20, MAIN, "End", 1, "a", ""),
+        post(50, &other, "End", 1, "a", ""),
+    ];
+    let p = read(&signposts(&processes)).unwrap();
+    let totals: Vec<u64> = p.tracks().iter().map(Track::total).collect();
+    assert_eq!(totals, [20, 40]);
+}
+
+#[test]
+fn signpost_7_8_names_messages_and_events() {
+    let rows = [
+        post(5, MAIN, "Event", 0, "clock", "uptime_ns=94,977"),
+        post(10, MAIN, "Begin", 1, " ", "a &lt;b&gt;"),
+        post(15, MAIN, "Event", 0, "tick", ""),
+        post(20, MAIN, "End", 1, " ", "ignored"),
+        post(30, WORKER, "Event", 0, "tick", ""),
+    ];
+    let p = read(&signposts(&rows)).unwrap();
+    assert_eq!(
+        track_names(&p),
+        [SIGNPOSTS, "signposts \u{b7} Worker \u{b7} demo (6)"]
+    );
+    let [main, worker] = p.tracks() else {
+        panic!("two tracks")
+    };
+    // SIGNPOST-7: an interval without a name has one.
+    assert_eq!(self::rows(&p, main), [(5, vec!["[no name]"], 10)]);
+    // SIGNPOST-8: an event is a mark, with what it says after its name.
+    assert_eq!(
+        marks(&p, main),
+        [(0, "clock: uptime_ns=94,977"), (5, "a <b>"), (10, "tick")]
+    );
+    // a thread with events only has a track for them.
+    assert_eq!(worker.samples().len(), 0);
+    assert_eq!(marks(&p, worker), [(25, "tick")]);
+}
+
+#[test]
+fn signpost_9_10_what_does_not_pair_is_left_out_and_counted() {
+    let rows = [
+        post(0, MAIN, "Begin", 1, "open", ""),
+        post(10, MAIN, "End", 1, "never began", ""),
+        post(20, MAIN, "Begin", 2, "instant", ""),
+        post(20, MAIN, "End", 2, "instant", ""),
+        post(30, MAIN, "Begin", 3, "kept", ""),
+        post(40, MAIN, "End", 3, "kept", ""),
+        // an end before its begin in the document pairs all the same.
+        post(60, MAIN, "End", 4, "late", ""),
+        post(50, MAIN, "Begin", 4, "late", ""),
+    ];
+    let p = read(&signposts(&rows)).unwrap();
+    assert_eq!(
+        self::rows(&p, &p.tracks()[0]),
+        [(30, vec!["kept"], 10), (50, vec!["late"], 10)]
+    );
+    assert_eq!(
+        p.notes(),
+        [
+            "Signposts appear as spans on the tracks named signposts (2 intervals).",
+            "Signposts that have a begin without an end, or an end without a begin are left out (2).",
+            "Signposts that begin and end at the same instant are left out (1).",
+        ]
+    );
+}
+
+#[test]
+fn signpost_11_intervals_cross_eight_deep_and_no_deeper() {
+    let mut rows = Vec::new();
+    for i in 0..10 {
+        rows.push(post(i, MAIN, "Begin", i, "a", ""));
+    }
+    for i in 0..10 {
+        rows.push(post(100 + i, MAIN, "End", i, "a", ""));
+    }
+    let p = read(&signposts(&rows)).unwrap();
+    assert_eq!(p.tracks().len(), 8);
+    assert_eq!(
+        p.tracks()[7].name(),
+        "signposts 8 \u{b7} Main \u{b7} demo (6)"
+    );
+    assert!(p.tracks().iter().all(|t| t.total() == 100));
+    assert_eq!(
+        p.notes(),
+        [
+            "Signposts appear as spans on the tracks named signposts (8 intervals).",
+            "Signpost intervals that cross another on their thread are on a track of their own (7).",
+            "Signpost intervals that cross one another more than 8 deep are left out (2).",
+        ]
+    );
+}
+
+#[test]
+fn signpost_3_what_a_row_must_hold() {
+    let good = post(1, MAIN, "Begin", 1, "a", "");
+    let missing = "a signpost without an event-time, a thread, an event-type or a name";
+    for (from, to, message) in [
+        ("<event-time>1</event-time>", "", missing),
+        (MAIN, "", missing),
+        ("<event-type>Begin</event-type>", "", missing),
+        ("<signpost-name>a</signpost-name>", "", missing),
+        (
+            "<event-type>Begin</event-type>",
+            "<event-type>Start</event-type>",
+            "an event-type that is not Begin, End or Event",
+        ),
+        (
+            "<event-time>1</event-time>",
+            "<event-time>-1</event-time>",
+            "a event-time that is not an unsigned 64-bit integer",
+        ),
+        (
+            "<signpost-name>a</signpost-name>",
+            "<signpost-name ref=\"99\"/>",
+            UNRESOLVED,
+        ),
+        (
+            "<event-type>Begin</event-type>",
+            "<event-type>Begin</event-type><event-type>End</event-type>",
+            "a sample with one field twice",
+        ),
+    ] {
+        let text = signposts(&[change(&good, from, to), post(2, MAIN, "End", 1, "a", "")]);
+        let failed = error(&text);
+        assert!(failed.contains(message), "{from} -> {to}: {failed}");
+    }
+    // the identifier may be missing, and what a signpost holds besides
+    // is not read.
+    let bare = change(
+        &good,
+        "<os-signpost-identifier>1</os-signpost-identifier>",
+        "",
+    );
+    let end = change(
+        &post(2, MAIN, "End", 0, "a", ""),
+        "<os-signpost-identifier>0</os-signpost-identifier>",
+        "",
+    );
+    let p = read(&signposts(&[bare, end])).unwrap();
+    assert_eq!(p.tracks()[0].total(), 1);
+}
+
+#[test]
+fn signpost_damaged_documents_fail_without_a_panic() {
+    const MARKUP: &[u8] = b"<>/=\"'&;!?-[] \n#x019aefrt\0\xff\xc3";
+    let started = Instant::now();
+    let mut random = Random(0x51_6E_70_6F_73_74);
+    let crossing = [
+        post(0, MAIN, "Begin", 1, "a", "one"),
+        post(50, WORKER, "Begin", 2, "a", "two"),
+        post(60, MAIN, "Event", 0, "clock", "t=1"),
+        post(100, MAIN, "End", 1, "a", ""),
+        post(150, MAIN, "End", 2, "a", ""),
+    ];
+    let (mut read_ok, mut failed) = (0usize, 0usize);
+    for text in [
+        signposts(&frame()),
+        signposts(&crossing),
+        format!("{}{}", table(ROW), signposts(&frame())),
+    ] {
+        assert!(read(&text).is_ok());
+        let bytes = text.as_bytes();
+        for cut in 0..bytes.len() {
+            let _ = decode_as(Format::Instruments, &bytes[..cut], Limits::default());
+        }
+        let mut damaged = bytes.to_vec();
+        for round in 0..3000 {
+            let at = random.below(damaged.len());
+            let was = damaged[at];
+            damaged[at] = if round % 3 == 0 {
+                random.next().to_le_bytes()[0]
+            } else {
+                MARKUP[random.below(MARKUP.len())]
+            };
+            match decode_as(Format::Instruments, &damaged, Limits::default()) {
+                Ok(_) => read_ok += 1,
+                Err(error) => {
+                    failed += 1;
+                    assert!(error.to_string().len() < 400);
+                }
+            }
+            damaged[at] = was;
+        }
+    }
+    assert_eq!(read_ok + failed, 9_000);
+    assert!(
+        failed > 3_000 && read_ok > 100,
+        "{failed} failed, {read_ok} read"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(60),
+        "{:?}",
+        started.elapsed()
+    );
 }

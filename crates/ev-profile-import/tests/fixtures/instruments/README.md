@@ -20,3 +20,32 @@ is.
 `workload.own.txt` is the weight per leaf function as `own.py` counts
 it with the XML parser of the Python standard library. The test
 compares the decoder with it.
+
+## Frames, with signposts
+
+`frames.xml.gz` is two exports of one Time Profiler recording of
+`frames.c`, one after the other in one file: the time-profile table and
+the `os-signpost` tables. `frames.c` draws 120 "frames" of a build and
+a paint phase and says so with signposts. Every tenth paint takes 9 ms
+in a function of its own (`paint_slow`), so a reader that lines up
+spans and samples correctly finds every sample of a long paint in that
+function and none in `paint_fast`. 394 samples, 721 signposts, each of
+them twice (the toc lists the table twice).
+
+```
+cc -O1 -g -o frames frames.c
+xctrace record --template 'Time Profiler' --output frames.trace --launch -- ./frames
+for schema in time-profile os-signpost; do
+  xctrace export --input frames.trace \
+    --xpath "/trace-toc/run[@number=\"1\"]/data/table[@schema=\"$schema\"]"
+done > frames.xml
+```
+
+Changed by hand: the directory of the binary and of its source is
+written `/work/`.
+
+`frames.during.txt` is what `during.py` finds with the XML parser of the
+Python standard library: the paints of at least 4 ms, and the weight per
+leaf function of the samples inside them. The test compares the windows
+and the costs of a narrowed selection with it.
+

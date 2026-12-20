@@ -217,6 +217,79 @@ fn speedscope_is_found_by_its_content_and_puts_samples_on_the_clock() {
     golden("top-speedscope-range.json", &args, SPEEDSCOPE.as_bytes());
 }
 
+/// The time profile and the signposts of one real run
+/// (fixtures/instruments/README.md).
+const FRAMES: &str = "../instruments/frames.xml.gz";
+
+#[test]
+fn text_17_18_the_spans_of_a_recording_and_their_occurrences() {
+    golden("spans-frames.txt", &["spans", FRAMES], b"");
+    golden("spans-frames.json", &["spans", FRAMES, "--json"], b"");
+    let slowest = ["spans", FRAMES, "--during", "frame", "--slowest", "4"];
+    golden("spans-frames-slowest.txt", &slowest, b"");
+    let json = [
+        "spans", FRAMES, "--during", "frame", "--nth", "10,11", "--json",
+    ];
+    golden("spans-frames-nth.json", &json, b"");
+    // a recording without spans says so.
+    let ran = run(&["spans", "cpu.pprof"]);
+    assert_eq!(ran.status, 0);
+    assert!(
+        ran.out
+            .ends_with("The recording holds no spans: no track of it is of intervals.\n")
+    );
+}
+
+#[test]
+fn text_19_pick_10_to_12_costs_during_the_slow_occurrences_of_a_span() {
+    let slow = [
+        "top", FRAMES, "--during", "paint", "--longer", "4ms", "--limit", "5",
+    ];
+    golden("top-frames-during.txt", &slow, b"");
+    let json = [
+        "callers",
+        FRAMES,
+        "--during",
+        "frame",
+        "--labelled",
+        "serial=10",
+        "--json",
+    ];
+    golden("callers-frames-during.json", &json, b"");
+    let report = ["report", FRAMES, "--during", "paint", "--slowest", "12"];
+    golden("report-frames-during.md", &report, b"");
+    // the spans can be asked what they held: the phases of the frames.
+    let phases = [
+        "tree",
+        FRAMES,
+        "--track",
+        "2",
+        "--during",
+        "frame",
+        "--slowest",
+        "12",
+    ];
+    golden("tree-frames-during.txt", &phases, b"");
+    for (args, message) in [
+        (
+            &["top", FRAMES, "--during", "pain"][..],
+            "no span is named \"pain\". The spans command lists the names",
+        ),
+        (
+            &["top", FRAMES, "--during", "paint", "--longer", "1s"],
+            "none of the 120 occurrences of \"paint\" is chosen. The spans command lists them",
+        ),
+        (
+            &["top", "cpu.pprof", "--during", "paint"],
+            "no span is named \"paint\". The spans command lists the names",
+        ),
+    ] {
+        let ran = run(args);
+        assert_eq!((ran.status, ran.out.as_str()), (1, ""), "{args:?}");
+        assert!(ran.err.trim_end().ends_with(message), "{}", ran.err);
+    }
+}
+
 #[test]
 fn md_1_to_7_reports_in_markdown() {
     golden(

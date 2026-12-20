@@ -1,0 +1,17 @@
+../instruments/frames.xml.gz: instruments, 1.56 s recorded, 2 tracks, 156 functions
+
+     #  kind       unit  samples     weight  name
+  >  1  points     time      394  394.00 ms  Main Thread (0x2dd581) (frames, pid: 18170)
+     2  intervals  time      593  390.34 ms  signposts · Main Thread (0x2dd581) (frames, pid: 18170)
+
+Selection: track 1, 4 windows (40.03 ms): 40 samples, 40.00 ms
+During: 4 of 120 occurrences of "frame" on track 2: the 4 longest
+Coverage: 4 of 4 windows hold samples; the samples weigh 99.93% of the windows' time
+Time is the statistical weight of samples, not a measured duration.
+
+Occurrences in order of start (4 of 4)
+    #  track      start    length  samples    weight  label
+   30      2  373.40 ms  10.01 ms       10  10.00 ms  serial=30
+   60      2  758.06 ms  10.01 ms       10  10.00 ms  serial=60
+   80      2     1.02 s  10.00 ms       10  10.00 ms  serial=80
+  110      2     1.41 s  10.01 ms       10  10.00 ms  serial=110

@@ -2,6 +2,8 @@
 //! made by other means. The fixtures' README files say how each was
 //! recorded and what was changed by hand.
 
+use ev_profile::query::{Pick, pick};
+use ev_profile::spans::Choice;
 use ev_profile::{Costs, Kind, Profile, Selection, Unit};
 use ev_profile_import::{Options, decode};
 use std::collections::BTreeMap;
@@ -82,4 +84,67 @@ fn a_v8_cpu_profile_agrees_with_an_independent_count() {
         .find(|s| &*s.name == "parse")
         .unwrap();
     assert_eq!((&*parse.file, parse.line), ("file:///work/workload.js", 16));
+}
+
+#[test]
+fn signposts_of_a_real_run_choose_the_samples_of_its_slow_frames() {
+    // the time profile and the signposts of one run of frames.c: 120
+    // frames, and every tenth paints for 9 ms in a function of its own.
+    let bytes = include_bytes!("fixtures/instruments/frames.xml.gz");
+    let profile = decode("frames.xml.gz", bytes, &Options::default()).unwrap();
+    let [samples, spans] = profile.tracks() else {
+        panic!("two tracks")
+    };
+    assert_eq!(
+        (samples.kind(), samples.samples().len()),
+        (Kind::Points, 394)
+    );
+    assert_eq!(spans.kind(), Kind::Intervals);
+    assert!(spans.name().starts_with("signposts \u{b7} Main Thread"));
+    // one thread, stated by both tables.
+    assert_eq!(samples.thread(), spans.thread());
+    assert_eq!(samples.thread().pid, Some(18170));
+    assert_eq!(profile.preferred().map(ev_profile::TrackId::index), Some(0));
+    // each frame says its serial where it begins.
+    assert_eq!(spans.marks().len(), 121);
+
+    let asked = Pick {
+        during: Some("paint"),
+        choice: Choice {
+            longer: Some(4_000_000),
+            ..Choice::default()
+        },
+        ..Pick::default()
+    };
+    let picked = pick(&profile, &asked).unwrap();
+    let narrowed = picked.during.as_ref().unwrap();
+    assert_eq!((narrowed.found, narrowed.chosen.len()), (120, 12));
+    // the windows and the weights that during.py finds in the export.
+    let oracle = include_str!("fixtures/instruments/frames.during.txt");
+    let (windows, weights): (Vec<_>, Vec<_>) =
+        oracle.lines().partition(|line| line.starts_with("window"));
+    let origin = u64::try_from(profile.origin()).unwrap();
+    let windows: Vec<_> = windows
+        .iter()
+        .map(|line| {
+            let mut fields = line.split('\t').skip(1).map(|n| n.parse::<u64>().unwrap());
+            fields.next().unwrap() - origin..fields.next().unwrap() - origin
+        })
+        .collect();
+    assert_eq!(picked.selection.windows(), windows);
+    let costs = Costs::of(&picked.selection);
+    let mut own = BTreeMap::new();
+    for &function in costs.hot() {
+        let name = profile.symbol(function).name.to_string();
+        *own.entry(name).or_default() += costs.function(function).own;
+    }
+    own.retain(|_, weight| *weight != 0);
+    assert_eq!(own, self::oracle(&weights.join("\n")));
+    // every sample of a slow paint is in the function that only a slow
+    // paint runs, so the two clocks are one.
+    let slow = picked.selection.clone().focus(|s| *s.name == *"paint_slow");
+    assert_eq!(Costs::of(&slow).total(), costs.total());
+    assert_eq!(costs.total(), 108_000_000);
+    let coverage = picked.selection.coverage();
+    assert_eq!((coverage.windows, coverage.sampled), (12, 12));
 }

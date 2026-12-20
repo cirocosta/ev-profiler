@@ -1,0 +1,16 @@
+../instruments/frames.xml.gz: instruments, 1.56 s recorded, 2 tracks, 156 functions
+
+     #  kind       unit  samples     weight  name
+     1  points     time      394  394.00 ms  Main Thread (0x2dd581) (frames, pid: 18170)
+  >  2  intervals  time      593  390.34 ms  signposts · Main Thread (0x2dd581) (frames, pid: 18170)
+
+Selection: track 2, 12 windows (120.05 ms): 60 intervals, 12 marks, 120.05 ms
+During: 12 of 120 occurrences of "frame" on track 2: the 12 longest
+Coverage: 12 of 12 windows hold intervals
+
+Call tree (3 of 3 paths, down to 1% of the selection)
+      total   total%        own  function
+  120.05 ms  100.00%          -  (all)
+  120.05 ms  100.00%   12.17 us    frame
+  108.01 ms   89.98%  108.01 ms      paint
+   12.02 ms   10.01%   12.02 ms      build

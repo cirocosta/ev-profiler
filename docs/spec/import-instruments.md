@@ -935,3 +935,141 @@ directory of binary files that only Xcode reads, and a test run has no
 Xcode), tables other than the time profile, and a run chosen by
 anything but its number.
 
+## Signposts
+
+Read from the `os-signpost` tables that `xctrace export` writes. They
+are how an application says when its own work began and ended: a frame,
+a phase of a frame, a request. Instruments stamps them with the clock
+of the time profile, and with the thread and the process, so spans and
+samples line up with nothing to guess.
+
+Facts, from a Time Profiler recording made with xctrace 27.3 on macOS
+27.2 (`tests/fixtures/instruments/frames.xml.gz`):
+
+- The template records the tables of category `PointsOfInterest`
+  without being asked. Another category needs the `os_signpost`
+  instrument (`xctrace record --instrument os_signpost`).
+- A row holds, as direct children: `event-time` (nanoseconds on the
+  clock of `sample-time`), `thread` and `process` as in a time profile,
+  `event-type` (`Begin`, `End` or `Event`), a scope,
+  `os-signpost-identifier`, `signpost-name`, the format string, a
+  backtrace or a sentinel, `subsystem`, `category`, `os-log-metadata`
+  whose `fmt` is the formatted message (a sentinel when there is none),
+  and the place it was emitted from.
+- The toc lists the `PointsOfInterest` table twice. An export of both
+  writes the second as rows that refer to the first: every signpost is
+  there twice.
+- Only the first table of an export has a `schema`, whatever the
+  tables hold (XML-55). An export of signposts and a time profile
+  together leaves the time profile without one. So the two are
+  exported apart.
+- The clock of the trace is the uptime clock of the machine less a
+  constant: a signpost emitted right after reading
+  `clock_gettime_nsec_np(CLOCK_UPTIME_RAW)` was stamped 58 041 ns after
+  the event before it, and the application measured 57 791 ns.
+
+Rules:
+
+- **XML-56** Replaces "exactly one" in XML-3. A file may hold several
+  exports of one run, one after another, each with its own XML
+  declaration and its own `trace-query-result`. Ids belong to the
+  export that defines them: a `ref` never reaches into another export.
+  XML-8 counts time-profile tables over the whole file. `cat` of two
+  exports is such a file, and it is what the bundle import builds
+  (BUNDLE-18).
+- **SIGNPOST-1** A table whose schema is `os-signpost` holds signposts.
+  In an export whose first schema is `os-signpost`, every later table
+  without a schema holds signposts too. XML-55 stays for every other
+  export. A file needs a time-profile table or a signpost table with a
+  row; with signposts alone it is a recording of spans.
+- **SIGNPOST-2** A thread is the same thread in two exports when its
+  track name, `pid`, `tid` and process name are equal. The tracks of
+  its signposts state the same `pid`, `tid` and process as the track of
+  its samples.
+- **SIGNPOST-3** A row must hold an `event-time`, a `thread`, an
+  `event-type` and a `signpost-name`, each once; otherwise the import
+  fails with
+  `a signpost without an event-time, a thread, an event-type or a name`.
+  An `event-type` other than `Begin`, `End` and `Event` fails. A
+  missing identifier is 0. `event-time`, `event-type`,
+  `os-signpost-identifier`, `signpost-name` and `os-log-metadata` take
+  `id` and `ref` like every element (XML-17, XML-18). Nothing else of
+  the row is read.
+- **SIGNPOST-4** A `Begin` and an `End` are one interval when process,
+  identifier and name are equal. Of several begins that wait, the last
+  ends first. The interval belongs to the thread of its begin.
+- **SIGNPOST-5** Signposts are taken in order of time; at one instant a
+  begin comes before an end. The intervals of a thread are placed in
+  order of start, the longer first of two that start together. An
+  interval goes onto the first of the thread's signpost tracks where
+  nothing is open, or where the innermost open interval ends no earlier
+  than it does. On a track, intervals therefore nest, and each stretch
+  of the clock becomes one `intervals` sample whose path is the open
+  intervals from the outermost to the innermost (the model's
+  "exclusive" spans). An interval that crosses another on its thread is
+  on a later track, whole.
+- **SIGNPOST-6** Signposts that are equal in time, thread, type,
+  identifier, name and message count once.
+- **SIGNPOST-7** Track names are `signposts · THREAD` for the first
+  track of a thread and `signposts N · THREAD` from the second on,
+  where THREAD is the name of XML-28. The symbol of an interval is the
+  signpost's name, or `[no name]` when it is blank. A name is at most
+  4096 bytes.
+- **SIGNPOST-8** The message of a signpost is the `fmt` of its
+  `os-log-metadata`, trimmed, at most 4096 bytes. A `Begin` with a
+  message puts a mark with that text where its interval starts: the
+  label of the occurrence (model, OCCUR-4). The message of an `End` is
+  not used. An `Event` is a mark on the first signpost track of its
+  thread, labelled `NAME` or `NAME: MESSAGE`. A thread with events and
+  no intervals has that track for its marks.
+- **SIGNPOST-9** Left out and counted: a begin that never ends, an end
+  that nothing began, and an interval of no length.
+- **SIGNPOST-10** Notes, each only when its count is not 0. The note of
+  XML-36 appears only when there is a time-profile table.
+  - `Signposts appear as spans on the tracks named signposts (N intervals).`
+  - `Signposts that have a begin without an end, or an end without a begin are left out (N).`
+  - `Signposts that begin and end at the same instant are left out (N).`
+  - `Signpost intervals that cross another on their thread are on a track of their own (N).`
+  - `Signpost intervals that cross one another more than 8 deep are left out (N).`
+- **SIGNPOST-11** Limits: 4 000 000 signposts in a file, and 8 signpost
+  tracks for a thread. The limits of the model and of XML-37 apply.
+- **SIGNPOST-12** When there are signposts and samples, the preferred
+  track (TRACK-10) is the `points` track with the most samples, the
+  first of equals. Spans are many and would otherwise be what a
+  question is asked of.
+- **BUNDLE-18** The bundle import exports twice, at the same time: the
+  query of BUNDLE-15, and the same query with `os-signpost` in the
+  place of `time-profile`. The result is the first document, a line
+  feed and the second (XML-56). An export of signposts that the tool
+  refuses is a run without signposts. One that is too large or too slow
+  fails the import (BUNDLE-9, BUNDLE-10), because a question about
+  spans would otherwise miss them without a word.
+
+### What an application emits
+
+Nothing here is specific to a toolkit. For a frame and its phases:
+
+```c
+os_log_t log = os_log_create("dev.example.app", OS_LOG_CATEGORY_POINTS_OF_INTEREST);
+os_signpost_id_t id = os_signpost_id_make_with_pointer(log, frame);
+os_signpost_interval_begin(log, id, "frame", "serial=%llu", serial);
+os_signpost_interval_begin(log, id, "paint");
+/* ... */
+os_signpost_interval_end(log, id, "paint");
+os_signpost_interval_end(log, id, "frame");
+```
+
+- one name per phase, the same in every frame, so that the occurrences
+  of a phase add up (`--during paint`);
+- what tells one occurrence from another goes in the message of the
+  begin, not in the name (`--labelled serial=412`);
+- begin and end on the thread that does the work, because that is the
+  thread whose samples are chosen (PICK-11);
+- the category `PointsOfInterest`, or the recording needs the
+  `os_signpost` instrument.
+
+Still open: signposts on Linux (`perf` has no equal; the frame recording
+of milestone 3 carries its own clock anchors), the backtrace of a
+signpost, a span recording in a file of its own lined up by an anchor
+that the user states, and choosing occurrences by a range of serials.
+

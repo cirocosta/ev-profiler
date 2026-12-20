@@ -1,0 +1,11 @@
+../instruments/frames.xml.gz: instruments, 1.56 s recorded, 2 tracks, 156 functions
+
+    #  kind       unit  samples     weight  name
+    1  points     time      394  394.00 ms  Main Thread (0x2dd581) (frames, pid: 18170)
+    2  intervals  time      593  390.34 ms  signposts · Main Thread (0x2dd581) (frames, pid: 18170)
+
+Spans by time (3 of 3)
+  occurrences       time  shortest   longest  tracks  name
+          120  390.34 ms   2.50 ms  10.01 ms       2  frame
+          120  270.13 ms   1.50 ms   9.00 ms       2  paint
+          120  120.13 ms   1.00 ms   1.01 ms       2  build

@@ -30,6 +30,10 @@ const MAX_ATTRIBUTES: usize = 32;
 const MAX_VALUE: usize = 65_536;
 /// XML-37: bytes of a process label, a binary name and a source file name.
 const MAX_LABEL: usize = 4096;
+/// SIGNPOST-11
+const MAX_SIGNPOSTS: usize = 4_000_000;
+/// SIGNPOST-11: tracks of signposts for one thread.
+const MAX_LANES: usize = 8;
 
 /// XML-37: what the decoder keeps besides the profile.
 #[derive(Clone, Copy)]
@@ -443,6 +447,12 @@ enum Kind {
     Backtrace,
     Tagged,
     Sentinel,
+    /// SIGNPOST-3: the columns of a signpost.
+    EventTime,
+    EventType,
+    SignpostId,
+    SignpostName,
+    Message,
     /// XML-44: every other element.
     Other,
 }
@@ -463,6 +473,11 @@ impl Kind {
             "backtrace" => Self::Backtrace,
             "tagged-backtrace" => Self::Tagged,
             "sentinel" => Self::Sentinel,
+            "event-time" => Self::EventTime,
+            "event-type" => Self::EventType,
+            "os-signpost-identifier" => Self::SignpostId,
+            "signpost-name" => Self::SignpostName,
+            "os-log-metadata" => Self::Message,
             _ => Self::Other,
         }
     }
@@ -474,13 +489,15 @@ impl Kind {
             Self::Weight => Some("weight"),
             Self::Tid => Some("tid"),
             Self::Pid => Some("pid"),
+            Self::EventTime => Some("event-time"),
+            Self::SignpostId => Some("os-signpost-identifier"),
             _ => None,
         }
     }
 
     /// Whether the text of the element is read.
     fn has_text(self) -> bool {
-        self == Self::Path || self.number().is_some()
+        matches!(self, Self::Path | Self::EventType | Self::SignpostName) || self.number().is_some()
     }
 }
 
@@ -507,6 +524,20 @@ enum Value {
     Backtrace(Stack),
     Tagged(Stack),
     Sentinel,
+    EventTime(u64),
+    EventType(Phase),
+    SignpostId(u64),
+    SignpostName(SymbolId),
+    /// SIGNPOST-8: none when the signpost says nothing.
+    Message(Option<SymbolId>),
+}
+
+/// SIGNPOST-3: what a signpost does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Phase {
+    Begin,
+    End,
+    Event,
 }
 
 impl Value {
@@ -525,6 +556,11 @@ impl Value {
             Self::Backtrace(_) => Kind::Backtrace,
             Self::Tagged(_) => Kind::Tagged,
             Self::Sentinel => Kind::Sentinel,
+            Self::EventTime(_) => Kind::EventTime,
+            Self::EventType(_) => Kind::EventType,
+            Self::SignpostId(_) => Kind::SignpostId,
+            Self::SignpostName(_) => Kind::SignpostName,
+            Self::Message(_) => Kind::Message,
         }
     }
 }
@@ -763,6 +799,41 @@ struct Row {
     stack: Option<Stack>,
     /// XML-48
     sentinel: bool,
+    /// SIGNPOST-3
+    phase: Option<Phase>,
+    ident: Option<u64>,
+    name: Option<SymbolId>,
+    message: Option<SymbolId>,
+}
+
+/// SIGNPOST-3: one row of a signpost table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Signpost {
+    time: u64,
+    /// the thread, as an index into [`Decoder::threads`].
+    thread: u32,
+    phase: Phase,
+    ident: u64,
+    name: SymbolId,
+    message: Option<SymbolId>,
+}
+
+/// A thread of the export, for the tracks of its signposts.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ThreadKey {
+    name: Box<str>,
+    pid: Option<u64>,
+    tid: Option<u64>,
+    process: Box<str>,
+}
+
+/// SIGNPOST-4: an interval between a begin and its end.
+#[derive(Clone, Copy)]
+struct Interval {
+    start: u64,
+    end: u64,
+    name: SymbolId,
+    message: Option<SymbolId>,
 }
 
 /// XML-6: what the nearest `schema` before a row says of it.
@@ -773,6 +844,8 @@ enum Schema {
     /// XML-7
     Other,
     TimeProfile,
+    /// SIGNPOST-1
+    Signpost,
 }
 
 struct Decoder<'a> {
@@ -800,6 +873,20 @@ struct Decoder<'a> {
     /// XML-25: the path of a sample without frames, once there is one.
     no_stack: Option<PathId>,
     stackless: u64,
+    /// XML-56: the schema of the first table of this export.
+    first: Schema,
+    /// SIGNPOST-2: the thread behind each track that a `thread`
+    /// element made, by track index, as an index into `threads`.
+    thread_of: Vec<u32>,
+    threads: Vec<ThreadKey>,
+    thread_slots: HashMap<ThreadKey, u32>,
+    signposts: Vec<Signpost>,
+    signpost_tables: usize,
+    /// samples per track. SIGNPOST-12 needs the busiest.
+    sampled: HashMap<TrackId, u64>,
+    /// SIGNPOST-8: the names and messages of signposts, for the labels
+    /// of events.
+    texts: HashMap<SymbolId, Box<str>>,
 }
 
 /// XML-23: frames come innermost first and a path runs the other way.
@@ -836,6 +923,14 @@ impl<'a> Decoder<'a> {
             frames: Vec::new(),
             no_stack: None,
             stackless: 0,
+            first: Schema::Missing,
+            thread_of: Vec::new(),
+            threads: Vec::new(),
+            thread_slots: HashMap::new(),
+            signposts: Vec::new(),
+            signpost_tables: 0,
+            sampled: HashMap::new(),
+            texts: HashMap::new(),
         }
     }
 
@@ -851,8 +946,8 @@ impl<'a> Decoder<'a> {
         if self.roots == 0 {
             return Err(expected());
         }
-        // XML-8
-        if self.tables == 0 {
+        // XML-8, SIGNPOST-1
+        if self.tables == 0 && self.signpost_tables == 0 {
             return Err(format!(
                 "no symbolicated Time Profiler table (schema time-profile). A raw time-sample \
                  table is the usual cause. Export one with: {EXPORT}"
@@ -866,10 +961,14 @@ impl<'a> Decoder<'a> {
         match self.reader.depth() {
             // XML-3
             1 => {
-                if name != "trace-query-result" || self.roots > 0 {
+                if name != "trace-query-result" {
                     return Err(expected());
                 }
+                // XML-56: another export of the same run. its ids are
+                // its own.
                 self.roots += 1;
+                self.ids = Ids::default();
+                self.first = Schema::Missing;
             }
             // XML-4
             2 => {
@@ -881,6 +980,19 @@ impl<'a> Decoder<'a> {
             }
             3 => match name {
                 "schema" => self.schema()?,
+                // SIGNPOST-1: an export of signpost tables names the
+                // schema once, and every table of it holds signposts.
+                "row" if self.schema != Schema::TimeProfile && self.first == Schema::Signpost => {
+                    self.schema = Schema::Signpost;
+                    if !std::mem::replace(&mut self.counted, true) {
+                        self.signpost_tables += 1;
+                    }
+                    self.in_row = true;
+                    self.row = Row {
+                        at,
+                        ..Row::default()
+                    };
+                }
                 // XML-55: rows that nothing describes are not passed
                 // over. they may be the samples of another run.
                 "row" if self.schema == Schema::Missing => {
@@ -915,9 +1027,13 @@ impl<'a> Decoder<'a> {
             if attribute.name == "name" {
                 self.schema = match attribute.raw {
                     "time-profile" => Schema::TimeProfile,
+                    "os-signpost" => Schema::Signpost,
                     _ => Schema::Other,
                 };
             }
+        }
+        if self.first == Schema::Missing {
+            self.first = self.schema;
         }
         if self.schema == Schema::TimeProfile && !std::mem::replace(&mut self.counted, true) {
             self.tables += 1;
@@ -940,7 +1056,10 @@ impl<'a> Decoder<'a> {
         // the row itself is at depth 3.
         if self.reader.depth() == 2 {
             self.in_row = false;
-            return self.sample();
+            return match self.schema {
+                Schema::Signpost => self.signpost(),
+                _ => self.sample(),
+            };
         }
         self.leave()
     }
@@ -1005,7 +1124,8 @@ impl<'a> Decoder<'a> {
             match (attribute.name, kind) {
                 ("id", _) => id = Some(self.index(attribute)?),
                 ("ref", _) => reference = Some(self.index(attribute)?),
-                ("name", Kind::Frame | Kind::Binary) | ("fmt", Kind::Thread | Kind::Process) => {
+                ("name", Kind::Frame | Kind::Binary)
+                | ("fmt", Kind::Thread | Kind::Process | Kind::Message) => {
                     label = Some(attribute);
                 }
                 ("addr", Kind::Frame) => addr = Some(attribute),
@@ -1099,6 +1219,7 @@ impl<'a> Decoder<'a> {
 
     /// The value of a definition, from its label or text and from what
     /// its children gave.
+    #[allow(clippy::too_many_lines)] // one arm per element
     fn define(&mut self, open: &Open) -> Result<Option<Value>, Flaw> {
         let text = &self.scratch[open.mark..];
         let frames = &self.frames[open.frames..];
@@ -1126,6 +1247,42 @@ impl<'a> Decoder<'a> {
                 }
                 Value::Binary(self.labels.module(name).map_err(|what| flaw(&what))?)
             }
+            // SIGNPOST-3
+            Element::Leaf(Kind::EventType) => {
+                Value::EventType(match text.trim_matches([' ', '\t', '\n', '\r']) {
+                    "Begin" => Phase::Begin,
+                    "End" => Phase::End,
+                    "Event" => Phase::Event,
+                    _ => return Err(flaw("an event-type that is not Begin, End or Event")),
+                })
+            }
+            Element::Leaf(Kind::SignpostName) => {
+                let name = text.trim_matches([' ', '\t', '\n', '\r']);
+                if name.len() > MAX_LABEL {
+                    let what = format!("a signpost name of more than {MAX_LABEL} bytes");
+                    return Err(flaw(&what));
+                }
+                // SIGNPOST-7
+                let name = if name.is_empty() { "[no name]" } else { name };
+                let symbol = self.builder.symbol(SymbolRef::new(name)).map_err(refused)?;
+                self.texts.entry(symbol).or_insert_with(|| name.into());
+                Value::SignpostName(symbol)
+            }
+            // SIGNPOST-8: the message as the export formats it.
+            Element::Leaf(Kind::Message) => {
+                if text.len() > MAX_LABEL {
+                    let what = format!("a signpost message of more than {MAX_LABEL} bytes");
+                    return Err(flaw(&what));
+                }
+                let text = text.trim();
+                Value::Message(if text.is_empty() {
+                    None
+                } else {
+                    let symbol = self.builder.symbol(SymbolRef::new(text)).map_err(refused)?;
+                    self.texts.entry(symbol).or_insert_with(|| text.into());
+                    Some(symbol)
+                })
+            }
             Element::Leaf(kind) => {
                 // the leaf that is left has no content: a sentinel.
                 let Some(name) = kind.number() else {
@@ -1140,6 +1297,8 @@ impl<'a> Decoder<'a> {
                     Kind::SampleTime => Value::SampleTime(number),
                     Kind::Weight => Value::Weight(number),
                     Kind::Tid => Value::Tid(number),
+                    Kind::EventTime => Value::EventTime(number),
+                    Kind::SignpostId => Value::SignpostId(number),
                     _ => Value::Pid(number),
                 }
             }
@@ -1167,10 +1326,29 @@ impl<'a> Decoder<'a> {
                     name.push_str(&process.label);
                 }
                 // XML-27, XML-46
+                let pid = process.and_then(|p| p.pid);
+                let process = process.map_or("", Process::name);
                 let spec = TrackSpec::new(&name, ev_profile::Kind::Points, Unit::Time)
-                    .thread(process.and_then(|p| p.pid), tid)
-                    .process(process.map_or("", Process::name));
-                Value::Thread(self.builder.track(spec).map_err(refused)?)
+                    .thread(pid, tid)
+                    .process(process);
+                let track = self.builder.track(spec).map_err(refused)?;
+                // SIGNPOST-2: two exports define one thread twice.
+                let key = ThreadKey {
+                    name: name.into(),
+                    pid,
+                    tid,
+                    process: process.into(),
+                };
+                let next = u32::try_from(self.threads.len()).unwrap_or(u32::MAX);
+                let slot = *self.thread_slots.entry(key.clone()).or_insert_with(|| {
+                    self.threads.push(key);
+                    next
+                });
+                if self.thread_of.len() <= track.index() {
+                    self.thread_of.resize(track.index() + 1, u32::MAX);
+                }
+                self.thread_of[track.index()] = slot;
+                Value::Thread(track)
             }
             Element::Source { path, extra } => match path {
                 Some(path) if !extra => Value::Source(path),
@@ -1302,15 +1480,33 @@ impl<'a> Decoder<'a> {
     fn column(&mut self, kind: Kind, value: Option<Value>, at: usize) -> Result<(), Flaw> {
         let row = &mut self.row;
         let twice = match (kind, value) {
-            (_, Some(Value::SampleTime(time))) => row.time.replace(time).is_some(),
+            // SIGNPOST-3: a signpost has its time under another name.
+            (_, Some(Value::SampleTime(time) | Value::EventTime(time))) => {
+                row.time.replace(time).is_some()
+            }
             (_, Some(Value::Weight(weight))) => row.weight.replace(weight).is_some(),
             (_, Some(Value::Thread(track))) => row.track.replace(track).is_some(),
             // XML-47: either element is the stack of the row.
             (_, Some(Value::Backtrace(stack) | Value::Tagged(stack))) => {
                 row.stack.replace(stack).is_some()
             }
+            // SIGNPOST-3
+            (_, Some(Value::EventType(phase))) => row.phase.replace(phase).is_some(),
+            (_, Some(Value::SignpostId(ident))) => row.ident.replace(ident).is_some(),
+            (_, Some(Value::SignpostName(name))) => row.name.replace(name).is_some(),
+            (_, Some(Value::Message(message))) => {
+                row.message = message;
+                false
+            }
             (
-                Kind::SampleTime | Kind::Weight | Kind::Thread | Kind::Backtrace | Kind::Tagged,
+                Kind::SampleTime
+                | Kind::Weight
+                | Kind::Thread
+                | Kind::Backtrace
+                | Kind::Tagged
+                | Kind::EventTime
+                | Kind::EventType
+                | Kind::SignpostName,
                 _,
             ) => {
                 return Err(self.reader.flaw(UNRESOLVED, at));
@@ -1360,13 +1556,255 @@ impl<'a> Decoder<'a> {
         // XML-22: the model refuses a weight of zero.
         self.builder
             .point(track, time, weight, path)
-            .map_err(|error| self.reader.refused(error, row.at))
+            .map_err(|error| self.reader.refused(error, row.at))?;
+        *self.sampled.entry(track).or_default() += 1;
+        Ok(())
+    }
+
+    /// SIGNPOST-3: the row closed and is kept until every row is read.
+    fn signpost(&mut self) -> Result<(), Flaw> {
+        let row = std::mem::take(&mut self.row);
+        let thread = row
+            .track
+            .and_then(|track| self.thread_of.get(track.index()).copied());
+        let (Some(time), Some(thread), Some(phase), Some(name)) =
+            (row.time, thread, row.phase, row.name)
+        else {
+            let what = "a signpost without an event-time, a thread, an event-type or a name";
+            return Err(self.reader.flaw(what, row.at));
+        };
+        // SIGNPOST-11
+        if self.signposts.len() == MAX_SIGNPOSTS {
+            let what = format!("more than {MAX_SIGNPOSTS} signposts");
+            return Err(self.reader.flaw(&what, row.at));
+        }
+        // the model's clock starts at the first tick of any table.
+        self.builder.clock(time);
+        self.signposts.push(Signpost {
+            time,
+            thread,
+            phase,
+            ident: row.ident.unwrap_or(0),
+            name,
+            message: row.message,
+        });
+        Ok(())
+    }
+
+    /// SIGNPOST-4 to SIGNPOST-10: signposts become spans and marks.
+    fn place(&mut self) -> Result<(), BuildError> {
+        let mut signposts = std::mem::take(&mut self.signposts);
+        if signposts.is_empty() {
+            return Ok(());
+        }
+        // SIGNPOST-5: in order of time; a begin before an end of the
+        // same instant, so that an interval of no length pairs up.
+        signposts.sort();
+        // SIGNPOST-6: a second table of the same category repeats the
+        // rows of the first.
+        signposts.dedup();
+        let threads = self.threads.len();
+        let mut intervals: Vec<Vec<Interval>> = vec![Vec::new(); threads];
+        let mut events: Vec<Vec<(u64, SymbolId)>> = vec![Vec::new(); threads];
+        // SIGNPOST-4: what began and has not ended, by process,
+        // identifier and name. the last to begin ends first.
+        let mut open: HashMap<(Option<u64>, u64, SymbolId), Vec<Signpost>> = HashMap::new();
+        let (mut unmatched, mut empty, mut count) = (0u64, 0u64, 0u64);
+        for signpost in &signposts {
+            let pid = self.threads[signpost.thread as usize].pid;
+            let key = (pid, signpost.ident, signpost.name);
+            match signpost.phase {
+                Phase::Begin => open.entry(key).or_default().push(*signpost),
+                Phase::End => match open.get_mut(&key).and_then(Vec::pop) {
+                    // SIGNPOST-9
+                    Some(begin) if begin.time == signpost.time => empty += 1,
+                    Some(begin) => {
+                        count += 1;
+                        intervals[begin.thread as usize].push(Interval {
+                            start: begin.time,
+                            end: signpost.time,
+                            name: begin.name,
+                            message: begin.message,
+                        });
+                    }
+                    None => unmatched += 1,
+                },
+                Phase::Event => {
+                    // SIGNPOST-8
+                    let label = match signpost.message {
+                        None => signpost.name,
+                        Some(message) => {
+                            let text = |id| self.texts.get(&id).map_or("", |text| &**text);
+                            let label = format!("{}: {}", text(signpost.name), text(message));
+                            self.builder.symbol(SymbolRef::new(&label))?
+                        }
+                    };
+                    events[signpost.thread as usize].push((signpost.time, label));
+                }
+            }
+        }
+        unmatched += open.values().map(|begun| begun.len() as u64).sum::<u64>();
+        let (mut crossing, mut dropped) = (0u64, 0u64);
+        for (thread, (mut intervals, events)) in intervals.into_iter().zip(events).enumerate() {
+            if intervals.is_empty() && events.is_empty() {
+                continue;
+            }
+            // SIGNPOST-5: the outer of two that start together first.
+            intervals.sort_by_key(|i| (i.start, std::cmp::Reverse(i.end)));
+            let (moved, left) = self.lanes(thread, &intervals, &events)?;
+            crossing += moved;
+            dropped += left;
+        }
+        // SIGNPOST-12: the stacks stay what a question is asked of.
+        let busiest = self
+            .sampled
+            .iter()
+            .max_by_key(|&(&track, &samples)| (samples, std::cmp::Reverse(track)));
+        if let Some((&track, _)) = busiest {
+            self.builder.prefer(track);
+        }
+        // SIGNPOST-10
+        self.builder.note(format!(
+            "Signposts appear as spans on the tracks named signposts ({} intervals).",
+            count - dropped
+        ));
+        for (n, what) in [
+            (
+                unmatched,
+                "have a begin without an end, or an end without a begin",
+            ),
+            (empty, "begin and end at the same instant"),
+        ] {
+            if n != 0 {
+                self.builder
+                    .note(format!("Signposts that {what} are left out ({n})."));
+            }
+        }
+        if crossing != 0 {
+            self.builder.note(format!(
+                "Signpost intervals that cross another on their thread are on a track of \
+                 their own ({crossing})."
+            ));
+        }
+        if dropped != 0 {
+            self.builder.note(format!(
+                "Signpost intervals that cross one another more than {MAX_LANES} deep are \
+                 left out ({dropped})."
+            ));
+        }
+        Ok(())
+    }
+
+    /// SIGNPOST-5: the intervals of one thread, the outer first, onto
+    /// tracks on which they nest. Gives how many went to a track after
+    /// the first, and how many fit none.
+    fn lanes(
+        &mut self,
+        thread: usize,
+        intervals: &[Interval],
+        events: &[(u64, SymbolId)],
+    ) -> Result<(u64, u64), BuildError> {
+        struct Lane {
+            track: TrackId,
+            /// the open intervals, outermost first: where each ends
+            /// and the path down to it.
+            open: Vec<(u64, PathId)>,
+            /// up to where the lane has been written.
+            at: u64,
+        }
+        /// The intervals that end by `until` close, innermost first,
+        /// and each is given the stretch since the lane was written.
+        fn close(builder: &mut Builder, lane: &mut Lane, until: u64) -> Result<(), BuildError> {
+            while let Some(&(end, path)) = lane.open.last() {
+                if end > until {
+                    break;
+                }
+                if end > lane.at {
+                    builder.span(lane.track, lane.at..end, path)?;
+                    lane.at = end;
+                }
+                lane.open.pop();
+            }
+            Ok(())
+        }
+        let key = self.threads[thread].clone();
+        let mut lanes: Vec<Lane> = Vec::new();
+        let (mut crossing, mut dropped) = (0, 0);
+        let track = |builder: &mut Builder, number: usize| {
+            let name = if number == 0 {
+                format!("signposts \u{b7} {}", key.name)
+            } else {
+                format!("signposts {} \u{b7} {}", number + 1, key.name)
+            };
+            let spec = TrackSpec::new(&name, ev_profile::Kind::Intervals, Unit::Time)
+                .thread(key.pid, key.tid)
+                .process(&key.process);
+            builder.track(spec)
+        };
+        for interval in intervals {
+            let mut placed = None;
+            for (i, lane) in lanes.iter_mut().enumerate() {
+                close(&mut self.builder, lane, interval.start)?;
+                if lane.open.last().is_none_or(|&(end, _)| end >= interval.end) {
+                    placed = Some(i);
+                    break;
+                }
+            }
+            let i = match placed {
+                Some(i) => i,
+                // SIGNPOST-11
+                None if lanes.len() == MAX_LANES => {
+                    dropped += 1;
+                    continue;
+                }
+                None => {
+                    let track = track(&mut self.builder, lanes.len())?;
+                    lanes.push(Lane {
+                        track,
+                        open: Vec::new(),
+                        at: interval.start,
+                    });
+                    lanes.len() - 1
+                }
+            };
+            crossing += u64::from(i != 0);
+            let lane = &mut lanes[i];
+            let parent = lane.open.last().map_or(PathId::ROOT, |&(_, path)| path);
+            // the stretch before a child begins is its parent's own.
+            if parent != PathId::ROOT && interval.start > lane.at {
+                self.builder
+                    .span(lane.track, lane.at..interval.start, parent)?;
+            }
+            lane.at = interval.start;
+            let path = self.builder.push(parent, interval.name)?;
+            lane.open.push((interval.end, path));
+            // SIGNPOST-8: what a begin says labels its interval.
+            if let Some(message) = interval.message {
+                self.builder.mark(lane.track, interval.start, message)?;
+            }
+        }
+        for lane in &mut lanes {
+            close(&mut self.builder, lane, u64::MAX)?;
+        }
+        if !events.is_empty() {
+            let first = match lanes.first() {
+                Some(lane) => lane.track,
+                None => track(&mut self.builder, 0)?,
+            };
+            for &(time, label) in events {
+                self.builder.mark(first, time, label)?;
+            }
+        }
+        Ok((crossing, dropped))
     }
 
     fn finish(mut self) -> Result<Profile, Flaw> {
         // XML-36
-        self.builder
-            .note("Time Profiler assigns a statistical weight to each point sample.");
+        if self.tables != 0 {
+            self.builder
+                .note("Time Profiler assigns a statistical weight to each point sample.");
+        }
+        self.place()?;
         if self.stackless > 0 {
             self.builder.note(format!(
                 "Samples without a backtrace appear as [no stack] ({}).",

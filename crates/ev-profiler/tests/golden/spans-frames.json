@@ -1,0 +1,90 @@
+{
+  "schema": 1,
+  "command": "spans",
+  "recording": {
+    "path": "../instruments/frames.xml.gz",
+    "format": "instruments",
+    "origin_ns": "702114500",
+    "duration_ns": 1559999792,
+    "functions": 156,
+    "tracks": [
+      {
+        "number": 1,
+        "name": "Main Thread (0x2dd581) (frames, pid: 18170)",
+        "kind": "points",
+        "unit": "time",
+        "event": null,
+        "process": "frames",
+        "pid": 18170,
+        "tid": 3003777,
+        "samples": 394,
+        "marks": 0,
+        "weight": 394000000,
+        "extent_ns": [
+          0,
+          1559999792
+        ],
+        "cpu": null
+      },
+      {
+        "number": 2,
+        "name": "signposts · Main Thread (0x2dd581) (frames, pid: 18170)",
+        "kind": "intervals",
+        "unit": "time",
+        "event": null,
+        "process": "frames",
+        "pid": 18170,
+        "tid": 3003777,
+        "samples": 593,
+        "marks": 121,
+        "weight": 390339965,
+        "extent_ns": [
+          749500,
+          1550116916
+        ],
+        "cpu": null
+      }
+    ],
+    "preferred": 1,
+    "notes": [
+      "Time Profiler assigns a statistical weight to each point sample.",
+      "Signposts appear as spans on the tracks named signposts (360 intervals).",
+      "Samples without a backtrace appear as [no stack] (1)."
+    ]
+  },
+  "spans": {
+    "names": [
+      {
+        "name": "frame",
+        "tracks": [
+          2
+        ],
+        "occurrences": 120,
+        "time_ns": 390339965,
+        "shortest_ns": 2500625,
+        "longest_ns": 10011709
+      },
+      {
+        "name": "paint",
+        "tracks": [
+          2
+        ],
+        "occurrences": 120,
+        "time_ns": 270130082,
+        "shortest_ns": 1500083,
+        "longest_ns": 9002958
+      },
+      {
+        "name": "build",
+        "tracks": [
+          2
+        ],
+        "occurrences": 120,
+        "time_ns": 120129129,
+        "shortest_ns": 1000083,
+        "longest_ns": 1006666
+      }
+    ],
+    "total": 3
+  }
+}

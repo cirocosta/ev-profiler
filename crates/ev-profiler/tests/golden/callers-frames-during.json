@@ -1,0 +1,267 @@
+{
+  "schema": 1,
+  "command": "callers",
+  "recording": {
+    "path": "../instruments/frames.xml.gz",
+    "format": "instruments",
+    "origin_ns": "702114500",
+    "duration_ns": 1559999792,
+    "functions": 156,
+    "tracks": [
+      {
+        "number": 1,
+        "name": "Main Thread (0x2dd581) (frames, pid: 18170)",
+        "kind": "points",
+        "unit": "time",
+        "event": null,
+        "process": "frames",
+        "pid": 18170,
+        "tid": 3003777,
+        "samples": 394,
+        "marks": 0,
+        "weight": 394000000,
+        "extent_ns": [
+          0,
+          1559999792
+        ],
+        "cpu": null
+      },
+      {
+        "number": 2,
+        "name": "signposts · Main Thread (0x2dd581) (frames, pid: 18170)",
+        "kind": "intervals",
+        "unit": "time",
+        "event": null,
+        "process": "frames",
+        "pid": 18170,
+        "tid": 3003777,
+        "samples": 593,
+        "marks": 121,
+        "weight": 390339965,
+        "extent_ns": [
+          749500,
+          1550116916
+        ],
+        "cpu": null
+      }
+    ],
+    "preferred": 1,
+    "notes": [
+      "Time Profiler assigns a statistical weight to each point sample.",
+      "Signposts appear as spans on the tracks named signposts (360 intervals).",
+      "Samples without a backtrace appear as [no stack] (1)."
+    ]
+  },
+  "selection": {
+    "tracks": [
+      1
+    ],
+    "compatible": [],
+    "kind": "points",
+    "unit": "time",
+    "event": null,
+    "range": [
+      0,
+      1559999792
+    ],
+    "explicit": false,
+    "samples": 10,
+    "marks": 0,
+    "weight": 10000000,
+    "filter": null,
+    "during": {
+      "name": "frame",
+      "tracks": [
+        2
+      ],
+      "occurrences": 120,
+      "chosen": 1,
+      "numbers": null,
+      "longer_ns": null,
+      "label": "serial=10",
+      "slowest": null
+    },
+    "windows": {
+      "count": 1,
+      "time_ns": 10002209,
+      "sampled": 1,
+      "empty": 0,
+      "unrecorded": 0,
+      "outside": 0,
+      "samples": 10,
+      "weight": 10000000,
+      "ranges_ns": [
+        [
+          111633166,
+          121635375
+        ]
+      ]
+    }
+  },
+  "callers": {
+    "min_weight": 100000,
+    "depth": 8,
+    "omitted": {
+      "count": 0,
+      "weight": 0
+    },
+    "rows": [
+      {
+        "name": "spin",
+        "module": "frames",
+        "file": "frames.c",
+        "line": 0,
+        "depth": 0,
+        "weight": 9000000,
+        "omitted": {
+          "count": 0,
+          "weight": 0
+        }
+      },
+      {
+        "name": "paint_slow",
+        "module": "frames",
+        "file": "frames.c",
+        "line": 0,
+        "depth": 1,
+        "weight": 8000000,
+        "omitted": {
+          "count": 0,
+          "weight": 0
+        }
+      },
+      {
+        "name": "main",
+        "module": "frames",
+        "file": "frames.c",
+        "line": 0,
+        "depth": 2,
+        "weight": 8000000,
+        "omitted": {
+          "count": 0,
+          "weight": 0
+        }
+      },
+      {
+        "name": "start",
+        "module": "dyld",
+        "file": "",
+        "line": 0,
+        "depth": 3,
+        "weight": 8000000,
+        "omitted": {
+          "count": 0,
+          "weight": 0
+        }
+      },
+      {
+        "name": "build",
+        "module": "frames",
+        "file": "frames.c",
+        "line": 0,
+        "depth": 1,
+        "weight": 1000000,
+        "omitted": {
+          "count": 0,
+          "weight": 0
+        }
+      },
+      {
+        "name": "main",
+        "module": "frames",
+        "file": "frames.c",
+        "line": 0,
+        "depth": 2,
+        "weight": 1000000,
+        "omitted": {
+          "count": 0,
+          "weight": 0
+        }
+      },
+      {
+        "name": "start",
+        "module": "dyld",
+        "file": "",
+        "line": 0,
+        "depth": 3,
+        "weight": 1000000,
+        "omitted": {
+          "count": 0,
+          "weight": 0
+        }
+      },
+      {
+        "name": "mach_absolute_time",
+        "module": "libsystem_kernel.dylib",
+        "file": "",
+        "line": 0,
+        "depth": 0,
+        "weight": 1000000,
+        "omitted": {
+          "count": 0,
+          "weight": 0
+        }
+      },
+      {
+        "name": "now",
+        "module": "frames",
+        "file": "frames.c",
+        "line": 0,
+        "depth": 1,
+        "weight": 1000000,
+        "omitted": {
+          "count": 0,
+          "weight": 0
+        }
+      },
+      {
+        "name": "spin",
+        "module": "frames",
+        "file": "frames.c",
+        "line": 0,
+        "depth": 2,
+        "weight": 1000000,
+        "omitted": {
+          "count": 0,
+          "weight": 0
+        }
+      },
+      {
+        "name": "paint_slow",
+        "module": "frames",
+        "file": "frames.c",
+        "line": 0,
+        "depth": 3,
+        "weight": 1000000,
+        "omitted": {
+          "count": 0,
+          "weight": 0
+        }
+      },
+      {
+        "name": "main",
+        "module": "frames",
+        "file": "frames.c",
+        "line": 0,
+        "depth": 4,
+        "weight": 1000000,
+        "omitted": {
+          "count": 0,
+          "weight": 0
+        }
+      },
+      {
+        "name": "start",
+        "module": "dyld",
+        "file": "",
+        "line": 0,
+        "depth": 5,
+        "weight": 1000000,
+        "omitted": {
+          "count": 0,
+          "weight": 0
+        }
+      }
+    ]
+  }
+}
