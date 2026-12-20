@@ -1,0 +1,442 @@
+# The command line and its output
+
+This spec defines the new command line: its commands, how a selection is
+named, and the text and JSON it prints. It replaces the old flags
+recorded in `cli-old.md`. What the old tool printed is recorded in
+`output-summary.md`, `output-report.md` and `compare.md`; this spec says
+which of their weaknesses it answers.
+
+Rule ids are stable. Tests cite them as `CMD-n` (commands and options),
+`PICK-n` (track and range), `TEXT-n` (the human form), `JSON-OUT-n` (the
+machine form) and `DIFF-n` (comparison).
+
+Recording (`record`), the frame recording commands and the viewer are
+later milestones and are not in this spec.
+
+## Principles
+
+- One selection, one answer. Every command computes from one selection:
+  tracks, a range, an optional filter. Text and JSON are two renderings
+  of the same result value, so they cannot disagree.
+- Text is for a person at a terminal. It may round, shorten and align.
+- JSON is for a program. It carries exact integers and raw strings, and
+  it is versioned. No fact exists in text only.
+- Nothing is cut silently. Where rows are left out, the output says how
+  many.
+
+## Commands
+
+**CMD-1.** The program is `ev-profiler COMMAND [OPTIONS] [FILE...]`.
+
+| Command | Files | Prints |
+| --- | --- | --- |
+| `summary` | 1 | the recording, the selection, the hottest functions |
+| `top` | 1 | functions by cost |
+| `tree` | 1 | the call tree, heaviest first |
+| `callers` | 1 | hot functions with the chains of callers that lead to them |
+| `diff` | 2: before, after | what changed between two selections |
+| `folded` | 1 | the selection as folded stacks |
+| `formats` | 0 | the names of the input formats |
+| `help` | 0 | usage |
+
+**CMD-2.** When the first argument is not a command name, the command is
+`summary` and the argument is its file. A file whose name is a command
+name is given as `ev-profiler summary NAME` or `./NAME`.
+
+**CMD-3.** `-h` and `--help` anywhere print usage and exit 0.
+`--version` prints `ev-profiler VERSION` and exits 0. Usage and version
+go to standard output.
+
+**CMD-4.** A file named `-` is standard input. At most one file of a
+command may be standard input.
+
+**CMD-5.** Options may stand before, between or after the files.
+`--name value` and `--name=value` are the same. `--` ends the options.
+An option that is not known, an option without its value, an option
+given twice (except `--alias`), an option that the command does not
+take, or a wrong number of files is a usage error.
+
+**CMD-6.** Exit status: 0 on success, 1 when a recording cannot be read
+or a selection cannot be made, 2 on a usage error. On failure nothing is
+written to standard output. The message goes to standard error as one
+line, `ev-profiler: MESSAGE`. When it concerns a file the message starts
+with the path as given and `: `. A usage error adds the line
+`Try: ev-profiler help`.
+
+**CMD-7.** Options that read:
+
+| Option | Meaning |
+| --- | --- |
+| `--format NAME` | read the files as this format (DETECT-33). `ev-profiler formats` lists the names. |
+
+**CMD-8.** Options that select (PICK rules):
+
+| Option | Meaning |
+| --- | --- |
+| `--track LIST` | track numbers joined by commas, or `all` |
+| `--range START..END` | a part of the recording clock |
+| `--focus TEXT` | keep only stacks with a function whose name contains TEXT |
+| `--ignore TEXT` | drop stacks with a function whose name contains TEXT |
+
+**CMD-9.** Options that shape the output:
+
+| Option | Commands | Meaning | Default |
+| --- | --- | --- | --- |
+| `--json` | all but `folded`, `help` | print the machine form | text |
+| `--limit N` | `summary`, `top`, `tree`, `callers`, `diff` | at most N rows; `0` is no limit | 20; `tree` and `callers` 60 |
+| `--sort KEY` | `top` | `own`, `total` or `name` | `own` |
+| `--sort KEY` | `diff` | `share` or `weight` | `share` |
+| `--min PERCENT` | `tree`, `callers` | leave out rows below this share of the selection | `1` |
+| `--depth N` | `tree`, `callers` | at most N levels | 64; `callers` 8 |
+
+`--min` takes a decimal number from 0 to 100 with at most 4 fractional
+digits. It is converted without floating point.
+
+**CMD-10.** `callers` takes `--function TEXT`: only functions whose name
+contains TEXT start a chain. Without it the hottest functions do.
+
+**CMD-11.** `diff` takes `--before-track LIST` and `--before-range
+START..END` for the first file where it differs from the second, and
+`--alias OLD=NEW`, which may be repeated (DIFF-4).
+
+**CMD-12.** `--focus`, `--ignore` and `--function` match a function's
+name as plain text, case-sensitive, anywhere in the name. They are not
+patterns. Empty text is a usage error.
+
+## Choosing tracks and range
+
+**PICK-1.** Track numbers start at 1 and follow the order of the
+recording. A number outside `1..=N` fails with
+`track K is not in 1..=N`.
+
+**PICK-2.** Without `--track` the track is the one the format prefers
+(model, `preferred`), when it does so. Otherwise it is the track with
+the most samples; ties go to the most marks, then the lowest number.
+
+**PICK-3.** `--track all` selects every track that is compatible with
+the track of PICK-2: same kind, unit and event (model, SEL-2).
+
+**PICK-4.** A list of several tracks selects them together. They must
+be compatible; otherwise the command fails with the model's message
+(SEL-2). A number given twice counts once.
+
+**PICK-5.** When the selection is PICK-2's own choice and other tracks
+are compatible with it, text output says how many and names
+`--track all`. JSON always carries the numbers of the tracks that are
+compatible with the selection and not part of it.
+
+**PICK-6.** `--range START..END` is on the recording clock, where 0 is
+the first tick of the recording. Each bound is a decimal number with a
+unit: `ns`, `us`, `ms` or `s`. Without a unit it is milliseconds. A
+bound may be left out: `..2s` starts at 0, `5ms..` runs to the end. The
+number is converted without floating point and may have as many
+fractional digits as its unit has below it (`1.5ms`, `0.000001ms`); a
+finer fraction is a usage error.
+
+**PICK-7.** The end is clipped to the end of the recording. A range that
+is then empty, or whose start is not below its end, fails with
+`the range is outside the recording (0..LENGTH ns)`.
+
+**PICK-8.** A range on a track without a clock fails with
+`a range needs a clock. Track N holds weights without timestamps`.
+The model would take a weight range there (SEL-4); the command line
+speaks time only.
+
+**PICK-9.** With `--range` and no `--track`, PICK-2 looks at tracks with
+a clock only. When there is none the command fails with
+`a range needs a clock. No track of this recording has timestamps`.
+
+## The human form
+
+**TEXT-1.** Text is UTF-8 and ends with a line feed. No line has
+trailing whitespace. No color and no cursor control is used.
+
+**TEXT-2.** In names taken from the recording, each control character
+(Unicode category Cc) and each of U+200E, U+200F, U+202A to U+202E and
+U+2066 to U+2069 is printed as U+FFFD, so a name cannot break a line or
+reorder what a terminal shows. JSON carries the raw name.
+
+**TEXT-3.** Counts (samples, marks, tracks, functions, and weights of
+unit `samples` or `count`) print as decimal integers with no separator.
+A noun after a count is singular for 1.
+
+**TEXT-4.** A weight of unit `time`, and any time on the clock, is
+nanoseconds printed with the largest unit that leaves a whole part:
+
+| Nanoseconds | Printed |
+| --- | --- |
+| below 1,000 | `N ns` |
+| below 1,000,000 | `N.NN us` |
+| below 1,000,000,000 | `N.NN ms` |
+| above | `N.NN s` |
+
+A weight of unit `bytes` prints as `N B`, `N.NN KiB`, `N.NN MiB` or
+`N.NN GiB`, in steps of 1,024. Two decimals, rounded half up in integer
+arithmetic.
+
+**TEXT-5.** A share is `part * 100 / whole` with two decimals, computed
+in integers and rounded half up. A part that is not zero never prints as
+`0.00%`: it prints `<0.01%`. A part below the whole never prints as
+`100.00%`: it prints `99.99%`. When the whole is 0 the share prints as
+`-`.
+
+**TEXT-6.** Every text output starts with the recording block:
+
+```
+cpu.pprof: pprof, 1.75 s recorded, 2 tracks, 131 functions
+
+      #  kind       unit     samples     weight  name
+      1  aggregate  samples      175        175  samples
+   >  2  aggregate  time         175     1.75 s  cpu
+```
+
+The first line is the path as given (`-` prints as `stdin`), the format
+name, the length of the recording clock (left out when no track has a
+clock), the number of tracks and the number of distinct functions. The
+table lists every track. `>` marks the selected ones. `weight` is the
+whole track, whatever the range. When more than 12 tracks exist and the
+command is not `summary`, only the selected tracks are listed, followed
+by `(N more tracks; ev-profiler summary lists them)`.
+
+**TEXT-7.** The selection line follows after a blank line:
+
+```
+Selection: track 2, all of it: 175 samples, 1.75 s
+Selection: tracks 1,3 from 5.00 ms to 12.00 ms: 81 samples, 3 marks, 6.10 ms
+```
+
+Marks are named when there are any. With a filter, a second line says
+what it kept:
+
+```
+Filter: focus "parse", ignore "alloc": 40 of 175 samples, 22.86% of the weight
+```
+
+**TEXT-8.** When PICK-5 applies, the next line is
+`N more tracks measure the same: --track all`.
+
+**TEXT-9.** A points track of unit `time` adds the line
+`Time is the statistical weight of samples, not a measured duration.`
+
+**TEXT-10.** `summary` and `top` then print the function table after a
+blank line:
+
+```
+Functions by own cost (20 of 131)
+        own    own%       total  total%  function
+  490.00 ms  28.00%   490.00 ms  28.00%  slices.partitionOrdered[go.shape.int]  workload
+```
+
+Number columns are right-aligned and as wide as their widest cell. The
+function is the name and, after two spaces, the module when there is
+one. The heading names the order and says how many rows of how many are
+shown. `summary` always orders by own cost and lists functions with own
+cost only; `top` lists every function with a cost, in the order asked
+for. An empty selection prints `The selection holds no samples.` in
+place of the table.
+
+**TEXT-11.** `summary` ends with the notes of the recording, each as a
+line `Note: TEXT`, after a blank line. Other commands do not print
+notes.
+
+**TEXT-12.** `tree` prints the call tree in depth-first order, heaviest
+child first (COST-4):
+
+```
+Call tree (14 of 96 paths, down to 1% of the selection)
+      total  total%        own  function
+     1.75 s 100.00%          -  (all)
+     1.61 s  92.00%          -    runtime.main  workload
+     1.61 s  92.00%   20.00 ms      main.main  workload
+```
+
+Each level indents the function by two spaces. An own cost of 0 prints
+as `-`. A path is listed when its total is at least `--min` of the
+selection and its depth is at most `--depth`, up to `--limit` rows.
+Under a path whose children were left out for any of the three reasons,
+a line at child depth says `(N more, WEIGHT)`, with the number of
+children left out and their summed total.
+
+**TEXT-13.** `callers` prints, for each starting function, the function
+and under it the chains of callers, nearest caller first:
+
+```
+Callers (bottom-up, down to 1% of the selection)
+        own    own%  function
+  490.00 ms  28.00%  slices.partitionOrdered[go.shape.int]  workload
+  490.00 ms  28.00%    slices.pdqsortOrdered[go.shape.int]  workload
+  310.00 ms  17.71%      slices.Sort[go.shape.[]int,go.shape.int]  workload
+```
+
+A row's cost is the own cost of the starting function that was observed
+under that chain (CALL-2). Rows are cut by `--min`, `--depth` and
+`--limit` as in TEXT-12, with the same `(N more, WEIGHT)` line.
+
+**TEXT-14.** `folded` prints one line per call path with an own cost,
+`FRAME;FRAME;... WEIGHT`, root first, in path order. The weight is the
+exact integer. In a frame, `;` prints as `:` and whitespace runs as one
+space, so the output reads back as folded stacks (FOLDED-2, FOLDED-4).
+Nothing else is printed: no recording block, no selection line.
+
+## The machine form
+
+**JSON-OUT-1.** `--json` prints one JSON object and a line feed. Keys
+keep the order given here. Every number is an integer. There are no
+floating point values: shares are for the reader to compute.
+
+**JSON-OUT-2.** Common members:
+
+| Member | Value |
+| --- | --- |
+| `schema` | `1`. It grows by one whenever a member is removed, renamed or changes meaning. New members may appear without a change. |
+| `command` | the command name |
+| `recording` | JSON-OUT-3. In `diff`: `before` and `after`, each with `recording` and `selection`. |
+| `selection` | JSON-OUT-4 |
+
+**JSON-OUT-3.** `recording`:
+
+| Member | Value |
+| --- | --- |
+| `path` | as given; `-` for standard input |
+| `format` | the format name |
+| `origin_ns` | the input clock tick at time 0, as a decimal string (it can exceed 64 bits) |
+| `duration_ns` | length of the recording clock; 0 without a clock |
+| `functions` | number of distinct symbols |
+| `tracks` | array, in order: `number`, `name`, `kind` (`points`, `intervals`, `aggregate`), `unit` (`time`, `samples`, `bytes`, `count`), `event` or null, `process` or null, `pid` or null, `tid` or null, `samples`, `marks`, `weight`, `extent_ns` (`[first, end]` of its samples and marks, or null without a clock), `cpu` (`{"attributed_ns", "raw_ns", "missing"}` or null) |
+| `preferred` | number of the track the format prefers, or null |
+| `notes` | array of strings |
+
+**JSON-OUT-4.** `selection`:
+
+| Member | Value |
+| --- | --- |
+| `tracks` | numbers of the selected tracks |
+| `compatible` | numbers of the tracks that are not selected and measure the same: same kind, unit and event |
+| `kind`, `unit`, `event` | of the selected tracks |
+| `range` | `[start, end]`: nanoseconds on the clock, or weight on a track without one |
+| `explicit` | whether `--range` was given |
+| `samples`, `marks`, `weight` | what the selection holds, after the filter |
+| `filter` | null, or `{"focus", "ignore", "samples", "weight"}` with the texts (or null) and what the selection held before the filter |
+
+**JSON-OUT-5.** A function is an object `name`, `module`, `file`,
+`line` (strings may be empty, line 0 is unknown), followed by its
+costs.
+
+**JSON-OUT-6.** `summary` and `top` add `functions`:
+`{"sort", "count", "rows"}`. `count` is the number of functions that
+qualify, `rows` the ones shown, each a function with `own` and `total`.
+`summary` adds nothing else: its `recording.notes` are the notes.
+
+**JSON-OUT-7.** `tree` adds `tree`: `{"min_weight", "depth", "count",
+"omitted", "rows"}`. `count` is the number of paths with a cost. A row is a
+function with `depth` (0 is a root frame), `own`, `total`, and
+`omitted`: `{"count", "weight"}` for its children that are not listed.
+Rows are in depth-first order, so a row's parent is the nearest row
+above with a smaller depth. The selection total is not a row. `tree`
+itself has `omitted` too, for root frames that are not listed.
+
+**JSON-OUT-8.** `callers` adds `callers`: `{"min_weight", "depth",
+"omitted", "rows"}`. A row is a function with `depth` (0 is a starting function,
+1 its caller), `weight`, and `omitted` as in JSON-OUT-7. `callers`
+itself has `omitted` for starting functions that are not listed.
+
+**JSON-OUT-9.** `diff` adds `diff` (DIFF-9).
+
+**JSON-OUT-10.** `formats --json` prints `{"schema", "command",
+"formats": [NAME...]}`.
+
+## Comparing two recordings
+
+**DIFF-1.** Each side is selected on its own by the PICK rules.
+`--track` and `--range` apply to both sides; `--before-track` and
+`--before-range` replace them for the first file. `--focus` and
+`--ignore` apply to both.
+
+**DIFF-2.** The two selections must have the same unit. When both carry
+an event, the events must be equal. Otherwise the command fails and
+names both units or events. Kinds may differ: a sampled profile can be
+compared with an aggregate one of the same unit.
+
+**DIFF-3.** Functions are matched by name and module. Source file and
+line are not part of the match, so a function that moved in its file
+still matches itself (answers `compare.md` weakness 3). All symbols of
+one side with the same name and module are one function there; its
+total counts a stack once, however many of its symbols the stack holds.
+
+**DIFF-4.** `--alias OLD=NEW` reads a module named OLD in the first
+file as NEW, for matching only. The text is split at the first `=`;
+both parts must not be empty. Several aliases may be given. Two aliases
+with the same OLD are a usage error. An OLD that no function of the
+first selection has fails with `no function is in module OLD`.
+
+**DIFF-5.** For a function let `b` and `a` be its own cost before and
+after, and `B` and `A` the weights of the two selections. Its change in
+weight is `a - b`. Its change in share is `a/A - b/B`, in percentage
+points. Direction and order of share changes are decided in integers:
+with `left = b * A` and `right = a * B`, computed in 128 bits, the
+function is unchanged when they are equal, grew when `right > left`,
+and the size of the change is their difference (COMPARE-24).
+
+**DIFF-6.** Rows are the functions whose own cost or total cost is not
+zero on either side. With `--sort share` (the default) they are ordered
+by the size of the share change of own cost, largest first; with
+`--sort weight` by the size of `a - b`. Ties are ordered by name, then
+module, as plain strings. Functions that did not change in the chosen
+measure are not rows; they are counted.
+
+**DIFF-7.** When `B` or `A` is 0, shares are undefined. `--sort share`
+then fails with `one selection holds no samples`; `--sort weight`
+still works and share cells print `-`.
+
+**DIFF-8.** Text. After the two recording blocks and selection lines,
+labelled `Before` and `After`:
+
+```
+Change in own cost, by share (12 of 87 changed; 40 unchanged)
+      before       after      change    share  function
+   120.00 ms   310.00 ms  +190.00 ms  +10.86pp  main.parse  workload
+   400.00 ms   380.00 ms   -20.00 ms   -1.14pp  main.sort  workload
+           -    80.00 ms   +80.00 ms   +4.57pp  main.cache  workload  (new)
+```
+
+A cost of 0 prints as `-`. A function with no cost at all on one side
+is marked `(new)` or `(gone)`. A share change prints with two decimals
+and a sign; one that is not zero and rounds to zero prints as
+`+<0.01pp` or `-<0.01pp`. When the two selection weights differ by more
+than a tenth of the larger, a line before the table says
+`The selections differ in weight (BEFORE, AFTER): share shows the mix, change shows the cost.`
+
+**DIFF-9.** JSON. `diff` is `{"sort", "aliases": [[OLD, NEW]...],
+"changed", "unchanged", "rows"}`. `changed` and `unchanged` count
+functions. A row is `name`, `module`, `before`: `{"own", "total"}`,
+`after`: `{"own", "total"}`, and `status`: `changed`, `new` or `gone`.
+The selection weights are in `before.selection.weight` and
+`after.selection.weight`, so every share can be computed exactly.
+
+## What this answers
+
+| Old weakness | Answer |
+| --- | --- |
+| summary 1, 2, 3: output cannot be parsed | JSON is the form for programs; text has no trailing space |
+| summary 4, 5: `1 tracks`, two spellings | TEXT-3 |
+| summary 6: bidirectional controls pass | TEXT-2 |
+| summary 9: track totals ignore the range | TEXT-6 says so in the column's meaning; the selection line carries the range |
+| summary 11, 12: two percent formulas, float precision | TEXT-5, one integer formula everywhere |
+| summary 13: 12-digit nanoseconds | TEXT-4; exact integers in JSON |
+| summary 14, 23: silent 20-row limit | TEXT-10 heading, `count` in JSON |
+| summary 17: empty selection says nothing | TEXT-10 |
+| summary 19: no file name | TEXT-6, JSON-OUT-3 |
+| summary 20: thread CPU and event invisible | JSON-OUT-3 |
+| summary 22: no tree, no callers | `tree`, `callers` |
+| compare 1: shares only | DIFF-5, DIFF-8: weight and share side by side, and a warning |
+| compare 2: own cost only | totals are in JSON (DIFF-9) |
+| compare 3: source line in the match | DIFF-3 |
+| compare 4: ambiguous keys hidden | DIFF-3: same name and module is one function, nothing is left out |
+| compare 12: silent 5-row limit, no counts | DIFF-8 heading, DIFF-9 |
+| compare 18: no comparison in text | `diff` |
+| compare 19: one alias | DIFF-4 |
+
+Open: a Markdown report (`output-report.md`), the presentation section
+(`presentation.md`, with the frame recording milestone), heaviest path
+per function in `summary`, grouping by module or file, and a share
+normalized by a unit of work in `diff`.

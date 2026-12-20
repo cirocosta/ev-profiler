@@ -175,6 +175,12 @@ A selection is what every question is asked of: some tracks and a range.
   total.
 - **COST-9** The function list can also be ordered by total (then self,
   then id) or by name (then module, file, line and id).
+- **COST-10** Costs can be computed per group of functions, for any
+  grouping of the functions that have a cost: by module, or by name and
+  module across the lines of one function. A group's self cost is the
+  sum of its functions'. A group's total counts a stack once, however
+  many of the group's functions the stack holds, as COST-6 does for one
+  function under recursion.
 
 ## Callers
 
