@@ -202,6 +202,9 @@ fn measure(label: &str, format: Format, bytes: &[u8]) -> Measured {
 
 const SAMPLES_AT_THE_LIMITS: usize = 3_900_000;
 
+/// A minute of frames at 120 Hz.
+const FRAMES: u64 = 7200;
+
 /// A profile as large as the limits allow, made without a decoder, and
 /// how long it took to finish.
 fn largest_profile() -> (Profile, Duration) {
@@ -288,6 +291,25 @@ fn at_the_limits() -> String {
         .min()
         .unwrap();
     assert!(costs.samples() > 100 && flame.rows() > 1);
+    // the frames of a minute at 120 Hz, and of each a hundredth: what
+    // `--during` selects when the span is a short phase of every frame.
+    let period = profile.duration() / FRAMES;
+    let phases: Vec<_> = (0..FRAMES)
+        .map(|i| i * period + period / 2..i * period + period / 2 + period / 100)
+        .collect();
+    let during = whole.clone().within(&phases).unwrap();
+    let (mut windows, mut covered) = (Duration::MAX, Duration::MAX);
+    for _ in 0..5 {
+        let started = Instant::now();
+        costs.rebuild(&during);
+        windows = windows.min(started.elapsed());
+        let started = Instant::now();
+        let coverage = during.coverage_with_totals(Some(costs.unfiltered()));
+        covered = covered.min(started.elapsed());
+        assert_eq!(coverage.windows, phases.len());
+    }
+    let in_windows = costs.samples();
+    assert!(in_windows > 10_000);
     assert!(
         first < Duration::from_secs(2),
         "costs at the limits take {first:?}"
@@ -301,6 +323,12 @@ fn at_the_limits() -> String {
         small < Duration::from_millis(2),
         "a small range at the limits takes {small:?}"
     );
+    // many windows cost what lies between them, not a search of every
+    // track for each.
+    assert!(
+        windows < Duration::from_millis(100),
+        "{FRAMES} windows at the limits take {windows:?}"
+    );
     assert!(
         answers < Duration::from_millis(50),
         "answers at the limits take {answers:?}"
@@ -309,7 +337,8 @@ fn at_the_limits() -> String {
     format!(
         "| at the limits | - | {samples} | {} | {} | {:.0} ms (finish) | - | - | {:.1} ms | {:.1} ms (a tenth) | {:.2} ms |\n\n\
          at the limits: the flame graph of everything {:.1} ms; costs and flame graph of \
-         a ten-thousandth of the clock {:.3} ms",
+         a ten-thousandth of the clock {:.3} ms; costs of {FRAMES} windows that hold \
+         {in_windows} samples {:.2} ms, their coverage {:.2} ms",
         profile.path_count(),
         profile.symbols().len(),
         ms(finish),
@@ -318,6 +347,8 @@ fn at_the_limits() -> String {
         ms(answers),
         ms(layout),
         ms(small),
+        ms(windows),
+        ms(covered),
     )
 }
 

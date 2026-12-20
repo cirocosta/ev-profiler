@@ -308,11 +308,14 @@ impl<'p> Selection<'p> {
         let mut holds = vec![false; windows.len()];
         for track in self.tracks() {
             let mut counted = 0;
+            // forward from window to window, as the costs go.
+            let mut from = 0;
             for (window, holds) in windows.iter().zip(&mut holds) {
                 if totals.is_some() && *holds {
                     continue;
                 }
-                let inside = track.samples_in(window);
+                let inside = track.samples_from(from, window);
+                from = inside.start;
                 *holds |= !inside.is_empty();
                 if totals.is_none() {
                     // a sample that reaches into two windows is
