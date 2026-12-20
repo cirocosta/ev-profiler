@@ -4,6 +4,7 @@
 //! layer of gzip, find the format and run its decoder. Each format has a
 //! behavior spec in `docs/spec/import-*.md`. Tests cite its rules by id.
 
+mod budget;
 mod chrome;
 mod cpuprofile;
 mod demangle;

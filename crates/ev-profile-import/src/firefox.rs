@@ -7,6 +7,7 @@
 //! The columns of samples and markers are read side by side, a row at a
 //! time, and are never stored.
 
+use crate::budget::Budget;
 use crate::demangle::demangle;
 use crate::error::Flaw;
 use crate::index::Index;
@@ -60,11 +61,6 @@ const BAD_TIME: &str = "invalid or overflowing Firefox timestamp";
 const BAD_STRING: &str = "invalid Firefox string index";
 const BAD_OFFSET: &str = "invalid Firefox stack offset";
 const CPU_OVERFLOW: &str = "Firefox thread CPU time overflow";
-
-/// FIREFOX-78: a limit of this decoder, with its value.
-fn over(max: usize, what: &str) -> Flaw {
-    format!("more than {max} {what}").into()
-}
 
 /// A JSON integer from 0 to `max`. Anything else is a positional error.
 fn integer_up_to(json: &mut Json<'_>, max: u64) -> Result<u64, Flaw> {
@@ -139,7 +135,12 @@ struct Table<'a, const N: usize> {
 
 impl<'a, const N: usize> Table<'a, N> {
     /// The declared length is held against `max` before a column is read.
-    fn read(json: &mut Json<'a>, names: [&str; N], max: usize, what: &str) -> Result<Self, Flaw> {
+    fn read(
+        json: &mut Json<'a>,
+        names: [&str; N],
+        max: usize,
+        what: &'static str,
+    ) -> Result<Self, Flaw> {
         json.peek()?;
         let at = json.clone();
         json.object()?;
@@ -155,10 +156,10 @@ impl<'a, const N: usize> Table<'a, N> {
             }
         }
         let length = length.ok_or_else(|| at.invalid())?;
-        let length = usize::try_from(length)
-            .ok()
-            .filter(|&length| length <= max)
-            .ok_or_else(|| over(max, what))?;
+        // a length that `usize` cannot hold is over every budget.
+        let length = usize::try_from(length).unwrap_or(usize::MAX);
+        // FIREFOX-78: the message names the limit, with its value.
+        Budget::new(max, what).take(length)?;
         Ok(Self {
             at,
             length,
@@ -382,11 +383,10 @@ impl Meta {
 fn read_strings(json: Json<'_>) -> Result<Vec<Cow<'_, str>>, Flaw> {
     let mut json = json.named("Firefox strings");
     let mut strings = Vec::new();
+    let mut budget = Budget::new(MAX_STRINGS, "Firefox strings");
     json.array()?;
     while json.element()? {
-        if strings.len() == MAX_STRINGS {
-            return Err(over(MAX_STRINGS, "Firefox strings"));
-        }
+        budget.take(1)?;
         strings.push(json.string()?);
     }
     Ok(strings)
@@ -396,11 +396,10 @@ fn read_strings(json: Json<'_>) -> Result<Vec<Cow<'_, str>>, Flaw> {
 fn read_libraries(json: Json<'_>) -> Result<Vec<Cow<'_, str>>, Flaw> {
     let mut json = json.named("Firefox libraries");
     let mut libraries = Vec::new();
+    let mut budget = Budget::new(MAX_RESOURCES, "Firefox libraries");
     json.array()?;
     while json.element()? {
-        if libraries.len() == MAX_RESOURCES {
-            return Err(over(MAX_RESOURCES, "Firefox libraries"));
-        }
+        budget.take(1)?;
         let mut name = None;
         json.object()?;
         while let Some(key) = json.key()? {
@@ -489,6 +488,7 @@ impl<'a> StringTable<'a> {
     }
 }
 
+const ROWS: &str = "Firefox samples or markers";
 const STACKS: &str = "Firefox stacks or frames";
 const RESOURCES: &str = "Firefox resources or sources";
 
@@ -962,7 +962,6 @@ impl<'a> Thread<'a> {
         json.object()?;
         json.about("Firefox thread");
         let mut thread = Self::default();
-        let rows = "Firefox samples or markers";
         while let Some(key) = json.key()? {
             match &*key {
                 "name" => thread.name = Some(json.string()?),
@@ -970,11 +969,11 @@ impl<'a> Thread<'a> {
                 "pid" => thread.pid = Id::read(json)?,
                 "tid" => thread.tid = Id::read(json)?,
                 "samples" => {
-                    let read = |json: &mut _| Table::read(json, SAMPLES, MAX_ROWS, rows);
+                    let read = |json: &mut _| Table::read(json, SAMPLES, MAX_ROWS, ROWS);
                     thread.samples = json.nullable(read)?;
                 }
                 "markers" => {
-                    let read = |json: &mut _| Table::read(json, MARKERS, MAX_ROWS, rows);
+                    let read = |json: &mut _| Table::read(json, MARKERS, MAX_ROWS, ROWS);
                     thread.markers = json.nullable(read)?;
                 }
                 "stringArray" => thread.strings = json.nullable_raw()?,
@@ -1169,8 +1168,8 @@ struct Decoder {
     base: i64,
     /// the earliest file time seen. below `base` it could not be placed.
     lowest: i64,
-    /// FIREFOX-58: declared sample and marker rows so far.
-    rows: usize,
+    /// FIREFOX-58: declared sample and marker rows of all threads.
+    row_budget: Budget,
     /// FIREFOX-58: bytes of label text that may still be worked on.
     work: usize,
     stackless: u64,
@@ -1193,7 +1192,7 @@ impl Decoder {
             builder: Builder::with_limits(FORMAT, limits),
             base,
             lowest: base,
-            rows: 0,
+            row_budget: Budget::new(MAX_ROWS, ROWS),
             work: MAX_LABEL_WORK,
             stackless: 0,
             weightless: 0,
@@ -1262,11 +1261,9 @@ impl Decoder {
     ) -> Result<TrackId, Flaw> {
         // FIREFOX-58: on the declared lengths, before a column is read.
         // each length is at most the limit, so the sum cannot wrap.
-        self.rows += thread.samples.as_ref().map_or(0, |table| table.length)
+        let rows = thread.samples.as_ref().map_or(0, |table| table.length)
             + thread.markers.as_ref().map_or(0, |table| table.length);
-        if self.rows > MAX_ROWS {
-            return Err(over(MAX_ROWS, "Firefox samples or markers"));
-        }
+        self.row_budget.take(rows)?;
         self.unread |= thread.allocations;
         let weight_type = thread
             .samples

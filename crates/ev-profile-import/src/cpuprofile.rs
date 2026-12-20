@@ -6,6 +6,7 @@
 //! nodes and samples first and checks the tree only when all of them are
 //! in.
 
+use crate::budget::Budget;
 use crate::demangle::demangle;
 use crate::error::Flaw;
 use crate::index::Index;
@@ -183,7 +184,10 @@ struct Node {
 /// The nodes and samples of one profile, from one file or from the
 /// chunks of a trace in the order they apply.
 pub(crate) struct CpuProfile {
-    max_nodes: usize,
+    /// CPUPROFILE-20
+    node_budget: Budget,
+    link_budget: Budget,
+    sample_budget: Budget,
     nodes: Vec<Node>,
     /// node id to position in `nodes`. ids are sparse (CPUPROFILE-5).
     positions: HashMap<u32, u32>,
@@ -210,7 +214,9 @@ impl Default for CpuProfile {
 impl CpuProfile {
     fn new(max_nodes: usize) -> Self {
         Self {
-            max_nodes,
+            node_budget: Budget::new(max_nodes, "CPU profile nodes"),
+            link_budget: Budget::new(MAX_LINKS, "CPU node links"),
+            sample_budget: Budget::new(MAX_SAMPLES, "CPU profile samples"),
             nodes: Vec::new(),
             positions: HashMap::new(),
             child_links: Vec::new(),
@@ -282,9 +288,7 @@ impl CpuProfile {
     fn nodes(&mut self, builder: &mut Builder, mut json: Json<'_>) -> Result<(), Flaw> {
         json.array()?;
         while json.element()? {
-            if self.nodes.len() == self.max_nodes {
-                return Err(format!("more than {} CPU profile nodes", self.max_nodes).into());
-            }
+            self.node_budget.take(1)?;
             let position = u32::try_from(self.nodes.len()).expect("the node budget fits u32");
             json.peek()?;
             let at = json.offset();
@@ -341,9 +345,7 @@ impl CpuProfile {
     fn children(&mut self, parent: u32, mut json: Json<'_>) -> Result<(), Flaw> {
         json.array()?;
         while json.element()? {
-            if self.child_links.len() == MAX_LINKS {
-                return Err(format!("more than {MAX_LINKS} CPU node links").into());
-            }
+            self.link_budget.take(1)?;
             self.child_links.push((parent, node_id(&mut json)?));
         }
         Ok(())
@@ -354,9 +356,7 @@ impl CpuProfile {
         let before = self.samples.len();
         json.array()?;
         while json.element()? {
-            if self.samples.len() == MAX_SAMPLES {
-                return Err(format!("more than {MAX_SAMPLES} CPU profile samples").into());
-            }
+            self.sample_budget.take(1)?;
             self.samples.push(node_id(&mut json)?);
         }
         Ok(self.samples.len() - before)

@@ -6,6 +6,7 @@
 //! ends: metadata names a thread wherever it stands, begin and end
 //! events pair up by time, and the chunks of a profile apply by time.
 
+use crate::budget::Budget;
 use crate::cpuprofile::{CpuProfile, Stats, micros_to_nanos};
 use crate::demangle::demangle;
 use crate::error::Flaw;
@@ -103,6 +104,13 @@ enum Skip {
     /// a time that is negative, not a number or too large (TRACE-16).
     Time,
     Fatal(Flaw),
+}
+
+impl Skip {
+    /// TRACE-39: a budget of the decoder ran out.
+    fn limit(message: String) -> Self {
+        Self::Fatal(message.into())
+    }
 }
 
 impl From<Flaw> for Skip {
@@ -356,9 +364,11 @@ type Names<'a> = HashMap<(i64, Option<i64>), Cow<'a, str>>;
 struct Trace<'a> {
     text: &'a str,
     builder: Builder,
-    max_events: u32,
-    /// TRACE-51: the events that were kept so far.
-    kept: u32,
+    /// TRACE-51: the events that are kept.
+    event_budget: Budget,
+    /// TRACE-39: threads and CPU profiles share one budget.
+    lane_budget: Budget,
+    name_budget: Budget,
     names: Names<'a>,
     lanes: Vec<Lane>,
     lane_of: HashMap<(i64, i64), usize>,
@@ -385,8 +395,9 @@ impl<'a> Trace<'a> {
         Self {
             text,
             builder: Builder::with_limits(FORMAT, limits),
-            max_events,
-            kept: 0,
+            event_budget: Budget::new(max_events as usize, "trace events to keep"),
+            lane_budget: Budget::new(MAX_LANES, "threads and CPU profiles"),
+            name_budget: Budget::new(MAX_NAMES, "named threads and processes"),
             names: HashMap::new(),
             lanes: Vec::new(),
             lane_of: HashMap::new(),
@@ -517,9 +528,8 @@ impl<'a> Trace<'a> {
             let limit = format!("a thread or process name is longer than {MAX_NAME_BYTES} bytes");
             return Err(Skip::Fatal(limit.into()));
         }
-        if self.names.len() == MAX_NAMES && !self.names.contains_key(&(pid, tid)) {
-            let limit = format!("more than {MAX_NAMES} named threads and processes");
-            return Err(Skip::Fatal(limit.into()));
+        if !self.names.contains_key(&(pid, tid)) {
+            self.name_budget.take(1).map_err(Skip::limit)?;
         }
         // a later name replaces an earlier one.
         self.names.insert((pid, tid), name);
@@ -529,28 +539,20 @@ impl<'a> Trace<'a> {
     /// TRACE-51: take room for one event that is kept. Gives its place
     /// among the kept events, which follows the order of the file.
     fn keep(&mut self) -> Result<u32, Skip> {
-        if self.kept == self.max_events {
-            let limit = format!("more than {} trace events to keep", self.max_events);
-            return Err(Skip::Fatal(limit.into()));
-        }
-        self.kept += 1;
-        Ok(self.kept)
+        self.event_budget.take(1).map_err(Skip::limit)?;
+        Ok(u32::try_from(self.event_budget.taken()).expect("the event budget fits u32"))
     }
 
-    /// TRACE-39: threads and CPU profiles share one budget.
-    fn room(&self) -> Result<(), Skip> {
-        if self.lanes.len() + self.chunked.len() + self.singles.len() < MAX_LANES {
-            return Ok(());
-        }
-        let limit = format!("more than {MAX_LANES} threads and CPU profiles");
-        Err(Skip::Fatal(limit.into()))
+    /// TRACE-39: take room for one more thread or CPU profile.
+    fn take_lane(&mut self) -> Result<(), Skip> {
+        self.lane_budget.take(1).map_err(Skip::limit)
     }
 
     fn lane(&mut self, (pid, tid): (i64, i64)) -> Result<&mut Lane, Skip> {
         let at = if let Some(&at) = self.lane_of.get(&(pid, tid)) {
             at
         } else {
-            self.room()?;
+            self.take_lane()?;
             self.lane_of.insert((pid, tid), self.lanes.len());
             self.lanes.push(Lane {
                 pid,
@@ -626,7 +628,7 @@ impl<'a> Trace<'a> {
         let at = if let Some(&at) = self.chunked_of.get(&(pid, id)) {
             at
         } else {
-            self.room()?;
+            self.take_lane()?;
             self.chunked_of.insert((pid, id), self.chunked.len());
             self.chunked.push(Chunked {
                 pid,
@@ -662,7 +664,7 @@ impl<'a> Trace<'a> {
     fn single_profile(&mut self, event: &Event<'a>) -> Result<(), Skip> {
         let (pid, tid) = event.thread()?;
         let (at, args) = (event.timestamp()?, event.args()?);
-        self.room()?;
+        self.take_lane()?;
         self.singles.push(Single { pid, tid, at, args });
         Ok(())
     }

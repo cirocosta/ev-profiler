@@ -6,6 +6,7 @@
 //! What stays in memory besides the profile is the id table: the export
 //! writes each value once and refers to it afterwards (XML-17, XML-18).
 
+use crate::budget::Budget;
 use crate::demangle::demangle;
 use crate::error::Flaw;
 use crate::text::{count, file_name};
@@ -35,9 +36,9 @@ const MAX_SIGNPOSTS: usize = 4_000_000;
 /// SIGNPOST-11: tracks of signposts for one thread.
 const MAX_LANES: usize = 8;
 
-/// XML-37: what the decoder keeps besides the profile.
+/// XML-37: how much the decoder may keep besides the profile.
 #[derive(Clone, Copy)]
-struct Budget {
+struct Bounds {
     /// registered ids.
     ids: usize,
     /// process definitions, binary definitions and distinct source paths.
@@ -46,7 +47,7 @@ struct Budget {
     bytes: usize,
 }
 
-const BUDGET: Budget = Budget {
+const BOUNDS: Bounds = Bounds {
     ids: 4_000_000,
     entries: 500_000,
     bytes: 64 * 1024 * 1024,
@@ -616,9 +617,8 @@ impl Process {
 /// The text that definitions refer to by index: process labels, binary
 /// names and source paths. XML-37: bounded in count and in bytes.
 struct Labels {
-    budget: Budget,
-    entries: usize,
-    bytes: usize,
+    entries: Budget,
+    bytes: Budget,
     processes: Vec<Process>,
     modules: Vec<Box<str>>,
     /// XML-31: full source paths. They tell files with one name apart
@@ -628,11 +628,13 @@ struct Labels {
 }
 
 impl Labels {
-    fn new(budget: Budget) -> Self {
+    fn new(bounds: Bounds) -> Self {
         Self {
-            budget,
-            entries: 0,
-            bytes: 0,
+            entries: Budget::new(bounds.entries, "processes, binaries and source files"),
+            bytes: Budget::new(
+                bounds.bytes,
+                "bytes of process, binary and source file names",
+            ),
             processes: Vec::new(),
             modules: Vec::new(),
             paths: Vec::new(),
@@ -643,21 +645,10 @@ impl Labels {
     /// XML-49: take one entry of `bytes` from the budget. The index it
     /// gets is the length of its table, `len`.
     fn spend(&mut self, bytes: usize, len: usize) -> Result<u32, String> {
-        let index = u32::try_from(len).ok();
-        let Some(index) = index.filter(|_| self.entries < self.budget.entries) else {
-            return Err(format!(
-                "more than {} processes, binaries and source files",
-                self.budget.entries
-            ));
-        };
-        if bytes > self.budget.bytes - self.bytes {
-            return Err(format!(
-                "more than {} bytes of process, binary and source file names",
-                self.budget.bytes
-            ));
-        }
-        self.entries += 1;
-        self.bytes += bytes;
+        // an index that 32 bits cannot hold is an entry too many.
+        let index = u32::try_from(len).map_err(|_| self.entries.exceeded())?;
+        self.entries.take(1)?;
+        self.bytes.take(bytes)?;
         Ok(index)
     }
 
@@ -1013,7 +1004,8 @@ enum Schema {
 struct Decoder<'a> {
     reader: Reader<'a>,
     builder: Builder,
-    max_ids: usize,
+    /// XML-37: the ids of one export.
+    id_budget: Budget,
     ids: Ids,
     labels: Labels,
     /// XML-3: root elements seen.
@@ -1044,6 +1036,8 @@ struct Decoder<'a> {
     threads: Vec<ThreadKey>,
     thread_slots: HashMap<ThreadKey, u32>,
     signposts: Vec<Signpost>,
+    /// SIGNPOST-11
+    signpost_budget: Budget,
     signpost_tables: usize,
     /// samples per track. SIGNPOST-12 needs the busiest.
     sampled: HashMap<TrackId, u64>,
@@ -1069,13 +1063,13 @@ fn not_an_export() -> Flaw {
 }
 
 impl<'a> Decoder<'a> {
-    fn new(text: &'a str, limits: Limits, budget: Budget) -> Self {
+    fn new(text: &'a str, limits: Limits, bounds: Bounds) -> Self {
         Self {
             reader: Reader::new(text),
             builder: Builder::with_limits(FORMAT, limits),
-            max_ids: budget.ids,
+            id_budget: Budget::new(bounds.ids, "ids"),
             ids: Ids::default(),
-            labels: Labels::new(budget),
+            labels: Labels::new(bounds),
             roots: 0,
             schema: Schema::Missing,
             counted: false,
@@ -1092,6 +1086,7 @@ impl<'a> Decoder<'a> {
             threads: Vec::new(),
             thread_slots: HashMap::new(),
             signposts: Vec::new(),
+            signpost_budget: Budget::new(MAX_SIGNPOSTS, "signposts"),
             signpost_tables: 0,
             sampled: HashMap::new(),
             texts: Texts::default(),
@@ -1133,6 +1128,7 @@ impl<'a> Decoder<'a> {
                 // its own.
                 self.roots += 1;
                 self.ids = Ids::default();
+                self.id_budget.refill();
                 self.first = Schema::Missing;
             }
             // XML-4
@@ -1261,14 +1257,13 @@ impl<'a> Decoder<'a> {
         let kind = ElementKind::of(name);
         let (mut id, mut reference) = (None, None);
         let (mut label, mut addr) = (None, None);
-        let (mut attributes, mut seen) = (0, 0u8);
+        // XML-37
+        let mut attributes = Budget::new(MAX_ATTRIBUTES, "attributes on one element");
+        let mut seen = 0u8;
         while let Some(attribute) = self.reader.attribute()? {
-            attributes += 1;
-            // XML-37
-            if attributes > MAX_ATTRIBUTES {
-                let what = format!("more than {MAX_ATTRIBUTES} attributes on one element");
-                return Err(self.reader.flaw(&what, attribute.at));
-            }
+            attributes
+                .take(1)
+                .map_err(|what| self.reader.flaw(&what, attribute.at))?;
             if attribute.raw.len() > MAX_VALUE {
                 let what = format!("an attribute value of more than {MAX_VALUE} bytes");
                 return Err(self.reader.flaw(&what, attribute.at));
@@ -1305,7 +1300,7 @@ impl<'a> Decoder<'a> {
         let mark = self.scratch.len();
         let role = match reference {
             // XML-18: `ref` is the only attribute.
-            Some(_) if attributes != 1 => return Err(self.reader.flaw(CONFLICT, at)),
+            Some(_) if attributes.taken() != 1 => return Err(self.reader.flaw(CONFLICT, at)),
             Some(target) => {
                 Role::Reference(self.ids.get(target).filter(|value| value.kind() == kind))
             }
@@ -1376,10 +1371,9 @@ impl<'a> Decoder<'a> {
         }
         // XML-17
         if let (Some(id), Some(value)) = (open.id, value) {
-            if self.ids.count == self.max_ids {
-                let what = format!("more than {} ids", self.max_ids);
-                return Err(self.reader.flaw(&what, open.at));
-            }
+            self.id_budget
+                .take(1)
+                .map_err(|what| self.reader.flaw(&what, open.at))?;
             if !self.ids.insert(id, value) {
                 return Err(self.reader.flaw("an id that is defined twice", open.at));
             }
@@ -1760,10 +1754,9 @@ impl<'a> Decoder<'a> {
             return Err(self.reader.flaw(what, row.at));
         };
         // SIGNPOST-11
-        if self.signposts.len() == MAX_SIGNPOSTS {
-            let what = format!("more than {MAX_SIGNPOSTS} signposts");
-            return Err(self.reader.flaw(&what, row.at));
-        }
+        self.signpost_budget
+            .take(1)
+            .map_err(|what| self.reader.flaw(&what, row.at))?;
         // the model's clock starts at the first tick of any table.
         self.builder.clock(time);
         self.signposts.push(Signpost {
@@ -2053,14 +2046,14 @@ impl<'a> Decoder<'a> {
     }
 }
 
-fn decode(text: &str, limits: Limits, budget: Budget) -> Result<Profile, Flaw> {
-    let mut decoder = Decoder::new(text, limits, budget);
+fn decode(text: &str, limits: Limits, bounds: Bounds) -> Result<Profile, Flaw> {
+    let mut decoder = Decoder::new(text, limits, bounds);
     decoder.run()?;
     decoder.finish()
 }
 
 pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
-    decode(text, limits, BUDGET)
+    decode(text, limits, BOUNDS)
 }
 
 #[cfg(test)]
@@ -2105,8 +2098,8 @@ mod tests {
         )
     }
 
-    fn with(budget: Budget, rows: &str) -> Result<Profile, String> {
-        decode(&table(rows), Limits::default(), budget).map_err(message)
+    fn with(bounds: Bounds, rows: &str) -> Result<Profile, String> {
+        decode(&table(rows), Limits::default(), bounds).map_err(message)
     }
 
     #[test]
@@ -2301,10 +2294,10 @@ mod tests {
         };
         // the sizes of XML-37. the tests below run on smaller ones.
         assert_eq!(
-            (BUDGET.ids, BUDGET.entries, BUDGET.bytes),
+            (BOUNDS.ids, BOUNDS.entries, BOUNDS.bytes),
             (4_000_000, 500_000, 67_108_864)
         );
-        let budget = Budget { ids: 3, ..BUDGET };
+        let budget = Bounds { ids: 3, ..BOUNDS };
         assert!(with(budget, &rows(3)).is_ok());
         assert_eq!(
             with(budget, &rows(4)).unwrap_err(),
@@ -2334,7 +2327,7 @@ mod tests {
         };
         let thread = "<thread fmt=\"t\"><process fmt=\"p\"/></thread>";
         // one process, one binary and one path are three entries.
-        let entries = |entries| Budget { entries, ..BUDGET };
+        let entries = |entries| Bounds { entries, ..BOUNDS };
         let one = row(thread, &frame("b", "/s/a.c"));
         assert!(with(entries(3), &one).is_ok());
         assert_eq!(
@@ -2356,7 +2349,7 @@ mod tests {
         assert!(with(entries(4), &again).is_ok());
 
         // bytes: the process label, the binary name and the path.
-        let bytes = |bytes| Budget { bytes, ..BUDGET };
+        let bytes = |bytes| Bounds { bytes, ..BOUNDS };
         assert!(with(bytes(8), &one).is_ok());
         assert_eq!(
             with(bytes(7), &one).unwrap_err(),
