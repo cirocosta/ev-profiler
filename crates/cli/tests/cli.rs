@@ -830,3 +830,43 @@ fn run_is_for_the_bundles_of_two_files() {
     assert_eq!(status, 1);
     assert!(line.ends_with("only a .trace bundle has runs"), "{line}");
 }
+
+// a write that fails needs a shell to arrange: a limit on the size of
+// a file, with the signal for it ignored so that the write returns.
+#[cfg(unix)]
+#[test]
+fn an_answer_that_cannot_be_written_is_a_failure_and_a_reader_that_left_is_not() {
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../import/tests/fixtures/pprof");
+    let cut = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cut-short.json");
+    let ran = Command::new("sh")
+        .arg("-c")
+        .arg(
+            "trap '' XFSZ; ulimit -f 8; \
+             exec \"$0\" tree cpu.pprof --limit 0 --min 0 --json > \"$1\"",
+        )
+        .arg(env!("CARGO_BIN_EXE_ev-profiler"))
+        .arg(&cut)
+        .current_dir(&fixtures)
+        .output()
+        .unwrap();
+    let err = String::from_utf8(ran.stderr).unwrap();
+    assert_eq!(ran.status.code(), Some(1), "{err}");
+    assert!(
+        err.starts_with("ev-profiler: cannot write the answer (") && err.ends_with(")\n"),
+        "{err}"
+    );
+    // `ev-profiler tree FILE | head -1`: the reader leaves early.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ev-profiler"))
+        .args(["tree", "cpu.pprof", "--limit", "0", "--min", "0"])
+        .current_dir(&fixtures)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let ran = child.wait_with_output().unwrap();
+    assert_eq!(
+        (ran.status.code(), String::from_utf8(ran.stderr).unwrap()),
+        (Some(0), String::new())
+    );
+}

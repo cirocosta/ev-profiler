@@ -503,9 +503,18 @@ fn main() -> ExitCode {
     };
     match out {
         Ok(bytes) => {
-            // a reader that went away, such as `head`, is not a failure.
-            let _ = io::stdout().lock().write_all(&bytes);
-            ExitCode::SUCCESS
+            let mut stdout = io::stdout().lock();
+            match stdout.write_all(&bytes).and_then(|()| stdout.flush()) {
+                Ok(()) => ExitCode::SUCCESS,
+                // a reader that went away, such as `head`, is not a failure.
+                Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+                // a full disk or a closed stream is: what a script would
+                // read next is cut short.
+                Err(error) => {
+                    eprintln!("ev-profiler: cannot write the answer ({error})");
+                    ExitCode::from(1)
+                }
+            }
         }
         Err(Failure(message)) => {
             eprintln!("ev-profiler: {}", text::sanitize(&message));
