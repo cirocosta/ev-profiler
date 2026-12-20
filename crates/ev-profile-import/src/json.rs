@@ -503,6 +503,27 @@ impl<'a> Decimal<'a> {
     }
 }
 
+/// A number that is digits and nothing else, and short enough for 64
+/// bits. Most times of a trace are written so, and such a number needs
+/// neither its parts taken apart nor its digits walked twice.
+fn plain(text: &str) -> Option<u64> {
+    if text.is_empty() || text.len() > 18 {
+        return None;
+    }
+    text.bytes().try_fold(0u64, |value, byte| {
+        let digit = byte.wrapping_sub(b'0');
+        (digit <= 9).then(|| value * 10 + u64::from(digit))
+    })
+}
+
+/// A whole value times ten to `power`.
+fn widen(value: u64, power: u32) -> Option<u128> {
+    if value == 0 {
+        return Some(0);
+    }
+    u128::from(value).checked_mul(10u128.checked_pow(power)?)
+}
+
 /// JSON-22: the value times ten to `power`, rounded half up on the
 /// magnitude. Gives the sign and the magnitude, or `None` when the text
 /// is not a number or the result does not fit (JSON-25).
@@ -532,6 +553,13 @@ pub(crate) struct Wide {
 /// tells zero from a value too small to keep. The work follows the
 /// length of the text, never the size of the exponent.
 pub(crate) fn scaled_wide(text: &str, power: u32) -> Option<Wide> {
+    if let Some(value) = plain(text) {
+        return Some(Wide {
+            negative: false,
+            magnitude: widen(value, power)?,
+            exact: true,
+        });
+    }
     let decimal = Decimal::new(text)?;
     let (magnitude, gap, mut below) = decimal.shift(power)?;
     let exact = below.clone().all(|digit| digit == 0);
@@ -549,6 +577,10 @@ pub(crate) fn scaled_wide(text: &str, power: u32) -> Option<Wide> {
 /// `power`, rounded half up once. The sum is exact: the digits below the
 /// units place are added column by column and never rounded apart.
 pub(crate) fn scaled_sum(a: &str, b: &str, power: u32) -> Option<u64> {
+    if let (Some(a), Some(b)) = (plain(a), plain(b)) {
+        // both are below ten to the 18th: the sum fits.
+        return u64::try_from(widen(a + b, power)?).ok();
+    }
     let (a, b) = (Decimal::new(a)?, Decimal::new(b)?);
     if a.negative || b.negative {
         return None;

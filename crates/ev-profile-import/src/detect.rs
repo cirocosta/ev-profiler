@@ -27,7 +27,11 @@ pub(crate) fn detect<'a>(name: &str, bytes: &'a [u8]) -> Result<(Format, &'a [u8
     let extension = extension.as_deref();
     // DETECT-34: before whitespace goes. a profile message starts with
     // a line feed byte more often than not.
-    let binary = bytes.iter().any(|&b| b < 0x09);
+    // in blocks, and a block without an early exit: the compiler then
+    // takes many bytes at once, and the whole of a text is read here.
+    let binary = bytes
+        .chunks(4096)
+        .any(|block| block.iter().fold(0, |found, &b| found | u8::from(b < 0x09)) != 0);
     if matches!(extension, Some("pprof" | "prof" | "pb")) || (binary && pprof::looks_like(bytes)) {
         return Ok((Format::Pprof, bytes));
     }

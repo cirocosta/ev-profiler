@@ -20,6 +20,10 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     let mut builder = Builder::with_limits(FORMAT, limits);
     // FOLDED-7: the format does not say what the weight measures.
     let track = builder.track(TrackSpec::new("All stacks", Kind::Aggregate, Unit::Count))?;
+    // the frames of the line before and the path down to each. lines
+    // that follow one another share their outer frames, more so in a
+    // sorted file, and a shared frame needs no lookup.
+    let mut last: Vec<(&str, PathId)> = Vec::new();
     for (line_number, line) in lines(text) {
         // FOLDED-1
         let line = line.trim();
@@ -35,16 +39,26 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
             })?;
         let mut path = PathId::ROOT;
         // FOLDED-4, FOLDED-5
+        let mut depth = 0;
         for frame in stack.split(';') {
             let frame = frame.trim();
             if frame.is_empty() {
                 return Err(format!("empty frame on line {line_number}").into());
             }
-            let symbol = builder
-                .symbol(SymbolRef::new(&demangle(frame)))
-                .at(line_number)?;
-            path = builder.push(path, symbol).at(line_number)?;
+            match last.get(depth) {
+                Some(&(same, known)) if same == frame => path = known,
+                _ => {
+                    last.truncate(depth);
+                    let symbol = builder
+                        .symbol(SymbolRef::new(&demangle(frame)))
+                        .at(line_number)?;
+                    path = builder.push(path, symbol).at(line_number)?;
+                    last.push((frame, path));
+                }
+            }
+            depth += 1;
         }
+        last.truncate(depth);
         builder.add(track, weight, path).at(line_number)?;
     }
     Ok(builder.finish()?)

@@ -61,6 +61,33 @@ fn folded_1_to_10_lines_become_weighted_paths_in_file_order() {
 }
 
 #[test]
+fn folded_4_a_line_takes_from_the_line_before_only_what_it_shares() {
+    // the decoder keeps the paths of the line before and reuses them
+    // frame by frame. a frame of the same text at the same depth is
+    // another path when what is above it differs.
+    let text = "a;b;c 1\na;b;d 1\na;x;d 1\nb;x;d 1\nb 1\nb;x;d;e 1\na;b;c 1\n";
+    let p = forced(Format::Folded, text).unwrap();
+    let [t] = p.tracks() else { panic!() };
+    let stacks: Vec<_> = t.samples().iter().map(|s| names(&p, s.path)).collect();
+    assert_eq!(
+        stacks,
+        [
+            vec!["a", "b", "c"],
+            vec!["a", "b", "d"],
+            vec!["a", "x", "d"],
+            vec!["b", "x", "d"],
+            vec!["b"],
+            vec!["b", "x", "d", "e"],
+            vec!["a", "b", "c"],
+        ]
+    );
+    // the first and the last line are one path, and so are the stems
+    // that the lines share: 6 functions, 10 paths and the root.
+    assert_eq!(t.samples()[0].path, t.samples()[6].path);
+    assert_eq!((p.symbols().len(), p.path_count()), (6, 11));
+}
+
+#[test]
 fn folded_6_detect_23_30_one_frame_needs_the_extension_or_the_name() {
     assert!(matches!(
         read("capture", "main 5"),

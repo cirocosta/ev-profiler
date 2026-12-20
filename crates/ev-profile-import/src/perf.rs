@@ -39,6 +39,21 @@ fn timestamp(token: &str) -> Option<u64> {
         .checked_add(count(fraction)? * scale)
 }
 
+/// PERF-5: whether a line can hold a timestamp: a digit, a colon, and
+/// then whitespace or the end. Every header does, and few frames do, so
+/// a frame is told from a header without reading its tokens.
+fn stamped(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    bytes.iter().enumerate().any(|(i, &byte)| {
+        byte == b':'
+            && i > 0
+            && bytes[i - 1].is_ascii_digit()
+            && bytes
+                .get(i + 1)
+                .is_none_or(|&next| matches!(next, 0x09..=0x0d | b' ') || next >= 0x80)
+    })
+}
+
 /// PERF-4
 fn header(line: &str) -> Option<Header<'_>> {
     let offset = |token: &str| token.as_ptr() as usize - line.as_ptr() as usize;
@@ -180,7 +195,8 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
             frames.push(frame(inline).ok_or_else(|| not_an_event(line_number))?);
         }
         while let Some(&(at, next)) = rows.peek() {
-            if next.is_empty() || next.starts_with('#') || header(next).is_some() {
+            if next.is_empty() || next.starts_with('#') || (stamped(next) && header(next).is_some())
+            {
                 break;
             }
             if frames.len() == MAX_DEPTH {
