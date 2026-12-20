@@ -33,6 +33,25 @@ fn oracle(text: &str) -> BTreeMap<String, u64> {
 }
 
 #[test]
+fn a_linux_perf_recording_agrees_with_the_recorder_and_leaf_counts() {
+    let bytes = include_bytes!("../fixtures/perf/workload.perf.gz");
+    let profile = decode("workload.perf.gz", bytes, &Options::default()).unwrap();
+    assert_eq!(profile.format(), "perf-script");
+    let [track] = profile.tracks() else { panic!() };
+    assert_eq!((track.kind(), track.unit()), (Kind::Points, Unit::Samples));
+    assert_eq!(track.samples().len(), 24);
+    assert_eq!(track.thread().pid, Some(10001));
+    assert_eq!(track.thread().tid, Some(10001));
+    assert_eq!(
+        own(&profile),
+        BTreeMap::from([
+            ("workload::layout".into(), 16),
+            ("workload::paint".into(), 8),
+        ])
+    );
+}
+
+#[test]
 fn an_instruments_export_agrees_with_an_independent_count() {
     let bytes = include_bytes!("../fixtures/instruments/workload.time-profile.xml.gz");
     let profile = decode("workload.time-profile.xml.gz", bytes, &Options::default()).unwrap();
