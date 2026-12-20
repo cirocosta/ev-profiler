@@ -2,7 +2,7 @@
 //! its error is final (DETECT-3). Rules are in
 //! docs/spec/import-detect.md.
 
-use crate::{Format, ImportError, pprof};
+use crate::{Format, ImportError, folded, perf, pprof, sample};
 
 /// DETECT-15, DETECT-16: the extension of a file name, lowercased, with
 /// one trailing `.gz` set aside.
@@ -42,11 +42,26 @@ pub(crate) fn detect<'a>(name: &str, bytes: &'a [u8]) -> Result<(Format, &'a [u8
     if payload.is_empty() {
         return Err(ImportError::Empty);
     }
-    // DETECT-27
-    if std::str::from_utf8(payload).is_err() {
-        return Err(ImportError::NotText);
+    // DETECT-23: lines of these formats can start with `<` or `[`, which
+    // sniffing would take for XML or JSON.
+    match extension {
+        Some("folded" | "collapsed") => return Ok((Format::Folded, payload)),
+        Some("perf" | "perf-script") => return Ok((Format::PerfScript, payload)),
+        _ => {}
     }
-    Err(ImportError::Unrecognized)
+    // DETECT-27
+    let text = std::str::from_utf8(payload).map_err(|_| ImportError::NotText)?;
+    // DETECT-28 to DETECT-30, in this order.
+    let sniffed = if sample::looks_like(text) {
+        Format::Sample
+    } else if perf::looks_like(text) {
+        Format::PerfScript
+    } else if folded::looks_like(text) {
+        Format::Folded
+    } else {
+        return Err(ImportError::Unrecognized);
+    };
+    Ok((sniffed, payload))
 }
 
 #[cfg(test)]

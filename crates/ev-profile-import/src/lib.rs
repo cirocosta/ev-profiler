@@ -7,9 +7,13 @@
 mod demangle;
 mod detect;
 mod error;
+mod folded;
+mod perf;
 mod pprof;
 mod proto;
+mod sample;
 mod source;
+mod text;
 
 pub use error::{ImportError, PERF_EXPORT};
 pub use ev_profile::Limits;
@@ -23,16 +27,25 @@ use std::path::Path;
 pub enum Format {
     /// The profile message of Go's `runtime/pprof` and of the pprof tool.
     Pprof,
+    /// One call path and a weight per line.
+    Folded,
+    /// The call graph of a macOS `sample` report.
+    Sample,
+    /// The text that Linux `perf script` prints.
+    PerfScript,
 }
 
 impl Format {
-    pub const ALL: [Self; 1] = [Self::Pprof];
+    pub const ALL: [Self; 4] = [Self::Pprof, Self::Folded, Self::Sample, Self::PerfScript];
 
     /// The name a profile reports as its format, and the name a caller
     /// uses to ask for it.
     pub fn name(self) -> &'static str {
         match self {
             Self::Pprof => pprof::FORMAT,
+            Self::Folded => folded::FORMAT,
+            Self::Sample => sample::FORMAT,
+            Self::PerfScript => perf::FORMAT,
         }
     }
 
@@ -89,8 +102,13 @@ fn payload(name: &str, bytes: &[u8], options: &Options) -> Result<Profile, Impor
 /// Read bytes that are known to be in `format`. The bytes are the
 /// content itself: not compressed, and without a byte order mark.
 pub fn decode_as(format: Format, bytes: &[u8], limits: Limits) -> Result<Profile, ImportError> {
+    // DETECT-27
+    let text = || std::str::from_utf8(bytes).map_err(|_| ImportError::NotText);
     match format {
         Format::Pprof => pprof::read(bytes, limits),
+        Format::Folded => folded::read(text()?, limits),
+        Format::Sample => sample::read(text()?, limits),
+        Format::PerfScript => perf::read(text()?, limits),
     }
     .map_err(|flaw| flaw.tag(format.name()))
 }

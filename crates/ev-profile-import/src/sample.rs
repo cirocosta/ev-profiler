@@ -1,0 +1,329 @@
+//! The call graph of a macOS `sample` report. Rules are SAMPLE-n in
+//! docs/spec/import-stacks.md.
+
+use crate::demangle::demangle;
+use crate::error::{AtLine, Flaw};
+use crate::text::{count, lines};
+use ev_profile::{
+    Builder, Kind, Limits, PathId, Profile, SymbolId, SymbolRef, TrackId, TrackSpec, Unit,
+};
+
+pub(crate) const FORMAT: &str = "sample";
+
+const START: &str = "Call graph:";
+const END: [&str; 3] = [
+    "Total number in stack",
+    "Sort by top of stack",
+    "Binary Images:",
+];
+/// SAMPLE-22
+const MAX_IMAGE_TEXT: usize = 128 * 1024;
+const MAX_DEPTH: usize = 1024;
+
+/// DETECT-28
+pub(crate) fn looks_like(text: &str) -> bool {
+    text.starts_with("Analysis of sampling ") || text.lines().any(|line| line.trim() == START)
+}
+
+/// SAMPLE-8: `Thread_23 ...`, `Thread 0x1a2b`, but not a frame that
+/// happens to be named like one.
+fn thread_id(label: &str) -> Option<u64> {
+    let rest = label
+        .strip_prefix("Thread_")
+        .or_else(|| label.strip_prefix("Thread "))?;
+    if label.contains(" (in ") {
+        return None;
+    }
+    let id = rest.split([' ', ':']).next().unwrap_or_default();
+    match id.strip_prefix("0x") {
+        Some(hex) if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            // an id too long for 64 bits is still a thread. it has no number.
+            Some(u64::from_str_radix(hex, 16).unwrap_or(u64::MAX))
+        }
+        Some(_) => None,
+        None => id
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| count(id).unwrap_or(u64::MAX))
+            .filter(|_| !id.is_empty()),
+    }
+}
+
+/// The source file of a location such as `+ 7  (App.m:27)` or
+/// `App.m:27`. The line is where the sample was taken, not where the
+/// function is defined, so it is left out (SYM-3).
+fn source_file(candidate: &str) -> &str {
+    let mut text = candidate.trim();
+    if let Some(offset) = text.strip_prefix('+') {
+        text = offset
+            .trim_start()
+            .trim_start_matches(|c: char| c.is_ascii_digit() || c == ',')
+            .trim_start();
+    }
+    let text = text
+        .strip_prefix('(')
+        .and_then(|inner| inner.strip_suffix(')'))
+        .unwrap_or(text);
+    match text.rsplit_once(':') {
+        Some((file, line)) if count(line).is_some() => file,
+        _ => text,
+    }
+}
+
+/// SAMPLE-17 to SAMPLE-22: a frame label as name, image and source file.
+fn frame(label: &str, n: usize) -> Result<(&str, &str, &str), Flaw> {
+    let Some(at) = label.rfind(" (in ") else {
+        return Ok((label, "", ""));
+    };
+    let mut name = label[..at].trim_end();
+    let rest = &label[at + " (in ".len()..];
+    if rest.len() > MAX_IMAGE_TEXT {
+        return Err(format!("oversized image details on line {n}").into());
+    }
+    let mut depth = 1usize;
+    let close = rest.char_indices().find_map(|(i, c)| {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        (depth == 0).then_some(i)
+    });
+    let Some(close) = close else {
+        return Err(format!("unclosed image name on line {n}").into());
+    };
+    let (image, trailer) = (rest[..close].trim(), &rest[close + 1..]);
+    if image.is_empty() {
+        return Err(format!("empty image name on line {n}").into());
+    }
+    // SAMPLE-19
+    let mut candidate = trailer;
+    if let Some(open) = trailer.rfind('[')
+        && let Some(len) = trailer[open..].find(']')
+    {
+        let address = &trailer[open + 1..open + len];
+        if name == "???" && !address.trim().is_empty() {
+            name = address.trim();
+        }
+        let after = &trailer[open + len + 1..];
+        candidate = if after.contains(':') {
+            after
+        } else {
+            &trailer[..open]
+        };
+    }
+    // SAMPLE-20, SAMPLE-21
+    let file = if candidate.contains(':') {
+        source_file(candidate)
+    } else {
+        ""
+    };
+    Ok((name, image, file))
+}
+
+struct Row {
+    count: u64,
+    children: u64,
+    path: PathId,
+}
+
+struct Reader {
+    builder: Builder,
+    track: Option<TrackId>,
+    open: Vec<Row>,
+    no_stack: Option<SymbolId>,
+}
+
+impl Reader {
+    /// SAMPLE-12, SAMPLE-15: a finished row leaves what its children
+    /// did not account for.
+    fn close(&mut self, n: usize) -> Result<(), Flaw> {
+        let row = self.open.pop().expect("a row is open");
+        let own = row.count - row.children;
+        if own == 0 {
+            return Ok(());
+        }
+        let mut path = row.path;
+        if path == PathId::ROOT {
+            let symbol = match self.no_stack {
+                Some(symbol) => symbol,
+                None => self.builder.symbol(SymbolRef::new("[no stack]")).at(n)?,
+            };
+            self.no_stack = Some(symbol);
+            path = self.builder.push(path, symbol).at(n)?;
+        }
+        let track = self.track.expect("a thread comes before its frames");
+        self.builder.add(track, own, path).at(n)
+    }
+}
+
+pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
+    let mut rows = lines(text).skip_while(|(_, line)| line.trim() != START);
+    // SAMPLE-2
+    if rows.next().is_none() {
+        return Err("the call graph is missing".into());
+    }
+    let mut reader = Reader {
+        builder: Builder::with_limits(FORMAT, limits),
+        track: None,
+        open: Vec::new(),
+        no_stack: None,
+    };
+    let mut margin = None;
+    let mut last = 0;
+    for (n, line) in rows {
+        // SAMPLE-3, SAMPLE-4
+        if END.iter().any(|end| line.starts_with(end)) {
+            break;
+        }
+        let line = line.trim_end();
+        if line.is_empty() {
+            continue;
+        }
+        last = n;
+        // SAMPLE-5
+        let body = line.trim_start_matches([' ', '+', '|', ':', '!']);
+        let column = line.len() - body.len();
+        let digits = body.len() - body.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let label = body[digits..].trim_start();
+        let weight = count(&body[..digits]).filter(|&c| c > 0);
+        let (Some(weight), false, true) = (
+            weight,
+            label.is_empty(),
+            body[digits..].starts_with(char::is_whitespace),
+        ) else {
+            return Err(format!("expected a count and a frame on line {n}").into());
+        };
+        // SAMPLE-6, SAMPLE-7
+        let margin = *margin.get_or_insert(column);
+        let depth = column
+            .checked_sub(margin)
+            .filter(|indent| indent % 2 == 0)
+            .map(|indent| indent / 2)
+            .filter(|&depth| depth <= reader.open.len() && depth <= MAX_DEPTH)
+            .ok_or_else(|| format!("invalid stack depth on line {n}"))?;
+        while reader.open.len() > depth {
+            reader.close(n)?;
+        }
+        // SAMPLE-9
+        let thread = thread_id(label);
+        if thread.is_some() != (depth == 0) {
+            return Err(format!("invalid thread or indentation on line {n}").into());
+        }
+        let path = if let Some(id) = thread {
+            // SAMPLE-10, SAMPLE-11
+            let tid = (id != u64::MAX).then_some(id);
+            let spec = TrackSpec::new(label, Kind::Aggregate, Unit::Samples).thread(None, tid);
+            reader.track = Some(reader.builder.track(spec).at(n)?);
+            PathId::ROOT
+        } else {
+            // SAMPLE-13
+            let parent = &mut reader.open[depth - 1];
+            parent.children = parent
+                .children
+                .checked_add(weight)
+                .filter(|&sum| sum <= parent.count)
+                .ok_or_else(|| format!("children exceed their parent's count on line {n}"))?;
+            let above = parent.path;
+            // SAMPLE-14
+            let (name, image, file) = frame(label, n)?;
+            let name = demangle(name);
+            let symbol = SymbolRef::new(&name).module(image).file(file, 0);
+            let symbol = reader.builder.symbol(symbol).at(n)?;
+            reader.builder.push(above, symbol).at(n)?
+        };
+        reader.open.push(Row {
+            count: weight,
+            children: 0,
+            path,
+        });
+    }
+    // SAMPLE-23
+    if reader.track.is_none() {
+        return Err("the call graph is empty. Capture while the process is running".into());
+    }
+    while !reader.open.is_empty() {
+        reader.close(last)?;
+    }
+    // SAMPLE-24
+    reader
+        .builder
+        .note("Samples include waiting threads. Each thread is counted independently.");
+    Ok(reader.builder.finish()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sample_8_which_labels_are_thread_headers() {
+        for (label, expected) in [
+            ("Thread_23   DispatchQueue_1: main (serial)", Some(23)),
+            ("Thread_42: ev-arena", Some(42)),
+            ("Thread_1", Some(1)),
+            ("Thread 0x1a2b", Some(0x1a2b)),
+            ("Thread_99999999999999999999", Some(u64::MAX)),
+            ("Thread_", None),
+            ("Thread_0x", None),
+            ("Thread_x1", None),
+            ("Thread_9_start  (in libpthread)", None),
+            ("Thread_9  (in libpthread)", None),
+            ("main", None),
+        ] {
+            assert_eq!(thread_id(label), expected, "{label}");
+        }
+    }
+
+    #[test]
+    fn sample_17_to_21_27_labels_become_name_image_and_file() {
+        for (label, expected) in [
+            ("start  (in dyld) + 3  [0x1]", ("start", "dyld", "")),
+            (
+                "-[Obj do:  more:]  (in App Kit) + 7  (App.m:27)  [0x4]",
+                ("-[Obj do:  more:]", "App Kit", "App.m"),
+            ),
+            (
+                "???  (in <unknown binary>)  [0x5]",
+                ("0x5", "<unknown binary>", ""),
+            ),
+            (
+                "visit  (in App (Beta)) + 40  (/src/My  App/View.mm:18)  [0x1]",
+                ("visit", "App (Beta)", "/src/My  App/View.mm"),
+            ),
+            ("visit  (in App (Beta))", ("visit", "App (Beta)", "")),
+            (
+                "Thread_9_start  (in libpthread)",
+                ("Thread_9_start", "libpthread", ""),
+            ),
+            // the location after the address, and a file that starts with a digit.
+            (
+                "main  (in app) + 52  [0x100]  2d_render.c:10",
+                ("main", "app", "2d_render.c"),
+            ),
+            (
+                "main  (in app) + 1,024  (a.c:3)  [0x100]",
+                ("main", "app", "a.c"),
+            ),
+            ("semaphore_wait_trap", ("semaphore_wait_trap", "", "")),
+            ("f  (in a (in b)) + 1  [0x1]", ("f  (in a", "b", "")),
+        ] {
+            assert_eq!(frame(label, 1).unwrap(), expected, "{label}");
+        }
+    }
+
+    #[test]
+    fn sample_22_broken_image_names_are_refused_with_their_line() {
+        let message = |label: &str| match frame(label, 7).unwrap_err() {
+            Flaw::Malformed(what) => what.into_owned(),
+            Flaw::Build(..) => panic!(),
+        };
+        assert_eq!(
+            message("f  (in App (Beta)"),
+            "unclosed image name on line 7"
+        );
+        assert_eq!(message("f  (in )"), "empty image name on line 7");
+        let long = format!("f  (in {})", "i".repeat(MAX_IMAGE_TEXT));
+        assert_eq!(message(&long), "oversized image details on line 7");
+    }
+}

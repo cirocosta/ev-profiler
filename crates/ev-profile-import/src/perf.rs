@@ -1,0 +1,358 @@
+//! The text that `perf script` prints for a capture. Rules are PERF-n in
+//! docs/spec/import-stacks.md.
+
+use crate::PERF_EXPORT;
+use crate::demangle::demangle;
+use crate::error::{AtLine, Flaw};
+use crate::text::{count, file_name, lines};
+use ev_profile::{Builder, Kind, Limits, PathId, Profile, SymbolRef, TrackId, TrackSpec, Unit};
+use std::borrow::Cow;
+use std::collections::HashMap;
+
+pub(crate) const FORMAT: &str = "perf-script";
+
+/// PERF-6
+const MAX_HEADER_TEXT: usize = 128 * 1024;
+const MAX_DEPTH: usize = 1024;
+
+struct Header<'a> {
+    comm: &'a str,
+    id: &'a str,
+    pid: Option<u64>,
+    tid: u64,
+    cpu: Option<u64>,
+    time: u64,
+    period: bool,
+    event: &'a str,
+    inline: Option<&'a str>,
+}
+
+/// PERF-5: `SECONDS.FRACTION:` as nanoseconds, in integers only.
+fn time(token: &str) -> Option<u64> {
+    let (seconds, fraction) = token.strip_suffix(':')?.split_once('.')?;
+    if fraction.len() > 9 {
+        return None;
+    }
+    let scale = 10u64.pow(9 - u32::try_from(fraction.len()).ok()?);
+    count(seconds)?
+        .checked_mul(1_000_000_000)?
+        .checked_add(count(fraction)? * scale)
+}
+
+/// PERF-4
+fn header(line: &str) -> Option<Header<'_>> {
+    let offset = |token: &str| token.as_ptr() as usize - line.as_ptr() as usize;
+    let (stamp, time) = line
+        .split_whitespace()
+        .find_map(|token| Some((token, time(token)?)))?;
+    let mut thread = line[..offset(stamp)].trim_end();
+    let mut cpu = None;
+    if thread.ends_with(']') {
+        let open = thread.rfind('[')?;
+        cpu = Some(count(thread[open + 1..thread.len() - 1].trim())?);
+        thread = thread[..open].trim_end();
+    }
+    let (comm, id) = thread.rsplit_once(char::is_whitespace)?;
+    let comm = comm.trim_end();
+    if comm.is_empty() {
+        return None;
+    }
+    let (pid, tid) = match id.split_once('/') {
+        Some((pid, tid)) => (Some(count(pid)?), count(tid)?),
+        None => (None, count(id)?),
+    };
+    let after = &line[offset(stamp) + stamp.len()..];
+    let mut tokens = after.split_whitespace();
+    let mut event = tokens.next()?;
+    let period = count(event).is_some();
+    if period {
+        event = tokens.next()?;
+    }
+    let inline = line[offset(event) + event.len()..].trim();
+    let event = event.strip_suffix(':').filter(|event| !event.is_empty())?;
+    if comm.len() + id.len() + event.len() > MAX_HEADER_TEXT {
+        return None;
+    }
+    Some(Header {
+        comm,
+        id,
+        pid,
+        tid,
+        cpu,
+        time,
+        period,
+        event,
+        inline: (!inline.is_empty()).then_some(inline),
+    })
+}
+
+struct Frame<'a> {
+    name: Cow<'a, str>,
+    /// `None` for a frame that perf marks as inlined.
+    image: Option<&'a str>,
+}
+
+/// PERF-7, PERF-12, PERF-13
+fn frame(line: &str) -> Option<Frame<'_>> {
+    let (pc, rest) = line.split_once(char::is_whitespace)?;
+    let digits = pc.strip_prefix("0x").unwrap_or(pc);
+    if !(1..=16).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let inner = rest.strip_suffix(')')?;
+    let mut depth = 1usize;
+    let open = inner.char_indices().rev().find_map(|(i, c)| {
+        match c {
+            ')' => depth += 1,
+            '(' => depth -= 1,
+            _ => {}
+        }
+        (depth == 0).then_some(i)
+    })?;
+    let image = inner[open + 1..].trim();
+    let before = &inner[..open];
+    let mut symbol = before.trim();
+    if image.is_empty() || symbol.is_empty() || !before.ends_with(char::is_whitespace) {
+        return None;
+    }
+    if let Some((name, offset)) = symbol.rsplit_once("+0x")
+        && !offset.is_empty()
+        && offset.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        symbol = name.trim_end();
+    }
+    let name = match symbol {
+        "[unknown]" | "??" | "???" => format!("0x{digits}").into(),
+        _ => demangle(symbol),
+    };
+    Some(Frame {
+        name,
+        // perf prints `(inlined)` where the image would be.
+        image: (image != "inlined").then_some(image),
+    })
+}
+
+/// PERF-27: the image without its directories. perf appends
+/// ` (deleted)` when the file was unlinked; it is still the same module.
+fn module(image: &str) -> &str {
+    let name = file_name(image);
+    name.strip_suffix(" (deleted)").unwrap_or(name)
+}
+
+/// DETECT-29
+pub(crate) fn looks_like(text: &str) -> bool {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('#'))
+        .is_some_and(|line| header(line).is_some())
+}
+
+/// PERF-22: every structural failure reads the same.
+fn expected(n: usize) -> Flaw {
+    format!(
+        "expected a timestamped perf event with IP, symbol and image on line {n}. \
+         Export with: {PERF_EXPORT}"
+    )
+    .into()
+}
+
+pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
+    let mut builder = Builder::with_limits(FORMAT, limits);
+    // PERF-17
+    let mut tracks = HashMap::<(&str, &str, Option<u64>, &str), TrackId>::new();
+    let mut frames = Vec::new();
+    let mut periods = false;
+    let mut samples = 0u64;
+    // PERF-2
+    let mut rows = lines(text).map(|(n, line)| (n, line.trim())).peekable();
+    while let Some((n, line)) = rows.next() {
+        // PERF-3
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let head = header(line).ok_or_else(|| expected(n))?;
+        periods |= head.period;
+        // PERF-8
+        frames.clear();
+        if let Some(inline) = head.inline {
+            frames.push(frame(inline).ok_or_else(|| expected(n))?);
+        }
+        while let Some(&(at, next)) = rows.peek() {
+            if next.is_empty() || next.starts_with('#') || header(next).is_some() {
+                break;
+            }
+            if frames.len() == MAX_DEPTH {
+                return Err(
+                    format!("the call chain is deeper than {MAX_DEPTH} on line {at}").into(),
+                );
+            }
+            frames.push(frame(next).ok_or_else(|| expected(at))?);
+            rows.next();
+        }
+        // PERF-10
+        if frames.is_empty() {
+            return Err(expected(n));
+        }
+        // PERF-9: perf prints the leaf first. an inlined frame belongs
+        // to the image of the frame it was inlined into, its caller.
+        let mut path = PathId::ROOT;
+        let mut image = "";
+        for frame in frames.iter().rev() {
+            image = frame.image.map_or(image, module);
+            let symbol = builder
+                .symbol(SymbolRef::new(&frame.name).module(image))
+                .at(n)?;
+            path = builder.push(path, symbol).at(n)?;
+        }
+        // PERF-19: the idle threads share tid 0, one per CPU.
+        let idle = head.cpu.filter(|_| head.tid == 0);
+        let key = (head.comm, head.id, idle, head.event);
+        let track = if let Some(&track) = tracks.get(&key) {
+            track
+        } else {
+            // PERF-18
+            let name = match idle {
+                Some(cpu) => format!("{} {} [CPU {cpu}]  {}", head.comm, head.id, head.event),
+                None => format!("{} {}  {}", head.comm, head.id, head.event),
+            };
+            let spec = TrackSpec::new(&name, Kind::Points, Unit::Samples)
+                .event(head.event)
+                .thread(head.pid, Some(head.tid));
+            let track = builder.track(spec).at(n)?;
+            tracks.insert(key, track);
+            track
+        };
+        // PERF-15, PERF-16
+        builder.point(track, head.time, 1, path).at(n)?;
+        samples += 1;
+    }
+    // PERF-21
+    if samples == 0 {
+        return Err(format!("no perf samples. Export with: {PERF_EXPORT}").into());
+    }
+    if periods {
+        builder.note("Each perf observation counts once. Event periods are ignored.");
+    }
+    Ok(builder.finish()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn perf_5_a_timestamp_is_converted_in_integers() {
+        for (token, expected) in [
+            ("12345678.000000002:", Some(12_345_678_000_000_002)),
+            ("12345678.5:", Some(12_345_678_500_000_000)),
+            ("0.000:", Some(0)),
+            ("18446744073.709551615:", Some(u64::MAX)),
+            ("0.0000000001:", None),
+            ("18446744074.1:", None),
+            ("18446744073.709551616:", None),
+            ("2:", None),
+            ("2.5", None),
+            ("2.:", None),
+            (".5:", None),
+            ("-1.5:", None),
+        ] {
+            assert_eq!(time(token), expected, "{token}");
+        }
+    }
+
+    #[test]
+    fn perf_4_headers_with_and_without_cpu_period_and_inline_frame() {
+        let h = header("pool  7 51/52 [003] 12345678.000000002: 10010 cycles:u:").unwrap();
+        assert_eq!(
+            (h.comm, h.id, h.pid, h.tid),
+            ("pool  7", "51/52", Some(51), 52)
+        );
+        assert_eq!(
+            (h.cpu, h.time, h.period),
+            (Some(3), 12_345_678_000_000_002, true)
+        );
+        assert_eq!((h.event, h.inline), ("cycles:u", None));
+
+        let h = header("pool  7 51/53 12345678.5: cycles:u:").unwrap();
+        assert_eq!((h.cpu, h.period, h.event), (None, false, "cycles:u"));
+
+        let line = "pool  7 51/52 [001] 12345679.000000: instructions: 7ff5 run (/bin/Test App)";
+        let h = header(line).unwrap();
+        assert_eq!(
+            (h.event, h.inline),
+            ("instructions", Some("7ff5 run (/bin/Test App)"))
+        );
+
+        // the number after the event is an instruction pointer, not a period.
+        let h = header("swapper 0 [000] 0.000: cpu-clock: 1 wait ([kernel.kallsyms])").unwrap();
+        assert_eq!(
+            (h.comm, h.id, h.pid, h.tid, h.period),
+            ("swapper", "0", None, 0, false)
+        );
+        assert_eq!(h.inline, Some("1 wait ([kernel.kallsyms])"));
+
+        let h = header("[worker] 7/7 [ 0 ] 1.100: cpu-clock:u: 10 run (worker)").unwrap();
+        assert_eq!(
+            (h.comm, h.cpu, h.time),
+            ("[worker]", Some(0), 1_100_000_000)
+        );
+
+        for not in [
+            "task 1 cycles:",
+            "1.5: cycles:",
+            "task 1.5: cycles:",
+            "task x 1.5: cycles:",
+            "task 1/x 1.5: cycles:",
+            "task 1 000] 1.5: cycles:",
+            "task 1 [x] 1.5: cycles:",
+            "task 1 1.5:",
+            "task 1 1.5: 100",
+            "task 1 1.5: cycles",
+            "task 1 1.5: :",
+            "7ff1 run+0x5 (/bin/app)",
+        ] {
+            assert!(header(not).is_none(), "{not}");
+        }
+        let long = format!("{} 1 1.5: cycles:", "c".repeat(MAX_HEADER_TEXT));
+        assert!(header(&long).is_none());
+    }
+
+    #[test]
+    fn perf_7_12_13_frames_split_into_pc_symbol_and_image() {
+        let parts = |line| frame(line).map(|f| (f.name.into_owned(), f.image));
+        let named = |name: &str, image| Some((name.to_owned(), Some(image)));
+        assert_eq!(
+            parts("7ff1 worker::operator+(int)+0xfe (/bin/Test App (deleted))"),
+            named("worker::operator+(int)", "/bin/Test App (deleted)")
+        );
+        assert_eq!(
+            parts("ffff [unknown] ([kernel.kallsyms])"),
+            named("0xffff", "[kernel.kallsyms]")
+        );
+        assert_eq!(parts("0x7F ?? (lib)"), named("0x7F", "lib"));
+        assert_eq!(parts("7ff2 run+0x5 (/bin/app)"), named("run", "/bin/app"));
+        assert_eq!(parts("7ff2 a+b (/bin/app)"), named("a+b", "/bin/app"));
+        assert_eq!(parts("7ff2 a+0xzz (/bin/app)"), named("a+0xzz", "/bin/app"));
+        assert_eq!(parts("7ff4 run (inlined)"), Some(("run".to_owned(), None)));
+        assert_eq!(
+            parts("1 _ZN3foo3bar17h0123456789abcdefE+0x1 (app)"),
+            named("foo::bar", "app")
+        );
+        for bad in [
+            "11 foo ()",
+            "invalid stack row",
+            "7ff1 (/lib/x.so)",
+            "7ff1 run",
+            "7ff1 run(/lib/x.so)",
+            "11111111111111111 run (lib)",
+            "0x run (lib)",
+            "7ff1 run (lib",
+            "7ff1 run lib)",
+            "7ff1",
+        ] {
+            assert!(frame(bad).is_none(), "{bad}");
+        }
+        assert_eq!(module("/bin/Test App (deleted)"), "Test App");
+        assert_eq!(module("[kernel.kallsyms]"), "[kernel.kallsyms]");
+    }
+}
