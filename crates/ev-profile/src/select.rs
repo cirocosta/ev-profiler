@@ -4,6 +4,7 @@
 use crate::{Kind, PathId, Profile, Symbol, Track, TrackId, Unit};
 use std::fmt;
 use std::ops::Range;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SelectError {
@@ -68,8 +69,8 @@ pub struct Selection<'p> {
     windows: Option<Vec<Range<u64>>>,
     // SEL-11: windows that were asked for and lie outside the range.
     outside: usize,
-    // one flag per call path. a sample counts only if its path's is set.
-    keep: Option<Vec<bool>>,
+    // one flag per call path; narrowing the clock shares the mask.
+    keep: Option<Arc<Vec<bool>>>,
 }
 
 /// SEL-11: in order, and merged where they overlap. Windows that only
@@ -353,14 +354,55 @@ impl<'p> Selection<'p> {
             let leaf = profile.leaf(path).expect("not the root");
             hit[path.index()] = hit[profile.parent(path).index()] || symbols[leaf.index()];
         }
-        let keep = self.keep.get_or_insert_with(|| vec![true; hit.len()]);
-        for (keep, hit) in keep.iter_mut().zip(hit) {
-            *keep &= hit == wanted;
+        if let Some(keep) = &mut self.keep {
+            for (keep, hit) in Arc::make_mut(keep).iter_mut().zip(hit) {
+                *keep &= hit == wanted;
+            }
+        } else {
+            if !wanted {
+                for matched in &mut hit {
+                    *matched = !*matched;
+                }
+            }
+            self.keep = Some(Arc::new(hit));
         }
         self
     }
 
     pub(crate) fn keeps(&self, path: PathId) -> bool {
         self.keep.as_ref().is_none_or(|keep| keep[path.index()])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Builder, SymbolRef, TrackSpec};
+
+    #[test]
+    fn brushing_shares_filter_and_refining_does_not_change_the_original() {
+        let mut builder = Builder::new("filter");
+        let outer = builder.symbol(SymbolRef::new("outer")).unwrap();
+        let inner = builder.symbol(SymbolRef::new("inner")).unwrap();
+        let through_inner = builder.path(&[outer, inner]).unwrap();
+        let outer_only = builder.path(&[outer]).unwrap();
+        let track = builder
+            .track(TrackSpec::new("track", Kind::Points, Unit::Samples))
+            .unwrap();
+        builder.point(track, 0, 1, through_inner).unwrap();
+        builder.point(track, 1, 1, outer_only).unwrap();
+        let profile = builder.finish().unwrap();
+        let original = Selection::track(&profile, track).focus(|symbol| &*symbol.name == "outer");
+        let brushed = original.clone().within(&[0..1, 1..2]).unwrap();
+        assert_eq!(
+            original.keep.as_ref().unwrap().as_ptr(),
+            brushed.keep.as_ref().unwrap().as_ptr()
+        );
+
+        let refined = brushed.ignore(|symbol| &*symbol.name == "inner");
+        assert!(!refined.keeps(through_inner));
+        assert!(refined.keeps(outer_only));
+        assert!(original.keeps(through_inner));
+        assert!(original.keeps(outer_only));
     }
 }
