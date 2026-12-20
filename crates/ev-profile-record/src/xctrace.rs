@@ -112,9 +112,36 @@ fn runs(xml: &[u8]) -> Vec<u32> {
     runs
 }
 
-/// The time profile of one run of a bundle, as the XML that
-/// `xctrace export` writes. Without `run`, the bundle must hold one run
-/// with a time profile.
+/// BUNDLE-5, BUNDLE-16: one export of the tables of a schema.
+fn table(
+    bundle: &Path,
+    run: Option<u32>,
+    schema: &str,
+    export: &Export,
+) -> Result<Vec<u8>, RunError> {
+    // BUNDLE-15: every run when none is named.
+    let run = run.map_or(String::new(), |run| format!("[@number=\"{run}\"]"));
+    let query = format!("/trace-toc/run{run}/data/table[@schema=\"{schema}\"]");
+    let command = || {
+        let mut command = Command::new(&export.xcrun);
+        command.args(["xctrace", "export", "--input"]);
+        command.arg(bundle).args(["--xpath", &query]);
+        command
+    };
+    // BUNDLE-16: the active developer directory comes first.
+    let first = capture(&mut command(), export.bounds);
+    match (first, &export.xcode) {
+        (Err(RunError::Failed { .. }), Some(xcode)) => {
+            capture(command().env("DEVELOPER_DIR", xcode), export.bounds)
+        }
+        (first, _) => first,
+    }
+}
+
+/// One run of a bundle as the XML that `xctrace export` writes: the
+/// time profile, and after it the signposts when the run has any
+/// (BUNDLE-18). Without `run`, the bundle must hold one run with a
+/// time profile.
 pub fn time_profile(
     bundle: &Path,
     run: Option<u32>,
@@ -130,32 +157,27 @@ pub fn time_profile(
     if !named || !bundle.is_dir() {
         return Err(ExportError::NotBundle);
     }
-    // BUNDLE-15: every run when none is named, to learn in one export
-    // whether there is a choice to make.
-    let query = match run {
-        Some(run) => {
-            format!("/trace-toc/run[@number=\"{run}\"]/data/table[@schema=\"time-profile\"]")
-        }
-        None => "/trace-toc/run/data/table[@schema=\"time-profile\"]".to_owned(),
-    };
-    let command = || {
-        let mut command = Command::new(&export.xcrun);
-        command.args(["xctrace", "export", "--input"]);
-        command.arg(&bundle).args(["--xpath", &query]);
-        command
-    };
-    // BUNDLE-16: the active developer directory comes first.
-    let first = capture(&mut command(), export.bounds);
-    let xml = match (first, &export.xcode) {
-        (Err(RunError::Failed { .. }), Some(xcode)) => {
-            capture(command().env("DEVELOPER_DIR", xcode), export.bounds)
-        }
-        (first, _) => first,
-    }
-    .map_err(ExportError::Run)?;
+    // BUNDLE-18: each export takes seconds, so the two run together.
+    let (profile, signposts) = std::thread::scope(|scope| {
+        let signposts = scope.spawn(|| table(&bundle, run, "os-signpost", export));
+        let profile = table(&bundle, run, "time-profile", export);
+        (profile, signposts.join())
+    });
+    let mut xml = profile.map_err(ExportError::Run)?;
     let found = runs(&xml);
     if run.is_none() && found.len() > 1 {
         return Err(ExportError::Runs(found));
+    }
+    match signposts {
+        Ok(Ok(signposts)) => {
+            xml.push(b'\n');
+            xml.extend_from_slice(&signposts);
+        }
+        // BUNDLE-18: a run without a table of signposts is a run
+        // without signposts. a table that is too large or too slow is
+        // an error, because a question about spans would miss them.
+        Ok(Err(RunError::Failed { .. } | RunError::Start(_))) | Err(_) => {}
+        Ok(Err(error)) => return Err(ExportError::Run(error)),
     }
     Ok(xml)
 }

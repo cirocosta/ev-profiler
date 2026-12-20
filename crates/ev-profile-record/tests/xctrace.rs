@@ -15,7 +15,14 @@ struct Stage {
 }
 
 impl Stage {
+    /// A tool that has a time profile and, as `xctrace` does for a run
+    /// without them, fails when asked for signposts.
     fn new(name: &str, script: &str) -> Self {
+        Self::raw(name, &format!("{NO_SIGNPOSTS}\n{script}"))
+    }
+
+    /// A tool that answers every query with `script`.
+    fn raw(name: &str, script: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("ev-record-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("run.trace")).unwrap();
@@ -55,6 +62,8 @@ const TWO: &str = "<trace-query-result>\
     <node xpath='//trace-toc[1]/run[2]/data[1]/table[17]'></node>\
     </trace-query-result>";
 
+const NO_SIGNPOSTS: &str = r#"case "$*" in *os-signpost*) exit 10;; esac"#;
+
 #[test]
 fn bundle_5_14_the_export_gets_the_resolved_path_and_one_query() {
     let stage = Stage::new("args", r#"printf '%s\n' "$@""#);
@@ -74,6 +83,38 @@ fn bundle_5_14_the_export_gets_the_resolved_path_and_one_query() {
             "xctrace\nexport\n--input\n{bundle}\n--xpath\n\
              /trace-toc/run[@number=\"3\"]/data/table[@schema=\"time-profile\"]\n"
         )
+    );
+}
+
+#[test]
+fn bundle_18_the_signposts_of_the_run_follow_its_time_profile() {
+    // each export says which table it was asked for.
+    let script = r#"for arg; do query=$arg; done
+case "$query" in *os-signpost*) sleep 0.2;; esac
+printf '<%s>' "$query""#;
+    let stage = Stage::raw("both", script);
+    assert_eq!(
+        stage.profile("run.trace", Some(2)).unwrap(),
+        "</trace-toc/run[@number=\"2\"]/data/table[@schema=\"time-profile\"]>\n\
+         </trace-toc/run[@number=\"2\"]/data/table[@schema=\"os-signpost\"]>"
+    );
+    // signposts that are too many are not passed over.
+    let script = r#"case "$*" in *os-signpost*) head -c 5000 /dev/zero;; *) printf ok;; esac"#;
+    let stage = Stage::raw("flood", script);
+    let error = stage.profile("run.trace", None).unwrap_err();
+    assert!(
+        matches!(error, ExportError::Run(RunError::TooMuch(4096))),
+        "{error}"
+    );
+    // and a time profile that fails is the failure, whatever the
+    // signposts did.
+    let script =
+        r#"case "$*" in *os-signpost*) printf ok;; *) echo 'no table' >&2; exit 10;; esac"#;
+    let stage = Stage::raw("none", script);
+    let error = stage.profile("run.trace", None).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "xctrace export failed (exit status: 10): no table"
     );
 }
 
