@@ -460,6 +460,34 @@ impl<'a> Decimal<'a> {
             exponent,
         })
     }
+
+    /// The value times ten to `power` as an integer magnitude, how many
+    /// zeros stand between the point and the digits that fall below it,
+    /// and those digits. The work follows the length of the text: the
+    /// zeros of an exponent are counted, not walked.
+    fn shift(&self, power: u32) -> Option<(u128, usize, impl Iterator<Item = u8> + Clone)> {
+        let digits = || {
+            let all = self.whole.iter().chain(self.fraction);
+            all.map(|b| b - b'0')
+        };
+        let len = self.whole.len() + self.fraction.len();
+        // how many of the digits stand left of the point.
+        let point = i64::try_from(self.whole.len()).ok()? + self.exponent + i64::from(power);
+        let kept = usize::try_from(point.max(0)).ok()?;
+        let mut magnitude = 0u128;
+        for digit in digits().take(kept) {
+            magnitude = magnitude.checked_mul(10)?.checked_add(u128::from(digit))?;
+        }
+        // the point lies beyond the last digit: zeros fill the gap.
+        for _ in len..kept {
+            if magnitude == 0 {
+                break;
+            }
+            magnitude = magnitude.checked_mul(10)?;
+        }
+        let gap = usize::try_from((-point).max(0)).ok()?;
+        Some((magnitude, gap, digits().skip(kept)))
+    }
 }
 
 /// JSON-22: the value times ten to `power`, rounded half up on the
@@ -492,38 +520,84 @@ pub(crate) struct Wide {
 /// length of the text, never the size of the exponent.
 pub(crate) fn scaled_wide(text: &str, power: u32) -> Option<Wide> {
     let decimal = Decimal::new(text)?;
-    let digits = || {
-        let all = decimal.whole.iter().chain(decimal.fraction);
-        all.map(|b| b - b'0')
-    };
-    let len = decimal.whole.len() + decimal.fraction.len();
-    // how many of the digits stand left of the point.
-    let point = i64::try_from(decimal.whole.len()).ok()? + decimal.exponent + i64::from(power);
-    let kept = usize::try_from(point.max(0)).ok()?;
-    let mut magnitude = 0u128;
-    for digit in digits().take(kept) {
-        magnitude = magnitude.checked_mul(10)?.checked_add(u128::from(digit))?;
-    }
-    // the point lies beyond the last digit: zeros fill the gap.
-    for _ in len..kept {
-        if magnitude == 0 {
-            break;
-        }
-        magnitude = magnitude.checked_mul(10)?;
-    }
-    // with the point before the first digit, the digit that decides
-    // the rounding is one of the zeros in between.
-    let up = point >= 0 && digits().nth(kept).is_some_and(|digit| digit >= 5);
+    let (magnitude, gap, mut below) = decimal.shift(power)?;
+    let exact = below.clone().all(|digit| digit == 0);
+    // with zeros between the point and the digits, the digit that
+    // decides the rounding is one of the zeros.
+    let up = gap == 0 && below.next().is_some_and(|digit| digit >= 5);
     Some(Wide {
         negative: decimal.negative,
         magnitude: magnitude.checked_add(u128::from(up))?,
-        exact: digits().skip(kept).all(|digit| digit == 0),
+        exact,
     })
+}
+
+/// TRACE-15: the sum of two values that are not negative, times ten to
+/// `power`, rounded half up once. The sum is exact: the digits below the
+/// units place are added column by column and never rounded apart.
+pub(crate) fn scaled_sum(a: &str, b: &str, power: u32) -> Option<u64> {
+    let (a, b) = (Decimal::new(a)?, Decimal::new(b)?);
+    if a.negative || b.negative {
+        return None;
+    }
+    let (whole_a, gap_a, below_a) = a.shift(power)?;
+    let (whole_b, gap_b, below_b) = b.shift(power)?;
+    let mut below_a = std::iter::repeat_n(0, gap_a).chain(below_a);
+    let mut below_b = std::iter::repeat_n(0, gap_b).chain(below_b);
+    // one column of the two fractions, from the tenths down. it holds
+    // at most 18.
+    let mut columns = std::iter::from_fn(|| match (below_a.next(), below_b.next()) {
+        (None, None) => None,
+        (a, b) => Some(a.unwrap_or(0) + b.unwrap_or(0)),
+    });
+    let tenths = columns.next().unwrap_or(0);
+    // the columns below carry into the tenths when the first one that
+    // is not 9 holds more than 9. a column of two zeros ends the
+    // search, so the zeros of an exponent are never walked.
+    let carry = columns.find(|&column| column != 9).is_some_and(|c| c > 9);
+    // the fractions add up to less than 2: this is 0, 1 or 2.
+    let up = (tenths + u8::from(carry) + 5) / 10;
+    let sum = whole_a.checked_add(whole_b)?.checked_add(u128::from(up))?;
+    u64::try_from(sum).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_22_trace_15_a_sum_is_rounded_once() {
+        for (a, b, power, expected) in [
+            ("1.2346", "1.5006", 3, Some(2735)),
+            ("0.0004", "0.0004", 3, Some(1)),
+            ("0.0002", "0.0002", 3, Some(0)),
+            ("0.00049", "0.00001", 3, Some(1)),
+            ("0.000499", "0.0000009", 3, Some(0)),
+            ("0.0004999", "0.0000001", 3, Some(1)),
+            ("0.0009", "0.0009", 3, Some(2)),
+            ("0.00075", "0.00075", 3, Some(2)),
+            ("0.00074", "0.00075", 3, Some(1)),
+            ("0.9", "0.9", 0, Some(2)),
+            ("1e-2147483647", "0.4", 0, Some(0)),
+            ("1e-2147483647", "0.5", 0, Some(1)),
+            ("0.49999999999999999999", "1e-20", 0, Some(1)),
+            ("0.49999999999999999999", "1e-21", 0, Some(0)),
+            ("7", "5", 0, Some(12)),
+            ("2e3", "1.5e1", 0, Some(2015)),
+            ("18446744073709551", "0.615", 3, Some(u64::MAX)),
+            ("18446744073709551", "0.6155", 3, None),
+            ("18446744073709551", "1", 3, None),
+            ("18446744073709551.6154", "0.0001", 3, None),
+            ("1e200", "0", 0, None),
+            ("-1", "2", 0, None),
+            ("2", "-1", 0, None),
+            ("2", "-0", 0, None),
+            ("x", "1", 0, None),
+        ] {
+            assert_eq!(scaled_sum(a, b, power), expected, "{a} + {b} e{power}");
+            assert_eq!(scaled_sum(b, a, power), expected, "{b} + {a} e{power}");
+        }
+    }
 
     fn message(flaw: Flaw) -> String {
         match flaw {
@@ -780,6 +854,8 @@ mod tests {
             assert_eq!(whole("0e-2147483647"), Some((false, 0)));
             assert_eq!(scaled("9e-2147483647", 9), Some((false, 0)));
             assert_eq!(scaled("1e2147483647", 0), None);
+            assert_eq!(scaled_sum("1e-2147483647", "0.5", 0), Some(1));
+            assert_eq!(scaled_sum("9e-99999999999", "0.49999999", 0), Some(0));
             assert_eq!(
                 scaled_wide("0.0e99999999999", 27).map(|w| w.magnitude),
                 Some(0)

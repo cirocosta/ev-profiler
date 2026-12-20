@@ -992,3 +992,270 @@ These are facts about the file. The importer does not require all of them.
 31. **Draw times are shifted by the profile origin**, which is the earliest
     event of any thread. The writer's own zero (first dispatch) is not kept
     anywhere.
+
+## Changes in the rewrite
+
+Sections 1 to 3 record the old behavior. The new decoders keep it except
+where a rule below says otherwise. These rules win. They answer weaknesses
+3, 11 (first half), 12, 15, 16, 18, 19, 24 and 25, and part of 9 and 23.
+
+Section 4 is not implemented by this decoder. A dispatch marker is an
+ordinary instant event (TRACE-25), the profile has no draw table, and note 1
+of TRACE-38 never appears. No DRAW-n rule holds.
+
+### Trace events
+
+- **TRACE-41** Replaces the event rows of TRACE-40 (weakness 3). An event
+  that cannot be used is left out and counted. It does not reject the file.
+  There are three causes, each with its own count and note (TRACE-48):
+
+  | Cause | Events |
+  | --- | --- |
+  | shape | an element that is not an object. An event without `ph`, or with a `ph` that is not a string of one character. An event with a member of the wrong type that the rule for its phase reads (TRACE-42) |
+  | missing | an event without a `ts`, `dur`, `id` or `args` that the rule for its phase needs |
+  | time | an event whose `ts` or `dur` is not a number, is negative (also `-0`), or does not fit the clock, alone or as `ts + dur` |
+
+  A JSON syntax error still rejects the file with its position. So do the
+  limits (TRACE-51) and everything the model refuses.
+- **TRACE-42** Replaces the type checks of TRACE-7 and TRACE-8. The type of
+  a member is judged only by a rule that reads it. `null` is an absent
+  member, in every member. An event of a phase that no rule reads may hold
+  anything. Who reads what:
+
+  | Member | Read by |
+  | --- | --- |
+  | `ph` | every event |
+  | `name` | `X`, `B` and instant events, as the symbol. For other phases a `name` that is not a string is the same as no name |
+  | `cat` | `X`, `B` and instant events |
+  | `pid` | every rule but that of other metadata |
+  | `tid` | every rule but those of `process_name`, `ProfileChunk` and other metadata |
+  | `ts` | `X`, `B`, `E`, instant, `Profile`, `ProfileChunk`, `CpuProfile` |
+  | `dur` | `X` |
+  | `id` | `Profile`, `ProfileChunk` |
+  | `args` | `thread_name`, `process_name`, `ProfileChunk`, `CpuProfile` |
+
+  `pid` and `tid` are whole numbers of 64 bits with a sign, written without
+  fraction or exponent. `1.0` and a string are the wrong type.
+- **TRACE-43** Adds to TRACE-26. The symbol of a span or mark is structured:
+  its name is the event `name`, demangled, and its module is `cat`. Two
+  events with one name and different categories stay different symbols. A
+  blank name is still `(unnamed)`.
+- **TRACE-44** Replaces the metadata row of TRACE-40 (weakness 15). A
+  `thread_name` or `process_name` event whose `args` is not an object, or
+  whose `args.name` is not a string, is one more event of the shape cause in
+  TRACE-41. No positional error names `Chrome thread metadata` any more. The
+  length of a name and the count of names stay limits.
+- **TRACE-45** Adds to TRACE-20 and TRACE-28. Every track of a thread, and
+  the track of a CPU profile, carries the process id and thread id as
+  numbers when they are not negative, and the process name when one is
+  known. The name of the track keeps the label of TRACE-20, so old and new
+  names agree. The format name of the profile is `chrome-trace`. A CPU
+  profile whose id is a string shows the text of that string in its track
+  name, without quotes and escapes. Profiles are still told apart, and
+  ordered, by the raw text.
+- **TRACE-46** Replaces the CPU profile rows of TRACE-40 (weaknesses 18 and
+  19). A CPU profile inside a trace that cannot be read is left out. The
+  threads and the other profiles stay. This covers every rule of section 3
+  that rejects a standalone file, a bad `args` (TRACE-33), a profile over a
+  budget of CPUPROFILE-20, and two `Profile` events with one pid and id.
+  One note counts these profiles and gives the reason of the first one
+  (TRACE-48). The reason is the message the standalone decoder would give,
+  so it holds no text of the input. What the model refuses (a path that is
+  too long, too many symbols) still rejects the file.
+  A `Profile`, `ProfileChunk` or `CpuProfile` event that lacks its `id`,
+  `ts` or `args`, or whose id is not a string or an unsigned integer of 64
+  bits, or is longer than 256 bytes, is an event of TRACE-41.
+  A profile without a header is still not read at all (TRACE-35).
+- **TRACE-47** Replaces the last rows of TRACE-40 (weakness 12). When no
+  track is left and there is at least one note, the message is
+  `nothing in the trace can be used. ` followed by the notes, joined by
+  `. `. When there is no note either (an empty array, or metadata only) the
+  message is the model's.
+- **TRACE-48** Replaces the table of TRACE-38. Notes come in this order.
+  `N` is a count, `L` and `C` are the line and column of the first such
+  event in the file (JSON-34).
+
+  | Order | Text |
+  | --- | --- |
+  | 1 | `The event array has no closing bracket: the trace may be cut short` |
+  | 2 | `Skipped events that are not objects or have a member of the wrong type (N), the first at line L, column C` |
+  | 3 | `Skipped events without a ts, dur, id or args that they need (N), the first at line L, column C` |
+  | 4 | `Skipped events with a ts or dur that is negative, not a number or too large (N), the first at line L, column C` |
+  | 5 | `Skipped events with unsupported phases (N)` |
+  | 6 | `Skipped unpaired B/E events (N)` |
+  | 7 | `Additional tracks for crossing durations (N). ` and the sentence of SPANS-14 |
+  | 8 | `Skipped incomplete or empty CPU profiles (N)` |
+  | 9 | `Skipped CPU profiles that cannot be read (N), the first because: ` and the reason |
+  | 10 | the note of CPUPROFILE-25 |
+  | 11 | the note of CPUPROFILE-24 |
+
+  The example of TRACE-38 still gives its three notes, with these texts.
+- **TRACE-49** New texts for the fixed messages of sections 1.8 to 1.11.
+  None holds text of the input.
+
+  | Cause | Message |
+  | --- | --- |
+  | syntax | `invalid Chrome trace events at line L, column C` |
+  | neither an array nor an object with `traceEvents` | `expected an array of trace events, or an object with traceEvents` |
+  | two headers (as the reason in a note) | `two Profile events have the same pid and id` |
+  | nothing usable | TRACE-47 |
+  | limits | TRACE-51 |
+
+- **TRACE-50** How JSON-40 applies. Only a file in array form may stop
+  early: after `[`, after an event, or after the comma that follows one,
+  with any white space. The events before the cut are decoded and note 1 of
+  TRACE-48 is added. A file that stops inside an event is a syntax error.
+  So is anything but an event after a comma. `traceEvents` in an object
+  must be closed, and so must the object.
+- **TRACE-51** Replaces the first row of TRACE-39 (weakness 11). The limit
+  of 4,000,000 counts the events that are kept: `X`, `B`, `E`, instant and
+  `ProfileChunk` events that could be used. Events of other phases, metadata
+  and events left out by TRACE-41 take no room, since nothing of them is
+  stored. The messages state the numbers:
+
+  | Limit | Message |
+  | --- | --- |
+  | kept events | `more than 4000000 trace events to keep` |
+  | named threads and processes | `more than 16384 named threads and processes` |
+  | threads, CPU profile ids and `CpuProfile` events | `more than 16384 threads and CPU profiles` |
+  | bytes in a name | `a thread or process name is longer than 4096 bytes` |
+
+  An id of more than 256 bytes is no longer a limit of the file: the event
+  is left out (TRACE-46). The limits of the model come from the caller and
+  use the model's messages.
+- **TRACE-52** A caller may force this decoder (JSON-39). It then gets the
+  whole document. An array is the events. An object is read to its end in
+  one pass: `traceEvents` is decoded where it stands, the last one counts
+  when it comes more than once (JSON-37), `null` is absent, and an object
+  without it gives the second message of TRACE-49. Anything else is a
+  positional error at the first character.
+
+### Durations
+
+- **SPANS-14** The note for overlap tracks says what they cost (weakness 6
+  stays open, see below). Its text is
+  `Additional tracks for crossing durations (N). A crossing duration is billed on its own track while the thread's other tracks bill the same time to the durations open there, so the tracks of one thread can add up to more than its time`.
+  Placement is unchanged: SPANS-8 to SPANS-10 hold as written.
+
+### CPU profiles
+
+- **CPUPROFILE-24** Decides weakness 16. `(idle)` frames are kept as
+  ordinary frames, so the clock of the track has no holes and the totals
+  match what other tools show for the same file. When a profile has samples
+  in a node whose `functionName` is exactly `(idle)`, one note says how
+  many: `I of S CPU samples are in (idle), where the thread ran nothing.
+  They count like any other sample`. `I` and `S` are sums over all CPU
+  profiles of the file. `(program)` and `(garbage collector)` are work of
+  the thread and get no note. Dropping idle samples was not chosen because
+  it changes totals without a trace of it in the profile, and a gap on the
+  clock is not something a points track can show.
+- **CPUPROFILE-25** Replaces the range check of CPUPROFILE-14 and the row
+  "sample after `endTime`" of CPUPROFILE-22 (weakness 18). A sample before
+  `startTime` or after `endTime` is kept at its own time and counted. The
+  note is `CPU samples before startTime or after endTime (N). They are kept
+  at their own times`. Inside a trace the start is the `ts` of the header,
+  so a chunk whose deltas run before its header is kept the same way. A
+  sample is only refused when its time is below 0 or does not fit 64 bits
+  of nanoseconds: `a CPU sample falls outside the clock range that can be
+  held`. `endTime` before `startTime` is still refused.
+- **CPUPROFILE-26** Replaces the display rules of CPUPROFILE-6 with a
+  structured symbol.
+
+  | Part | Source |
+  | --- | --- |
+  | name | `functionName`, demangled. `(anonymous)` when blank |
+  | file | `url`. When `url` is absent or empty: `script ` and `scriptId`, when that is a string or number other than `0` and the empty string |
+  | line | `lineNumber + 1`. Unknown when `lineNumber` is absent or negative |
+  | module | none |
+
+  Two nodes are the same function when all parts agree, so two anonymous
+  functions at different lines of one file stay apart. `columnNumber` is
+  not read. `lineNumber` is an integer of 32 bits with a sign. `scriptId`
+  of any other type is ignored.
+- **CPUPROFILE-27** Replaces the depth rule of CPUPROFILE-8 and the last
+  row of CPUPROFILE-20 (weakness 25). The depth of a call path is a limit
+  of the model, with the model's message, whatever the order of the nodes.
+  It is checked for the paths that carry a sample or a hit count: a branch
+  that is too deep and never sampled does not reject the file. CPUPROFILE-23
+  holds with the default limits.
+- **CPUPROFILE-28** Decides weakness 24. `null` is an absent member for
+  `nodes`, `samples`, `timeDeltas`, `startTime`, `endTime`, `children`,
+  `parent`, `hitCount`, `url`, `lineNumber`, `scriptId` and `cpuProfile`.
+  It is an error for `id`, `callFrame`, `functionName` and the `data` of a
+  chunk. `hitCount` and every delta are whole numbers in any spelling
+  (JSON-23): `10.0` and `1e1` are 10. The check of CPUPROFILE-11 runs while
+  the deltas are read, so a `timeDeltas` array is refused at the first
+  delta that has no sample.
+- **CPUPROFILE-29** Adds to CPUPROFILE-1. The format name is `cpuprofile`
+  and the track is still `JavaScript` (weakness 23 stays open for the track
+  name). A forced decoder (JSON-39) reads the top-level object itself:
+  unknown members are skipped, the last of a repeated member counts
+  (JSON-37) at the top, in a node and in a `callFrame`, so an earlier one
+  may hold anything. An object without `nodes` and `samples` is the empty
+  profile of CPUPROFILE-3. A top-level array is a positional error
+  (JSON-38).
+- **CPUPROFILE-30** New texts for the fixed messages of CPUPROFILE-22.
+  None holds text of the input.
+
+  | Cause | Message |
+  | --- | --- |
+  | no samples and no hit count | `the CPU profile has no samples and no positive hit counts` |
+  | a sample, `parent` or `children` names no node | `a CPU profile sample or link names a node that is not in the profile` |
+  | duplicate id | `duplicate CPU node id` |
+  | two different parents | `a CPU profile node has two parents` |
+  | more than one root | `disconnected CPU profile nodes: more than one has no parent` |
+  | a ring of nodes | `cycle in the CPU profile tree: a node is its own ancestor` |
+  | deltas and samples differ in count, or only some chunks have deltas | `CPU timeDeltas do not match samples: there must be one per sample` |
+  | `startTime` or `endTime` | `a CPU profile startTime or endTime is negative, not a number or too large` |
+  | end before start | `CPU profile endTime precedes startTime` |
+  | sample time | CPUPROFILE-25 |
+  | budgets | `more than 2000000 CPU profile nodes`, `more than 2000000 CPU node links`, `more than 4000000 CPU profile samples` |
+
+### Old tests
+
+The old tests of section 5, but the two draw tests, have these
+counterparts in `tests/chrome.rs` and `tests/cpuprofile.rs`.
+
+| Old test | New test |
+| --- | --- |
+| `sparse_cpu_ids_preserve_recursion_and_signed_sample_deltas` | `cpuprofile_5_6_9_13_to_16_sparse_ids_preserve_recursion_and_signed_sample_deltas` |
+| `unclocked_samples_and_hit_counts_are_alternatives` | `cpuprofile_17_18_19_unclocked_samples_and_hit_counts_are_alternatives` |
+| `invalid_profiles_fail_without_echoing_input` | `cpuprofile_3_22_json_29_invalid_profiles_fail_without_echoing_input` |
+| `deep_reversed_cpu_graph_is_iterative_and_bounded` | `cpuprofile_8_23_27_a_deep_reversed_graph_is_iterative_and_bounded` |
+| `merge_nested_durations_per_thread_without_billing_children_twice` | `spans_1_to_7_merge_nested_durations_per_thread_without_billing_children_twice` |
+| `round_absolute_endpoints_of_adjacent_chrome_events` | `trace_13_14_15_json_22_round_absolute_endpoints_of_adjacent_events` |
+| `equal_boundaries_open_in_file_order_and_crossings_use_separate_tracks` | `spans_2_8_9_10_14_equal_boundaries_open_in_file_order_and_crossings_use_separate_tracks` |
+| `retain_zero_time_marks_and_report_incomplete_or_unsupported_events` | `trace_22_25_35_38_retain_zero_time_marks_and_report_what_was_skipped` |
+| `profile_header_owns_clock_and_thread_across_reordered_chunks` | `trace_30_to_37_the_profile_header_owns_clock_and_thread_across_reordered_chunks` |
+| `synthetic_cpu_profile_is_not_billed_as_a_duration` | `trace_36_a_synthetic_cpu_profile_is_not_billed_as_a_duration` |
+| `reject_malformed_trace_clocks_and_unsupported_json` | `trace_16_17_22_40_an_event_that_cannot_be_used_alone_rejects_the_file`, `trace_2_4_52_json_6_14_15_37_a_forced_decoder_finds_the_events_itself`, `trace_5_47_a_trace_with_nothing_to_show_says_what_it_held` |
+| `every_duration_survives_partition_into_exclusive_intervals` | `spans_11_every_duration_survives_partition_into_exclusive_intervals` |
+| `reject_a_chunk_whose_clock_precedes_its_header` | `cpuprofile_14_25_a_chunk_whose_clock_precedes_its_header` |
+
+Two changed their outcome. The events of the malformed trace test now
+reject a file only when nothing else is in it (TRACE-41). The chunk whose
+clock precedes its header is kept, with the note of CPUPROFILE-25.
+
+### Still open
+
+Weaknesses 1, 2, 4, 5, 6, 7, 8, 10, 13, 14, 17, 20, 21 and 22 are as they
+were. So are the ordering half of 9 and the limit half of 11 (more threads
+are allowed than the model has tracks). Section 4 and its weaknesses 26 to
+31 wait for the frame recording format of the charter.
+
+New ones:
+
+- A file in array form that was cut inside an event is refused. Dropping
+  the unfinished event would be kinder (TRACE-50).
+- Two different functions on one line of one file, as in minified code,
+  are one symbol, because `columnNumber` is not read (CPUPROFILE-26).
+- `pid` and `tid` written as hex strings are the wrong type (TRACE-42).
+
+For weakness 6 the proposed design is to split instead of adding tracks. A
+span that crosses the end of the span open above it is cut at that end. The
+part inside nests as an ordinary child. The rest opens again at the same
+tick under the next span that is still open, or as a root, and is cut again
+if it crosses that one too. Every piece keeps the symbol of its span. A
+thread then has one track, no time is billed twice, and the total of each
+span is kept. The cost is that one span shows as several records, which a
+note would state. SPANS-11 would hold per piece.
