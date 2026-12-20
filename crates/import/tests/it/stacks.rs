@@ -484,6 +484,39 @@ task 7 2.5: cycles: 456 paint+0x3 (/bin/app)
 }
 
 #[test]
+fn perf_shared_callers_keep_their_path_until_a_frame_changes() {
+    let text = "\
+task 7 1.0: cycles: 1 _RNvCs1234_3foo3bar (inlined)
+  a.rs:7
+  2 outer (one)
+task 7 2.0: cycles: 2 outer (one)
+task 7 3.0: cycles: 1 _RNvCs1234_3foo3bar (inlined)
+  a.rs:7
+  2 outer (one)
+task 7 4.0: cycles: 1 _RNvCs1234_3foo3bar (inlined)
+  a.rs:8
+  2 outer (one)
+task 7 5.0: cycles: 1 _RNvCs1234_3foo3bar (inlined)
+  a.rs:8
+  2 outer (two)
+";
+    let p = read("capture", text).unwrap();
+    let samples = p.tracks()[0].samples();
+    assert_eq!(samples.len(), 5);
+    assert_eq!(samples[0].path, samples[2].path);
+    assert_eq!(names(&p, samples[1].path), ["outer"]);
+    for (i, module, line) in [(0, "one", 7), (3, "one", 8), (4, "two", 8)] {
+        let path = p.frames(samples[i].path);
+        assert_eq!(path.len(), 2);
+        let leaf = p.symbol(path[1]);
+        assert_eq!(
+            (&*leaf.name, &*leaf.module, leaf.line),
+            ("foo::bar", module, line)
+        );
+    }
+}
+
+#[test]
 fn perf_idle_threads_split_by_cpu_and_equal_times_keep_order() {
     let text = "\
 swapper 0 [000] 0.000: cpu-clock: 1 wait ([kernel.kallsyms])

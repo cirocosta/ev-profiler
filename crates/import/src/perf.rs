@@ -105,11 +105,22 @@ fn header(line: &str) -> Option<Header<'_>> {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Frame<'a> {
-    name: Cow<'a, str>,
+    symbol: &'a str,
+    digits: &'a str,
     /// `None` for a frame that perf marks as inlined.
     image: Option<&'a str>,
     source: Option<(&'a str, u32)>,
+}
+
+impl<'a> Frame<'a> {
+    fn name(&self) -> Cow<'a, str> {
+        match self.symbol {
+            "[unknown]" | "??" | "???" => format!("0x{}", self.digits).into(),
+            symbol => demangle(symbol),
+        }
+    }
 }
 
 /// `perf script -F +srcline` prints a separate indented line after
@@ -161,12 +172,9 @@ fn frame(line: &str) -> Option<Frame<'_>> {
     {
         symbol = name.trim_end();
     }
-    let name = match symbol {
-        "[unknown]" | "??" | "???" => format!("0x{digits}").into(),
-        _ => demangle(symbol),
-    };
     Some(Frame {
-        name,
+        symbol,
+        digits,
         // perf prints `(inlined)` where the image would be.
         image: (image != "inlined").then_some(image),
         source: None,
@@ -203,6 +211,10 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     // written: `52` and `51/52` are two tracks.
     let mut tracks = HashMap::<(&str, &str, Option<u64>, &str), TrackId>::new();
     let mut frames = Vec::new();
+    // like folded stacks, reuse a common caller prefix. store the raw
+    // frames so even Rust formatting is skipped on a hit. a changed
+    // caller invalidates its whole suffix, including inherited images.
+    let mut last = Vec::new();
     let mut periods = false;
     let mut samples = 0u64;
     let mut sources = false;
@@ -255,14 +267,22 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
         // to the image of the frame it was inlined into, its caller.
         let mut path = PathId::ROOT;
         let mut image = "";
-        for frame in frames.iter().rev() {
+        for (depth, &frame) in frames.iter().rev().enumerate() {
             image = frame.image.map_or(image, module);
-            let mut symbol = SymbolRef::new(&frame.name).module(image);
-            if let Some((file, line)) = frame.source {
-                symbol = symbol.file(file, line);
+            if let Some(&(previous, known)) = last.get(depth)
+                && previous == frame
+            {
+                path = known;
+                continue;
             }
-            let symbol = builder.symbol(symbol).at(line_number)?;
+            last.truncate(depth);
+            let name = frame.name();
+            let (file, line) = frame.source.unwrap_or_default();
+            let symbol = builder
+                .symbol(SymbolRef::new(&name).module(image).file(file, line))
+                .at(line_number)?;
             path = builder.push(path, symbol).at(line_number)?;
+            last.push((frame, path));
         }
         // the idle threads share tid 0, one per CPU.
         let idle = head.cpu.filter(|_| head.tid == 0);
@@ -380,7 +400,7 @@ mod tests {
 
     #[test]
     fn frames_split_into_pc_symbol_and_image() {
-        let parts = |line| frame(line).map(|f| (f.name.into_owned(), f.image));
+        let parts = |line| frame(line).map(|f| (f.name().into_owned(), f.image));
         let named = |name: &str, image| Some((name.to_owned(), Some(image)));
         assert_eq!(
             parts("7ff1 worker::operator+(int)+0xfe (/bin/Test App (deleted))"),
