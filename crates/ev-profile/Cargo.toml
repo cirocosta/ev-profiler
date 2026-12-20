@@ -1,0 +1,12 @@
+[package]
+name = "ev-profile"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "profile model: tracks, call paths, selections, aggregates"
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
