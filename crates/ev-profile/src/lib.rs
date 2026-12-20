@@ -17,6 +17,7 @@ mod path;
 mod profile;
 pub mod query;
 mod select;
+pub mod spans;
 mod symbol;
 mod track;
 
@@ -27,6 +28,6 @@ pub use error::BuildError;
 pub use limits::{Limit, Limits};
 pub use path::PathId;
 pub use profile::Profile;
-pub use select::{SelectError, Selection};
+pub use select::{Coverage, SelectError, Selection};
 pub use symbol::{Symbol, SymbolId, SymbolRef};
 pub use track::{Kind, Mark, Sample, Thread, ThreadCpu, Track, TrackId, Unit};

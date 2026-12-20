@@ -61,7 +61,9 @@
     "samples": 108,
     "marks": 0,
     "weight": 1750000000,
-    "filter": null
+    "filter": null,
+    "during": null,
+    "windows": null
   },
   "tree": {
     "min_weight": 87500000,

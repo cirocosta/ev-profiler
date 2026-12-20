@@ -89,12 +89,26 @@ fn selection(out: &mut String, label: &str, part: &Part<'_>) {
         Kind::Intervals => "interval",
         Kind::Aggregate => "stack",
     };
-    let range = if selected.explicit {
+    let mut range = if selected.explicit {
         let [start, end] = selected.range;
         format!("from {} to {}", time(start), time(end))
+    } else if selected.windows.is_some() {
+        String::new()
     } else {
         "all of it".to_owned()
     };
+    // MD-8
+    if let Some(windows) = &selected.windows {
+        if !range.is_empty() {
+            range.push_str(", ");
+        }
+        let _ = write!(
+            range,
+            "{} ({})",
+            count(windows.count, "window"),
+            time(windows.time_ns)
+        );
+    }
     let total = weight(selected.unit, selected.weight);
     let total = match selected.unit {
         Unit::Time | Unit::Bytes => total,
@@ -105,6 +119,11 @@ fn selection(out: &mut String, label: &str, part: &Part<'_>) {
         "  - {range}: {}, {total}",
         count(selected.samples, noun)
     );
+    for line in crate::text::narrowed(selected, code) {
+        // MD-8: the lines of the text form, as list items.
+        let (label, rest) = line.split_once(": ").unwrap_or(("", &line));
+        let _ = writeln!(out, "  - {}: {rest}", label.to_lowercase());
+    }
     if let Some(filter) = &selected.filter {
         let mut parts = Vec::new();
         if let Some(text) = filter.focus {

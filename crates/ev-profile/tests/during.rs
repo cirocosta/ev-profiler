@@ -1,0 +1,514 @@
+//! Selections narrowed to windows, their coverage, and the occurrences
+//! of spans that windows come from. Rule ids are from
+//! docs/spec/model.md (SEL, COVER, OCCUR) and docs/spec/cli.md (PICK,
+//! TEXT, JSON-OUT).
+// a list of windows that holds one window is what is meant.
+#![allow(clippy::single_range_in_vec_init)]
+
+use ev_profile::query::{Pick, PickError, Selected, Tracks, pick, span_names, span_rows};
+use ev_profile::spans::{Choice, Occurrence, occurrences};
+use ev_profile::{
+    Builder, Costs, Coverage, Kind, Profile, SelectError, Selection, SymbolRef, TrackId, TrackSpec,
+    Unit,
+};
+use std::ops::Range;
+
+/// A UI thread that draws frames and a worker, each with a track of
+/// spans and a track of samples of 10 ticks each.
+///
+/// ```text
+/// 1 ui spans      frame [100,200) = build 30, paint 60, itself 10
+///                 frame [300,420) = build 10, paint 90, itself 20
+///                 frame [500,520) = paint 20
+///                 frame [520,560) = build 40, and touches the one before
+///                 marks serial=1, serial=2, serial=3 at 100, 300, 500
+/// 2 ui samples    0 idle; 105..125 build_fn; 135..185 paint_fast;
+///                 195, 250 idle; 305 build_fn; 315..395 paint_slow;
+///                 405, 415 idle. nothing after 415.
+/// 3 worker samples   140, 350, 610 work
+/// 4 worker spans     paint [600,650)
+/// 5 heap             no clock
+/// ```
+fn frames() -> Profile {
+    let mut b = Builder::new("test");
+    let name = |b: &mut Builder, text: &str| b.symbol(SymbolRef::new(text)).unwrap();
+    let frame = name(&mut b, "frame");
+    let build = name(&mut b, "build");
+    let paint = name(&mut b, "paint");
+    let main = name(&mut b, "main");
+    let serials = ["serial=1", "serial=2", "serial=3"].map(|text| name(&mut b, text));
+    let fns =
+        ["idle", "build_fn", "paint_fast", "paint_slow", "work"].map(|text| name(&mut b, text));
+    let [idle, build_fn, paint_fast, paint_slow, work] = fns.map(|f| b.path(&[main, f]).unwrap());
+    let in_frame = b.path(&[frame]).unwrap();
+    let in_build = b.path(&[frame, build]).unwrap();
+    let in_paint = b.path(&[frame, paint]).unwrap();
+    let worker_paint = b.path(&[paint]).unwrap();
+
+    let spec = |name, kind, tid| TrackSpec::new(name, kind, Unit::Time).thread(Some(7), Some(tid));
+    let ui_spans = b.track(spec("ui spans", Kind::Intervals, 70)).unwrap();
+    let ui = b.track(spec("ui samples", Kind::Points, 70)).unwrap();
+    let worker = b.track(spec("worker samples", Kind::Points, 71)).unwrap();
+    let worker_spans = b.track(spec("worker spans", Kind::Intervals, 71)).unwrap();
+    let heap = b
+        .track(TrackSpec::new("heap", Kind::Aggregate, Unit::Bytes))
+        .unwrap();
+
+    for (range, path) in [
+        (100..130, in_build),
+        (130..190, in_paint),
+        (190..200, in_frame),
+        (300..310, in_build),
+        (310..400, in_paint),
+        (400..420, in_frame),
+        (500..520, in_paint),
+        (520..560, in_build),
+    ] {
+        b.span(ui_spans, range, path).unwrap();
+    }
+    for (at, serial) in [100, 300, 500].into_iter().zip(serials) {
+        b.mark(ui_spans, at, serial).unwrap();
+    }
+    let mut sample = |at, path| b.point(ui, at, 10, path).unwrap();
+    sample(0, idle);
+    (105..=125).step_by(10).for_each(|at| sample(at, build_fn));
+    (135..=185)
+        .step_by(10)
+        .for_each(|at| sample(at, paint_fast));
+    sample(195, idle);
+    sample(250, idle);
+    sample(305, build_fn);
+    (315..=395)
+        .step_by(10)
+        .for_each(|at| sample(at, paint_slow));
+    sample(405, idle);
+    sample(415, idle);
+    for at in [140, 350, 610] {
+        b.point(worker, at, 10, work).unwrap();
+    }
+    b.span(worker_spans, 600..650, worker_paint).unwrap();
+    b.add(heap, 64, idle).unwrap();
+    b.finish().unwrap()
+}
+
+fn id(p: &Profile, number: usize) -> TrackId {
+    p.track_ids().nth(number - 1).unwrap()
+}
+
+fn named(p: &Profile, tracks: &[usize], name: &str) -> Vec<Occurrence> {
+    let tracks: Vec<TrackId> = tracks.iter().map(|&n| id(p, n)).collect();
+    occurrences(p, &tracks, |symbol| *symbol.name == *name)
+}
+
+fn ranges(found: &[Occurrence]) -> Vec<(usize, usize, Range<u64>)> {
+    found
+        .iter()
+        .map(|o| (o.number, o.track.index() + 1, o.range.clone()))
+        .collect()
+}
+
+fn own(p: &Profile, costs: &Costs, name: &str) -> u64 {
+    let symbol = p
+        .symbol_ids()
+        .find(|&id| *p.symbol(id).name == *name)
+        .unwrap();
+    costs.function(symbol).own
+}
+
+#[test]
+fn occur_1_2_3_an_occurrence_is_a_stretch_during_which_the_span_is_open() {
+    let p = frames();
+    // children and the span's own time are one stretch.
+    assert_eq!(
+        ranges(&named(&p, &[1, 2, 3, 4, 5], "frame")),
+        // OCCUR-2: the third and the fourth frame touch and count once.
+        [(1, 1, 100..200), (2, 1, 300..420), (3, 1, 500..560)]
+    );
+    // OCCUR-3: numbered by start over all the tracks that were asked.
+    assert_eq!(
+        ranges(&named(&p, &[4, 1], "paint")),
+        [
+            (1, 1, 130..190),
+            (2, 1, 310..400),
+            (3, 1, 500..520),
+            (4, 4, 600..650)
+        ]
+    );
+    assert_eq!(ranges(&named(&p, &[4], "paint")), [(1, 4, 600..650)]);
+    // tracks of points hold no spans, and a name of a function is not one.
+    assert_eq!(named(&p, &[2, 3, 5], "paint"), []);
+    assert_eq!(named(&p, &[1, 2, 3, 4, 5], "paint_slow"), []);
+}
+
+#[test]
+fn occur_4_a_mark_at_the_first_tick_labels_an_occurrence() {
+    let p = frames();
+    let label = |o: &Occurrence| o.label.map(|label| p.symbol(label).name.to_string());
+    let frames: Vec<_> = named(&p, &[1], "frame").iter().map(label).collect();
+    assert_eq!(
+        frames,
+        ["serial=1", "serial=2", "serial=3"].map(|text| Some(text.to_owned()))
+    );
+    // paint starts after the mark of its frame, but for the third.
+    let paints: Vec<_> = named(&p, &[1], "paint").iter().map(label).collect();
+    assert_eq!(paints, [None, None, Some("serial=3".to_owned())]);
+}
+
+#[test]
+fn occur_5_a_choice_keeps_by_number_length_label_and_rank() {
+    let p = frames();
+    let chosen = |choice: Choice| -> Vec<usize> {
+        let kept = choice.of(&p, named(&p, &[1, 4], "paint"));
+        kept.iter().map(|o| o.number).collect()
+    };
+    assert_eq!(chosen(Choice::default()), [1, 2, 3, 4]);
+    assert!(Choice::default().is_all());
+    let longer = |ticks| Choice {
+        longer: Some(ticks),
+        ..Choice::default()
+    };
+    // at least: an occurrence of exactly that length stays.
+    assert_eq!(chosen(longer(60)), [1, 2]);
+    assert_eq!(chosen(longer(61)), [2]);
+    assert_eq!(chosen(longer(1000)), [] as [usize; 0]);
+    let slowest = |count| Choice {
+        slowest: Some(count),
+        ..Choice::default()
+    };
+    // the longest, given back in order of start.
+    assert_eq!(chosen(slowest(1)), [2]);
+    assert_eq!(chosen(slowest(3)), [1, 2, 4]);
+    assert_eq!(chosen(slowest(9)), [1, 2, 3, 4]);
+    let numbers = Choice {
+        numbers: Some(vec![4, 1, 9]),
+        ..Choice::default()
+    };
+    assert_eq!(chosen(numbers.clone()), [1, 4]);
+    // the rank is taken among what the others leave.
+    let both = Choice {
+        slowest: Some(1),
+        ..numbers
+    };
+    assert_eq!(chosen(both), [1]);
+    let label = Choice {
+        label: Some("serial=3".to_owned()),
+        ..Choice::default()
+    };
+    assert_eq!(chosen(label), [3]);
+    let label = Choice {
+        label: Some("serial".to_owned()),
+        ..Choice::default()
+    };
+    assert_eq!(chosen(label), [] as [usize; 0]);
+}
+
+#[test]
+fn sel_10_11_windows_are_cut_ordered_and_merged_where_they_overlap() {
+    let p = frames();
+    let ui = id(&p, 2);
+    let whole = || Selection::track(&p, ui);
+    assert_eq!(whole().windows(), [0..650]);
+    assert!(!whole().narrowed());
+    let within = |windows: &[Range<u64>]| whole().within(windows).map(|s| s.windows().to_vec());
+    // out of order, overlapping, touching, empty and reversed.
+    #[allow(clippy::reversed_empty_ranges)]
+    let asked = [300..320, 100..150, 140..160, 160..170, 5..5, 9..2];
+    assert_eq!(within(&asked).unwrap(), [100..160, 160..170, 300..320]);
+    // cut at the end of the clock, and dropped beyond it.
+    let narrowed = whole().within(&[640..700, 700..800, 900..901]).unwrap();
+    assert_eq!(narrowed.windows(), [640..650]);
+    assert!(narrowed.narrowed());
+    assert_eq!(narrowed.coverage().outside, 2);
+    assert_eq!(within(&[700..800]), Err(SelectError::NoWindow));
+    assert_eq!(within(&[]), Err(SelectError::NoWindow));
+    // a range bounds the windows, and so do earlier windows.
+    let ranged = Selection::new(&p, &[ui], Some(120..320)).unwrap();
+    let narrowed = ranged.within(&[100..130, 310..400, 500..520]).unwrap();
+    assert_eq!(narrowed.windows(), [120..130, 310..320]);
+    assert_eq!(narrowed.coverage().outside, 1);
+    let twice = narrowed.within(&[0..125, 126..128, 315..600]).unwrap();
+    assert_eq!(twice.windows(), [120..125, 126..128, 315..320]);
+    // SEL-10: no clock, no windows.
+    let heap = Selection::track(&p, id(&p, 5)).within(&[0..10]);
+    assert_eq!(heap.unwrap_err(), SelectError::WindowsWithoutClock);
+}
+
+#[test]
+fn sel_12_costs_add_up_over_the_windows() {
+    let p = frames();
+    let paints: Vec<_> = named(&p, &[1], "paint")
+        .into_iter()
+        .map(|o| o.range)
+        .collect();
+    let narrowed = Selection::track(&p, id(&p, 2)).within(&paints).unwrap();
+    let costs = Costs::of(&narrowed);
+    assert_eq!((costs.samples(), costs.total()), (15, 150));
+    assert_eq!(own(&p, &costs, "paint_fast"), 60);
+    assert_eq!(own(&p, &costs, "paint_slow"), 90);
+    assert_eq!(own(&p, &costs, "build_fn"), 0);
+    assert_eq!(own(&p, &costs, "idle"), 0);
+    // the filter applies inside the windows.
+    let slow = narrowed.focus(|symbol| symbol.name.contains("slow"));
+    let costs = Costs::of(&slow);
+    assert_eq!((costs.samples(), costs.total()), (9, 90));
+    assert_eq!(costs.unfiltered().samples, 15);
+    // marks count where a window holds them.
+    let spans = Selection::track(&p, id(&p, 1));
+    let costs = Costs::of(&spans.within(&[90..110, 290..300, 500..501]).unwrap());
+    assert_eq!(costs.marks(), 2);
+}
+
+#[test]
+fn sel_13_an_interval_in_two_windows_is_one_sample() {
+    let p = frames();
+    let spans = Selection::track(&p, id(&p, 1));
+    // build [100,130), paint [130,190) and the frame's own [190,200).
+    let narrowed = spans.within(&[120..140, 180..195]).unwrap();
+    let costs = Costs::of(&narrowed);
+    assert_eq!((costs.samples(), costs.total()), (3, 35));
+    assert_eq!(own(&p, &costs, "build"), 10);
+    assert_eq!(own(&p, &costs, "paint"), 20);
+    assert_eq!(own(&p, &costs, "frame"), 5);
+}
+
+#[test]
+fn cover_1_to_4_what_the_tracks_hold_of_each_window() {
+    let p = frames();
+    let ui = Selection::track(&p, id(&p, 2));
+    assert_eq!(ui.held(&(130..190)), (6, 60));
+    assert_eq!(ui.held(&(200..245)), (0, 0));
+    // a selection that is not narrowed is one window: its range.
+    let whole = ui.coverage();
+    assert_eq!((whole.windows, whole.ticks, whole.sampled), (1, 650, 1));
+    // two paints with samples, a gap between samples, and two windows
+    // after the last sample.
+    let windows = [130..190, 310..400, 200..245, 500..520, 600..650];
+    let coverage = ui.clone().within(&windows).unwrap().coverage();
+    assert_eq!(
+        coverage,
+        Coverage {
+            windows: 5,
+            ticks: 60 + 90 + 45 + 20 + 50,
+            sampled: 2,
+            empty: 1,
+            unrecorded: 2,
+            outside: 0,
+            samples: 15,
+            weight: 150,
+        }
+    );
+    // COVER-3: what a second track recorded counts.
+    let both = Selection::new(&p, &[id(&p, 2), id(&p, 3)], None).unwrap();
+    let coverage = both.within(&windows).unwrap().coverage();
+    assert_eq!(
+        (coverage.sampled, coverage.empty, coverage.unrecorded),
+        (3, 2, 0)
+    );
+    assert_eq!((coverage.samples, coverage.weight), (18, 180));
+    // COVER-2: the filter does not change what was recorded.
+    let filtered = ui
+        .within(&windows)
+        .unwrap()
+        .focus(|s| *s.name == *"nothing");
+    assert_eq!(filtered.coverage().samples, 15);
+}
+
+fn during(name: &str, tracks: Tracks, choice: Choice) -> Pick<'_> {
+    Pick {
+        tracks,
+        during: Some(name),
+        choice,
+        ..Pick::default()
+    }
+}
+
+#[test]
+fn pick_10_11_the_spans_and_the_samples_of_one_thread() {
+    let p = frames();
+    let numbers = |ids: &[TrackId]| ids.iter().map(|id| id.index() + 1).collect::<Vec<_>>();
+    // no track is named: the samples of a thread that has the span,
+    // and of two such threads the one with more samples.
+    let picked = pick(&p, &during("paint", Tracks::Default, Choice::default())).unwrap();
+    assert_eq!(numbers(picked.selection.track_ids()), [2]);
+    let narrowed = picked.during.as_ref().unwrap();
+    assert_eq!((numbers(&narrowed.tracks), narrowed.found), (vec![1], 3));
+    assert_eq!(picked.selection.windows(), [130..190, 310..400, 500..520]);
+    // the worker's samples go with the worker's spans.
+    let worker = during("paint", Tracks::Numbers(vec![3]), Choice::default());
+    let picked = pick(&p, &worker).unwrap();
+    let narrowed = picked.during.as_ref().unwrap();
+    assert_eq!((numbers(&narrowed.tracks), narrowed.found), (vec![4], 1));
+    assert_eq!(picked.selection.windows(), [600..650]);
+    assert_eq!(Costs::of(&picked.selection).total(), 10);
+    // "frame" is on the UI thread only, so the worker's samples are
+    // read against the UI thread's frames.
+    let worker = during("frame", Tracks::Numbers(vec![3]), Choice::default());
+    let picked = pick(&p, &worker).unwrap();
+    assert_eq!(numbers(&picked.during.as_ref().unwrap().tracks), [1]);
+    assert_eq!(Costs::of(&picked.selection).total(), 20);
+    // the spans themselves can be asked what they held.
+    let spans = during("frame", Tracks::Numbers(vec![1]), Choice::default());
+    let picked = pick(&p, &spans).unwrap();
+    assert_eq!(Costs::of(&picked.selection).total(), 100 + 120 + 60);
+    // a range bounds the windows.
+    let ranged = Pick {
+        range: Some((Some(150), Some(350))),
+        ..during("paint", Tracks::Default, Choice::default())
+    };
+    let picked = pick(&p, &ranged).unwrap();
+    assert_eq!(picked.selection.windows(), [150..190, 310..350]);
+    assert_eq!(picked.selection.coverage().outside, 1);
+}
+
+#[test]
+fn pick_12_the_choice_and_what_goes_wrong() {
+    let p = frames();
+    let slowest = Choice {
+        slowest: Some(1),
+        ..Choice::default()
+    };
+    let picked = pick(&p, &during("paint", Tracks::Default, slowest)).unwrap();
+    let narrowed = picked.during.as_ref().unwrap();
+    assert_eq!(narrowed.found, 3);
+    assert_eq!(ranges(&narrowed.chosen), [(2, 1, 310..400)]);
+    let costs = Costs::of(&picked.selection);
+    assert_eq!(own(&p, &costs, "paint_slow"), 90);
+    assert_eq!(costs.total(), 90);
+
+    let error = pick(&p, &during("pain", Tracks::Default, Choice::default())).unwrap_err();
+    assert_eq!(
+        error,
+        PickError::NoSpan {
+            name: "pain".into()
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "no span is named \"pain\". The spans command lists the names"
+    );
+    let long = Choice {
+        longer: Some(1000),
+        ..Choice::default()
+    };
+    let error = pick(&p, &during("paint", Tracks::Default, long)).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "none of the 3 occurrences of \"paint\" is chosen. The spans command lists them"
+    );
+    // a track without a clock has no windows.
+    let heap = during("paint", Tracks::Numbers(vec![5]), Choice::default());
+    assert_eq!(
+        pick(&p, &heap).unwrap_err(),
+        PickError::NoClock { track: Some(5) }
+    );
+    // every window outside the range.
+    let late = Pick {
+        range: Some((Some(620), None)),
+        ..during("frame", Tracks::Default, Choice::default())
+    };
+    assert_eq!(
+        pick(&p, &late).unwrap_err(),
+        PickError::Select(SelectError::NoWindow)
+    );
+}
+
+#[test]
+fn json_out_13_the_selection_says_what_narrowed_it() {
+    let p = frames();
+    let asked = during(
+        "paint",
+        Tracks::Default,
+        Choice {
+            longer: Some(30),
+            ..Choice::default()
+        },
+    );
+    let picked = pick(&p, &asked).unwrap();
+    let costs = Costs::of(&picked.selection);
+    let selected = Selected::of(&picked, &asked, &costs);
+    let json = serde_json::to_value(&selected).unwrap();
+    assert_eq!(
+        json["during"],
+        serde_json::json!({
+            "name": "paint", "tracks": [1], "occurrences": 3, "chosen": 2,
+            "numbers": null, "longer_ns": 30, "label": null, "slowest": null,
+        })
+    );
+    assert_eq!(
+        json["windows"],
+        serde_json::json!({
+            "count": 2, "time_ns": 150, "sampled": 2, "empty": 0, "unrecorded": 0,
+            "outside": 0, "samples": 15, "weight": 150,
+            "ranges_ns": [[130, 190], [310, 400]],
+        })
+    );
+    assert_eq!(json["range"], serde_json::json!([0, 650]));
+    assert_eq!(json["explicit"], false);
+    // nothing narrowed: both members are null.
+    let plain = Pick::default();
+    let picked = pick(&p, &plain).unwrap();
+    let selected = Selected::of(&picked, &plain, &Costs::of(&picked.selection));
+    let json = serde_json::to_value(&selected).unwrap();
+    assert!(json["during"].is_null() && json["windows"].is_null());
+}
+
+#[test]
+fn text_17_the_names_of_the_spans() {
+    let p = frames();
+    let names = span_names(&p, 10);
+    let rows: Vec<_> = names
+        .names
+        .iter()
+        .map(|n| {
+            (
+                n.name,
+                n.occurrences,
+                n.time_ns,
+                n.shortest_ns,
+                n.longest_ns,
+                n.tracks.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("frame", 3, 280, 60, 120, vec![1]),
+            ("paint", 4, 220, 20, 90, vec![1, 4]),
+            ("build", 3, 80, 10, 40, vec![1]),
+        ]
+    );
+    assert_eq!(names.total, 3);
+    // the same occurrences as OCCUR-1 finds for each name.
+    for row in &names.names {
+        let found = named(&p, &[1, 4], row.name);
+        assert_eq!(found.len(), row.occurrences, "{}", row.name);
+        let ticks: u64 = found.iter().map(Occurrence::ticks).sum();
+        assert_eq!(ticks, row.time_ns, "{}", row.name);
+    }
+    let limited = span_names(&p, 1);
+    assert_eq!((limited.names.len(), limited.total), (1, 3));
+}
+
+#[test]
+fn text_18_the_occurrences_and_what_each_holds() {
+    let p = frames();
+    let asked = during("frame", Tracks::Default, Choice::default());
+    let picked = pick(&p, &asked).unwrap();
+    let list = span_rows(&picked, 10);
+    let rows: Vec<_> = list
+        .rows
+        .iter()
+        .map(|r| (r.number, r.track, r.range_ns, r.label, r.samples, r.weight))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (1, 1, [100, 200], Some("serial=1"), 10, 100),
+            (2, 1, [300, 420], Some("serial=2"), 12, 120),
+            (3, 1, [500, 560], Some("serial=3"), 0, 0),
+        ]
+    );
+    let limited = span_rows(&picked, 2);
+    assert_eq!((limited.rows.len(), limited.total), (2, 3));
+}

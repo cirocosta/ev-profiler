@@ -35,6 +35,7 @@ later milestones and are not in this spec.
 | `tree` | 1 | the call tree, heaviest first |
 | `callers` | 1 | hot functions with the chains of callers that lead to them |
 | `stacks` | 1 | the call stacks with the largest own cost |
+| `spans` | 1 | the names of the spans of the recording; with `--during`, the occurrences of one |
 | `diff` | 2: before, after | what changed between two selections |
 | `report` | 1, or 2: before, after | a Markdown document about one selection, or about what changed between two |
 | `folded` | 1 | the selection as folded stacks |
@@ -79,6 +80,22 @@ option. A bundle of several runs needs `--run N`, counted from 1, and
 the error that asks for it lists the runs. `diff` and `report` with two
 files take `--before-run N` for the first file where it differs.
 `--run` with a file that is not a bundle is an error.
+
+**CMD-14.** Options that narrow the selection to the occurrences of a
+span (model, OCCUR rules; PICK-10 to PICK-12). Every command that
+reads takes them.
+
+| Option | Meaning |
+| --- | --- |
+| `--during NAME` | only while a span whose name is exactly NAME was open |
+| `--longer TIME` | of its occurrences, those at least this long. TIME is written as a bound of `--range` (PICK-6) |
+| `--slowest N` | of those, the N longest. N is at least 1 |
+| `--nth LIST` | of those, the ones with these numbers, joined by commas. Numbers are the ones `spans` prints |
+| `--labelled TEXT` | of those, the ones whose label is exactly TEXT |
+
+`--longer`, `--slowest`, `--nth` and `--labelled` without `--during`
+are a usage error. In `diff` and in `report` with two files the options
+apply to both files.
 
 **CMD-8.** Options that select (PICK rules):
 
@@ -157,6 +174,31 @@ speaks time only.
 **PICK-9.** With `--range` and no `--track`, PICK-2 looks at tracks with
 a clock only. When there is none the command fails with
 `a range needs a clock. No track of this recording has timestamps`.
+
+**PICK-10.** `--during NAME` narrows the selection to the occurrences
+of the span NAME (SEL-10). The spans are looked for on every
+`intervals` track of the recording. When no track has one, the command
+fails with `no span is named "NAME". The spans command lists the names`.
+`--range` applies as well: an occurrence is cut to the range, and one
+that lies outside it is counted as outside.
+
+**PICK-11.** Spans and samples go together by thread. Two tracks are of
+one thread when both state a `tid` and the two are equal, and their
+`pid`s are equal.
+- Without `--track`, the track is chosen by PICK-2 among the `points`
+  tracks of a thread that has the span. When there is none, PICK-9
+  applies.
+- When a selected track is of a thread that has the span, only the
+  occurrences on that thread's tracks are used. Otherwise the
+  occurrences of every track that has the span are used: the samples of
+  a worker can be asked what ran during the frames of the UI thread.
+- Occurrences are numbered (OCCUR-3) over the tracks that are used.
+
+**PICK-12.** The choice (CMD-14) is applied by OCCUR-5. When it keeps
+nothing the command fails with
+`none of the N occurrences of "NAME" is chosen. The spans command lists them`.
+When every chosen occurrence lies outside the range the command fails
+with `no window lies inside the selection`.
 
 ## The human form
 
@@ -343,6 +385,58 @@ Files by total cost (5 of 23)
   140.00 ms   8.00%     1.71 s  97.71%          4  example.com/workload/main.go
 ```
 
+**TEXT-17.** `spans` without `--during` prints the header of TEXT-6
+with every track, and one row per span name: how many occurrences it
+has (OCCUR-1, OCCUR-2), their time together, the shortest, the longest,
+and the tracks it is on. Rows are in order of time, the largest first,
+then of name. `--limit` applies (40). No selection is made and none is
+printed. A recording without an `intervals` track prints
+`The recording holds no spans: no track of it is of intervals.`
+
+```
+Spans by time (3 of 3)
+  occurrences       time  shortest   longest  tracks  name
+          120  390.34 ms   2.50 ms  10.01 ms       2  frame
+          120  270.13 ms   1.50 ms   9.00 ms       2  paint
+          120  120.13 ms   1.00 ms   1.01 ms       2  build
+```
+
+**TEXT-18.** `spans --during NAME` prints the header and the selection,
+then one row per chosen occurrence in order of start: its number, its
+track, where it starts on the recording clock, its length, the samples
+and the weight that the selected tracks hold of it (COVER-1, before the
+filter), and its label. `--limit` applies (40). This is where a short
+occurrence shows that it caught one sample or none.
+
+```
+Occurrences in order of start (4 of 4)
+    #  track      start    length  samples    weight  label
+   30      2  373.40 ms  10.01 ms       10  10.00 ms  serial=30
+   60      2  758.06 ms  10.01 ms       10  10.00 ms  serial=60
+```
+
+**TEXT-19.** A narrowed selection says so. The selection line names the
+number of windows and their length together in place of `all of it`,
+and after the range when there is one. Two lines follow it:
+
+```
+Selection: track 1, 12 windows (108.01 ms): 108 samples, 108.00 ms
+During: 12 of 120 occurrences of "paint" on track 2: at least 4.00 ms
+Coverage: 12 of 12 windows hold samples; the samples weigh 99.99% of the windows' time
+```
+
+- `During` gives the chosen and the found occurrences, the span, the
+  tracks they are on, and the choice in the order number, length,
+  label, rank: `number 3, 7`, `at least T`, `labelled "TEXT"`,
+  `the N longest`.
+- `Coverage` gives the sampled windows (COVER-3). It adds
+  `, N hold none` for empty windows,
+  `, N lie before the first or after the last of the samples` for
+  unrecorded ones, and `, N more lie outside the range` for windows
+  dropped by SEL-11, each only when N is not 0. For `points` tracks of
+  unit `time` it ends with the share of COVER-4. The noun is `samples`
+  for a `points` track and `intervals` otherwise.
+
 ## The machine form
 
 **JSON-OUT-1.** `--json` prints one JSON object and a line feed. Keys
@@ -382,6 +476,29 @@ floating point values: shares are for the reader to compute.
 | `explicit` | whether `--range` was given |
 | `samples`, `marks`, `weight` | what the selection holds, after the filter |
 | `filter` | null, or `{"focus", "ignore", "samples", "weight"}` with the texts (or null) and what the selection held before the filter |
+| `during` | null, or JSON-OUT-13 |
+| `windows` | null, or JSON-OUT-13 |
+
+**JSON-OUT-13.** A narrowed selection has both members.
+
+`during`: `name`; `tracks`, the numbers of the tracks whose occurrences
+were used; `occurrences`, how many they hold; `chosen`, how many the
+choice kept; and the choice as given, each null when it was not:
+`numbers`, `longer_ns`, `label`, `slowest`.
+
+`windows` (COVER-3, COVER-4): `count`; `time_ns`, their length
+together; `sampled`, `empty`, `unrecorded`; `outside`, the windows
+dropped by SEL-11; `samples` and `weight`, what the tracks hold of the
+windows before the filter; and `ranges_ns`, every window as
+`[start, end]` in order. `range` stays the bounds that the windows lie
+in.
+
+`spans` without `--during` prints `schema`, `command`, `recording` and
+`spans`: `{"names", "total"}`, each name with `name`, `tracks`,
+`occurrences`, `time_ns`, `shortest_ns`, `longest_ns`. There is no
+`selection`. `spans --during` adds `occurrences` to the common members:
+`{"rows", "total"}`, each row with `number`, `track`, `range_ns`,
+`label` (or null), `samples`, `weight`.
 
 **JSON-OUT-5.** A function is an object `name`, `module`, `file`,
 `line` (strings may be empty, line 0 is unknown), followed by its
@@ -479,6 +596,11 @@ applies, the table of DIFF-8 with a rank and a last column that says
 `new` or `gone`, and a line `N of M changed; K unchanged.` Then come
 `## After: functions` and `## Before: functions` as in MD-5, and the
 notes of both recordings.
+
+**MD-8.** A narrowed selection replaces `all of it` by the windows, as
+TEXT-19 does, and adds the `During` and `Coverage` lines as list items
+`during: ...` and `coverage: ...`. Names in them are inert code spans
+(MD-2).
 
 ## Comparing two recordings
 

@@ -86,7 +86,9 @@
     "samples": 3,
     "marks": 0,
     "weight": 3,
-    "filter": null
+    "filter": null,
+    "during": null,
+    "windows": null
   },
   "functions": {
     "sort": "own",

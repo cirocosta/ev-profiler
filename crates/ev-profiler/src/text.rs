@@ -4,7 +4,7 @@
 
 use ev_profile::query::{
     CallerRows, Diff, DiffSort, Function, Functions, GroupBy, Groups, Omitted, Recording, Selected,
-    Stacks, Status, Tree, share_change,
+    SpanNames, SpanRows, Stacks, Status, Tree, share_change,
 };
 use ev_profile::{Kind, Sort, Unit};
 use std::fmt::Write as _;
@@ -201,14 +201,161 @@ pub fn recording(out: &mut String, recording: &Recording<'_>, selected: &[usize]
     }
 }
 
+/// TEXT-19: what narrowed a selection and what its windows hold, one
+/// line each. `quote` renders a name from the recording or the user.
+pub fn narrowed(selected: &Selected<'_>, quote: impl Fn(&str) -> String) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(during) = &selected.during {
+        let mut choice = Vec::new();
+        if let Some(numbers) = &during.numbers {
+            let list: Vec<String> = numbers.iter().map(ToString::to_string).collect();
+            choice.push(format!("number {}", list.join(", ")));
+        }
+        if let Some(ns) = during.longer_ns {
+            choice.push(format!("at least {}", time(ns)));
+        }
+        if let Some(label) = &during.label {
+            choice.push(format!("labelled {}", quote(label)));
+        }
+        if let Some(n) = during.slowest {
+            choice.push(format!("the {n} longest"));
+        }
+        let choice = if choice.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", choice.join(", "))
+        };
+        lines.push(format!(
+            "During: {} of {} of {} on {}{choice}",
+            during.chosen,
+            count(during.occurrences, "occurrence"),
+            quote(during.name),
+            numbers(&during.tracks),
+        ));
+    }
+    if let Some(windows) = &selected.windows {
+        let noun = match selected.kind {
+            Kind::Points => "samples",
+            Kind::Intervals | Kind::Aggregate => "intervals",
+        };
+        let mut line = format!(
+            "Coverage: {} of {} hold {noun}",
+            windows.sampled,
+            count(windows.count, "window"),
+        );
+        if windows.empty != 0 {
+            let _ = write!(line, ", {} hold none", windows.empty);
+        }
+        if windows.unrecorded != 0 {
+            let _ = write!(
+                line,
+                ", {} lie before the first or after the last of the {noun}",
+                windows.unrecorded
+            );
+        }
+        if windows.outside != 0 {
+            let _ = write!(line, ", {} more lie outside the range", windows.outside);
+        }
+        // COVER-4: only a weight in time compares with the clock.
+        if selected.kind == Kind::Points && selected.unit == Unit::Time {
+            let _ = write!(
+                line,
+                "; the samples weigh {} of the windows' time",
+                share(windows.weight, windows.time_ns)
+            );
+        }
+        lines.push(line);
+    }
+    lines
+}
+
+/// TEXT-17
+pub fn span_names(out: &mut String, list: &SpanNames<'_>) {
+    if list.names.is_empty() {
+        out.push_str("\nThe recording holds no spans: no track of it is of intervals.\n");
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "\nSpans by time ({} of {})",
+        list.names.len(),
+        list.total
+    );
+    let mut table = Table::new(
+        &[true; 5],
+        &[
+            "occurrences",
+            "time",
+            "shortest",
+            "longest",
+            "tracks",
+            "name",
+        ],
+    );
+    for row in &list.names {
+        let tracks: Vec<String> = row.tracks.iter().map(ToString::to_string).collect();
+        table.row(vec![
+            row.occurrences.to_string(),
+            time(row.time_ns),
+            time(row.shortest_ns),
+            time(row.longest_ns),
+            tracks.join(","),
+            safe(row.name),
+        ]);
+    }
+    table.render(out);
+}
+
+/// TEXT-18
+pub fn occurrences(out: &mut String, list: &SpanRows<'_>, selected: &Selected<'_>) {
+    let _ = writeln!(
+        out,
+        "\nOccurrences in order of start ({} of {})",
+        list.rows.len(),
+        list.total
+    );
+    let noun = match selected.kind {
+        Kind::Points => "samples",
+        Kind::Intervals | Kind::Aggregate => "intervals",
+    };
+    let mut table = Table::new(
+        &[true; 6],
+        &["#", "track", "start", "length", noun, "weight", "label"],
+    );
+    for row in &list.rows {
+        let [start, end] = row.range_ns;
+        table.row(vec![
+            row.number.to_string(),
+            row.track.to_string(),
+            time(start),
+            time(end - start),
+            row.samples.to_string(),
+            weight(selected.unit, row.weight),
+            row.label.map(safe).unwrap_or_default(),
+        ]);
+    }
+    table.render(out);
+}
+
 /// TEXT-7 to TEXT-9
 pub fn selection(out: &mut String, selected: &Selected<'_>) {
     let _ = write!(out, "Selection: {}", numbers(&selected.tracks));
     if selected.explicit {
         let [start, end] = selected.range;
         let _ = write!(out, " from {} to {}", time(start), time(end));
-    } else {
-        out.push_str(", all of it");
+    }
+    // TEXT-19
+    match &selected.windows {
+        Some(windows) => {
+            let _ = write!(
+                out,
+                ", {} ({})",
+                count(windows.count, "window"),
+                time(windows.time_ns)
+            );
+        }
+        None if selected.explicit => {}
+        None => out.push_str(", all of it"),
     }
     let noun = match selected.kind {
         Kind::Points => "sample",
@@ -224,6 +371,9 @@ pub fn selection(out: &mut String, selected: &Selected<'_>) {
         Unit::Time | Unit::Bytes => writeln!(out, ", {total}"),
         Unit::Samples | Unit::Count => writeln!(out, ", weight {total}"),
     };
+    for line in narrowed(selected, |name| format!("\"{}\"", safe(name))) {
+        let _ = writeln!(out, "{line}");
+    }
     if let Some(filter) = &selected.filter {
         let mut parts = Vec::new();
         if let Some(text) = filter.focus {

@@ -1,5 +1,5 @@
-//! What a question is asked of: some tracks, a range, and optionally a
-//! filter on the call paths.
+//! What a question is asked of: some tracks, a range, optionally
+//! windows inside the range, and optionally a filter on the call paths.
 
 use crate::{Kind, PathId, Profile, Symbol, Track, TrackId, Unit};
 use std::fmt;
@@ -21,6 +21,10 @@ pub enum SelectError {
     Outside { end: u64 },
     /// the tracks' weights together do not fit 64 bits.
     Overflow,
+    /// SEL-10: windows are spans of the clock.
+    WindowsWithoutClock,
+    /// SEL-11: no tick of any window lies inside the selection.
+    NoWindow,
 }
 
 impl fmt::Display for SelectError {
@@ -44,6 +48,10 @@ impl fmt::Display for SelectError {
                 write!(f, "the range is outside the recording, which ends at {end}")
             }
             Self::Overflow => f.write_str("the selected tracks' total weight overflows"),
+            Self::WindowsWithoutClock => {
+                f.write_str("windows need a clock, and the selected track has none")
+            }
+            Self::NoWindow => f.write_str("no window lies inside the selection"),
         }
     }
 }
@@ -55,8 +63,51 @@ pub struct Selection<'p> {
     profile: &'p Profile,
     tracks: Vec<TrackId>,
     range: Range<u64>,
+    // SEL-10: in order, apart, none empty, all inside `range`. `None`
+    // when the selection is the whole of its range.
+    windows: Option<Vec<Range<u64>>>,
+    // SEL-11: windows that were asked for and lie outside the range.
+    outside: usize,
     // one flag per call path. a sample counts only if its path's is set.
     keep: Option<Vec<bool>>,
+}
+
+/// SEL-11: in order, and merged where they overlap. Windows that only
+/// touch stay apart.
+fn normal(windows: &[Range<u64>]) -> Vec<Range<u64>> {
+    let mut sorted: Vec<_> = windows.iter().filter(|w| !w.is_empty()).cloned().collect();
+    sorted.sort_by_key(|w| (w.start, w.end));
+    let mut out: Vec<Range<u64>> = Vec::with_capacity(sorted.len());
+    for window in sorted {
+        match out.last_mut() {
+            Some(last) if window.start < last.end => last.end = last.end.max(window.end),
+            _ => out.push(window),
+        }
+    }
+    out
+}
+
+/// COVER-1 to COVER-4: what the selected tracks hold of the windows of
+/// a selection, before its filter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Coverage {
+    /// the windows of the selection.
+    pub windows: usize,
+    /// their lengths together, in ticks.
+    pub ticks: u64,
+    /// windows that hold at least one sample.
+    pub sampled: usize,
+    /// windows that hold none, between the first and the last sample
+    /// of the selected tracks.
+    pub empty: usize,
+    /// windows that hold none and lie before the first or after the
+    /// last sample of every selected track.
+    pub unrecorded: usize,
+    /// SEL-11: windows that were asked for and lie outside the range
+    /// of the selection. They are not among `windows`.
+    pub outside: usize,
+    pub samples: usize,
+    pub weight: u64,
 }
 
 impl<'p> Selection<'p> {
@@ -114,8 +165,45 @@ impl<'p> Selection<'p> {
             profile,
             tracks: tracks.to_vec(),
             range,
+            windows: None,
+            outside: 0,
             keep: None,
         })
+    }
+
+    /// SEL-10, SEL-11: narrow the selection to windows of the clock.
+    /// What is already selected bounds them: a window is cut to the
+    /// range, and to the windows of an earlier call.
+    pub fn within(mut self, windows: &[Range<u64>]) -> Result<Self, SelectError> {
+        if self.kind() == Kind::Aggregate {
+            return Err(SelectError::WindowsWithoutClock);
+        }
+        let asked = normal(windows);
+        let mut kept = Vec::with_capacity(asked.len());
+        let mut outside = 0;
+        // both lists are in order and apart, so one pass cuts each
+        // window by what it meets.
+        let mut from = 0;
+        for window in &asked {
+            let bounds = self.windows();
+            while from < bounds.len() && bounds[from].end <= window.start {
+                from += 1;
+            }
+            let before = kept.len();
+            for bound in &bounds[from..] {
+                if bound.start >= window.end {
+                    break;
+                }
+                kept.push(window.start.max(bound.start)..window.end.min(bound.end));
+            }
+            outside += usize::from(kept.len() == before);
+        }
+        if kept.is_empty() {
+            return Err(SelectError::NoWindow);
+        }
+        self.windows = Some(kept);
+        self.outside += outside;
+        Ok(self)
     }
 
     /// The whole of one track.
@@ -138,6 +226,66 @@ impl<'p> Selection<'p> {
     /// Ticks for timed tracks, weight for a track without a clock.
     pub fn range(&self) -> &Range<u64> {
         &self.range
+    }
+
+    /// SEL-10: where the selection lies inside its range: the windows
+    /// it was narrowed to, or the range itself.
+    pub fn windows(&self) -> &[Range<u64>] {
+        self.windows
+            .as_deref()
+            .unwrap_or(std::slice::from_ref(&self.range))
+    }
+
+    /// Whether [`Selection::within`] narrowed the selection.
+    pub fn narrowed(&self) -> bool {
+        self.windows.is_some()
+    }
+
+    /// COVER-1: what the selected tracks hold of one span of the clock,
+    /// before the filter: samples and weight.
+    pub fn held(&self, window: &Range<u64>) -> (usize, u64) {
+        let (mut samples, mut weight) = (0, 0);
+        for track in self.tracks() {
+            let inside = track.samples_in(window);
+            samples += inside.len();
+            for &sample in &track.samples()[inside] {
+                weight += track.weight_in(sample, window);
+            }
+        }
+        (samples, weight)
+    }
+
+    /// COVER-1 to COVER-4
+    pub fn coverage(&self) -> Coverage {
+        // COVER-3: from the first to the last sample of any track.
+        let recorded = self
+            .tracks()
+            .filter(|track| !track.samples().is_empty())
+            .map(|track| {
+                let extent = track.extent();
+                track.samples()[0].at..extent.end
+            })
+            .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
+            .unwrap_or(0..0);
+        let mut coverage = Coverage {
+            outside: self.outside,
+            ..Coverage::default()
+        };
+        for window in self.windows() {
+            let (samples, weight) = self.held(window);
+            coverage.windows += 1;
+            coverage.ticks += window.end - window.start;
+            coverage.samples += samples;
+            coverage.weight += weight;
+            if samples != 0 {
+                coverage.sampled += 1;
+            } else if window.start < recorded.end && recorded.start < window.end {
+                coverage.empty += 1;
+            } else {
+                coverage.unrecorded += 1;
+            }
+        }
+        coverage
     }
 
     pub fn kind(&self) -> Kind {

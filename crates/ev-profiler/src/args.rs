@@ -3,6 +3,7 @@
 
 use ev_profile::Sort;
 use ev_profile::query::{DiffSort, GroupBy, Tracks};
+use ev_profile::spans::Choice;
 use ev_profile_import::Format;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -14,6 +15,7 @@ pub enum Command {
     Tree,
     Callers,
     Stacks,
+    Spans,
     Diff,
     Report,
     Folded,
@@ -22,12 +24,13 @@ pub enum Command {
 }
 
 impl Command {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Summary,
         Self::Top,
         Self::Tree,
         Self::Callers,
         Self::Stacks,
+        Self::Spans,
         Self::Diff,
         Self::Report,
         Self::Folded,
@@ -42,6 +45,7 @@ impl Command {
             Self::Tree => "tree",
             Self::Callers => "callers",
             Self::Stacks => "stacks",
+            Self::Spans => "spans",
             Self::Diff => "diff",
             Self::Report => "report",
             Self::Folded => "folded",
@@ -65,7 +69,8 @@ impl Command {
     fn takes(self, option: &str) -> bool {
         let reads = !matches!(self, Self::Formats | Self::Help);
         match option {
-            "format" | "run" | "track" | "range" | "focus" | "ignore" => reads,
+            "format" | "run" | "track" | "range" | "focus" | "ignore" | "during" | "longer"
+            | "slowest" | "nth" | "labelled" => reads,
             "json" => !matches!(self, Self::Folded | Self::Report | Self::Help),
             "limit" => reads && self != Self::Folded,
             "sort" => matches!(self, Self::Top | Self::Diff | Self::Report),
@@ -96,6 +101,10 @@ pub struct Args {
     pub before_track: Option<Tracks>,
     pub range: Option<Bounds>,
     pub before_range: Option<Bounds>,
+    /// CMD-14: only while a span of this name was open.
+    pub during: Option<String>,
+    /// CMD-14: which occurrences of the span.
+    pub choice: Choice,
     pub focus: Option<String>,
     pub ignore: Option<String>,
     pub function: Option<String>,
@@ -139,6 +148,7 @@ Commands:
   tree FILE           the call tree, heaviest first
   callers FILE        hot functions and the chains of callers that lead to them
   stacks FILE         the call stacks with the largest own cost
+  spans FILE          the names of the spans; with --during, its occurrences
   diff BEFORE AFTER   what changed between two recordings
   report FILE         a Markdown document about one recording,
   report BEFORE AFTER   or about what changed between two
@@ -156,6 +166,13 @@ Selecting:
   --track LIST           track numbers joined by commas, or all
   --range START..END     part of the recording clock: 1.5s..2s, 250ms.., ..40
                          (a bound without a unit is milliseconds)
+  --during NAME          only while a span named NAME was open: a frame, a
+                         phase, a signpost interval. costs add up over all
+                         of its occurrences
+  --longer TIME          of those occurrences, the ones at least this long
+  --slowest N            of those, the N longest
+  --nth LIST             of those, by number as the spans command counts them
+  --labelled TEXT        of those, the ones whose label is TEXT
   --focus TEXT           keep stacks with a function whose name contains TEXT
   --ignore TEXT          drop stacks with a function whose name contains TEXT
 
@@ -294,6 +311,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, Usage> 
         before_track: None,
         range: None,
         before_range: None,
+        during: None,
+        choice: Choice::default(),
         focus: None,
         ignore: None,
         function: None,
@@ -380,6 +399,27 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, Usage> 
             "track" => out.track = tracks(&value)?,
             "before-track" => out.before_track = Some(tracks(&value)?),
             "range" => out.range = Some(range(&value)?),
+            "during" => out.during = Some(value),
+            "longer" => {
+                out.choice.longer = Some(time(&value).ok_or_else(|| {
+                    Usage(format!(
+                        "--longer takes a time with unit ns, us, ms or s, such as 4ms: {value}"
+                    ))
+                })?);
+            }
+            "slowest" => out.choice.slowest = Some(number(name, &value, 1)?),
+            "nth" => {
+                let numbers = value
+                    .split(',')
+                    .map(|number| number.parse::<usize>().ok().filter(|&n| n != 0))
+                    .collect::<Option<Vec<_>>>();
+                out.choice.numbers = Some(numbers.ok_or_else(|| {
+                    Usage(format!(
+                        "--nth takes numbers from 1 joined by commas: {value}"
+                    ))
+                })?);
+            }
+            "labelled" => out.choice.label = Some(value),
             "before-range" => out.before_range = Some(range(&value)?),
             "focus" => out.focus = needle(value)?,
             "ignore" => out.ignore = needle(value)?,
@@ -453,6 +493,10 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, Usage> 
     if command == Command::Help {
         return Ok(Parsed::Help);
     }
+    // CMD-14: a choice is a choice among the occurrences of a span.
+    if out.during.is_none() && !out.choice.is_all() {
+        return usage("--longer, --slowest, --nth and --labelled need --during NAME");
+    }
     Ok(Parsed::Run(Box::new(out)))
 }
 
@@ -518,6 +562,22 @@ mod tests {
             ("top x --wat", "unknown option --wat"),
             ("top x -x", "unknown option -x"),
             ("top x --limit", "--limit needs a value"),
+            (
+                "top x --slowest 3",
+                "--longer, --slowest, --nth and --labelled need --during NAME",
+            ),
+            (
+                "top x --during paint --longer soon",
+                "--longer takes a time with unit ns, us, ms or s, such as 4ms: soon",
+            ),
+            (
+                "top x --during paint --nth 1,0",
+                "--nth takes numbers from 1 joined by commas: 1,0",
+            ),
+            (
+                "top x --during paint --slowest 0",
+                "--slowest takes a whole number from 1: 0",
+            ),
             ("top x --run 0", "--run takes a run number from 1: 0"),
             ("top x --before-run 2", "top does not take --before-run"),
             (

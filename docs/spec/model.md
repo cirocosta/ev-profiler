@@ -127,7 +127,8 @@ names the limit and its value.
 
 ## Selections
 
-A selection is what every question is asked of: some tracks and a range.
+A selection is what every question is asked of: some tracks, a range,
+and optionally windows inside the range.
 
 - **SEL-1** A selection names one or more tracks. They must agree in
   kind, unit and event. A single track is always valid.
@@ -153,6 +154,76 @@ A selection is what every question is asked of: some tracks and a range.
 - **SEL-9** A track's extent is where its own content lies: from its
   first sample or mark to the end of its last (tick + 1 for points and
   marks). It is reported, not used as the default range.
+
+- **SEL-10** A selection of timed tracks may be narrowed to windows:
+  half-open ranges of ticks. Costs are asked of the windows together,
+  as if the clock held nothing else. Tracks without a clock take no
+  windows.
+- **SEL-11** Windows are normalized when they are given. An empty
+  window is dropped. Windows are put in order of start. Windows that
+  overlap become one; windows that only touch stay apart. Each window
+  is cut to what the selection already covers: its range, and the
+  windows of an earlier narrowing. A window of which nothing is left is
+  dropped and counted as outside. When no window is left the narrowing
+  is an error.
+- **SEL-12** A sample contributes to a narrowed selection what it
+  contributes to each window by SEL-5 to SEL-7, added up. A mark counts
+  when a window holds its tick.
+- **SEL-13** A sample counts once in the number of samples, however
+  many windows it reaches into.
+
+## Coverage
+
+Windows usually come from one source (frames, spans, a list of ranges)
+and are asked of another (samples). Coverage says how much of the
+windows the selected tracks recorded, so that an answer from few
+samples is not read as an answer from many.
+
+- **COVER-1** For one window, a selection holds the samples of its
+  tracks that touch the window (SEL-5 to SEL-7) and their weight inside
+  it.
+- **COVER-2** Coverage is counted before the filter of the selection. A
+  filter says which stacks are asked about, not what was recorded.
+- **COVER-3** Each window of the selection is one of:
+  - sampled: the tracks hold at least one sample in it;
+  - empty: they hold none, and the window touches the stretch from the
+    first to the last sample of the selected tracks together;
+  - unrecorded: they hold none, and the window lies before that first
+    or after that last sample. The recorder was not running, or the
+    thread did nothing it could sample.
+- **COVER-4** Coverage also gives the number of windows, their length
+  together, the windows dropped as outside (SEL-11), and the samples
+  and weight held. Where the tracks are `points` of unit `time`, weight
+  over length is the share of the windows that the samples stand for. A
+  thread that runs through a window gives about 100%; above 100% is
+  the grain of the sampler at the edges.
+
+## Occurrences
+
+A span is a name on the paths of an `intervals` track: a frame, a phase,
+a signpost interval, a duration event. An occurrence is one time it was
+open. Occurrences are where windows come from when the question is
+"what ran during X".
+
+- **OCCUR-1** An occurrence of a span on one track is a longest run of
+  samples in which every path has a frame that matches the span, and
+  each sample starts at the tick where the one before ends. The run
+  covers the span's own time and the time of what was open inside it.
+- **OCCUR-2** Two occurrences that touch are one. The model keeps what
+  was innermost at each tick and not where a span was closed and opened
+  again, so the two cannot be told apart.
+- **OCCUR-3** Occurrences of a set of tracks are numbered from 1 in
+  order of start; of two that start together, the one on the track
+  named first.
+- **OCCUR-4** The label of an occurrence is the label of the first mark
+  on its track at its first tick, when there is one. Importers put
+  there what the recording says of this one occurrence, such as a
+  frame's serial.
+- **OCCUR-5** A choice keeps the occurrences that satisfy all of: one
+  of the given numbers; at least a given length; a label equal to a
+  given text. Of those it then keeps a given count of the longest, the
+  earlier of two that are equally long. The result is in order of
+  start.
 
 ## Costs
 

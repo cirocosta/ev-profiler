@@ -230,6 +230,7 @@ fn json_out_3_4_the_recording_and_the_selection_as_values() {
             "tracks": [2], "compatible": [1], "kind": "points", "unit": "time", "event": null,
             "range": [4, 26], "explicit": true, "samples": 0, "marks": 1, "weight": 0,
             "filter": {"focus": null, "ignore": "g", "samples": 2, "weight": 7},
+            "during": null, "windows": null,
         })
     );
     // a recording without a clock has no length, and its range is weight.

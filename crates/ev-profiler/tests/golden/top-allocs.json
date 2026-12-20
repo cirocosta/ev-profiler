@@ -91,7 +91,9 @@
     "samples": 10,
     "marks": 0,
     "weight": 8254603,
-    "filter": null
+    "filter": null,
+    "during": null,
+    "windows": null
   },
   "functions": {
     "sort": "total",

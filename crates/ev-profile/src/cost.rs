@@ -60,24 +60,35 @@ impl Costs {
     pub fn rebuild(&mut self, selection: &Selection<'_>) {
         let profile = selection.profile();
         let n = profile.path_count();
-        let range = selection.range();
         self.paths.clear();
         self.paths.resize(n, Cost::default());
         self.samples = 0;
         self.marks = 0;
         self.unfiltered = Unfiltered::default();
-        // COST-1
+        // COST-1, SEL-12
         for track in selection.tracks() {
-            self.marks += track.marks_in(range).len();
-            let inside = track.samples_in(range);
-            self.unfiltered.samples += inside.len();
-            for &sample in &track.samples()[inside] {
-                let weight = track.weight_in(sample, range);
-                self.unfiltered.weight += weight;
-                if selection.keeps(sample.path) {
-                    self.paths[sample.path.index()].own += weight;
-                    self.samples += 1;
+            // SEL-13: windows are in order and apart, so a sample that
+            // reaches into two of them is seen twice in a row. samples
+            // below `counted` were counted.
+            let mut counted = 0usize;
+            for window in selection.windows() {
+                self.marks += track.marks_in(window).len();
+                let inside = track.samples_in(window);
+                // the samples at the head of this window that the
+                // window before has counted: at most one.
+                let again = counted.saturating_sub(inside.start).min(inside.len());
+                counted = counted.max(inside.end);
+                self.unfiltered.samples += inside.len() - again;
+                let mut kept = 0;
+                for (i, &sample) in track.samples()[inside].iter().enumerate() {
+                    let weight = track.weight_in(sample, window);
+                    self.unfiltered.weight += weight;
+                    if selection.keeps(sample.path) {
+                        self.paths[sample.path.index()].own += weight;
+                        kept += usize::from(i >= again);
+                    }
                 }
+                self.samples += kept;
             }
         }
         // COST-2: a child's id is above its parent's, so going down the

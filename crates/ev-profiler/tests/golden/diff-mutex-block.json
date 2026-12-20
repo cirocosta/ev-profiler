@@ -61,7 +61,9 @@
       "samples": 3,
       "marks": 0,
       "weight": 38340110,
-      "filter": null
+      "filter": null,
+      "during": null,
+      "windows": null
     }
   },
   "after": {
@@ -124,7 +126,9 @@
       "samples": 4,
       "marks": 0,
       "weight": 148157470,
-      "filter": null
+      "filter": null,
+      "during": null,
+      "windows": null
     }
   },
   "diff": {

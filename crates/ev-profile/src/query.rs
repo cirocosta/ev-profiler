@@ -5,9 +5,10 @@
 //! The values serialize to the JSON form as they are: field order is
 //! the order of the members, numbers are integers, names are raw.
 
+use crate::spans::{Choice, Occurrence, occurrences};
 use crate::{
-    Callers, Cost, Costs, Kind, Profile, SelectError, Selection, Sort, Symbol, SymbolId, Track,
-    TrackId, Unit,
+    Callers, Cost, Costs, Kind, PathId, Profile, SelectError, Selection, Sort, Symbol, SymbolId,
+    Track, TrackId, Unit,
 };
 use serde::Serialize;
 use std::cmp::Reverse;
@@ -41,10 +42,23 @@ pub struct Pick<'a> {
     pub range: Option<(Option<u64>, Option<u64>)>,
     pub focus: Option<&'a str>,
     pub ignore: Option<&'a str>,
+    /// PICK-10: only while a span of this name was open.
+    pub during: Option<&'a str>,
+    /// PICK-12: which of its occurrences.
+    pub choice: Choice,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PickError {
+    /// PICK-10: no span of this name is open anywhere.
+    NoSpan {
+        name: String,
+    },
+    /// PICK-12: the choice keeps none of this many occurrences.
+    NoOccurrence {
+        name: String,
+        found: usize,
+    },
     /// PICK-1
     Track {
         number: usize,
@@ -66,6 +80,14 @@ impl fmt::Display for PickError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Track { number, count } => write!(f, "track {number} is not in 1..={count}"),
+            Self::NoSpan { name } => write!(
+                f,
+                "no span is named {name:?}. The spans command lists the names"
+            ),
+            Self::NoOccurrence { name, found } => write!(
+                f,
+                "none of the {found} occurrences of {name:?} is chosen. The spans command lists them"
+            ),
             Self::NoClock { track: Some(track) } => write!(
                 f,
                 "a range needs a clock. Track {track} holds weights without timestamps"
@@ -91,6 +113,25 @@ pub struct Picked<'p> {
     pub compatible: Vec<TrackId>,
     /// the selection is PICK-2's own choice.
     pub default: bool,
+    /// PICK-10: the occurrences that the selection was narrowed to.
+    pub during: Option<Narrowed>,
+}
+
+/// PICK-10 to PICK-12: where the windows of a selection came from.
+#[derive(Clone, Debug)]
+pub struct Narrowed {
+    /// the tracks whose occurrences were used.
+    pub tracks: Vec<TrackId>,
+    /// how many occurrences those tracks hold.
+    pub found: usize,
+    /// the ones the choice kept, in order of start.
+    pub chosen: Vec<Occurrence>,
+}
+
+/// Whether two tracks state the same thread.
+fn same_thread(a: &Track, b: &Track) -> bool {
+    let (a, b) = (a.thread(), b.thread());
+    a.tid.is_some() && a.tid == b.tid && a.pid == b.pid
 }
 
 /// PICK-2, PICK-9: the track to look at when none is named.
@@ -104,11 +145,71 @@ pub fn default_track(profile: &Profile, clocked: bool) -> Option<TrackId> {
     })
 }
 
-/// PICK-1 to PICK-9
+/// PICK-10: the tracks on which a span of this name is open at some
+/// time.
+fn span_tracks(profile: &Profile, name: &str) -> Result<Vec<TrackId>, PickError> {
+    let all: Vec<TrackId> = profile.track_ids().collect();
+    let mut spans = Vec::new();
+    for occurrence in occurrences(profile, &all, |symbol| *symbol.name == *name) {
+        if !spans.contains(&occurrence.track) {
+            spans.push(occurrence.track);
+        }
+    }
+    if spans.is_empty() {
+        return Err(PickError::NoSpan { name: name.into() });
+    }
+    spans.sort();
+    Ok(spans)
+}
+
+/// PICK-11, PICK-12: narrow a selection to the chosen occurrences of a
+/// span, which is open on the tracks `spans`.
+fn narrow<'p>(
+    selection: Selection<'p>,
+    name: &str,
+    choice: &Choice,
+    spans: Vec<TrackId>,
+) -> Result<(Selection<'p>, Narrowed), PickError> {
+    let profile = selection.profile();
+    // PICK-11: when a selected track is on a thread that has the span,
+    // only that thread's occurrences count.
+    let near: Vec<TrackId> = spans
+        .iter()
+        .copied()
+        .filter(|&span| {
+            let span = profile.track(span);
+            selection.tracks().any(|track| same_thread(track, span))
+        })
+        .collect();
+    let from = if near.is_empty() { spans } else { near };
+    let found = occurrences(profile, &from, |symbol| *symbol.name == *name);
+    let count = found.len();
+    let chosen = choice.of(profile, found);
+    if chosen.is_empty() {
+        return Err(PickError::NoOccurrence {
+            name: name.into(),
+            found: count,
+        });
+    }
+    let windows: Vec<_> = chosen.iter().map(|o| o.range.clone()).collect();
+    let selection = selection.within(&windows).map_err(PickError::Select)?;
+    let narrowed = Narrowed {
+        tracks: from,
+        found: count,
+        chosen,
+    };
+    Ok((selection, narrowed))
+}
+
+/// PICK-1 to PICK-12
 pub fn pick<'p>(profile: &'p Profile, pick: &Pick<'_>) -> Result<Picked<'p>, PickError> {
     let count = profile.tracks().len();
-    let clocked = pick.range.is_some();
+    let clocked = pick.range.is_some() || pick.during.is_some();
     let all: Vec<TrackId> = profile.track_ids().collect();
+    let spans = match pick.during {
+        Some(name) => span_tracks(profile, name)?,
+        None => Vec::new(),
+    };
     let mut tracks = Vec::new();
     match &pick.tracks {
         Tracks::Numbers(numbers) => {
@@ -122,7 +223,21 @@ pub fn pick<'p>(profile: &'p Profile, pick: &Pick<'_>) -> Result<Picked<'p>, Pic
             }
         }
         Tracks::Default | Tracks::All => {
-            let head = default_track(profile, clocked).ok_or(PickError::NoClock { track: None })?;
+            // PICK-11: the samples of the thread that the spans are on.
+            let sampled = |id: &TrackId| {
+                let track = profile.track(*id);
+                track.kind() == Kind::Points
+                    && spans
+                        .iter()
+                        .any(|&span| same_thread(track, profile.track(span)))
+            };
+            let near = profile.preferred().filter(sampled).or_else(|| {
+                let most = |&id: &TrackId| (profile.track(id).samples().len(), Reverse(id));
+                profile.track_ids().filter(sampled).max_by_key(most)
+            });
+            let head = near
+                .or_else(|| default_track(profile, clocked))
+                .ok_or(PickError::NoClock { track: None })?;
             tracks.push(head);
         }
     }
@@ -154,6 +269,12 @@ pub fn pick<'p>(profile: &'p Profile, pick: &Pick<'_>) -> Result<Picked<'p>, Pic
         SelectError::Outside { end } => PickError::Outside { duration: end },
         other => PickError::Select(other),
     })?;
+    let mut during = None;
+    if let Some(name) = pick.during {
+        let (narrow, from) = narrow(selection, name, &pick.choice, spans)?;
+        selection = narrow;
+        during = Some(from);
+    }
     if let Some(text) = pick.focus {
         selection = selection.focus(|symbol| symbol.name.contains(text));
     }
@@ -169,6 +290,7 @@ pub fn pick<'p>(profile: &'p Profile, pick: &Pick<'_>) -> Result<Picked<'p>, Pic
         selection,
         compatible,
         default: pick.tracks == Tracks::Default,
+        during,
     })
 }
 
@@ -274,9 +396,42 @@ pub struct Selected<'a> {
     pub marks: usize,
     pub weight: u64,
     pub filter: Option<Filter<'a>>,
+    /// JSON-OUT-13
+    pub during: Option<During<'a>>,
+    /// JSON-OUT-13
+    pub windows: Option<Windows>,
     /// PICK-5: whether the tracks were chosen for the user.
     #[serde(skip)]
     pub default: bool,
+}
+
+/// JSON-OUT-13: the span that narrowed the selection and the choice
+/// among its occurrences.
+#[derive(Clone, Debug, Serialize)]
+pub struct During<'a> {
+    pub name: &'a str,
+    pub tracks: Vec<usize>,
+    pub occurrences: usize,
+    pub chosen: usize,
+    pub numbers: Option<Vec<usize>>,
+    pub longer_ns: Option<u64>,
+    pub label: Option<String>,
+    pub slowest: Option<usize>,
+}
+
+/// JSON-OUT-13, COVER-1 to COVER-4: the windows of a narrowed
+/// selection and what the selected tracks hold of them.
+#[derive(Clone, Debug, Serialize)]
+pub struct Windows {
+    pub count: usize,
+    pub time_ns: u64,
+    pub sampled: usize,
+    pub empty: usize,
+    pub unrecorded: usize,
+    pub outside: usize,
+    pub samples: usize,
+    pub weight: u64,
+    pub ranges_ns: Vec<[u64; 2]>,
 }
 
 /// What a filter was given and what the selection held before it.
@@ -316,8 +471,202 @@ impl<'a> Selected<'a> {
                 samples: costs.unfiltered().samples,
                 weight: costs.unfiltered().weight,
             }),
+            during: picked.during.as_ref().map(|narrowed| During {
+                name: pick.during.unwrap_or_default(),
+                tracks: numbers(&narrowed.tracks),
+                occurrences: narrowed.found,
+                chosen: narrowed.chosen.len(),
+                numbers: pick.choice.numbers.clone(),
+                longer_ns: pick.choice.longer,
+                label: pick.choice.label.clone(),
+                slowest: pick.choice.slowest,
+            }),
+            windows: selection.narrowed().then(|| {
+                let coverage = selection.coverage();
+                Windows {
+                    count: coverage.windows,
+                    time_ns: coverage.ticks,
+                    sampled: coverage.sampled,
+                    empty: coverage.empty,
+                    unrecorded: coverage.unrecorded,
+                    outside: coverage.outside,
+                    samples: coverage.samples,
+                    weight: coverage.weight,
+                    ranges_ns: selection
+                        .windows()
+                        .iter()
+                        .map(|w| [w.start, w.end])
+                        .collect(),
+                }
+            }),
             default: picked.default,
         }
+    }
+}
+
+// ---- spans ----
+
+/// TEXT-17: one name of a span and its occurrences together.
+#[derive(Clone, Debug, Serialize)]
+pub struct SpanName<'a> {
+    pub name: &'a str,
+    pub tracks: Vec<usize>,
+    pub occurrences: usize,
+    pub time_ns: u64,
+    pub shortest_ns: u64,
+    pub longest_ns: u64,
+}
+
+/// TEXT-17
+#[derive(Clone, Debug, Serialize)]
+pub struct SpanNames<'a> {
+    pub names: Vec<SpanName<'a>>,
+    pub total: usize,
+}
+
+/// TEXT-17: the names of the spans of the recording, the one with the
+/// most time first. A name counts once per stretch of the clock during
+/// which it was open (OCCUR-1, OCCUR-2).
+pub fn span_names(profile: &Profile, limit: usize) -> SpanNames<'_> {
+    #[derive(Clone, Default)]
+    struct Seen {
+        tracks: Vec<usize>,
+        count: usize,
+        ticks: u64,
+        shortest: u64,
+        longest: u64,
+        /// where the open stretch began.
+        open: Option<u64>,
+        /// the last sample that had the name on its path.
+        on: usize,
+    }
+    fn close(seen: &mut Seen, end: u64) {
+        if let Some(start) = seen.open.take() {
+            let ticks = end - start;
+            seen.shortest = if seen.count == 0 {
+                ticks
+            } else {
+                seen.shortest.min(ticks)
+            };
+            seen.longest = seen.longest.max(ticks);
+            seen.count += 1;
+            seen.ticks += ticks;
+        }
+    }
+    let mut seen = vec![Seen::default(); profile.symbols().len()];
+    // samples are counted from 1 over all tracks.
+    let mut k = 0;
+    for id in profile.track_ids() {
+        let track = profile.track(id);
+        if track.kind() != Kind::Intervals {
+            continue;
+        }
+        let number = id.index() + 1;
+        // the path and the end of the sample before.
+        let mut before: Option<(PathId, u64)> = None;
+        for sample in track.samples() {
+            k += 1;
+            for symbol in profile.callers(sample.path) {
+                seen[symbol.index()].on = k;
+            }
+            // OCCUR-2: what was open goes on only when this sample
+            // starts where the one before ended and has the name too.
+            if let Some((path, end)) = before {
+                let joined = end == sample.at;
+                for symbol in profile.callers(path) {
+                    let entry = &mut seen[symbol.index()];
+                    if !(joined && entry.on == k) {
+                        close(entry, end);
+                    }
+                }
+            }
+            for symbol in profile.callers(sample.path) {
+                let entry = &mut seen[symbol.index()];
+                if entry.open.is_none() {
+                    entry.open = Some(sample.at);
+                    if !entry.tracks.contains(&number) {
+                        entry.tracks.push(number);
+                    }
+                }
+            }
+            before = Some((sample.path, sample.at + sample.weight));
+        }
+        if let Some((path, end)) = before {
+            for symbol in profile.callers(path) {
+                close(&mut seen[symbol.index()], end);
+            }
+        }
+    }
+    let mut names: Vec<SpanName<'_>> = profile
+        .symbol_ids()
+        .filter_map(|id| {
+            let seen = &seen[id.index()];
+            (seen.count != 0).then(|| SpanName {
+                name: &profile.symbol(id).name,
+                tracks: seen.tracks.clone(),
+                occurrences: seen.count,
+                time_ns: seen.ticks,
+                shortest_ns: seen.shortest,
+                longest_ns: seen.longest,
+            })
+        })
+        .collect();
+    names.sort_by(|a, b| (Reverse(a.time_ns), a.name).cmp(&(Reverse(b.time_ns), b.name)));
+    let total = names.len();
+    names.truncate(limit);
+    SpanNames { names, total }
+}
+
+/// TEXT-18: one occurrence and what the selected tracks hold of it.
+#[derive(Clone, Debug, Serialize)]
+pub struct SpanRow<'a> {
+    pub number: usize,
+    pub track: usize,
+    pub range_ns: [u64; 2],
+    pub label: Option<&'a str>,
+    pub samples: usize,
+    pub weight: u64,
+}
+
+/// TEXT-18
+#[derive(Clone, Debug, Serialize)]
+pub struct SpanRows<'a> {
+    pub rows: Vec<SpanRow<'a>>,
+    pub total: usize,
+}
+
+/// TEXT-18: the occurrences that a selection was narrowed to, with
+/// what its tracks hold of each before the filter.
+pub fn span_rows<'a>(picked: &Picked<'a>, limit: usize) -> SpanRows<'a> {
+    let selection = &picked.selection;
+    let profile = selection.profile();
+    let chosen = picked.during.as_ref().map_or(&[][..], |d| &d.chosen[..]);
+    let rows = chosen
+        .iter()
+        .take(limit)
+        .map(|occurrence| {
+            // the part of it that the range of the selection keeps.
+            let bounds = selection.range();
+            let range = &occurrence.range;
+            let kept = range.start.max(bounds.start)..range.end.min(bounds.end);
+            let (samples, weight) = if kept.is_empty() {
+                (0, 0)
+            } else {
+                selection.held(&kept)
+            };
+            SpanRow {
+                number: occurrence.number,
+                track: occurrence.track.index() + 1,
+                range_ns: [range.start, range.end],
+                label: occurrence.label.map(|label| &*profile.symbol(label).name),
+                samples,
+                weight,
+            }
+        })
+        .collect();
+    SpanRows {
+        rows,
+        total: chosen.len(),
     }
 }
 

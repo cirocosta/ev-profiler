@@ -7,7 +7,8 @@ mod text;
 
 use args::{Args, Bounds, Command, Parsed, Usage};
 use ev_profile::query::{
-    CallerRows, Cut, Diff, Functions, Pick, Recording, SCHEMA, Selected, Side, Stacks, Tracks, Tree,
+    CallerRows, Cut, Diff, Functions, Pick, Recording, SCHEMA, Selected, Side, SpanNames, SpanRows,
+    Stacks, Tracks, Tree,
 };
 use ev_profile::{Costs, Profile, query};
 use ev_profile_import::{Format, MAX_BYTES, Options};
@@ -90,6 +91,8 @@ impl<'a> Asked<'a> {
             range,
             focus: args.focus.as_deref(),
             ignore: args.ignore.as_deref(),
+            during: args.during.as_deref(),
+            choice: args.choice.clone(),
         };
         let picked = query::pick(&loaded.profile, &pick)
             .map_err(|error| at(Path::new(&loaded.path), error))?;
@@ -160,6 +163,20 @@ struct Single<'a, T: Serialize> {
     selection: Selected<'a>,
     #[serde(flatten)]
     answer: T,
+}
+
+#[derive(Serialize)]
+struct OccurrencesAnswer<'a> {
+    occurrences: SpanRows<'a>,
+}
+
+/// TEXT-17
+#[derive(Serialize)]
+struct SpansOut<'a> {
+    schema: u32,
+    command: &'static str,
+    recording: Recording<'a>,
+    spans: SpanNames<'a>,
 }
 
 #[derive(Serialize)]
@@ -254,6 +271,26 @@ fn run(args: &Args) -> Result<Vec<u8>, Failure> {
             profile: load(path, args.format, run)?,
         });
     }
+    // TEXT-17: the names of the spans are a fact of the recording, and
+    // no selection is made for them.
+    if args.command == Command::Spans && args.during.is_none() {
+        let one = &loaded[0];
+        let recording = Recording::of(&one.profile, &one.path);
+        let spans = query::span_names(&one.profile, args.limit.unwrap_or(40));
+        if args.json {
+            return Ok(json(&SpansOut {
+                schema: SCHEMA,
+                command: args.command.name(),
+                recording,
+                spans,
+            })
+            .into_bytes());
+        }
+        let mut out = String::new();
+        text::recording(&mut out, &recording, &[], true);
+        text::span_names(&mut out, &spans);
+        return Ok(out.into_bytes());
+    }
     match (args.command, &loaded[..]) {
         (Command::Diff | Command::Report, [before, after]) => {
             return diff(args, before, after).map(String::into_bytes);
@@ -332,6 +369,16 @@ fn answer(args: &Args, asked: &Asked<'_>) -> Vec<u8> {
             let selected = asked.head(&mut out, false);
             text::stacks(&mut out, &stacks, &selected);
         }
+        Command::Spans if args.during.is_some() => {
+            let limit = args.limit.unwrap_or(40);
+            let occurrences = query::span_rows(&asked.picked, limit);
+            if args.json {
+                return single(args, asked, OccurrencesAnswer { occurrences }).into_bytes();
+            }
+            let selected = asked.head(&mut out, false);
+            text::occurrences(&mut out, &occurrences, &selected);
+        }
+        Command::Spans => unreachable!("handled above"),
         Command::Folded => {
             let mut bytes = Vec::new();
             query::folded(profile, &asked.costs, &mut bytes).expect("writing to memory");
