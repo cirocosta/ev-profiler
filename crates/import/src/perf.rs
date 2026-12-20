@@ -163,6 +163,9 @@ impl<'a> Frame<'a> {
 /// each resolved PC. without debug info it can print the image and
 /// offset instead. neither form adds a frame to the stack.
 fn source<'a>(text: &'a str, image: Option<&str>) -> Option<(&'a str, u32)> {
+    if text == "??:0" {
+        return Some(("", 0));
+    }
     if let Some((file, line)) = text.rsplit_once(':')
         && !file.is_empty()
         && let Some(number) = count(line)

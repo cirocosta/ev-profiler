@@ -484,6 +484,29 @@ task 7 2.5: cycles: 456 paint+0x3 (/bin/app)
 }
 
 #[test]
+fn perf_unresolved_source_locations_do_not_create_a_file() {
+    let text = "\
+task 7 1.0: cycles: 1 paint (app)
+  ??:0
+  2 caller (app)
+  /src/paint.rs:0
+task 7 2.0: cycles: 1 paint (app)
+  app[1]
+  2 caller (app)
+  /src/paint.rs:0
+";
+    let p = read("capture", text).unwrap();
+    let [t] = p.tracks() else { panic!() };
+    assert_eq!(t.samples()[0].path, t.samples()[1].path);
+    let places = p
+        .symbols()
+        .iter()
+        .map(|s| (&*s.name, &*s.file, s.line))
+        .collect::<Vec<_>>();
+    assert_eq!(places, [("caller", "/src/paint.rs", 0), ("paint", "", 0)]);
+}
+
+#[test]
 fn perf_shared_callers_keep_their_path_until_a_frame_changes() {
     let text = "\
 task 7 1.0: cycles: 1 _RNvCs1234_3foo3bar (inlined)

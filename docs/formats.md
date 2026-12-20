@@ -221,10 +221,13 @@ Note: The profile covers 2.028 s.
   `perf script --no-inline -F +srcline`. Perf prints an indented
   `file:line` after the frame. The leaf identifies a sampled instruction
   and callers identify call sites. A function can have several rows.
-  Use `top --by file` to combine rows by file. Omit `srcline` for
-  function totals. A zero line number means the line is unknown.
-  An image followed by a hexadecimal offset in brackets gives no
-  source location.
+  Use `top --by file` to combine rows by file. Perf can print only
+  basenames, so unrelated files such as `mod.rs` can share a row.
+  Add `--full-source-path` to the export command to keep paths when
+  available. Check for private paths before sharing a recording.
+  Omit `srcline` for function totals. A zero line number means the
+  line is unknown. Both `??:0` and an image followed by a hexadecimal
+  offset in brackets give no source location.
 - **Refused.** Any other line fails the whole file, with its line
   number and the export command: tracepoint output, a sample without
   frames, a frame without symbol and image.
