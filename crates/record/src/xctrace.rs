@@ -146,6 +146,9 @@ pub enum ExportError {
     /// an export could not be started, took too long, printed too much
     /// or failed.
     Run(RunError),
+    /// an export of every run of the bundle took too long or printed
+    /// too much. One run may fit.
+    EveryRun(RunError),
     /// the bundle holds these runs, and none was chosen.
     AmbiguousRun(Vec<u32>),
 }
@@ -169,6 +172,11 @@ impl fmt::Display for ExportError {
                 write!(f, "xctrace {error}. Export by hand: {EXPORT}")
             }
             Self::Run(error) => write!(f, "xctrace export {error}"),
+            Self::EveryRun(error) => write!(
+                f,
+                "xctrace export {error}. Every run of the bundle was asked for: \
+                 --run N asks for one"
+            ),
             Self::AmbiguousRun(runs) => {
                 let list: Vec<_> = runs.iter().map(ToString::to_string).collect();
                 write!(
@@ -186,7 +194,7 @@ impl std::error::Error for ExportError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Resolve(error) => Some(error),
-            Self::Locate(error) | Self::Run(error) => Some(error),
+            Self::Locate(error) | Self::Run(error) | Self::EveryRun(error) => Some(error),
             Self::NotMac | Self::NotBundle | Self::AmbiguousRun(_) => None,
         }
     }
@@ -248,12 +256,20 @@ pub fn export_run(
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         (profile, signposts)
     });
-    // a table that is too large or too slow is an error,
-    // because the bounds are the caller's to raise.
+    // a table that is too large or too slow is an error, because the
+    // bounds are the caller's to raise. without a run every run was
+    // exported, and the runs cannot be listed: say what would help.
+    let beyond = |error: &RunError| matches!(error, RunError::TooMuch(_) | RunError::TooLong(_));
+    let refused = |error| match run {
+        None => ExportError::EveryRun(error),
+        Some(_) => ExportError::Run(error),
+    };
     let signposts = match signposts {
-        Err(error @ (RunError::TooMuch(_) | RunError::TooLong(_))) => {
-            return Err(ExportError::Run(error));
-        }
+        Err(error) if beyond(&error) => return Err(refused(error)),
+        other => other,
+    };
+    let profile = match profile {
+        Err(error) if beyond(&error) => return Err(refused(error)),
         other => other,
     };
     let (mut xml, time_profile) = match (profile, &signposts) {
