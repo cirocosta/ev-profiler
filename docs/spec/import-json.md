@@ -354,3 +354,51 @@ disagrees, the model spec wins and this section must be fixed.
     `traceEvents`, and the frame recording format of this project (which the
     file layer detects before JSON selection in the old code). The charter
     adds pprof, which is protobuf, so this may not matter.
+
+## Changes in the rewrite
+
+The rules above record the old behavior. The new JSON layer keeps them
+except where a rule below says otherwise. These rules win. They answer
+weaknesses 1, 4, 6, 8, 9, 10 and 11.
+
+- **JSON-32** The input is checked as UTF-8 before any JSON rule runs
+  (DETECT-27). Invalid UTF-8 anywhere, also inside a member that is
+  skipped, is refused as "not text".
+- **JSON-33** Arrays and objects nest at most 128 deep, counted from the
+  top of the document. One more level is a positional error at the
+  bracket that opens it. Skipping a value walks it in a loop, so nesting
+  uses no stack, and a document of millions of open brackets is refused
+  at bracket 129.
+- **JSON-34** Replaces the local positions of JSON-27. Line and column
+  are counted in the payload the JSON layer received, for every value,
+  however deep it sits and however late it is decoded. A column is a
+  character, not a byte. Both start at 1.
+- **JSON-35** An escaped surrogate pair is one character. An escaped
+  half pair has no character: it becomes U+FFFD and the string is kept.
+  A profile is not refused over one odd name.
+- **JSON-36** Selection looks at two more names. `$schema` selects
+  speedscope, as `profiles` does. `snapshot` marks a V8 heap snapshot:
+  with it, `nodes` does not select the CPU profile decoder, and the
+  message says a heap snapshot holds no samples of time. `shared`
+  selects speedscope only without `meta`, so a Firefox profile that
+  lost its `threads` is not called speedscope. The message of JSON-11
+  says the file is a legacy CPU profile or a sampling heap profile,
+  since both have `head`.
+- **JSON-37** Replaces JSON-19. When a member appears more than once in
+  an object, the last one is used, known or not. This is what
+  `JSON.parse` does.
+- **JSON-38** Where a rule says object, an array is refused, and the
+  other way around (weakness 9).
+- **JSON-39** Errors of selection carry the format name `json`. Errors
+  of a decoder carry the decoder's name: `chrome-trace`, `cpuprofile`,
+  `firefox` or `speedscope`. A caller uses the same names to force a
+  decoder (DETECT-33); a forced decoder finds its members itself and
+  does not run selection.
+- **JSON-40** A Trace Event array may stop without its closing `]`,
+  with or without a trailing comma, as the format allows for a producer
+  that crashed. The decoder adds a note. An object-form file must be
+  complete.
+
+Still open: reading the legacy `head` layout, the unprocessed Gecko
+profile, and the `stackFrames` plus `samples` members of an object-form
+trace.
