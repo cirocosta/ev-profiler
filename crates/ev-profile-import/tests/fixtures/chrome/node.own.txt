@@ -1,0 +1,14 @@
+6000	MajorGC
+112000	MinorGC
+14000	V8.DeoptimizeCode
+1401000	V8.DeserializeContext
+1312000	V8.DeserializeIsolate
+451000	V8.GCFinalizeMC
+429000	V8.GCIncrementalMarking
+257000	V8.GCIncrementalMarkingStart
+3685000	V8.GCScavenger
+31000	fs.sync.close
+31000	fs.sync.fstat
+29000	fs.sync.lstat
+323000	fs.sync.open
+47000	fs.sync.read
