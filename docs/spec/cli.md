@@ -82,8 +82,12 @@ bundle, read through `xctrace export` on macOS
 (`import-instruments.md`, BUNDLE rules). A bundle of one run needs no
 option. A bundle of several runs needs `--run N`, counted from 1, and
 the error that asks for it lists the runs. `diff` and `report` with two
-files take `--before-run N` for the first file where it differs.
-`--run` with a file that is not a bundle is an error.
+files take `--before-run N` for the first file where it differs. Of two
+files, `--run` is for those that are bundles, so a bundle can be
+compared with a file of another format.
+`--run` with no bundle among the files, and `--before-run` with a first
+file that is not one, is an error:
+`run N was asked for, but only a .trace bundle has runs`.
 When the signposts of a bundle cannot be exported for another reason
 than the run having none (BUNDLE-18), the command goes on with the time
 profile and writes one line to standard error first:
@@ -97,12 +101,18 @@ reads takes them.
 | --- | --- |
 | `--during NAME` | only while a span whose name is exactly NAME was open |
 | `--longer TIME` | of its occurrences, those at least this long. TIME is written as a bound of `--range` (PICK-6) |
-| `--slowest N` | of those, the N longest. N is at least 1 |
-| `--nth LIST` | of those, the ones with these numbers, joined by commas. Numbers are the ones `spans` prints |
-| `--labelled TEXT` | of those, the ones whose label is exactly TEXT |
+| `--nth LIST` | the ones with these numbers, joined by commas. Numbers are the ones `spans` prints |
+| `--labelled TEXT` | the ones whose label is exactly TEXT |
+| `--slowest N` | of what the three above leave, the N longest. N is at least 1 |
 
+An occurrence is chosen when it satisfies all of `--longer`, `--nth`
+and `--labelled` that were given. `--slowest` is applied after them,
+wherever it stands on the command line (OCCUR-5).
 `--longer`, `--slowest`, `--nth` and `--labelled` without `--during`
-are a usage error. In `diff` and in `report` with two files the options
+are a usage error. So are `--track`, `--range`, `--focus` and
+`--ignore` for `spans` without `--during`, which lists the names of
+the whole recording:
+`spans lists the names of every span: --track needs --during NAME`. In `diff` and in `report` with two files the options
 apply to both files.
 
 **CMD-15.** Options that take the spans of `--during` from another
@@ -196,6 +206,8 @@ speaks time only.
 **PICK-9.** With `--range` and no `--track`, PICK-2 looks at tracks with
 a clock only. When there is none the command fails with
 `a range needs a clock. No track of this recording has timestamps`.
+`--during` needs a clock in the same way, and without `--range` the
+message says `a span needs a clock`, here and in PICK-8.
 
 **PICK-10.** `--during NAME` narrows the selection to the occurrences
 of the span NAME (SEL-10). The spans are looked for on every track
@@ -220,13 +232,18 @@ one thread when both state a `tid` and the two are equal, and their
 **PICK-12.** The choice (CMD-14) is applied by OCCUR-5. When it keeps
 nothing the command fails with
 `none of the N occurrences of "NAME" is chosen. The spans command lists them`.
+A number of `--nth` that no occurrence has is a mistake and not a
+choice that keeps less: the command fails with
+`no occurrence of "NAME" has the number K: there are N. The spans command lists them`.
 When every chosen occurrence lies outside the range the command fails
 with `no window lies inside the selection`.
 
 **PICK-13.** With `--spans OTHER`, the spans are looked for in OTHER
 only, and PICK-10 to PICK-12 apply with OTHER's tracks in the place of
 the recording's own `intervals` tracks. Threads match across the two
-files by PICK-11. Track numbers of occurrences are OTHER's.
+files by PICK-11. Track numbers of occurrences are OTHER's. A failure
+that is about the spans (no span of the name, no occurrence chosen, a
+number that none has) names OTHER, and any other names the recording.
 
 The anchor says where OTHER's clock is on the recording's. Both
 recordings count ticks from their first one and know what that tick

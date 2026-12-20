@@ -64,6 +64,31 @@ pub struct Elsewhere<'a> {
     pub anchor: (u64, u64),
 }
 
+/// PICK-9: what of a selection lies on the clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClockFor {
+    Range,
+    Span,
+}
+
+impl ClockFor {
+    /// A range is what was asked for when both were.
+    fn of(pick: &Pick<'_>) -> Self {
+        if pick.range.is_some() {
+            Self::Range
+        } else {
+            Self::Span
+        }
+    }
+
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Range => "range",
+            Self::Span => "span",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PickError {
     /// PICK-10: no span of this name is open anywhere.
@@ -75,14 +100,21 @@ pub enum PickError {
         name: String,
         found: usize,
     },
+    /// PICK-12: a number was asked for that no occurrence has.
+    NoSuchOccurrence {
+        name: String,
+        number: usize,
+        found: usize,
+    },
     /// PICK-1
     Track {
         number: usize,
         count: usize,
     },
-    /// PICK-8, PICK-9: a range was asked of weights without timestamps.
-    /// `track` is the track's number, when one was chosen.
+    /// PICK-8, PICK-9: a range or a span was asked of weights without
+    /// timestamps. `track` is the track's number, when one was chosen.
     NoClock {
+        needs: ClockFor,
         track: Option<usize>,
     },
     /// PICK-7
@@ -90,6 +122,17 @@ pub enum PickError {
         duration: u64,
     },
     Select(SelectError),
+}
+
+impl PickError {
+    /// PICK-13: whether the error is about the spans, which may be of
+    /// another recording than the one that is asked.
+    pub fn about_spans(&self) -> bool {
+        matches!(
+            self,
+            Self::NoSpan { .. } | Self::NoOccurrence { .. } | Self::NoSuchOccurrence { .. }
+        )
+    }
 }
 
 impl fmt::Display for PickError {
@@ -104,13 +147,28 @@ impl fmt::Display for PickError {
                 f,
                 "none of the {found} occurrences of {name:?} is chosen. The spans command lists them"
             ),
-            Self::NoClock { track: Some(track) } => write!(
+            Self::NoSuchOccurrence {
+                name,
+                number,
+                found,
+            } => write!(
                 f,
-                "a range needs a clock. Track {track} holds weights without timestamps"
+                "no occurrence of {name:?} has the number {number}: there are {found}. \
+                 The spans command lists them"
             ),
-            Self::NoClock { track: None } => {
-                f.write_str("a range needs a clock. No track of this recording has timestamps")
-            }
+            Self::NoClock {
+                needs,
+                track: Some(track),
+            } => write!(
+                f,
+                "a {} needs a clock. Track {track} holds weights without timestamps",
+                needs.noun()
+            ),
+            Self::NoClock { needs, track: None } => write!(
+                f,
+                "a {} needs a clock. No track of this recording has timestamps",
+                needs.noun()
+            ),
             Self::Outside { duration } => {
                 write!(f, "the range is outside the recording (0..{duration} ns)")
             }
@@ -226,6 +284,16 @@ fn narrow<'p>(
     let used = if near.is_empty() { span_tracks } else { near };
     let found = occurrences(source, &used, name);
     let found_count = found.len();
+    // PICK-12: a number that nothing has is a mistake, not a choice
+    // that keeps less.
+    let numbers = pick.choice.numbers.iter().flatten();
+    if let Some(&number) = numbers.clone().find(|&&number| number > found_count) {
+        return Err(PickError::NoSuchOccurrence {
+            name: name.into(),
+            number,
+            found: found_count,
+        });
+    }
     let chosen = pick.choice.of(source, found);
     if chosen.is_empty() {
         return Err(PickError::NoOccurrence {
@@ -310,9 +378,12 @@ pub fn pick<'p>(profile: &'p Profile, pick: &Pick<'_>) -> Result<Picked<'p>, Pic
                     .filter(sampled)
                     .max_by_key(|&id| busiest(profile, id))
             });
-            let head = near
-                .or_else(|| default_track(profile, clocked))
-                .ok_or(PickError::NoClock { track: None })?;
+            let head =
+                near.or_else(|| default_track(profile, clocked))
+                    .ok_or(PickError::NoClock {
+                        needs: ClockFor::of(pick),
+                        track: None,
+                    })?;
             tracks.push(head);
         }
     }
@@ -325,6 +396,7 @@ pub fn pick<'p>(profile: &'p Profile, pick: &Pick<'_>) -> Result<Picked<'p>, Pic
     }
     if clocked && profile.track(head).kind() == Kind::Aggregate {
         return Err(PickError::NoClock {
+            needs: ClockFor::of(pick),
             track: Some(head.index() + 1),
         });
     }

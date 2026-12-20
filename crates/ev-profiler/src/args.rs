@@ -361,10 +361,10 @@ Selecting:
   --during NAME          only while a span named NAME was open: a frame, a
                          phase, a signpost interval. costs add up over all
                          of its occurrences
-  --longer TIME          of those occurrences, the ones at least this long
-  --slowest N            of those, the N longest
-  --nth LIST             of those, by number as the spans command counts them
-  --labelled TEXT        of those, the ones whose label is TEXT
+  --longer TIME          of its occurrences, the ones at least this long
+  --nth LIST             and with these numbers, as the spans command counts them
+  --labelled TEXT        and whose label is TEXT
+  --slowest N            of what those three leave, the N longest
   --spans FILE           take the spans of --during from another recording
   --anchor THERE=HERE    with --spans: one instant, as a time on the clock of
                          the spans and on the clock of FILE, each as its
@@ -611,10 +611,22 @@ impl Args {
                 (_, _) => format!("{} takes one file", command.name()),
             });
         }
-        // CMD-4
+        // CMD-4, CMD-15: the file of the spans is a file too.
         let stdin = |file: &&PathBuf| file.as_os_str() == "-";
-        if self.files.iter().filter(stdin).count() > 1 {
+        if self.files.iter().chain(&self.spans).filter(stdin).count() > 1 {
             return usage("only one file can be standard input");
+        }
+        // CMD-9: without a span, `spans` lists the names of the whole
+        // recording, and an option that selects would do nothing.
+        if command == Command::Spans && self.during.is_none() {
+            let selects =
+                |opt: &&Opt| matches!(opt, Opt::Track | Opt::Range | Opt::Focus | Opt::Ignore);
+            if let Some(opt) = given.iter().find(selects) {
+                return usage(format!(
+                    "spans lists the names of every span: --{} needs --during NAME",
+                    opt.name()
+                ));
+            }
         }
         // CMD-5: an option for the other kind of report is not taken.
         if command == Command::Report {

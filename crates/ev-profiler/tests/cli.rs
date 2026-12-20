@@ -635,3 +635,161 @@ fn diff_1_3_a_recording_does_not_differ_from_itself() {
         ran.out
     );
 }
+
+const FRAME_SPANS: &str = "../instruments/frames.spans.json";
+const FRAME_ANCHOR: &str = "94977036182750ns=702864000ns";
+
+/// The one line that a failed run writes, and its exit status.
+fn failure(args: &[&str]) -> (i32, String) {
+    let ran = run(args);
+    assert_eq!(ran.out, "", "{args:?}");
+    let line = ran.err.lines().next().unwrap_or_default().to_owned();
+    (ran.status, line)
+}
+
+#[test]
+fn cmd_14_spans_without_during_takes_nothing_that_selects() {
+    // the listing of names is of the whole recording: an option that
+    // would narrow it is not passed over without a word.
+    for (option, value) in [
+        ("--track", "1"),
+        ("--range", "0s..1s"),
+        ("--focus", "spin"),
+        ("--ignore", "spin"),
+    ] {
+        let (status, line) = failure(&["spans", FRAMES, option, value]);
+        assert_eq!(
+            (status, line.as_str()),
+            (
+                2,
+                &*format!(
+                    "ev-profiler: spans lists the names of every span: {option} needs --during NAME"
+                )
+            )
+        );
+    }
+    // with a span they select, as for every command.
+    let ran = run(&["spans", FRAMES, "--during", "paint", "--track", "1"]);
+    assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+}
+
+#[test]
+fn cmd_4_15_standard_input_is_read_once() {
+    let (status, line) = failure(&[
+        "top", "-", "--during", "paint", "--spans", "-", "--anchor", "1ns=1ns",
+    ]);
+    assert_eq!(
+        (status, line.as_str()),
+        (2, "ev-profiler: only one file can be standard input")
+    );
+}
+
+#[test]
+fn pick_13_a_failure_names_the_file_that_has_the_spans() {
+    let asked = |name: &'static str, more: &[&'static str]| {
+        let mut args = vec![
+            "top",
+            FRAMES,
+            "--during",
+            name,
+            "--spans",
+            FRAME_SPANS,
+            "--anchor",
+            FRAME_ANCHOR,
+        ];
+        args.extend(more);
+        failure(&args)
+    };
+    assert_eq!(
+        asked("nope", &[]),
+        (
+            1,
+            format!(
+                "ev-profiler: {FRAME_SPANS}: no span is named \"nope\". \
+                 The spans command lists the names"
+            )
+        )
+    );
+    assert_eq!(
+        asked("paint", &["--longer", "10s"]),
+        (
+            1,
+            format!(
+                "ev-profiler: {FRAME_SPANS}: none of the 120 occurrences of \"paint\" is chosen. \
+                 The spans command lists them"
+            )
+        )
+    );
+    // what is wrong with the recording itself is still said of it.
+    let (status, line) = asked("paint", &["--track", "9"]);
+    assert_eq!(status, 1);
+    assert!(
+        line.starts_with(&format!("ev-profiler: {FRAMES}: ")),
+        "{line}"
+    );
+}
+
+#[test]
+fn pick_12_a_number_that_no_occurrence_has_is_an_error() {
+    let (status, line) = failure(&["spans", FRAMES, "--during", "paint", "--nth", "10,500,20"]);
+    assert_eq!(
+        (status, line.as_str()),
+        (
+            1,
+            "ev-profiler: ../instruments/frames.xml.gz: no occurrence of \"paint\" has the \
+             number 500: there are 120. The spans command lists them"
+        )
+    );
+}
+
+#[test]
+fn pick_9_a_span_needs_a_clock_and_says_so() {
+    // weights without timestamps, and spans from another file.
+    let (status, line) = failure(&[
+        "top",
+        "cpu.pprof",
+        "--during",
+        "paint",
+        "--spans",
+        FRAME_SPANS,
+        "--anchor",
+        FRAME_ANCHOR,
+    ]);
+    assert_eq!(
+        (status, line.as_str()),
+        (
+            1,
+            "ev-profiler: cpu.pprof: a span needs a clock. \
+             No track of this recording has timestamps"
+        )
+    );
+}
+
+#[test]
+fn cmd_13_run_is_for_the_bundles_of_two_files() {
+    // a directory named as a bundle, which no tool will export.
+    let bundle = std::env::temp_dir().join(format!("ev-cli-{}.trace", std::process::id()));
+    std::fs::create_dir_all(&bundle).unwrap();
+    let path = bundle.to_str().unwrap();
+    let (status, line) = failure(&["diff", "cpu.pprof", path, "--run", "2"]);
+    std::fs::remove_dir_all(&bundle).unwrap();
+    // the run is asked of the bundle, and the profile is read as it is.
+    assert_eq!(status, 1);
+    assert!(
+        line.starts_with(&format!("ev-profiler: {path}: ")),
+        "{line}"
+    );
+    // no bundle among the files: the option has nothing to choose from.
+    let (status, line) = failure(&["diff", "cpu.pprof", "cpu.pprof", "--run", "2"]);
+    assert_eq!(
+        (status, line.as_str()),
+        (
+            1,
+            "ev-profiler: cpu.pprof: run 2 was asked for, but only a .trace bundle has runs"
+        )
+    );
+    // and the run of the first file is still an error when it has none.
+    let (status, line) = failure(&["diff", "cpu.pprof", "cpu.pprof", "--before-run", "2"]);
+    assert_eq!(status, 1);
+    assert!(line.ends_with("only a .trace bundle has runs"), "{line}");
+}

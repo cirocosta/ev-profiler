@@ -5,8 +5,9 @@
 
 use ev_profile::query::RowLimit;
 use ev_profile::query::{
-    Cut, DiffError, DiffSort, Omitted, Pick, PickError, Picked, Recording, Selected, Side, Status,
-    Tracks, callers, default_track, diff, folded, functions, pick, share_change, tree,
+    ClockFor, Cut, DiffError, DiffSort, Omitted, Pick, PickError, Picked, Recording, Selected,
+    Side, Status, Tracks, callers, default_track, diff, folded, functions, pick, share_change,
+    tree,
 };
 use ev_profile::{
     Builder, Cost, Costs, Kind, Profile, SelectError, Sort, SymbolRef, TrackSpec, Unit,
@@ -174,7 +175,14 @@ fn pick_6_to_9_a_range_is_on_the_clock_and_needs_one() {
     }
     // PICK-8
     let error = ranged((None, Some(6)), Tracks::Numbers(vec![3])).unwrap_err();
-    assert_eq!(error, PickError::NoClock { track: Some(3) });
+    let needs = ClockFor::Range;
+    assert_eq!(
+        error,
+        PickError::NoClock {
+            needs,
+            track: Some(3)
+        }
+    );
     assert_eq!(
         error.to_string(),
         "a range needs a clock. Track 3 holds weights without timestamps"
@@ -188,7 +196,7 @@ fn pick_6_to_9_a_range_is_on_the_clock_and_needs_one() {
         },
     )
     .unwrap_err();
-    assert_eq!(error, PickError::NoClock { track: None });
+    assert_eq!(error, PickError::NoClock { needs, track: None });
 }
 
 #[test]

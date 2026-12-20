@@ -124,8 +124,14 @@ impl<'a> Asked<'a> {
             choice: args.choice.clone(),
             spans,
         };
-        let picked = query::pick(&loaded.profile, &pick)
-            .map_err(|error| at(Path::new(&loaded.path), error))?;
+        let picked = query::pick(&loaded.profile, &pick).map_err(|error| {
+            // PICK-13: a failure is said of the file it is about.
+            let path = match spans {
+                Some(elsewhere) if error.about_spans() => elsewhere.path,
+                _ => &loaded.path,
+            };
+            at(Path::new(path), error)
+        })?;
         let costs = Costs::of(&picked.selection);
         Ok(Self {
             loaded,
@@ -359,13 +365,18 @@ fn span_names(args: &Args, loaded: &Loaded) -> String {
 /// CMD-4, CMD-13: the recordings of the command, in the order given.
 fn load_all(args: &Args) -> Result<Vec<Loaded>, Failure> {
     let mut loaded = Vec::new();
+    let two = args.files.len() == 2;
+    // CMD-13: `--run` is for the files that are bundles. with no bundle
+    // among them the last file is asked, and says that it has no runs.
+    let any_bundle = args.files.iter().any(|path| path.is_dir());
     for (i, path) in args.files.iter().enumerate() {
+        let last = i + 1 == args.files.len();
+        let run = args.run.filter(|_| path.is_dir() || (last && !any_bundle));
         // CMD-13: the first of two files is the one before.
-        let before = i == 0 && args.files.len() == 2;
-        let run = if before {
-            args.before_run.or(args.run)
+        let run = if two && i == 0 {
+            args.before_run.or(run)
         } else {
-            args.run
+            run
         };
         loaded.push(Loaded {
             path: path.to_string_lossy().into_owned(),

@@ -7,7 +7,7 @@
 
 use ev_profile::query::RowLimit;
 use ev_profile::query::{
-    Elsewhere, Pick, PickError, Selected, Tracks, pick, span_names, span_rows,
+    ClockFor, Elsewhere, Pick, PickError, Selected, Tracks, pick, span_names, span_rows,
 };
 use ev_profile::spans::{Choice, Occurrence, occurrences};
 use ev_profile::{
@@ -490,9 +490,30 @@ fn pick_12_the_choice_and_what_goes_wrong() {
     );
     // a track without a clock has no windows.
     let heap = during("paint", Tracks::Numbers(vec![5]), Choice::default());
+    let error = pick(&p, &heap).unwrap_err();
     assert_eq!(
-        pick(&p, &heap).unwrap_err(),
-        PickError::NoClock { track: Some(5) }
+        error,
+        PickError::NoClock {
+            needs: ClockFor::Span,
+            track: Some(5)
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "a span needs a clock. Track 5 holds weights without timestamps"
+    );
+    // PICK-12: a number that no occurrence has.
+    let numbered = Choice {
+        numbers: Some(vec![2, 4]),
+        ..Choice::default()
+    };
+    assert_eq!(
+        pick(&p, &during("paint", Tracks::Default, numbered)).unwrap_err(),
+        PickError::NoSuchOccurrence {
+            name: "paint".into(),
+            number: 4,
+            found: 3
+        }
     );
     // every window outside the range.
     let late = Pick {
