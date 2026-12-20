@@ -9,7 +9,9 @@ pub const PERF_EXPORT: &str =
     "perf script --ns -i perf.data -F comm,pid,tid,cpu,time,event,ip,sym,dso > perf.txt";
 
 /// DETECT-39: what can be read, for the message that says nothing matched.
-pub(crate) const FORMATS: &str = "pprof, folded stacks, macOS sample, perf script";
+pub(crate) const FORMATS: &str = "pprof, folded stacks, macOS sample, perf script, \
+     Chrome trace events, V8 .cpuprofile, Firefox Profiler and Samply profiles, speedscope, \
+     Instruments XML";
 
 #[derive(Debug)]
 pub enum ImportError {

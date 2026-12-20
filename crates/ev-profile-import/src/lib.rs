@@ -4,15 +4,22 @@
 //! layer of gzip, find the format and run its decoder. Each format has a
 //! behavior spec in `docs/spec/import-*.md`. Tests cite its rules by id.
 
+mod chrome;
+mod cpuprofile;
 mod demangle;
 mod detect;
 mod error;
+mod firefox;
 mod folded;
+mod instruments;
+#[allow(dead_code)] // until the json decoders land
+mod json;
 mod perf;
 mod pprof;
 mod proto;
 mod sample;
 mod source;
+mod speedscope;
 mod text;
 
 pub use error::{ImportError, PERF_EXPORT};
@@ -33,10 +40,32 @@ pub enum Format {
     Sample,
     /// The text that Linux `perf script` prints.
     PerfScript,
+    /// Trace Event JSON, as an array of events or an object that holds
+    /// one under `traceEvents`.
+    ChromeTrace,
+    /// A V8 `.cpuprofile`.
+    CpuProfile,
+    /// A processed profile of the Firefox Profiler, which Samply also
+    /// writes.
+    Firefox,
+    /// A speedscope file.
+    Speedscope,
+    /// The XML that `xctrace export` writes for a Time Profiler table.
+    Instruments,
 }
 
 impl Format {
-    pub const ALL: [Self; 4] = [Self::Pprof, Self::Folded, Self::Sample, Self::PerfScript];
+    pub const ALL: [Self; 9] = [
+        Self::Pprof,
+        Self::Folded,
+        Self::Sample,
+        Self::PerfScript,
+        Self::ChromeTrace,
+        Self::CpuProfile,
+        Self::Firefox,
+        Self::Speedscope,
+        Self::Instruments,
+    ];
 
     /// The name a profile reports as its format, and the name a caller
     /// uses to ask for it.
@@ -46,6 +75,11 @@ impl Format {
             Self::Folded => folded::FORMAT,
             Self::Sample => sample::FORMAT,
             Self::PerfScript => perf::FORMAT,
+            Self::ChromeTrace => chrome::FORMAT,
+            Self::CpuProfile => cpuprofile::FORMAT,
+            Self::Firefox => firefox::FORMAT,
+            Self::Speedscope => speedscope::FORMAT,
+            Self::Instruments => instruments::FORMAT,
         }
     }
 
@@ -109,6 +143,11 @@ pub fn decode_as(format: Format, bytes: &[u8], limits: Limits) -> Result<Profile
         Format::Folded => folded::read(text()?, limits),
         Format::Sample => sample::read(text()?, limits),
         Format::PerfScript => perf::read(text()?, limits),
+        Format::ChromeTrace => chrome::read(text()?, limits),
+        Format::CpuProfile => cpuprofile::read(text()?, limits),
+        Format::Firefox => firefox::read(text()?, limits),
+        Format::Speedscope => speedscope::read(text()?, limits),
+        Format::Instruments => instruments::read(text()?, limits),
     }
     .map_err(|flaw| flaw.tag(format.name()))
 }

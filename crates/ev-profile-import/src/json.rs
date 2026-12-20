@@ -1,0 +1,758 @@
+//! A pull reader over JSON text, and exact decimal conversion. Rules are
+//! JSON-n in docs/spec/import-json.md.
+//!
+//! The reader never builds a tree. A decoder walks the members it knows
+//! and skips the rest, so memory follows what the decoder keeps and not
+//! what the file holds. A value can be set aside with [`Json::raw`] and
+//! read later; positions in errors stay positions in the whole document.
+
+use crate::error::Flaw;
+use std::borrow::Cow;
+
+/// JSON-33: how deep arrays and objects may nest.
+pub(crate) const MAX_DEPTH: u32 = 128;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Object,
+    Array,
+    String,
+    Number,
+    Bool,
+    Null,
+}
+
+#[derive(Clone)]
+pub(crate) struct Json<'a> {
+    doc: &'a str,
+    at: usize,
+    /// the part being decoded, for messages (JSON-27).
+    what: &'static str,
+    depth: u32,
+    /// nothing was read yet in the innermost open array or object.
+    first: bool,
+}
+
+impl<'a> Json<'a> {
+    pub fn new(doc: &'a str, what: &'static str) -> Self {
+        Self {
+            doc,
+            at: 0,
+            what,
+            depth: 0,
+            first: false,
+        }
+    }
+
+    /// Name the part that is read from here on.
+    pub fn about(&mut self, what: &'static str) -> &mut Self {
+        self.what = what;
+        self
+    }
+
+    /// The same reader under another name, for a value set aside.
+    pub fn named(mut self, what: &'static str) -> Self {
+        self.what = what;
+        self
+    }
+
+    /// The byte offset of the next unread byte.
+    pub fn offset(&self) -> usize {
+        self.at
+    }
+
+    /// JSON-27, JSON-34: the position is counted in the whole document.
+    pub fn invalid_at(&self, at: usize) -> Flaw {
+        let before = &self.doc.as_bytes()[..at.min(self.doc.len())];
+        // only on the way out with an error: speed does not matter.
+        #[allow(clippy::naive_bytecount)]
+        let line = before.iter().filter(|&&b| b == b'\n').count() + 1;
+        let start = before
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(0, |i| i + 1);
+        // a column is a character, not a byte.
+        let column = before[start..]
+            .iter()
+            .filter(|&&b| b & 0xC0 != 0x80)
+            .count()
+            + 1;
+        format!("invalid {} at line {line}, column {column}", self.what).into()
+    }
+
+    pub fn invalid(&self) -> Flaw {
+        self.invalid_at(self.at)
+    }
+
+    fn byte(&self) -> Option<u8> {
+        self.doc.as_bytes().get(self.at).copied()
+    }
+
+    fn space(&mut self) {
+        while let Some(b' ' | b'\t' | b'\n' | b'\r') = self.byte() {
+            self.at += 1;
+        }
+    }
+
+    /// What kind of value comes next. Nothing is consumed but whitespace.
+    pub fn peek(&mut self) -> Result<Kind, Flaw> {
+        self.space();
+        match self.byte() {
+            Some(b'{') => Ok(Kind::Object),
+            Some(b'[') => Ok(Kind::Array),
+            Some(b'"') => Ok(Kind::String),
+            Some(b'-' | b'0'..=b'9') => Ok(Kind::Number),
+            Some(b't' | b'f') => Ok(Kind::Bool),
+            Some(b'n') => Ok(Kind::Null),
+            _ => Err(self.invalid()),
+        }
+    }
+
+    /// Only whitespace is left.
+    pub fn ended(&mut self) -> bool {
+        self.space();
+        self.at == self.doc.len()
+    }
+
+    /// JSON-14
+    pub fn end(&mut self) -> Result<(), Flaw> {
+        if self.ended() {
+            Ok(())
+        } else {
+            Err(self.invalid())
+        }
+    }
+
+    fn literal(&mut self, word: &str) -> Result<(), Flaw> {
+        if !self.doc[self.at..].starts_with(word) {
+            return Err(self.invalid());
+        }
+        self.at += word.len();
+        self.first = false;
+        Ok(())
+    }
+
+    /// Consume a `null` if that is what comes next.
+    pub fn null(&mut self) -> Result<bool, Flaw> {
+        if self.peek()? != Kind::Null {
+            return Ok(false);
+        }
+        self.literal("null")?;
+        Ok(true)
+    }
+
+    pub fn boolean(&mut self) -> Result<bool, Flaw> {
+        self.space();
+        let value = self.byte() == Some(b't');
+        self.literal(if value { "true" } else { "false" })?;
+        Ok(value)
+    }
+
+    /// The text of a number, checked against the JSON grammar and not
+    /// converted (JSON-21).
+    pub fn number(&mut self) -> Result<&'a str, Flaw> {
+        self.space();
+        let bytes = self.doc.as_bytes();
+        let digits = |mut i: usize| {
+            while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                i += 1;
+            }
+            i
+        };
+        let start = self.at;
+        let mut i = start + usize::from(self.byte() == Some(b'-'));
+        let whole = match bytes.get(i) {
+            Some(b'0') => i + 1,
+            Some(b'1'..=b'9') => digits(i),
+            _ => return Err(self.invalid_at(i)),
+        };
+        i = whole;
+        if bytes.get(i) == Some(&b'.') {
+            let end = digits(i + 1);
+            if end == i + 1 {
+                return Err(self.invalid_at(end));
+            }
+            i = end;
+        }
+        if let Some(b'e' | b'E') = bytes.get(i) {
+            i += 1;
+            i += usize::from(matches!(bytes.get(i), Some(b'+' | b'-')));
+            let end = digits(i);
+            if end == i {
+                return Err(self.invalid_at(end));
+            }
+            i = end;
+        }
+        // `01` and `1x` are not numbers.
+        if bytes.get(i).is_some_and(u8::is_ascii_alphanumeric) {
+            return Err(self.invalid_at(i));
+        }
+        self.at = i;
+        self.first = false;
+        Ok(&self.doc[start..i])
+    }
+
+    /// A number written as an integer: no fraction and no exponent, even
+    /// when the value would be whole.
+    pub fn integer(&mut self) -> Result<i64, Flaw> {
+        self.space();
+        let start = self.at;
+        let text = self.number()?;
+        text.parse().map_err(|_| self.invalid_at(start))
+    }
+
+    /// An integer that is not negative. `-0` is refused too (JSON-24).
+    pub fn unsigned(&mut self) -> Result<u64, Flaw> {
+        self.space();
+        let start = self.at;
+        let text = self.number()?;
+        text.parse().map_err(|_| self.invalid_at(start))
+    }
+
+    /// A string, with its escapes resolved (JSON-20).
+    pub fn string(&mut self) -> Result<Cow<'a, str>, Flaw> {
+        self.text(true)
+    }
+
+    /// One string. When `keep` is false it is only checked, and a string
+    /// with escapes comes back empty.
+    fn text(&mut self, keep: bool) -> Result<Cow<'a, str>, Flaw> {
+        self.space();
+        if self.byte() != Some(b'"') {
+            return Err(self.invalid());
+        }
+        let bytes = self.doc.as_bytes();
+        let start = self.at + 1;
+        let mut i = start;
+        let mut run = start;
+        let mut owned: Option<String> = None;
+        loop {
+            match bytes.get(i) {
+                Some(b'"') => break,
+                Some(b'\\') => {
+                    let out = owned.get_or_insert_default();
+                    if keep {
+                        out.push_str(&self.doc[run..i]);
+                    }
+                    let (c, next) = self.escape(i + 1)?;
+                    if keep {
+                        out.push(c);
+                    }
+                    i = next;
+                    run = next;
+                }
+                // JSON-13: control characters must be escaped.
+                Some(0..0x20) | None => return Err(self.invalid_at(i)),
+                Some(_) => i += 1,
+            }
+        }
+        self.at = i + 1;
+        self.first = false;
+        Ok(match owned {
+            Some(mut out) => {
+                if keep {
+                    out.push_str(&self.doc[run..i]);
+                }
+                Cow::Owned(out)
+            }
+            None => Cow::Borrowed(&self.doc[start..i]),
+        })
+    }
+
+    /// The character an escape stands for and where the text goes on.
+    /// `at` is the byte after the backslash.
+    fn escape(&self, at: usize) -> Result<(char, usize), Flaw> {
+        let bytes = self.doc.as_bytes();
+        let hex = |at: usize| -> Option<u32> {
+            let digits = self.doc.as_bytes().get(at..at + 4)?;
+            digits.iter().try_fold(0, |value, &b| {
+                Some(value << 4 | char::from(b).to_digit(16)?)
+            })
+        };
+        let c = match bytes.get(at) {
+            Some(b'"') => '"',
+            Some(b'\\') => '\\',
+            Some(b'/') => '/',
+            Some(b'b') => '\u{8}',
+            Some(b'f') => '\u{c}',
+            Some(b'n') => '\n',
+            Some(b'r') => '\r',
+            Some(b't') => '\t',
+            Some(b'u') => {
+                let unit = hex(at + 1).ok_or_else(|| self.invalid_at(at))?;
+                // JSON-35: a pair of surrogates is one character. half a
+                // pair has no character and becomes U+FFFD.
+                if let 0xD800..0xDC00 = unit
+                    && bytes.get(at + 5..at + 7) == Some(b"\\u")
+                    && let Some(low @ 0xDC00..0xE000) = hex(at + 7)
+                {
+                    let scalar = 0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00);
+                    return Ok((char::from_u32(scalar).unwrap_or('\u{FFFD}'), at + 11));
+                }
+                return Ok((char::from_u32(unit).unwrap_or('\u{FFFD}'), at + 5));
+            }
+            _ => return Err(self.invalid_at(at)),
+        };
+        Ok((c, at + 1))
+    }
+
+    fn open(&mut self, brace: u8) -> Result<(), Flaw> {
+        self.space();
+        if self.byte() != Some(brace) || self.depth == MAX_DEPTH {
+            return Err(self.invalid());
+        }
+        self.at += 1;
+        self.depth += 1;
+        self.first = true;
+        Ok(())
+    }
+
+    /// Whether another item follows in the array or object that is open.
+    /// Consumes the comma before it, or the closing bracket.
+    fn next(&mut self, close: u8) -> Result<bool, Flaw> {
+        self.space();
+        match self.byte() {
+            Some(b) if b == close => {
+                self.at += 1;
+                self.depth = self.depth.saturating_sub(1);
+                self.first = false;
+                Ok(false)
+            }
+            Some(b',') if !self.first => {
+                self.at += 1;
+                Ok(true)
+            }
+            Some(_) if self.first => Ok(true),
+            _ => Err(self.invalid()),
+        }
+    }
+
+    /// Enter an object. Follow with [`Json::key`] until it gives `None`.
+    pub fn object(&mut self) -> Result<(), Flaw> {
+        self.open(b'{')
+    }
+
+    /// The name of the next member, whose value must then be read or
+    /// skipped. `None` when the object is closed.
+    pub fn key(&mut self) -> Result<Option<Cow<'a, str>>, Flaw> {
+        self.member(true)
+    }
+
+    fn member(&mut self, keep: bool) -> Result<Option<Cow<'a, str>>, Flaw> {
+        if !self.next(b'}')? {
+            return Ok(None);
+        }
+        let key = self.text(keep)?;
+        self.space();
+        if self.byte() != Some(b':') {
+            return Err(self.invalid());
+        }
+        self.at += 1;
+        Ok(Some(key))
+    }
+
+    /// Enter an array. Follow with [`Json::element`] until it is false.
+    pub fn array(&mut self) -> Result<(), Flaw> {
+        self.open(b'[')
+    }
+
+    /// Whether another element follows, which must then be read or
+    /// skipped. False when the array is closed.
+    pub fn element(&mut self) -> Result<bool, Flaw> {
+        self.next(b']')
+    }
+
+    /// Pass over one value of any kind, checking its syntax (JSON-18).
+    /// Nested values are walked in a loop, not by recursion.
+    pub fn skip(&mut self) -> Result<(), Flaw> {
+        let floor = self.depth;
+        // one bit per open level: set for an object.
+        let mut objects = 0u128;
+        loop {
+            match self.peek()? {
+                Kind::Object => {
+                    self.object()?;
+                    objects |= 1 << (self.depth - 1);
+                }
+                Kind::Array => {
+                    self.array()?;
+                    objects &= !(1 << (self.depth - 1));
+                }
+                Kind::String => {
+                    self.text(false)?;
+                }
+                Kind::Number => {
+                    self.number()?;
+                }
+                Kind::Bool => {
+                    self.boolean()?;
+                }
+                Kind::Null => self.literal("null")?,
+            }
+            loop {
+                if self.depth == floor {
+                    return Ok(());
+                }
+                let more = if objects >> (self.depth - 1) & 1 == 1 {
+                    self.member(false)?.is_some()
+                } else {
+                    self.element()?
+                };
+                if more {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Set one value aside: pass over it and give a reader that stands
+    /// at its start (JSON-17).
+    pub fn raw(&mut self) -> Result<Json<'a>, Flaw> {
+        self.space();
+        let mut value = self.clone();
+        value.first = false;
+        self.skip()?;
+        Ok(value)
+    }
+}
+
+/// A JSON number as sign and digits, with the decimal point moved by
+/// the exponent.
+struct Decimal<'a> {
+    negative: bool,
+    /// digits of the whole part and of the fraction, joined.
+    whole: &'a [u8],
+    fraction: &'a [u8],
+    exponent: i64,
+}
+
+impl<'a> Decimal<'a> {
+    fn new(text: &'a str) -> Option<Self> {
+        let (negative, text) = match text.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, text),
+        };
+        let (mantissa, exponent) = match text.split_once(['e', 'E']) {
+            // an exponent too long to read is as good as the largest.
+            Some((mantissa, exponent)) => {
+                let (sign, digits) = match exponent.as_bytes().first()? {
+                    b'-' => (-1, &exponent[1..]),
+                    b'+' => (1, &exponent[1..]),
+                    _ => (1, exponent),
+                };
+                if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                let size = digits.parse::<i64>().unwrap_or(i64::from(i32::MAX));
+                (mantissa, sign * size.min(i64::from(i32::MAX)))
+            }
+            None => (text, 0),
+        };
+        let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+        let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+        if whole.is_empty() || !digits(whole) || !digits(fraction) {
+            return None;
+        }
+        Some(Self {
+            negative,
+            whole: whole.as_bytes(),
+            fraction: fraction.as_bytes(),
+            exponent,
+        })
+    }
+
+    /// The value times ten to `power`, as an integer magnitude, and the
+    /// digits that fall below the units place.
+    fn shift(&self, power: u32) -> Option<(u64, impl Iterator<Item = u8>)> {
+        let digits = || self.whole.iter().chain(self.fraction).map(|b| b - b'0');
+        let len = self.whole.len() + self.fraction.len();
+        // how many of the digits stand left of the point.
+        let point = i64::try_from(self.whole.len()).ok()? + self.exponent + i64::from(power);
+        let kept = usize::try_from(point.max(0)).ok()?;
+        let mut value = 0u64;
+        for digit in digits().take(kept) {
+            value = value.checked_mul(10)?.checked_add(u64::from(digit))?;
+        }
+        // the point lies beyond the last digit: zeros fill the gap.
+        for _ in len..kept {
+            if value == 0 {
+                break;
+            }
+            value = value.checked_mul(10)?;
+        }
+        // the point lies before the first digit: zeros come first.
+        let gap = usize::try_from((-point).max(0)).ok()?;
+        let below = std::iter::repeat_n(0, gap).chain(digits().skip(kept));
+        Some((value, below))
+    }
+}
+
+/// JSON-22: the value times ten to `power`, rounded half up on the
+/// magnitude. Gives the sign and the magnitude, or `None` when the text
+/// is not a number or the result does not fit (JSON-25).
+pub(crate) fn scaled(text: &str, power: u32) -> Option<(bool, u64)> {
+    let decimal = Decimal::new(text)?;
+    let (value, mut below) = decimal.shift(power)?;
+    let up = below.next().is_some_and(|digit| digit >= 5);
+    Some((decimal.negative, value.checked_add(u64::from(up))?))
+}
+
+/// JSON-23: a value that must be whole, in any spelling.
+pub(crate) fn whole(text: &str) -> Option<(bool, u64)> {
+    let decimal = Decimal::new(text)?;
+    let (value, mut below) = decimal.shift(0)?;
+    below
+        .all(|digit| digit == 0)
+        .then_some((decimal.negative, value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(flaw: Flaw) -> String {
+        match flaw {
+            Flaw::Malformed(what) => what.into_owned(),
+            Flaw::Build(..) => panic!("not a syntax error"),
+        }
+    }
+
+    /// Read a whole document by skipping it.
+    fn check(doc: &str) -> Result<(), String> {
+        let mut json = Json::new(doc, "test");
+        json.skip().and_then(|()| json.end()).map_err(message)
+    }
+
+    #[test]
+    fn json_13_14_strict_syntax() {
+        for good in [
+            "null",
+            " true ",
+            "false",
+            "0",
+            "-0",
+            "-12.5e+3",
+            "1E-2",
+            "\"\"",
+            "\"a\\n\\u00e9\\ud83d\\ude00\\\"\"",
+            "[]",
+            "{}",
+            "[1,[2,{\"a\":[]}],\"x\"]",
+            "{\"a\":{\"b\":[null,true]},\"a\":1}",
+            "\t[\r\n1 , 2 ]\n",
+        ] {
+            assert_eq!(check(good), Ok(()), "{good}");
+        }
+        for bad in [
+            "",
+            " ",
+            "nul",
+            "True",
+            "NaN",
+            "Infinity",
+            "+1",
+            "01",
+            "1.",
+            ".5",
+            "1e",
+            "1e+",
+            "0x10",
+            "-",
+            "'a'",
+            "\"a",
+            "\"a\nb\"",
+            "\"\\x\"",
+            "\"\\u12\"",
+            "\"\\u12g4\"",
+            "[1,]",
+            "[,1]",
+            "[1 2]",
+            "[1",
+            "{\"a\":1,}",
+            "{\"a\"}",
+            "{\"a\" 1}",
+            "{a:1}",
+            "{1:1}",
+            "{\"a\":}",
+            "[1] 2",
+            "[1]]",
+            "{} {}",
+            "// c\n1",
+            "[1 /* c */]",
+        ] {
+            assert!(check(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn json_27_34_errors_give_the_position_in_the_whole_document() {
+        assert_eq!(
+            check("[1,\n  2,\n  \"é\" x]"),
+            Err("invalid test at line 3, column 7".into())
+        );
+        assert_eq!(check("{"), Err("invalid test at line 1, column 2".into()));
+        // a value set aside keeps its place in the document.
+        let mut json = Json::new("{\"a\":\n[1, true]}", "outer");
+        json.object().unwrap();
+        assert_eq!(json.key().unwrap().as_deref(), Some("a"));
+        let mut inner = json.raw().unwrap().named("inner");
+        assert_eq!(json.key().unwrap(), None);
+        json.end().unwrap();
+        inner.array().unwrap();
+        assert!(inner.element().unwrap());
+        assert_eq!(inner.unsigned().unwrap(), 1);
+        assert!(inner.element().unwrap());
+        assert_eq!(
+            message(inner.unsigned().unwrap_err()),
+            "invalid inner at line 2, column 5"
+        );
+    }
+
+    #[test]
+    fn json_20_35_strings_are_unescaped_and_borrowed_when_plain() {
+        let read = |doc: &'static str| Json::new(doc, "test").string().unwrap();
+        assert!(matches!(read("\"λ plain\""), Cow::Borrowed("λ plain")));
+        assert_eq!(
+            read(r#""a\"b\\c\/d\b\f\n\r\t""#),
+            "a\"b\\c/d\u{8}\u{c}\n\r\t"
+        );
+        assert_eq!(read(r#""\u00e9\u00E9é""#), "ééé");
+        assert_eq!(read(r#""x\ud83d\ude00y""#), "x😀y");
+        // half a pair, in either half, and a pair in the wrong order.
+        assert_eq!(read(r#""\ud83d""#), "\u{FFFD}");
+        assert_eq!(read(r#""\ude00!""#), "\u{FFFD}!");
+        assert_eq!(read(r#""\ud83d\u0041""#), "\u{FFFD}A");
+        assert_eq!(read(r#""\ude00\ud83d""#), "\u{FFFD}\u{FFFD}");
+        assert_eq!(read(r#""\u0000""#), "\0");
+    }
+
+    #[test]
+    fn json_8_18_members_are_walked_in_any_order_and_unknown_ones_skipped() {
+        let doc =
+            r#"{"skip":{"deep":[1,{"x":"}"}]},"n":7,"also":"]","list":[true,false],"none":null}"#;
+        let mut json = Json::new(doc, "test");
+        let (mut n, mut list, mut none) = (0, Vec::new(), false);
+        json.object().unwrap();
+        while let Some(key) = json.key().unwrap() {
+            match &*key {
+                "n" => n = json.integer().unwrap(),
+                "list" => {
+                    json.array().unwrap();
+                    while json.element().unwrap() {
+                        list.push(json.boolean().unwrap());
+                    }
+                }
+                "none" => none = json.null().unwrap(),
+                _ => json.skip().unwrap(),
+            }
+        }
+        json.end().unwrap();
+        assert_eq!((n, list, none), (7, vec![true, false], true));
+        assert_eq!(json.offset(), doc.len());
+    }
+
+    #[test]
+    fn json_33_nesting_is_bounded_and_skipping_does_not_recurse() {
+        let nested = |depth: usize, open: &str, close: &str| {
+            format!("{}{}", open.repeat(depth), close.repeat(depth))
+        };
+        assert_eq!(check(&nested(128, "[", "]")), Ok(()));
+        assert_eq!(
+            check(&nested(128, "{\"a\":", "}").replace(":}", ":1}")),
+            Ok(())
+        );
+        let error = check(&nested(129, "[", "]")).unwrap_err();
+        assert_eq!(error, "invalid test at line 1, column 129");
+        // far past the limit: refused at once, without using the stack.
+        assert!(check(&"[".repeat(5_000_000)).is_err());
+        // wide is fine.
+        let wide = format!("[{}0]", "[[]],{\"a\":{}},".repeat(100_000));
+        assert_eq!(check(&wide), Ok(()));
+    }
+
+    #[test]
+    fn json_23_26_integers_are_written_as_integers() {
+        let integer = |doc: &'static str| Json::new(doc, "test").integer().ok();
+        let unsigned = |doc: &'static str| Json::new(doc, "test").unsigned().ok();
+        assert_eq!(integer("-9223372036854775808"), Some(i64::MIN));
+        assert_eq!(integer("9223372036854775808"), None);
+        assert_eq!(unsigned("18446744073709551615"), Some(u64::MAX));
+        assert_eq!(unsigned("18446744073709551616"), None);
+        for bad in ["1.0", "1e3", "\"12\"", "null", "true", "[1]"] {
+            assert_eq!(integer(bad), None, "{bad}");
+            assert_eq!(unsigned(bad), None, "{bad}");
+        }
+        assert_eq!(
+            (unsigned("-0"), unsigned("-1"), integer("-0")),
+            (None, None, Some(0))
+        );
+    }
+
+    #[test]
+    fn json_22_scaled_conversion_is_exact_and_rounds_half_up() {
+        for (text, power, expected) in [
+            ("1.2346", 3, Some(1235)),
+            ("0.0004", 3, Some(0)),
+            ("0.0005", 3, Some(1)),
+            ("0.00049999999999999999999999", 3, Some(0)),
+            ("1700000000123456.001", 3, Some(1_700_000_000_123_456_001)),
+            (
+                "1.700000000123456004e15",
+                3,
+                Some(1_700_000_000_123_456_004),
+            ),
+            ("18446744073709551.615", 3, Some(u64::MAX)),
+            ("18446744073709551.6155", 3, None),
+            ("18446744073709551616", 3, None),
+            ("18446744073709551615", 0, Some(u64::MAX)),
+            ("18446744073709551615.5", 0, None),
+            ("1e200", 3, None),
+            ("1e99999999999999999999", 0, None),
+            ("0e99999999999999999999", 0, Some(0)),
+            ("0.000e400", 6, Some(0)),
+            ("1e-200", 3, Some(0)),
+            ("1e-99999999999999999999", 0, Some(0)),
+            ("5e-1", 0, Some(1)),
+            ("4.9e-1", 0, Some(0)),
+            ("12", 9, Some(12_000_000_000)),
+            ("0012.50", 1, Some(125)),
+            ("2E3", 0, Some(2000)),
+            ("1.5e+1", 0, Some(15)),
+            ("12345e-2", 0, Some(123)),
+            ("12355e-2", 1, Some(1236)),
+        ] {
+            assert_eq!(
+                scaled(text, power).map(|(_, value)| value),
+                expected,
+                "{text} e{power}"
+            );
+        }
+        assert_eq!(scaled("-1.5", 0), Some((true, 2)));
+        assert_eq!(scaled("-0", 0), Some((true, 0)));
+        for bad in [
+            "", "-", "abc", "1e", "1e+", "1.2.3", "\"12\"", "1 ", "+1", "١",
+        ] {
+            assert_eq!(scaled(bad, 0), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn json_23_whole_numbers_in_any_spelling() {
+        for (text, expected) in [
+            ("1024", Some(1024)),
+            ("1024.0", Some(1024)),
+            ("2e3", Some(2000)),
+            ("1.5e1", Some(15)),
+            ("1500e-2", Some(15)),
+            ("0.0", Some(0)),
+            ("1.25", None),
+            ("1.00001", None),
+            ("1e-200", None),
+            ("15e-1", None),
+            ("1e200", None),
+        ] {
+            assert_eq!(whole(text).map(|(_, value)| value), expected, "{text}");
+        }
+        assert_eq!(whole("-3.0"), Some((true, 3)));
+    }
+}

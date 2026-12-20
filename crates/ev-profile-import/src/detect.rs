@@ -2,6 +2,8 @@
 //! its error is final (DETECT-3). Rules are in
 //! docs/spec/import-detect.md.
 
+use crate::error::Flaw;
+use crate::json::{Json, Kind};
 use crate::{Format, ImportError, folded, perf, pprof, sample};
 
 /// DETECT-15, DETECT-16: the extension of a file name, lowercased, with
@@ -51,6 +53,16 @@ pub(crate) fn detect<'a>(name: &str, bytes: &'a [u8]) -> Result<(Format, &'a [u8
     }
     // DETECT-27
     let text = std::str::from_utf8(payload).map_err(|_| ImportError::NotText)?;
+    match payload[0] {
+        // DETECT-25
+        b'<' => return Ok((Format::Instruments, payload)),
+        // DETECT-26
+        b'{' | b'[' => {
+            let format = json(text).map_err(|flaw| flaw.tag("json"))?;
+            return Ok((format, payload));
+        }
+        _ => {}
+    }
     // DETECT-28 to DETECT-30, in this order.
     let sniffed = if sample::looks_like(text) {
         Format::Sample
@@ -63,6 +75,79 @@ pub(crate) fn detect<'a>(name: &str, bytes: &'a [u8]) -> Result<(Format, &'a [u8
     };
     Ok((sniffed, payload))
 }
+
+/// Which JSON format a document is, from the members of its outer
+/// object (JSON-4 to JSON-12, JSON-36). An object is checked for syntax
+/// to its end (JSON-15).
+fn json(text: &str) -> Result<Format, Flaw> {
+    let mut json = Json::new(text, "profile JSON");
+    if json.peek()? == Kind::Array {
+        return Ok(Format::ChromeTrace);
+    }
+    let mut seen = [false; NAMES.len()];
+    json.object()?;
+    while let Some(key) = json.key()? {
+        // JSON-6: a member that is null is absent.
+        let present = !json.null()?;
+        if present {
+            json.skip()?;
+        }
+        if let Some(i) = NAMES.iter().position(|&name| name == key) {
+            seen[i] = present;
+        }
+    }
+    json.end()?;
+    let [
+        events,
+        nodes,
+        head,
+        profiles,
+        shared,
+        meta,
+        threads,
+        schema,
+        snapshot,
+    ] = seen;
+    // JSON-9
+    Ok(if events {
+        Format::ChromeTrace
+    } else if nodes && !snapshot {
+        Format::CpuProfile
+    } else if meta && threads {
+        Format::Firefox
+    } else if profiles || schema || (shared && !meta) {
+        Format::Speedscope
+    } else if snapshot {
+        return Err("a V8 heap snapshot holds no samples of time. Record a CPU profile".into());
+    } else if head {
+        // JSON-11
+        return Err(
+            "a CPU profile in the legacy layout, or a sampling heap profile. \
+             Export a .cpuprofile that has nodes and samples"
+                .into(),
+        );
+    } else {
+        // JSON-12
+        return Err(
+            "expected Chrome traceEvents, an event array, a .cpuprofile with nodes, \
+             speedscope or processed Firefox JSON"
+                .into(),
+        );
+    })
+}
+
+/// JSON-5, JSON-36: the member names that say what a document is.
+const NAMES: [&str; 9] = [
+    "traceEvents",
+    "nodes",
+    "head",
+    "profiles",
+    "shared",
+    "meta",
+    "threads",
+    "$schema",
+    "snapshot",
+];
 
 #[cfg(test)]
 mod tests {
@@ -152,5 +237,77 @@ mod tests {
             detect("capture", &[0x0a, 1, 0]),
             Err(ImportError::Unrecognized)
         ));
+    }
+
+    #[test]
+    fn detect_25_26_a_first_byte_sends_to_xml_or_json() {
+        assert_eq!(
+            detect("capture", b" \n<?xml?>").unwrap().0,
+            Format::Instruments
+        );
+        assert_eq!(detect("x.json", b"[]").unwrap().0, Format::ChromeTrace);
+        // DETECT-24: the extension says nothing.
+        assert_eq!(detect("x.xml", b"[1").unwrap().0, Format::ChromeTrace);
+    }
+
+    #[test]
+    fn json_4_to_12_36_the_outer_members_choose_the_decoder() {
+        let chosen = |doc: &str| match detect("capture", doc.as_bytes()) {
+            Ok((format, _)) => Ok(format),
+            Err(error) => Err(error.to_string()),
+        };
+        for (doc, format) in [
+            ("[]", Format::ChromeTrace),
+            (
+                r#"{"displayTimeUnit":"ns","traceEvents":[]}"#,
+                Format::ChromeTrace,
+            ),
+            (r#"{"nodes":[],"traceEvents":[]}"#, Format::ChromeTrace),
+            (r#"{"traceEvents":null,"nodes":[]}"#, Format::CpuProfile),
+            (r#"{"nodes":[],"meta":{},"threads":[]}"#, Format::CpuProfile),
+            (r#"{"head":{},"nodes":7}"#, Format::CpuProfile),
+            (
+                r#"{"meta":{},"threads":[],"shared":{},"profiles":[]}"#,
+                Format::Firefox,
+            ),
+            (r#"{"threads":[],"profiles":[]}"#, Format::Speedscope),
+            (r#"{"shared":{"frames":[]}}"#, Format::Speedscope),
+            (r#"{"$schema":"x"}"#, Format::Speedscope),
+            // JSON-37: the last of a repeated member counts.
+            (r#"{"nodes":null,"nodes":[]}"#, Format::CpuProfile),
+            (
+                r#"{"nodes":[],"nodes":null,"profiles":[]}"#,
+                Format::Speedscope,
+            ),
+        ] {
+            assert_eq!(chosen(doc), Ok(format), "{doc}");
+        }
+        for (doc, part) in [
+            ("{}", "json: expected Chrome traceEvents, an event array"),
+            (r#"{"meta":{}}"#, "json: expected Chrome traceEvents"),
+            (
+                r#"{"meta":{},"shared":{}}"#,
+                "json: expected Chrome traceEvents",
+            ),
+            (r#"{"Nodes":[]}"#, "json: expected Chrome traceEvents"),
+            (
+                r#"{"head":{}}"#,
+                "legacy layout, or a sampling heap profile",
+            ),
+            (r#"{"snapshot":{},"nodes":[1,2]}"#, "heap snapshot"),
+            // JSON-15: an object is checked to its end before a decoder runs.
+            ("{", "json: invalid profile JSON at line 1, column 2"),
+            (
+                "{\"traceEvents\":[],\n\"x\":[1,]}",
+                "json: invalid profile JSON at line 2, column 8",
+            ),
+            (
+                r#"{"traceEvents":[]} {}"#,
+                "invalid profile JSON at line 1, column 20",
+            ),
+        ] {
+            let error = chosen(doc).unwrap_err();
+            assert!(error.contains(part), "{doc}: {error}");
+        }
     }
 }
