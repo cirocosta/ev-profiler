@@ -194,6 +194,12 @@ fn draw(bars: &[Bar], shown: &Range<u64>, width: u32, out: &mut Vec<Drawn>) -> u
             i += 1;
             continue;
         }
+        // the rest also rounds to the last edge. there is no next
+        // column, and at the maximum width its index would overflow.
+        if left == width {
+            hidden += bars.len() - i;
+            break;
+        }
         // the bar ends before the next edge, and so does every bar up
         // to the first that reaches it: they share the fate of this one.
         // offsets and ends ascend, so that bar is found by bisection.
@@ -263,6 +269,15 @@ mod tests {
         assert_eq!(drawn(&bars, 0..1000, 100), (vec![(0, 0, 100, 0)], 2));
         assert_eq!(drawn(&bars, 0..1000, 0), (vec![], 3));
         assert_eq!(drawn(&[], 0..1000, 100), (vec![], 0));
+    }
+
+    #[test]
+    fn a_hidden_tail_at_the_last_edge_needs_no_next_column() {
+        let end = u64::MAX;
+        let bars = [bar(0, end - 3), bar(end - 2, end - 1), bar(end - 1, end)];
+        for width in [1, 800, u32::MAX] {
+            assert_eq!(drawn(&bars, 0..end, width), (vec![(0, 0, width, 0)], 2));
+        }
     }
 
     struct Random(u64);

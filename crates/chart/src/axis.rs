@@ -133,11 +133,12 @@ pub fn edge(shown: &Range<u64>, width: u32, unit: u64) -> u32 {
 
 /// the first unit whose pixel edge is at or right of `edge`,
 /// the inverse of [`edge`]. Past the last edge it is the range's end.
+/// Without a column or a positive span it is the range's start.
 pub fn unit_of(shown: &Range<u64>, width: u32, edge: u32) -> u64 {
-    let span = u128::from(shown.end - shown.start).max(1);
-    if width == 0 {
+    if width == 0 || shown.end <= shown.start {
         return shown.start;
     }
+    let span = u128::from(shown.end - shown.start);
     // the smallest offset with (offset * 2w + span) / 2span >= edge.
     let wanted = (u128::from(edge) * 2 * span).saturating_sub(span);
     let offset = wanted.div_ceil(2 * u128::from(width)).min(span);
@@ -395,6 +396,18 @@ mod tests {
         assert_eq!(unit_at(&range, -3.0), 100);
         assert_eq!(unit_at(&range, 7.0), 200);
         assert_eq!(unit_at(&(5..5), 0.5), 5);
+    }
+
+    #[test]
+    fn empty_and_reversed_axes_have_no_next_unit() {
+        let reversed = Range { start: 9, end: 3 };
+        for shown in [u64::MAX..u64::MAX, 11..11, reversed] {
+            for width in [0, 1, u32::MAX] {
+                for column in [0, 1, width] {
+                    assert_eq!(unit_of(&shown, width, column), shown.start);
+                }
+            }
+        }
     }
 
     #[test]
