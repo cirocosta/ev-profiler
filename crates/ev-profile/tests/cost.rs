@@ -326,4 +326,13 @@ fn cost_2_nothing_selected_costs_nothing_whatever_came_before() {
     assert_eq!((kept.total(), kept.samples()), (0, 0));
     assert_eq!(kept.functions(), []);
     assert_eq!(kept.children(PathId::ROOT), []);
+
+    // A broad range can also have no cost after filtering.
+    let asked = Asked {
+        windows: only(0..recording.ticks),
+        ..asked
+    };
+    kept.rebuild(&select(&recording, &asked));
+    assert!(kept.unfiltered().samples >= recording.profile.path_count() / 2);
+    assert_eq!(read(&recording, &kept), count(&recording, &asked));
 }

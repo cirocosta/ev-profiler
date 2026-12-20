@@ -116,8 +116,8 @@ impl Costs {
         }
         // COST-2: a child's id is above its parent's, so going down the
         // ids meets every child before its parent.
-        if self.unfiltered.samples >= n / 2 {
-            // most paths have a cost: every path is asked.
+        if self.samples >= n / 2 {
+            // Many retained samples can make a walk over every path cheaper.
             for index in (1..n).rev() {
                 self.climb(profile, index);
             }
