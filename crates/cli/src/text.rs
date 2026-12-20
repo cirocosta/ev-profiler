@@ -126,20 +126,59 @@ impl Table {
     }
 }
 
-/// Keep the source visible even when several functions share a module and name.
-pub fn place(function: &Function<'_>) -> Option<String> {
-    let file = function
-        .file
-        .rsplit(['/', '\\'])
-        .find(|part| !part.is_empty());
-    let Some(file) = file else {
+fn parts(path: &str) -> impl Iterator<Item = &str> {
+    path.rsplit(['/', '\\']).filter(|part| !part.is_empty())
+}
+
+/// Only visible rows compete for a label. In reversed path order, the
+/// longest shared suffix of each path is with one of its two neighbours.
+pub fn places<'a>(list: &'a Functions<'_>) -> impl Iterator<Item = Option<String>> + 'a {
+    let rows = &list.rows;
+    let at = |i: usize| rows[i].function;
+    let key = |f: Function<'a>| (f.name, f.module, f.line);
+    let mut order: Vec<_> = (0..rows.len()).collect();
+    order.sort_unstable_by(|&a, &b| {
+        let (a, b) = (at(a), at(b));
+        key(a)
+            .cmp(&key(b))
+            .then_with(|| parts(a.file).cmp(parts(b.file)))
+    });
+    let mut parents = vec![0; rows.len()];
+    for pair in order.windows(2) {
+        let (i, j) = (pair[0], pair[1]);
+        let (a, b) = (at(i), at(j));
+        if key(a) == key(b) && a.file != b.file {
+            let same = parts(a.file)
+                .zip(parts(b.file))
+                .take_while(|(x, y)| x == y)
+                .count();
+            parents[i] = parents[i].max(same);
+            parents[j] = parents[j].max(same);
+        }
+    }
+    rows.iter()
+        .zip(parents)
+        .map(|(row, n)| place(&row.function, n))
+}
+
+fn place(function: &Function<'_>, parents: usize) -> Option<String> {
+    let mut path = parts(function.file);
+    let Some(file) = path.next() else {
         return (!function.module.is_empty()).then(|| function.module.to_owned());
     };
-    let mut place = if function.module.is_empty() {
-        file.to_owned()
-    } else {
-        format!("{} {file}", function.module)
-    };
+    let mut place = String::with_capacity(function.module.len() + 1 + file.len());
+    if !function.module.is_empty() {
+        place.push_str(function.module);
+        place.push(' ');
+    }
+    if parents > 0 {
+        let directories: Vec<_> = path.take(parents).collect();
+        for directory in directories.into_iter().rev() {
+            place.push_str(directory);
+            place.push('/');
+        }
+    }
+    place.push_str(file);
     if function.line != 0 {
         let _ = write!(place, ":{}", function.line);
     }
@@ -148,7 +187,11 @@ pub fn place(function: &Function<'_>) -> Option<String> {
 
 /// a name and, when it is known, where the function lives.
 fn function(function: &Function<'_>) -> String {
-    match place(function) {
+    located(function, place(function, 0))
+}
+
+fn located(function: &Function<'_>, place: Option<String>) -> String {
+    match place {
         Some(place) => format!("{}  {}", sanitize(function.name), sanitize(&place)),
         None => sanitize(function.name),
     }
@@ -491,13 +534,13 @@ pub fn functions(out: &mut String, list: &Functions<'_>, selected: &SelectionSum
         list.count
     );
     let mut table = Table::new(&[true; 4], &["own", "own%", "total", "total%", "function"]);
-    for row in &list.rows {
+    for (row, place) in list.rows.iter().zip(places(list)) {
         table.row(vec![
             weight(selected.unit, row.own),
             share(row.own, selected.weight),
             weight(selected.unit, row.total),
             share(row.total, selected.weight),
-            function(&row.function),
+            located(&row.function, place),
         ]);
     }
     table.render(out);
@@ -833,12 +876,15 @@ mod tests {
     #[test]
     fn a_function_says_where_it_lives() {
         let at = |module, file, line| {
-            place(&Function {
-                name: "f",
-                module,
-                file,
-                line,
-            })
+            place(
+                &Function {
+                    name: "f",
+                    module,
+                    file,
+                    line,
+                },
+                0,
+            )
         };
         assert_eq!(at("libc.so.6", "", 3).as_deref(), Some("libc.so.6"));
         assert_eq!(at("ui", "src/core.rs", 3).as_deref(), Some("ui core.rs:3"));
@@ -852,6 +898,48 @@ mod tests {
         assert_eq!(at("", "node:fs", 7).as_deref(), Some("node:fs:7"));
         assert_eq!(at("", "dir/", 1).as_deref(), Some("dir:1"));
         assert_eq!(at("", "", 9), None);
+    }
+
+    #[test]
+    fn only_colliding_rows_show_their_shortest_distinguishing_suffix() {
+        let row = |file, line| evp_query::FunctionRow {
+            function: Function {
+                name: "push",
+                module: "ui",
+                file,
+                line,
+            },
+            own: 1,
+            total: 1,
+        };
+        let mut list = Functions {
+            count: 5,
+            sort: Sort::Own,
+            rows: vec![
+                row("/checkout/a/src/mod.rs", 0),
+                row("src/mod.rs", 7),
+                row("/checkout/cache.rs", 0),
+            ],
+        };
+        assert_eq!(places(&list).next().unwrap().as_deref(), Some("ui mod.rs"));
+        list.rows.push(row(r"C:\checkout\b\src\mod.rs", 0));
+        list.rows.push(row("/checkout/c/mod.rs", 0));
+        assert_eq!(
+            places(&list).flatten().collect::<Vec<_>>(),
+            [
+                "ui a/src/mod.rs",
+                "ui mod.rs:7",
+                "ui cache.rs",
+                "ui b/src/mod.rs",
+                "ui c/mod.rs"
+            ]
+        );
+
+        list.rows = vec![row("mod.rs", 0), row("a/mod.rs", 0)];
+        assert_eq!(
+            places(&list).flatten().collect::<Vec<_>>(),
+            ["ui mod.rs", "ui a/mod.rs"]
+        );
     }
 
     #[test]

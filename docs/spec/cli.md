@@ -353,8 +353,13 @@ function is the name and, after two spaces, where it lives. Show the
 module and source separated by a space (`workload main.go:16`). Omit
 either part when absent. The source is the last nonempty path component
 (split on `/` or `\`), followed by `:LINE` when the start line is known.
-A line without a file is omitted. JSON retains the full path. DIFF-3
-still matches functions by name and module.
+A line without a file is omitted. In the function tables of `summary`,
+`top` and Markdown reports, extend matching basenames with just enough
+parent directories to distinguish visible rows with the same function
+name, module and start line. For example, `a/src/mod.rs` and `b/src/mod.rs`
+need two parents. Rows beyond the limit have no effect. Equivalent paths
+can remain identical. Trees, callers and stacks keep the basename.
+JSON retains the full path. DIFF-3 still matches functions by name and module.
 
 The heading names the order and says how many rows of how many are
 shown. `summary` always orders by own cost and lists functions with own
