@@ -1,0 +1,17 @@
+[package]
+name = "ev-profile-import"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "profile import: one decoder per format, detection, gzip"
+
+[lib]
+doctest = false
+
+[dependencies]
+ev-profile.workspace = true
+flate2 = "1"
+rustc-demangle = "0.1"
+
+[lints]
+workspace = true

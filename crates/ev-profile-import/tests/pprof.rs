@@ -1,0 +1,471 @@
+//! pprof messages built by hand. Rule ids are from
+//! docs/spec/import-pprof.md.
+// fixtures name a profile and tracks with one letter.
+#![allow(clippy::many_single_char_names)]
+
+use ev_profile::{Costs, Kind, Profile, Selection, Unit};
+use ev_profile_import::{Format, ImportError, Limits, decode_as};
+
+/// A protobuf writer for the tests.
+#[derive(Default, Clone)]
+struct Message(Vec<u8>);
+
+impl Message {
+    fn raw(mut self, mut n: u64) -> Self {
+        loop {
+            let byte = (n & 0x7f) as u8;
+            n >>= 7;
+            if n == 0 {
+                self.0.push(byte);
+                return self;
+            }
+            self.0.push(byte | 0x80);
+        }
+    }
+
+    fn number(self, field: u64, n: u64) -> Self {
+        self.raw(field << 3).raw(n)
+    }
+
+    #[allow(clippy::cast_sign_loss)]
+    fn signed(self, field: u64, n: i64) -> Self {
+        self.number(field, n as u64)
+    }
+
+    fn bytes(self, field: u64, bytes: &[u8]) -> Self {
+        let mut out = self.raw(field << 3 | 2).raw(bytes.len() as u64);
+        out.0.extend_from_slice(bytes);
+        out
+    }
+
+    fn message(self, field: u64, message: &Message) -> Self {
+        self.bytes(field, &message.0)
+    }
+
+    fn packed(self, field: u64, numbers: &[u64]) -> Self {
+        let body = numbers.iter().fold(Message::default(), |m, &n| m.raw(n));
+        self.bytes(field, &body.0)
+    }
+}
+
+fn value_type(kind: u64, unit: u64) -> Message {
+    Message::default().number(1, kind).number(2, unit)
+}
+
+fn sample(locations: &[u64], values: &[u64]) -> Message {
+    Message::default().packed(1, locations).packed(2, values)
+}
+
+fn function(id: u64, name: u64, file: u64, start_line: u64) -> Message {
+    Message::default()
+        .number(1, id)
+        .number(2, name)
+        .number(4, file)
+        .number(5, start_line)
+}
+
+fn location(id: u64, mapping: u64, address: u64, functions: &[u64]) -> Message {
+    let head = Message::default()
+        .number(1, id)
+        .number(2, mapping)
+        .number(3, address);
+    functions.iter().fold(head, |m, &f| {
+        m.message(4, &Message::default().number(1, f).number(2, 99))
+    })
+}
+
+const STRINGS: [&str; 12] = [
+    "",
+    "samples",
+    "count",
+    "cpu",
+    "nanoseconds",
+    "main.main",
+    "main.work",
+    "main.inlined",
+    "/src/app/main.go",
+    "/usr/local/bin/app",
+    "alloc_space",
+    "bytes",
+];
+
+fn strings(m: Message) -> Message {
+    STRINGS.iter().fold(m, |m, s| m.bytes(6, s.as_bytes()))
+}
+
+/// main.main > main.work > main.inlined, where the last two share one
+/// location because the compiler inlined the callee.
+fn cpu() -> Message {
+    let m = Message::default()
+        .message(1, &value_type(1, 2))
+        .message(1, &value_type(3, 4))
+        .message(2, &sample(&[2, 1], &[3, 30_000_000]))
+        .message(2, &sample(&[1], &[1, 10_000_000]))
+        .message(3, &Message::default().number(1, 1).number(5, 9))
+        .message(4, &location(1, 1, 0x1000, &[1]))
+        .message(4, &location(2, 1, 0x2000, &[3, 2]))
+        .message(5, &function(1, 5, 8, 10))
+        .message(5, &function(2, 6, 8, 20))
+        .message(5, &function(3, 7, 8, 30));
+    strings(m)
+        .signed(10, 2_500_000_000)
+        .message(11, &value_type(3, 4))
+        .signed(12, 10_000_000)
+}
+
+fn read(m: &Message) -> Result<Profile, ImportError> {
+    decode_as(Format::Pprof, &m.0, Limits::default())
+}
+
+fn flaw(m: &Message) -> String {
+    match read(m).unwrap_err() {
+        ImportError::Malformed {
+            format: "pprof",
+            what,
+        } => what.into_owned(),
+        other => panic!("{other}"),
+    }
+}
+
+fn names(p: &Profile, path: ev_profile::PathId) -> Vec<&str> {
+    p.frames(path).iter().map(|&s| &*p.symbol(s).name).collect()
+}
+
+#[test]
+fn pprof_9_10_11_each_sample_type_is_an_aggregate_track() {
+    let p = read(&cpu()).unwrap();
+    assert_eq!(p.format(), "pprof");
+    let [samples, cpu] = p.tracks() else { panic!() };
+    assert_eq!(
+        (samples.name(), samples.kind(), samples.unit()),
+        ("samples", Kind::Aggregate, Unit::Samples)
+    );
+    assert_eq!(
+        (cpu.name(), cpu.kind(), cpu.unit()),
+        ("cpu", Kind::Aggregate, Unit::Time)
+    );
+    assert_eq!((samples.total(), cpu.total()), (4, 40_000_000));
+    assert_eq!(p.duration(), 0);
+}
+
+#[test]
+fn pprof_15_the_last_track_is_preferred_unless_the_file_names_one() {
+    let p = read(&cpu()).unwrap();
+    assert_eq!(p.track(p.preferred().unwrap()).name(), "cpu");
+    let chosen = read(&cpu().signed(14, 1)).unwrap();
+    assert_eq!(chosen.track(chosen.preferred().unwrap()).name(), "samples");
+    // a name that is no sample type changes nothing.
+    let other = read(&cpu().signed(14, 5)).unwrap();
+    assert_eq!(other.track(other.preferred().unwrap()).name(), "cpu");
+}
+
+#[test]
+fn pprof_16_17_22_paths_run_outermost_first_through_inlined_lines() {
+    let p = read(&cpu()).unwrap();
+    let track = &p.tracks()[1];
+    let [deep, shallow] = track.samples() else {
+        panic!()
+    };
+    assert_eq!(
+        names(&p, deep.path),
+        ["main.main", "main.work", "main.inlined"]
+    );
+    assert_eq!(names(&p, shallow.path), ["main.main"]);
+    assert_eq!((deep.weight, shallow.weight), (30_000_000, 10_000_000));
+    let leaf = p.symbol(p.leaf(deep.path).unwrap());
+    assert_eq!(
+        (&*leaf.module, &*leaf.file, leaf.line),
+        ("app", "/src/app/main.go", 30)
+    );
+    let costs = Costs::of(&Selection::track(&p, p.preferred().unwrap()));
+    assert_eq!(costs.total(), 40_000_000);
+    assert_eq!(costs.functions().len(), 3);
+}
+
+#[test]
+fn pprof_23_24_notes_state_the_period_and_the_duration() {
+    let p = read(&cpu()).unwrap();
+    assert_eq!(
+        p.notes(),
+        [
+            "Sampled every 10000000 nanoseconds of cpu.",
+            "The profile covers 2.500 s."
+        ]
+    );
+}
+
+#[test]
+fn pprof_4_repeated_numbers_may_be_unpacked() {
+    let unpacked = Message::default()
+        .number(1, 2)
+        .number(1, 1)
+        .number(2, 3)
+        .number(2, 30_000_000);
+    let m = Message::default()
+        .message(1, &value_type(1, 2))
+        .message(1, &value_type(3, 4))
+        .message(2, &unpacked)
+        .message(4, &location(1, 0, 0x1000, &[1]))
+        .message(4, &location(2, 0, 0x2000, &[3, 2]))
+        .message(5, &function(1, 5, 8, 10))
+        .message(5, &function(2, 6, 8, 20))
+        .message(5, &function(3, 7, 8, 30));
+    let p = read(&strings(m)).unwrap();
+    let sample = p.tracks()[1].samples()[0];
+    assert_eq!(
+        names(&p, sample.path),
+        ["main.main", "main.work", "main.inlined"]
+    );
+    // without a mapping the module is not known.
+    assert_eq!(&*p.symbol(p.leaf(sample.path).unwrap()).module, "");
+}
+
+#[test]
+fn pprof_11_units_scale_weights_and_choose_the_track_unit() {
+    let build = |kind: &str, unit: &str, value: u64| {
+        let m = Message::default()
+            .message(1, &value_type(1, 2))
+            .message(2, &sample(&[1], &[value]))
+            .message(4, &location(1, 0, 0x10, &[]))
+            .bytes(6, b"")
+            .bytes(6, kind.as_bytes())
+            .bytes(6, unit.as_bytes());
+        read(&m).map(|p| (p.tracks()[0].unit(), p.tracks()[0].total()))
+    };
+    for (kind, unit, expected) in [
+        ("cpu", "nanoseconds", (Unit::Time, 7)),
+        ("cpu", "Microseconds", (Unit::Time, 7_000)),
+        ("delay", "ms", (Unit::Time, 7_000_000)),
+        ("wall", "seconds", (Unit::Time, 7_000_000_000)),
+        ("inuse_space", "bytes", (Unit::Bytes, 7)),
+        ("space", "kilobytes", (Unit::Bytes, 7 << 10)),
+        ("space", "MB", (Unit::Bytes, 7 << 20)),
+        ("samples", "count", (Unit::Samples, 7)),
+        ("alloc_objects", "count", (Unit::Count, 7)),
+        ("contentions", "", (Unit::Count, 7)),
+        ("goroutine", "goroutines", (Unit::Count, 7)),
+    ] {
+        assert_eq!(build(kind, unit, 7).unwrap(), expected, "{kind} {unit}");
+    }
+    assert!(matches!(
+        build("wall", "seconds", u64::MAX / 2),
+        Err(ImportError::Malformed { .. })
+    ));
+}
+
+#[test]
+fn pprof_9_an_unnamed_sample_type_is_numbered() {
+    let m = Message::default()
+        .message(1, &value_type(0, 0))
+        .message(2, &sample(&[1], &[1]))
+        .message(4, &location(1, 0, 0x10, &[]))
+        .bytes(6, b"");
+    let p = read(&m).unwrap();
+    assert_eq!(p.tracks()[0].name(), "value 1");
+}
+
+#[test]
+#[allow(clippy::cast_sign_loss)]
+fn pprof_13_14_zero_and_negative_values_add_nothing() {
+    let m = Message::default()
+        .message(1, &value_type(1, 2))
+        .message(1, &value_type(3, 4))
+        .message(1, &value_type(10, 11))
+        .message(2, &sample(&[1], &[0, 5, 0]))
+        .message(2, &sample(&[1], &[-3i64 as u64, 0, 0]))
+        .message(2, &sample(&[1], &[2, -9i64 as u64, 0]))
+        .message(4, &location(1, 0, 0x10, &[1]))
+        .message(5, &function(1, 5, 8, 10));
+    let p = read(&strings(m)).unwrap();
+    // PPROF-14: alloc_space received nothing and is gone.
+    let totals: Vec<_> = p.tracks().iter().map(|t| (t.name(), t.total())).collect();
+    assert_eq!(totals, [("samples", 2), ("cpu", 5)]);
+    assert_eq!(
+        p.notes(),
+        ["Skipped 2 negative values. This may be a difference of two profiles."]
+    );
+    // the preferred track was the dropped one.
+    assert_eq!(p.preferred(), None);
+
+    let empty = Message::default()
+        .message(1, &value_type(1, 2))
+        .message(2, &sample(&[1], &[0]))
+        .message(4, &location(1, 0, 0x10, &[]))
+        .bytes(6, b"")
+        .bytes(6, b"samples")
+        .bytes(6, b"count");
+    assert!(matches!(
+        read(&empty),
+        Err(ImportError::Build {
+            format: "pprof",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn pprof_19_20_unsymbolized_and_empty_stacks_still_have_a_name() {
+    let m = Message::default()
+        .message(1, &value_type(1, 2))
+        .message(2, &sample(&[7], &[1]))
+        .message(2, &sample(&[], &[2]))
+        .message(2, &sample(&[8], &[4]))
+        .message(3, &Message::default().number(1, 1).number(5, 9))
+        .message(4, &location(7, 1, 0xDEAD_BEEF, &[]))
+        // a function without any name falls back to the address too.
+        .message(4, &location(8, 0, 0x42, &[4]))
+        .message(5, &function(4, 0, 0, 0));
+    let p = read(&strings(m)).unwrap();
+    let [raw, none, unnamed] = p.tracks()[0].samples() else {
+        panic!()
+    };
+    assert_eq!(names(&p, raw.path), ["0xdeadbeef"]);
+    assert_eq!(&*p.symbol(p.leaf(raw.path).unwrap()).module, "app");
+    assert_eq!(names(&p, none.path), ["[no stack]"]);
+    assert_eq!(names(&p, unnamed.path), ["0x42"]);
+}
+
+#[test]
+fn pprof_18_ids_need_not_be_dense_but_must_be_defined_once() {
+    let sparse = Message::default()
+        .message(1, &value_type(1, 2))
+        .message(2, &sample(&[900, 5], &[1]))
+        .message(4, &location(900, 0, 0x10, &[77]))
+        .message(4, &location(5, 0, 0x20, &[u64::MAX]))
+        .message(5, &function(u64::MAX, 5, 8, 1))
+        .message(5, &function(77, 6, 8, 2));
+    let p = read(&strings(sparse.clone())).unwrap();
+    assert_eq!(
+        names(&p, p.tracks()[0].samples()[0].path),
+        ["main.main", "main.work"]
+    );
+
+    let twice = sparse.clone().message(4, &location(5, 0, 0x30, &[77]));
+    assert_eq!(flaw(&strings(twice)), "location 5 is defined twice");
+    let twice = sparse.message(5, &function(77, 5, 8, 3));
+    assert_eq!(flaw(&strings(twice)), "function 77 is defined twice");
+
+    let base = || Message::default().message(1, &value_type(1, 2));
+    let missing = base().message(2, &sample(&[3], &[1]));
+    assert_eq!(flaw(&strings(missing)), "location 3 is not defined");
+    let zero = base().message(2, &sample(&[0], &[1]));
+    assert_eq!(flaw(&strings(zero)), "location 0 is not defined");
+    let no_function = base()
+        .message(2, &sample(&[1], &[1]))
+        .message(4, &location(1, 0, 0x10, &[2]));
+    assert_eq!(flaw(&strings(no_function)), "function 2 is not defined");
+}
+
+#[test]
+fn pprof_7_8_strings_are_checked_and_decoded_leniently() {
+    let base = Message::default()
+        .message(1, &value_type(1, 2))
+        .message(2, &sample(&[1], &[1]))
+        .message(4, &location(1, 0, 0x10, &[1]));
+    let past = base.clone().message(5, &function(1, 40, 0, 0));
+    assert_eq!(flaw(&strings(past)), "string 40 is not in the string table");
+    let negative = base
+        .clone()
+        .message(5, &Message::default().number(1, 1).signed(2, -1));
+    assert_eq!(
+        flaw(&strings(negative)),
+        "string -1 is not in the string table"
+    );
+    let first = base
+        .clone()
+        .message(5, &function(1, 1, 0, 0))
+        .bytes(6, b"oops")
+        .bytes(6, b"samples");
+    assert_eq!(
+        flaw(&first),
+        "the string table does not start with an empty string"
+    );
+    let lossy = base
+        .message(5, &function(1, 3, 0, 0))
+        .bytes(6, b"")
+        .bytes(6, b"samples")
+        .bytes(6, b"count")
+        .bytes(6, b"caf\xff");
+    let p = read(&lossy).unwrap();
+    assert_eq!(names(&p, p.tracks()[0].samples()[0].path), ["caf\u{fffd}"]);
+}
+
+#[test]
+fn pprof_12_a_sample_has_one_value_per_sample_type() {
+    for values in [&[1][..], &[1, 2, 3]] {
+        let m = Message::default()
+            .message(1, &value_type(1, 2))
+            .message(1, &value_type(3, 4))
+            .message(2, &sample(&[1], values))
+            .message(4, &location(1, 0, 0x10, &[]));
+        assert_eq!(
+            flaw(&strings(m)),
+            format!("a sample has {} values for 2 sample types", values.len())
+        );
+    }
+    let none = strings(Message::default().message(2, &sample(&[], &[])));
+    assert_eq!(flaw(&none), "the profile has no sample types");
+}
+
+#[test]
+fn pprof_21_names_are_demangled_before_interning() {
+    let m = Message::default()
+        .message(1, &value_type(1, 2))
+        .message(2, &sample(&[1], &[1]))
+        .message(2, &sample(&[2], &[1]))
+        .message(4, &location(1, 0, 0x10, &[1]))
+        .message(4, &location(2, 0, 0x20, &[2]))
+        .message(5, &function(1, 3, 0, 0))
+        .message(5, &function(2, 4, 0, 0))
+        .bytes(6, b"")
+        .bytes(6, b"samples")
+        .bytes(6, b"count")
+        .bytes(6, b"_ZN3foo3bar17h0123456789abcdefE")
+        .bytes(6, b"_ZN3foo3bar17hfedcba9876543210E");
+    let p = read(&m).unwrap();
+    assert_eq!(p.symbols().len(), 1);
+    assert_eq!(&*p.symbols()[0].name, "foo::bar");
+    let costs = Costs::of(&Selection::track(&p, p.preferred().unwrap()));
+    assert_eq!(costs.function(p.symbol_ids().next().unwrap()).own, 2);
+}
+
+#[test]
+fn pprof_25_labels_are_counted_and_not_used() {
+    let label = Message::default().number(1, 3).number(2, 5);
+    let m = Message::default()
+        .message(1, &value_type(1, 2))
+        .message(2, &sample(&[1], &[1]).message(3, &label).message(3, &label))
+        .message(2, &sample(&[1], &[1]))
+        .message(4, &location(1, 0, 0x10, &[]));
+    let p = read(&strings(m)).unwrap();
+    assert_eq!(p.notes(), ["1 samples carry labels. Labels are not used."]);
+}
+
+#[test]
+fn pprof_5_6_wrong_wire_types_and_truncation_are_errors() {
+    let wrong = strings(Message::default().number(1, 7));
+    assert!(matches!(read(&wrong), Err(ImportError::Malformed { .. })));
+    let whole = cpu().0;
+    assert!(decode_as(Format::Pprof, &whole, Limits::default()).is_ok());
+    let mut failures = 0;
+    for cut in 0..whole.len() {
+        // a cut at a field boundary can still parse. it must not panic.
+        failures +=
+            usize::from(decode_as(Format::Pprof, &whole[..cut], Limits::default()).is_err());
+    }
+    assert!(
+        failures > whole.len() * 9 / 10,
+        "{failures} of {}",
+        whole.len()
+    );
+}
+
+#[test]
+fn pprof_26_the_models_limits_apply() {
+    let limits = Limits {
+        symbols: 2,
+        ..Limits::default()
+    };
+    let error = decode_as(Format::Pprof, &cpu().0, limits).unwrap_err();
+    assert_eq!(error.to_string(), "pprof: the recording exceeds 2 symbols");
+}

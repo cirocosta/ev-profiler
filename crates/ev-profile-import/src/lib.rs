@@ -1,0 +1,96 @@
+//! Read a recording in any supported format into a profile.
+//!
+//! [`open`] reads a path and [`decode`] reads bytes. Both remove one
+//! layer of gzip, find the format and run its decoder. Each format has a
+//! behavior spec in `docs/spec/import-*.md`. Tests cite its rules by id.
+
+mod demangle;
+mod detect;
+mod error;
+mod pprof;
+mod proto;
+mod source;
+
+pub use error::{ImportError, PERF_EXPORT};
+pub use ev_profile::Limits;
+pub use source::MAX_BYTES;
+
+use ev_profile::Profile;
+use std::path::Path;
+
+/// The formats that can be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Format {
+    /// The profile message of Go's `runtime/pprof` and of the pprof tool.
+    Pprof,
+}
+
+impl Format {
+    pub const ALL: [Self; 1] = [Self::Pprof];
+
+    /// The name a profile reports as its format, and the name a caller
+    /// uses to ask for it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pprof => pprof::FORMAT,
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|format| format.name() == name)
+    }
+}
+
+/// How to read a recording.
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    /// What the profile may hold.
+    pub limits: Limits,
+    /// DETECT-7, DETECT-11: the bound on input bytes, before and after
+    /// decompression.
+    pub max_bytes: u64,
+    /// DETECT-33: read the input as this format, whatever it looks like.
+    pub format: Option<Format>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            limits: Limits::default(),
+            max_bytes: MAX_BYTES,
+            format: None,
+        }
+    }
+}
+
+/// Read the recording at `path`.
+pub fn open(path: &Path, options: &Options) -> Result<Profile, ImportError> {
+    let bytes = source::read_path(path, options.max_bytes)?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    payload(&name, &bytes, options)
+}
+
+/// Read a recording that is already in memory. `name` is the file name
+/// it came from, or an empty string; only its extension is used.
+pub fn decode(name: &str, bytes: &[u8], options: &Options) -> Result<Profile, ImportError> {
+    let bytes = source::read(bytes, options.max_bytes)?;
+    payload(name, &bytes, options)
+}
+
+fn payload(name: &str, bytes: &[u8], options: &Options) -> Result<Profile, ImportError> {
+    let bytes = detect::strip_bom(bytes);
+    let (format, bytes) = match options.format {
+        Some(format) => (format, bytes),
+        None => detect::detect(name, bytes)?,
+    };
+    decode_as(format, bytes, options.limits)
+}
+
+/// Read bytes that are known to be in `format`. The bytes are the
+/// content itself: not compressed, and without a byte order mark.
+pub fn decode_as(format: Format, bytes: &[u8], limits: Limits) -> Result<Profile, ImportError> {
+    match format {
+        Format::Pprof => pprof::read(bytes, limits),
+    }
+    .map_err(|flaw| flaw.tag(format.name()))
+}
