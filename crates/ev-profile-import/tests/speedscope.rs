@@ -3,8 +3,8 @@
 // fixtures name a profile and tracks with one letter.
 #![allow(clippy::many_single_char_names)]
 
-use ev_profile::{BuildError, Kind, Limit, PathId, Profile, Track, TrackId, Unit};
 use ev_profile_import::{Format, ImportError, Limits, Options, decode, decode_as};
+use evp_model::{BuildError, Kind, Limit, PathId, Profile, Track, TrackId, Unit};
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
@@ -1310,7 +1310,7 @@ fn speedscope_29_30_stretches_and_calls_of_no_width() {
     // one mark for each call of no width, in the order they opened.
     assert_eq!(marks(&p, t), [(0, "a"), (0, "b"), (7, "a")]);
     // SPEEDSCOPE-29: a call with a width is a span.
-    let spans: Vec<_> = t.spans().iter().map(ev_profile::Span::range).collect();
+    let spans: Vec<_> = t.spans().iter().map(evp_model::Span::range).collect();
     assert_eq!(spans, [3..6, 3..6]);
     assert_eq!((p.origin(), p.duration()), (2, 8));
     // a track of marks alone is kept.

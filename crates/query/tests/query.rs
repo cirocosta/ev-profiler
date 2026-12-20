@@ -1,0 +1,845 @@
+//! Picking a selection and the answers that are printed. Rule ids are
+//! from docs/spec/cli.md and docs/spec/model.md.
+// fixtures name a builder, tracks, a profile and symbols with one letter.
+#![allow(clippy::many_single_char_names)]
+
+use evp_analysis::{Cost, Costs, SelectError, Sort};
+use evp_model::{Builder, Kind, Profile, SymbolRef, TrackSpec, Unit};
+use evp_query::RowLimit;
+use evp_query::{
+    AskedRange, ClockFor, Cut, DiffError, DiffSort, Omitted, Pick, PickError, Picked, Recording,
+    SelectionSummary, Side, Status, Tracks, callers, default_track, diff, folded, functions, pick,
+    share_change, tree,
+};
+
+fn track(name: &str, kind: Kind, unit: Unit) -> TrackSpec<'_> {
+    TrackSpec::new(name, kind, unit)
+}
+
+/// Stacks as `a;b;c` with a weight, on one aggregate track.
+fn stacks(lines: &[(&str, u64)]) -> Profile {
+    let mut b = Builder::new("test");
+    let t = b
+        .track(track("all", Kind::Aggregate, Unit::Samples))
+        .unwrap();
+    for &(stack, weight) in lines {
+        let mut path = evp_model::PathId::ROOT;
+        for frame in stack.split(';') {
+            let (name, module) = frame.split_once('@').unwrap_or((frame, ""));
+            let symbol = b.symbol(SymbolRef::new(name).module(module)).unwrap();
+            path = b.push(path, symbol).unwrap();
+        }
+        b.add(t, weight, path).unwrap();
+    }
+    b.finish().unwrap()
+}
+
+/// Two threads on a clock, a busier third of another unit, and one
+/// track without a clock.
+fn threads() -> Profile {
+    let mut b = Builder::new("test");
+    let f = b.symbol(SymbolRef::new("f")).unwrap();
+    let g = b.symbol(SymbolRef::new("g")).unwrap();
+    let pf = b.path(&[f]).unwrap();
+    let pg = b.path(&[f, g]).unwrap();
+    let one = b.track(track("one", Kind::Points, Unit::Time)).unwrap();
+    let two = b.track(track("two", Kind::Points, Unit::Time)).unwrap();
+    let heap = b
+        .track(track("heap", Kind::Aggregate, Unit::Bytes))
+        .unwrap();
+    let wall = b.track(track("wall", Kind::Intervals, Unit::Time)).unwrap();
+    b.point(one, 100, 5, pf).unwrap();
+    b.point(one, 110, 7, pg).unwrap();
+    b.point(two, 105, 3, pg).unwrap();
+    b.point(two, 120, 4, pg).unwrap();
+    b.point(two, 130, 1, pf).unwrap();
+    b.mark(two, 125, f).unwrap();
+    for _ in 0..4 {
+        b.add(heap, 64, pg).unwrap();
+    }
+    b.interval(wall, 100..104, pf).unwrap();
+    b.finish().unwrap()
+}
+
+fn numbers(picked: &Picked<'_>) -> Vec<usize> {
+    picked
+        .selection
+        .track_ids()
+        .iter()
+        .map(|id| id.index() + 1)
+        .collect()
+}
+
+fn with(tracks: Tracks) -> Pick<'static> {
+    Pick {
+        tracks,
+        ..Pick::default()
+    }
+}
+
+#[test]
+fn pick_1_to_5_tracks_by_default_by_number_and_all() {
+    let p = threads();
+    // PICK-2: the most samples. no format preference here.
+    let picked = pick(&p, &Pick::default()).unwrap();
+    assert_eq!(numbers(&picked), [3]);
+    assert!(picked.default && picked.compatible.is_empty());
+    // PICK-4: several, once each, in the order given.
+    let picked = pick(&p, &with(Tracks::Numbers(vec![2, 1, 2]))).unwrap();
+    assert_eq!(numbers(&picked), [2, 1]);
+    assert!(!picked.default);
+    // PICK-5
+    let picked = pick(&p, &with(Tracks::Numbers(vec![1]))).unwrap();
+    assert_eq!(
+        picked
+            .compatible
+            .iter()
+            .map(|id| id.index() + 1)
+            .collect::<Vec<_>>(),
+        [2]
+    );
+    // PICK-1
+    for number in [0, 5] {
+        let error = pick(&p, &with(Tracks::Numbers(vec![1, number]))).unwrap_err();
+        assert_eq!(error, PickError::Track { number, count: 4 });
+        assert_eq!(error.to_string(), format!("track {number} is not in 1..=4"));
+    }
+    // PICK-4: the model refuses tracks that do not add up.
+    let error = pick(&p, &with(Tracks::Numbers(vec![1, 3]))).unwrap_err();
+    assert_eq!(
+        error,
+        PickError::Select(SelectError::Incompatible { first: 0, other: 2 })
+    );
+    assert_eq!(
+        pick(&p, &with(Tracks::Numbers(vec![]))).unwrap_err(),
+        PickError::Select(SelectError::NoTracks)
+    );
+}
+
+#[test]
+fn pick_2_3_the_format_s_preference_wins_and_all_follows_it() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(SymbolRef::new("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let busy = b
+        .track(track("busy", Kind::Aggregate, Unit::Count))
+        .unwrap();
+    let one = b.track(track("one", Kind::Aggregate, Unit::Bytes)).unwrap();
+    let two = b.track(track("two", Kind::Aggregate, Unit::Bytes)).unwrap();
+    for _ in 0..3 {
+        b.add(busy, 1, path).unwrap();
+    }
+    b.add(one, 10, path).unwrap();
+    b.add(two, 20, path).unwrap();
+    b.prefer(two);
+    let p = b.finish().unwrap();
+    assert_eq!(
+        default_track(&p, false).map(evp_model::TrackId::index),
+        Some(2)
+    );
+    assert_eq!(numbers(&pick(&p, &Pick::default()).unwrap()), [3]);
+    let all = pick(&p, &with(Tracks::All)).unwrap();
+    assert_eq!(numbers(&all), [2, 3]);
+    assert_eq!(Costs::of(&all.selection).total(), 30);
+}
+
+#[test]
+fn pick_6_to_9_a_range_is_on_the_clock_and_needs_one() {
+    let p = threads();
+    let ranged = |(start, end), tracks| {
+        pick(
+            &p,
+            &Pick {
+                tracks,
+                range: Some(AskedRange { start, end }),
+                ..Pick::default()
+            },
+        )
+    };
+    // PICK-9: the busiest track with a clock, not the heap.
+    let picked = ranged((Some(5), None), Tracks::Default).unwrap();
+    assert_eq!(numbers(&picked), [2]);
+    // PICK-7: the end is clipped to the recording.
+    assert_eq!(*picked.selection.range(), 5..31);
+    assert_eq!(Costs::of(&picked.selection).total(), 8);
+    let picked = ranged((None, Some(6)), Tracks::All).unwrap();
+    assert_eq!(
+        (numbers(&picked), picked.selection.range().clone()),
+        (vec![1, 2], 0..6)
+    );
+    assert_eq!(Costs::of(&picked.selection).total(), 8);
+    for range in [(Some(31), None), (Some(9), Some(9)), (Some(9), Some(2))] {
+        let error = ranged(range, Tracks::Default).unwrap_err();
+        assert_eq!(error, PickError::Outside { duration: 31 }, "{range:?}");
+    }
+    // PICK-8
+    let error = ranged((None, Some(6)), Tracks::Numbers(vec![3])).unwrap_err();
+    let needs = ClockFor::Range;
+    assert_eq!(
+        error,
+        PickError::NoClock {
+            needs,
+            track: Some(3)
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "a range needs a clock. Track 3 holds weights without timestamps"
+    );
+    let flat = stacks(&[("a", 1)]);
+    let error = pick(
+        &flat,
+        &Pick {
+            range: Some(AskedRange {
+                start: None,
+                end: None,
+            }),
+            ..Pick::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error, PickError::NoClock { needs, track: None });
+}
+
+#[test]
+fn json_out_3_4_the_recording_and_the_selection_as_values() {
+    let p = threads();
+    let asked = Pick {
+        tracks: Tracks::Numbers(vec![2]),
+        range: Some(AskedRange {
+            start: Some(4),
+            end: Some(26),
+        }),
+        ignore: Some("g"),
+        ..Pick::default()
+    };
+    let picked = pick(&p, &asked).unwrap();
+    let costs = Costs::of(&picked.selection);
+    let recording = serde_json::to_value(Recording::of(&p, "run.txt")).unwrap();
+    assert_eq!(
+        recording,
+        serde_json::json!({
+            "path": "run.txt", "format": "test", "origin_ns": "100", "duration_ns": 31,
+            "functions": 2, "preferred": null, "notes": [],
+            "tracks": [
+                {"number": 1, "name": "one", "kind": "points", "unit": "time", "event": null,
+                 "process": null, "pid": null, "tid": null, "samples": 2, "marks": 0,
+                 "weight": 12, "extent_ns": [0, 11], "cpu": null},
+                {"number": 2, "name": "two", "kind": "points", "unit": "time", "event": null,
+                 "process": null, "pid": null, "tid": null, "samples": 3, "marks": 1,
+                 "weight": 8, "extent_ns": [5, 31], "cpu": null},
+                {"number": 3, "name": "heap", "kind": "aggregate", "unit": "bytes", "event": null,
+                 "process": null, "pid": null, "tid": null, "samples": 4, "marks": 0,
+                 "weight": 256, "extent_ns": null, "cpu": null},
+                {"number": 4, "name": "wall", "kind": "intervals", "unit": "time", "event": null,
+                 "process": null, "pid": null, "tid": null, "samples": 1, "marks": 0,
+                 "weight": 4, "extent_ns": [0, 4], "cpu": null},
+            ],
+        })
+    );
+    let selected = serde_json::to_value(SelectionSummary::of(&picked, &asked, &costs)).unwrap();
+    assert_eq!(
+        selected,
+        serde_json::json!({
+            "tracks": [2], "compatible": [1], "kind": "points", "unit": "time", "event": null,
+            "range": [4, 26], "explicit": true, "samples": 0, "marks": 1, "weight": 0,
+            "filter": {"focus": null, "ignore": "g", "samples": 2, "weight": 7},
+            "during": null, "windows": null,
+        })
+    );
+    // a recording without a clock has no length, and its range is weight.
+    let flat = stacks(&[("a;b", 3), ("a", 2)]);
+    assert_eq!(Recording::of(&flat, "-").duration_ns, 0);
+    let picked = pick(&flat, &Pick::default()).unwrap();
+    let selected = SelectionSummary::of(&picked, &Pick::default(), &Costs::of(&picked.selection));
+    assert_eq!(
+        (selected.range, selected.explicit, selected.weight),
+        ([0, 5], false, 5)
+    );
+    assert!(selected.filter.is_none() && selected.default);
+}
+
+fn work() -> Profile {
+    stacks(&[
+        ("main;parse;read", 40),
+        ("main;parse", 10),
+        ("main;render;draw", 30),
+        ("main;render;read", 15),
+        ("main", 4),
+        ("idle", 1),
+    ])
+}
+
+#[test]
+fn text_10_functions_in_an_order_with_the_count_of_all() {
+    let p = work();
+    let costs = Costs::of(&pick(&p, &Pick::default()).unwrap().selection);
+    let rows = |sort, own_only, limit| {
+        let list = functions(&p, &costs, sort, own_only, RowLimit::new(limit));
+        let rows: Vec<_> = list
+            .rows
+            .iter()
+            .map(|r| (r.function.name, r.own, r.total))
+            .collect();
+        (list.count, rows)
+    };
+    assert_eq!(
+        rows(Sort::Own, true, 3),
+        (
+            5,
+            vec![("read", 55, 55), ("draw", 30, 30), ("parse", 10, 50)]
+        )
+    );
+    // `render` only calls others: it is a function with a cost, not a hot one.
+    assert_eq!(rows(Sort::Own, false, 0).0, 6);
+    assert_eq!(
+        rows(Sort::Total, false, 2),
+        (6, vec![("main", 4, 99), ("read", 55, 55)])
+    );
+    assert_eq!(
+        rows(Sort::Name, true, 2),
+        (5, vec![("draw", 30, 30), ("idle", 1, 1)])
+    );
+    let json =
+        serde_json::to_value(functions(&p, &costs, Sort::Own, true, RowLimit::new(1))).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({"sort": "own", "count": 5, "rows": [
+            {"name": "read", "module": "", "file": "", "line": 0, "own": 55, "total": 55}
+        ]})
+    );
+}
+
+#[test]
+fn text_12_the_tree_is_cut_by_weight_depth_and_rows_and_says_what_it_left() {
+    let p = work();
+    let costs = Costs::of(&pick(&p, &Pick::default()).unwrap().selection);
+    let rows = |cut| {
+        let tree = tree(&p, &costs, cut);
+        assert_eq!(tree.count, 7);
+        let rows: Vec<_> = tree
+            .rows
+            .iter()
+            .map(|r| {
+                (
+                    r.depth,
+                    r.function.name,
+                    r.own,
+                    r.total,
+                    r.omitted.count,
+                    r.omitted.weight,
+                )
+            })
+            .collect();
+        (rows, tree.omitted)
+    };
+    let all = Cut {
+        min_weight: 0,
+        depth: 64,
+        limit: RowLimit::new(0),
+    };
+    assert_eq!(
+        rows(all),
+        (
+            vec![
+                (0, "main", 4, 99, 0, 0),
+                (1, "parse", 10, 50, 0, 0),
+                (2, "read", 40, 40, 0, 0),
+                (1, "render", 0, 45, 0, 0),
+                (2, "draw", 30, 30, 0, 0),
+                (2, "read", 15, 15, 0, 0),
+                (0, "idle", 1, 1, 0, 0),
+            ],
+            Omitted::default()
+        )
+    );
+    assert_eq!(
+        rows(Cut {
+            min_weight: 30,
+            ..all
+        }),
+        (
+            vec![
+                (0, "main", 4, 99, 0, 0),
+                (1, "parse", 10, 50, 0, 0),
+                (2, "read", 40, 40, 0, 0),
+                (1, "render", 0, 45, 1, 15),
+                (2, "draw", 30, 30, 0, 0),
+            ],
+            Omitted {
+                count: 1,
+                weight: 1
+            }
+        )
+    );
+    assert_eq!(
+        rows(Cut { depth: 1, ..all }),
+        (
+            vec![(0, "main", 4, 99, 2, 95), (0, "idle", 1, 1, 0, 0)],
+            Omitted::default()
+        )
+    );
+    assert_eq!(
+        rows(Cut {
+            limit: RowLimit::new(3),
+            ..all
+        }),
+        (
+            vec![
+                (0, "main", 4, 99, 1, 45),
+                (1, "parse", 10, 50, 0, 0),
+                (2, "read", 40, 40, 0, 0),
+            ],
+            Omitted {
+                count: 1,
+                weight: 1
+            }
+        )
+    );
+}
+
+#[test]
+fn text_13_callers_start_at_hot_functions_and_walk_outward() {
+    let p = work();
+    let costs = Costs::of(&pick(&p, &Pick::default()).unwrap().selection);
+    let rows = |function: &str, cut| {
+        let out = callers(&p, &costs, |s| s.name.contains(function), cut);
+        let rows: Vec<_> = out
+            .rows
+            .iter()
+            .map(|r| {
+                (
+                    r.depth,
+                    r.function.name,
+                    r.weight,
+                    r.omitted.count,
+                    r.omitted.weight,
+                )
+            })
+            .collect();
+        (rows, out.omitted)
+    };
+    let all = Cut {
+        min_weight: 0,
+        depth: 8,
+        limit: RowLimit::new(0),
+    };
+    assert_eq!(
+        rows("read", all),
+        (
+            vec![
+                (0, "read", 55, 0, 0),
+                (1, "parse", 40, 0, 0),
+                (2, "main", 40, 0, 0),
+                (1, "render", 15, 0, 0),
+                (2, "main", 15, 0, 0),
+            ],
+            Omitted::default()
+        )
+    );
+    assert_eq!(
+        rows(
+            "read",
+            Cut {
+                min_weight: 20,
+                depth: 2,
+                limit: RowLimit::new(0)
+            }
+        ),
+        (
+            vec![(0, "read", 55, 1, 15), (1, "parse", 40, 1, 40)],
+            Omitted::default()
+        )
+    );
+    let (hot, left) = rows(
+        "",
+        Cut {
+            limit: RowLimit::new(2),
+            ..all
+        },
+    );
+    assert_eq!(hot, [(0, "read", 55, 1, 15), (1, "parse", 40, 1, 40)]);
+    assert_eq!(
+        left,
+        Omitted {
+            count: 4,
+            weight: 45
+        }
+    );
+    assert_eq!(rows("nothing", all).0, []);
+}
+
+#[test]
+fn text_16_functions_add_up_by_module_and_a_stack_counts_once() {
+    use evp_model::PathId;
+    use evp_query::{GroupBy, groups};
+    let mut b = Builder::new("test");
+    let mut symbol = |name, module, file| {
+        b.symbol(SymbolRef::new(name).module(module).file(file, 1))
+            .unwrap()
+    };
+    let main = symbol("main", "app", "main.rs");
+    let draw = symbol("draw", "app", "ui.rs");
+    let blit = symbol("blit", "libgpu", "");
+    let wait = symbol("wait", "", "");
+    let t = b
+        .track(TrackSpec::new("t", Kind::Aggregate, Unit::Samples))
+        .unwrap();
+    // main > draw > blit > draw: app is on the stack three times.
+    let mut path = PathId::ROOT;
+    for frame in [main, draw, blit, draw] {
+        path = b.push(path, frame).unwrap();
+    }
+    b.add(t, 10, path).unwrap();
+    let blit_only = b.push(PathId::ROOT, blit).unwrap();
+    b.add(t, 5, blit_only).unwrap();
+    let waiting = b.push(PathId::ROOT, wait).unwrap();
+    b.add(t, 1, waiting).unwrap();
+    let p = b.finish().unwrap();
+    let costs = Costs::of(&pick(&p, &Pick::default()).unwrap().selection);
+    let rows = |by, sort, limit| {
+        let out = groups(&p, &costs, by, sort, limit);
+        let rows: Vec<_> = out
+            .rows
+            .iter()
+            .map(|r| (r.name, r.functions, r.own, r.total))
+            .collect();
+        (out.count, rows)
+    };
+    assert_eq!(
+        rows(GroupBy::Module, Sort::Own, RowLimit::new(0)),
+        (
+            3,
+            vec![("app", 2, 10, 10), ("libgpu", 1, 5, 15), ("", 1, 1, 1)]
+        )
+    );
+    assert_eq!(
+        rows(GroupBy::Module, Sort::Total, RowLimit::new(1)),
+        (3, vec![("libgpu", 1, 5, 15)])
+    );
+    assert_eq!(
+        rows(GroupBy::File, Sort::Name, RowLimit::new(0)),
+        (
+            3,
+            vec![("", 2, 6, 16), ("main.rs", 1, 0, 10), ("ui.rs", 1, 10, 10)]
+        )
+    );
+}
+
+#[test]
+fn text_15_the_heaviest_stacks_from_the_leaf_outward() {
+    let p = work();
+    let costs = Costs::of(&pick(&p, &Pick::default()).unwrap().selection);
+    let rows = |limit, depth| {
+        let out = evp_query::stacks(&p, &costs, RowLimit::new(limit), depth);
+        assert_eq!(out.count, 6);
+        out.rows
+            .iter()
+            .map(|row| {
+                let frames: Vec<_> = row.frames.iter().map(|f| f.name).collect();
+                (row.own, frames.join(" < "), row.omitted)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        rows(3, 8),
+        [
+            (40, "read < parse < main".to_owned(), 0),
+            (30, "draw < render < main".to_owned(), 0),
+            (15, "read < render < main".to_owned(), 0),
+        ]
+    );
+    assert_eq!(rows(1, 2), [(40, "read < parse".to_owned(), 1)]);
+    let all = rows(0, 1);
+    assert_eq!(all.len(), 6);
+    assert_eq!(
+        all[3..],
+        [
+            (10, "parse".to_owned(), 1),
+            (4, "main".to_owned(), 0),
+            (1, "idle".to_owned(), 0)
+        ]
+    );
+}
+
+#[test]
+fn text_14_folded_output_reads_back_as_folded_stacks() {
+    let p = stacks(&[
+        ("main;a b;x;y", 3),
+        ("main", 2),
+        ("main;a b;x;y", 4),
+        ("tab\tbed  name", 1),
+    ]);
+    let mut b = Builder::new("test");
+    let odd = b.symbol(SymbolRef::new("semi;colon")).unwrap();
+    let path = b.path(&[odd]).unwrap();
+    let t = b.track(track("t", Kind::Aggregate, Unit::Count)).unwrap();
+    b.add(t, 9, path).unwrap();
+    let q = b.finish().unwrap();
+    let text = |p: &Profile| {
+        let costs = Costs::of(&pick(p, &Pick::default()).unwrap().selection);
+        let mut out = Vec::new();
+        folded(p, &costs, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    assert_eq!(text(&p), "main 2\nmain;a b;x;y 7\ntab bed name 1\n");
+    assert_eq!(text(&q), "semi:colon 9\n");
+}
+
+fn side<'a>(picked: &'a Picked<'a>, costs: &'a Costs) -> Side<'a> {
+    Side {
+        selection: &picked.selection,
+        costs,
+    }
+}
+
+#[test]
+fn diff_3_5_6_functions_match_by_name_and_module_and_order_by_change() {
+    let before = stacks(&[
+        ("main@app;parse@app", 20),
+        ("main@app;sort@app", 60),
+        ("main@app;old@app", 10),
+        ("main@app;same@app", 10),
+    ]);
+    let after = stacks(&[
+        ("main@app;parse@app", 50),
+        ("main@app;sort@app", 110),
+        ("main@app;cache@app", 20),
+        ("main@app;same@app", 20),
+    ]);
+    let (pb, pa) = (
+        pick(&before, &Pick::default()).unwrap(),
+        pick(&after, &Pick::default()).unwrap(),
+    );
+    let (cb, ca) = (Costs::of(&pb.selection), Costs::of(&pa.selection));
+    let run = |sort, limit| {
+        let out = diff(side(&pb, &cb), side(&pa, &ca), &[], sort, limit).unwrap();
+        let rows: Vec<_> = out
+            .rows
+            .iter()
+            .map(|r| (r.name, r.before.own, r.after.own, r.status))
+            .collect();
+        (out.changed, out.unchanged, rows)
+    };
+    // shares before and after: parse 20 > 25, sort 60 > 55, old 10 > 0,
+    // cache 0 > 10, same 10 > 10, main 0 > 0.
+    assert_eq!(
+        run(DiffSort::Share, RowLimit::new(0)),
+        (
+            4,
+            2,
+            vec![
+                ("cache", 0, 20, Status::New),
+                ("old", 10, 0, Status::Gone),
+                ("parse", 20, 50, Status::Changed),
+                ("sort", 60, 110, Status::Changed),
+            ]
+        )
+    );
+    // by weight, `same` did change and `sort` leads.
+    assert_eq!(
+        run(DiffSort::Weight, RowLimit::new(2)),
+        (
+            5,
+            1,
+            vec![
+                ("sort", 60, 110, Status::Changed),
+                ("parse", 20, 50, Status::Changed)
+            ]
+        )
+    );
+    let change = share_change(60, 100, 110, 200);
+    assert_eq!((change.grew, change.size), (false, 1000));
+    assert_eq!(
+        share_change(u64::MAX, u64::MAX, 0, u64::MAX).size,
+        u128::from(u64::MAX).pow(2)
+    );
+    let json = serde_json::to_value(
+        diff(
+            side(&pb, &cb),
+            side(&pa, &ca),
+            &[],
+            DiffSort::Share,
+            RowLimit::new(1),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({"sort": "share", "aliases": [], "changed": 4, "unchanged": 2, "rows": [
+            {"name": "cache", "module": "app", "before": {"own": 0, "total": 0},
+             "after": {"own": 20, "total": 20}, "status": "new"}
+        ]})
+    );
+}
+
+#[test]
+fn diff_3_4_lines_do_not_split_a_function_and_an_alias_joins_modules() {
+    // one function seen at two lines, and once under itself.
+    let mut b = Builder::new("test");
+    let early = b
+        .symbol(SymbolRef::new("work").module("app-1.0").file("w.rs", 10))
+        .unwrap();
+    let late = b
+        .symbol(SymbolRef::new("work").module("app-1.0").file("w.rs", 20))
+        .unwrap();
+    let t = b.track(track("t", Kind::Aggregate, Unit::Samples)).unwrap();
+    let nested = b.path(&[early, late]).unwrap();
+    let alone = b.path(&[late]).unwrap();
+    b.add(t, 6, nested).unwrap();
+    b.add(t, 4, alone).unwrap();
+    let before = b.finish().unwrap();
+    let after = stacks(&[("work@app-2.0", 30), ("other@app-2.0", 10)]);
+    let (pb, pa) = (
+        pick(&before, &Pick::default()).unwrap(),
+        pick(&after, &Pick::default()).unwrap(),
+    );
+    let (cb, ca) = (Costs::of(&pb.selection), Costs::of(&pa.selection));
+    let run = |aliases| {
+        diff(
+            side(&pb, &cb),
+            side(&pa, &ca),
+            aliases,
+            DiffSort::Share,
+            RowLimit::new(0),
+        )
+    };
+    let aliases = [("app-1.0".to_owned(), "app-2.0".to_owned())];
+    let out = run(&aliases).unwrap();
+    // the stack `work > work` counts once in the total.
+    assert_eq!(
+        out.rows
+            .iter()
+            .map(|r| (r.name, r.module, r.before, r.after, r.status))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "other",
+                "app-2.0",
+                Cost::default(),
+                Cost { own: 10, total: 10 },
+                Status::New
+            ),
+            (
+                "work",
+                "app-2.0",
+                Cost { own: 10, total: 10 },
+                Cost { own: 30, total: 30 },
+                Status::Changed
+            ),
+        ]
+    );
+    // without the alias the two are strangers.
+    let statuses: Vec<_> = run(&[])
+        .unwrap()
+        .rows
+        .iter()
+        .map(|r| (r.module, r.status))
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            ("app-1.0", Status::Gone),
+            ("app-2.0", Status::New),
+            ("app-2.0", Status::New)
+        ]
+    );
+    let unknown = [("nope".to_owned(), "app-2.0".to_owned())];
+    assert_eq!(
+        run(&unknown).unwrap_err(),
+        DiffError::NoModule("nope".to_owned())
+    );
+}
+
+#[test]
+fn diff_2_7_what_cannot_be_compared() {
+    let p = threads();
+    let flat = stacks(&[("f", 1)]);
+    let one = pick(&p, &with(Tracks::Numbers(vec![1]))).unwrap();
+    let heap = pick(&p, &with(Tracks::Numbers(vec![3]))).unwrap();
+    let wall = pick(&p, &with(Tracks::Numbers(vec![4]))).unwrap();
+    let samples = pick(&flat, &Pick::default()).unwrap();
+    let costs = |picked: &Picked<'_>| Costs::of(&picked.selection);
+    let (c1, ch, cw, cs) = (costs(&one), costs(&heap), costs(&wall), costs(&samples));
+    let error = diff(
+        side(&one, &c1),
+        side(&heap, &ch),
+        &[],
+        DiffSort::Share,
+        RowLimit::new(0),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the selections measure different things: time before, bytes after"
+    );
+    assert!(
+        diff(
+            side(&one, &c1),
+            side(&samples, &cs),
+            &[],
+            DiffSort::Weight,
+            RowLimit::new(0)
+        )
+        .is_err()
+    );
+    // DIFF-2: kinds may differ.
+    let out = diff(
+        side(&one, &c1),
+        side(&wall, &cw),
+        &[],
+        DiffSort::Weight,
+        RowLimit::new(0),
+    )
+    .unwrap();
+    assert_eq!(out.changed, 2);
+    // DIFF-7
+    let asked = Pick {
+        tracks: Tracks::Numbers(vec![1]),
+        focus: Some("nothing"),
+        ..Pick::default()
+    };
+    let empty = pick(&p, &asked).unwrap();
+    let ce = costs(&empty);
+    let run = |sort| {
+        diff(
+            side(&empty, &ce),
+            side(&one, &c1),
+            &[],
+            sort,
+            RowLimit::new(0),
+        )
+    };
+    assert_eq!(run(DiffSort::Share).unwrap_err(), DiffError::Empty);
+    assert_eq!(run(DiffSort::Weight).unwrap().changed, 2);
+}
+
+#[test]
+fn limited_functions_match_prefix_of_full_order_with_ties() {
+    let profile = stacks(&[
+        ("root;only_caller;read@z", 10),
+        ("root;read@a", 10),
+        ("root;parse", 10),
+        ("root;parse;read@b", 10),
+        ("root;read@a;read@b", 5),
+    ]);
+    let costs = Costs::of(&pick(&profile, &Pick::default()).unwrap().selection);
+    for sort in [Sort::Own, Sort::Total, Sort::Name] {
+        for own_only in [false, true] {
+            let full = functions(&profile, &costs, sort, own_only, evp_query::RowLimit::NONE);
+            assert_eq!(full.count, if own_only { 4 } else { 6 });
+            for limit in 1..=full.count + 1 {
+                let prefix = functions(
+                    &profile,
+                    &costs,
+                    sort,
+                    own_only,
+                    evp_query::RowLimit::new(limit),
+                );
+                assert_eq!(prefix.count, full.count);
+                assert_eq!(prefix.rows, full.rows[..limit.min(full.count)]);
+            }
+        }
+    }
+}

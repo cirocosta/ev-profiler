@@ -10,7 +10,7 @@ use crate::budget::Budget;
 use crate::demangle::demangle;
 use crate::error::Flaw;
 use crate::text::{count, file_name};
-use ev_profile::{
+use evp_model::{
     BuildError, Builder, Limit, Limits, PathId, Profile, SymbolId, SymbolRef, TrackId, TrackSpec,
     Unit,
 };
@@ -152,7 +152,7 @@ mod xml {
         }
 
         /// XML-41: the model refused what the element at `at` holds.
-        pub fn refused(&self, error: ev_profile::BuildError, at: usize) -> Flaw {
+        pub fn refused(&self, error: evp_model::BuildError, at: usize) -> Flaw {
             Flaw::Build(error, Some(self.position(at).line))
         }
 
@@ -1539,7 +1539,7 @@ impl<'a> Decoder<'a> {
         // XML-27, XML-46
         let pid = process.and_then(|p| p.pid);
         let process = process.map_or("", Process::name);
-        let spec = TrackSpec::new(&name, ev_profile::Kind::Points, Unit::Time)
+        let spec = TrackSpec::new(&name, evp_model::Kind::Points, Unit::Time)
             .thread(pid, tid)
             .process(process);
         let track = self
@@ -2009,7 +2009,7 @@ impl<'a> Decoder<'a> {
             } else {
                 format!("signposts {} \u{b7} {}", number + 1, key.name)
             };
-            let spec = TrackSpec::new(&name, ev_profile::Kind::Intervals, Unit::Time)
+            let spec = TrackSpec::new(&name, evp_model::Kind::Intervals, Unit::Time)
                 .thread(key.pid, key.tid)
                 .process(&key.process);
             builder.track(spec)

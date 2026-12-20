@@ -24,18 +24,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "ev-profile"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "ev-profile-import"
 version = "0.1.0"
 dependencies = [
- "ev-profile",
+ "evp-analysis",
+ "evp-chart",
+ "evp-model",
+ "evp-query",
  "flate2",
  "rustc-demangle",
 ]
@@ -48,9 +43,40 @@ version = "0.1.0"
 name = "ev-profiler"
 version = "0.1.0"
 dependencies = [
- "ev-profile",
  "ev-profile-import",
  "ev-profile-record",
+ "evp-analysis",
+ "evp-model",
+ "evp-query",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "evp-analysis"
+version = "0.1.0"
+dependencies = [
+ "evp-model",
+]
+
+[[package]]
+name = "evp-chart"
+version = "0.1.0"
+dependencies = [
+ "evp-analysis",
+ "evp-model",
+]
+
+[[package]]
+name = "evp-model"
+version = "0.1.0"
+
+[[package]]
+name = "evp-query"
+version = "0.1.0"
+dependencies = [
+ "evp-analysis",
+ "evp-model",
  "serde",
  "serde_json",
 ]

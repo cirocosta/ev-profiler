@@ -3,8 +3,9 @@
 // fixtures name a profile and tracks with one letter.
 #![allow(clippy::many_single_char_names)]
 
-use ev_profile::{Costs, Kind, Profile, Selection, Unit};
 use ev_profile_import::{Format, ImportError, Limits, decode_as};
+use evp_analysis::{Costs, Selection};
+use evp_model::{Kind, Profile, Unit};
 
 /// A protobuf writer for the tests.
 #[derive(Default, Clone)]
@@ -127,7 +128,7 @@ fn flaw(m: &Message) -> String {
     }
 }
 
-fn names(p: &Profile, path: ev_profile::PathId) -> Vec<&str> {
+fn names(p: &Profile, path: evp_model::PathId) -> Vec<&str> {
     p.frames(path).iter().map(|&s| &*p.symbol(s).name).collect()
 }
 

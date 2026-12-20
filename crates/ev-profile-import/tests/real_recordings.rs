@@ -2,10 +2,11 @@
 //! made by other means. The fixtures' README files say how each was
 //! recorded and what was changed by hand.
 
-use ev_profile::query::{Pick, pick};
-use ev_profile::spans::Choice;
-use ev_profile::{Costs, Kind, Profile, Selection, Unit};
 use ev_profile_import::{Options, decode};
+use evp_analysis::spans::Choice;
+use evp_analysis::{Costs, Selection};
+use evp_model::{Kind, Profile, Unit};
+use evp_query::{Pick, pick};
 use std::collections::BTreeMap;
 
 /// The own cost of every function over all tracks, by name. Functions
@@ -104,7 +105,7 @@ fn signposts_of_a_real_run_choose_the_samples_of_its_slow_frames() {
     // one thread, stated by both tables.
     assert_eq!(samples.thread(), spans.thread());
     assert_eq!(samples.thread().pid, Some(18170));
-    assert_eq!(profile.preferred().map(ev_profile::TrackId::index), Some(0));
+    assert_eq!(profile.preferred().map(evp_model::TrackId::index), Some(0));
     // each frame says its serial, and that is the label of its span:
     // the only mark is the event that anchors the clock.
     assert_eq!(spans.marks().len(), 1);

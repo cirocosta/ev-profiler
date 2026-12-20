@@ -9,9 +9,14 @@ description = "profile import: one decoder per format, detection, gzip"
 doctest = false
 
 [dependencies]
-ev-profile.workspace = true
+evp-model.workspace = true
 flate2 = "1"
 rustc-demangle = "0.1"
+
+[dev-dependencies]
+evp-analysis.workspace = true
+evp-chart.workspace = true
+evp-query.workspace = true
 
 [lints]
 workspace = true

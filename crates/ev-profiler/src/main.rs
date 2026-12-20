@@ -6,13 +6,15 @@ mod markdown;
 mod text;
 
 use args::{Args, Command, Parsed, UsageError};
-use ev_profile::query::{
+use ev_profile_import::{Format, MAX_BYTES, Options};
+use ev_profile_record::xctrace::{self, Signposts};
+use evp_analysis::{Costs, Sort};
+use evp_model::Profile;
+use evp_query as query;
+use evp_query::{
     AskedRange, CallerRows, Cut, Diff, Functions, Pick, Recording, RowLimit, SCHEMA,
     SelectionSummary, Side, SpanNames, SpanRows, SpanSource, Stacks, Tracks, Tree,
 };
-use ev_profile::{Costs, Profile, Sort, query};
-use ev_profile_import::{Format, MAX_BYTES, Options};
-use ev_profile_record::xctrace::{self, Signposts};
 use serde::Serialize;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -214,7 +216,7 @@ impl<'a> Question<'a> {
             View::Tree => Answer::Tree(query::tree(profile, costs, self.cut(args))),
             View::Callers => {
                 let wanted = args.function.as_deref().unwrap_or("");
-                let starts = |symbol: &ev_profile::Symbol| symbol.name.contains(wanted);
+                let starts = |symbol: &evp_model::Symbol| symbol.name.contains(wanted);
                 Answer::Callers(query::callers(profile, costs, starts, self.cut(args)))
             }
             View::Stacks => Answer::Stacks(query::stacks(

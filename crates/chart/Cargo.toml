@@ -1,0 +1,16 @@
+[package]
+name = "evp-chart"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "what a viewer draws from: flame graph layout and the axis"
+
+[lib]
+doctest = false
+
+[dependencies]
+evp-model.workspace = true
+evp-analysis.workspace = true
+
+[lints]
+workspace = true

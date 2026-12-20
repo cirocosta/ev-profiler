@@ -1,0 +1,12 @@
+[package]
+name = "evp-model"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "a recording in memory: tracks, call paths, samples, spans, and the builder that makes one"
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true

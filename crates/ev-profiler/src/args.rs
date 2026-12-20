@@ -1,10 +1,10 @@
 //! The command line as a value. Rules are CMD-n and PICK-6 in
 //! docs/spec/cli.md. Nothing here reads a file.
 
-use ev_profile::Sort;
-use ev_profile::query::{Anchor, AskedRange, DiffSort, GroupBy, RowLimit, Tracks};
-use ev_profile::spans::Choice;
 use ev_profile_import::Format;
+use evp_analysis::Sort;
+use evp_analysis::spans::Choice;
+use evp_query::{Anchor, AskedRange, DiffSort, GroupBy, RowLimit, Tracks};
 use std::ffi::OsString;
 use std::path::PathBuf;
 

@@ -13,7 +13,7 @@ use crate::error::Flaw;
 use crate::index::Index;
 use crate::json::{self, Json, ValueKind};
 use crate::text::count;
-use ev_profile::{
+use evp_model::{
     Builder, Kind, Limits, PathId, Profile, SymbolId, SymbolRef, ThreadCpu, TrackId, TrackSpec,
     Unit,
 };

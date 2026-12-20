@@ -11,7 +11,7 @@ use crate::cpuprofile::{CpuProfile, Stats, micros_to_nanos};
 use crate::demangle::demangle;
 use crate::error::Flaw;
 use crate::json::{Json, ValueKind, scaled_sum};
-use ev_profile::{
+use evp_model::{
     BuildError, Builder, Kind, Limits, Profile, SymbolId, SymbolRef, TrackId, TrackSpec, Unit,
 };
 use std::borrow::Cow;

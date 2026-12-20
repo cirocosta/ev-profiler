@@ -1,0 +1,90 @@
+//! What a recording holds: its tracks and what each measured.
+
+use evp_model::{Kind, Profile, Track, TrackId, Unit};
+use serde::Serialize;
+
+/// JSON-OUT-3
+#[derive(Clone, Debug, Serialize)]
+pub struct Recording<'a> {
+    pub path: &'a str,
+    pub format: &'a str,
+    pub origin_ns: String,
+    pub duration_ns: u64,
+    pub functions: usize,
+    pub tracks: Vec<TrackRow<'a>>,
+    pub preferred: Option<usize>,
+    pub notes: &'a [String],
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct TrackRow<'a> {
+    pub number: usize,
+    pub name: &'a str,
+    #[serde(serialize_with = "super::ser::kind")]
+    pub kind: Kind,
+    #[serde(serialize_with = "super::ser::unit")]
+    pub unit: Unit,
+    pub event: Option<&'a str>,
+    pub process: Option<&'a str>,
+    pub pid: Option<u64>,
+    pub tid: Option<u64>,
+    pub samples: usize,
+    pub marks: usize,
+    pub weight: u64,
+    pub extent_ns: Option<[u64; 2]>,
+    pub cpu: Option<CpuRow>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct CpuRow {
+    pub attributed_ns: u64,
+    pub raw_ns: u64,
+    pub missing: usize,
+}
+
+impl<'a> Recording<'a> {
+    pub fn of(profile: &'a Profile, path: &'a str) -> Self {
+        let clocked = |track: &Track| track.kind() != Kind::Aggregate;
+        Self {
+            path,
+            format: profile.format(),
+            origin_ns: profile.origin().to_string(),
+            duration_ns: if profile.tracks().iter().any(clocked) {
+                profile.duration()
+            } else {
+                0
+            },
+            functions: profile.symbols().len(),
+            tracks: profile
+                .tracks()
+                .iter()
+                .enumerate()
+                .map(|(i, track)| {
+                    let thread = track.thread();
+                    let extent = track.extent();
+                    TrackRow {
+                        number: i + 1,
+                        name: track.name(),
+                        kind: track.kind(),
+                        unit: track.unit(),
+                        event: track.event(),
+                        process: Some(&*thread.process).filter(|name| !name.is_empty()),
+                        pid: thread.pid,
+                        tid: thread.tid,
+                        samples: track.samples().len(),
+                        marks: track.marks().len(),
+                        weight: track.total(),
+                        extent_ns: clocked(track).then_some([extent.start, extent.end]),
+                        cpu: track.cpu().map(|cpu| CpuRow {
+                            attributed_ns: cpu.attributed_ns(),
+                            raw_ns: cpu.raw_ns,
+                            missing: cpu.missing,
+                        }),
+                    }
+                })
+                .collect(),
+            preferred: profile.preferred().map(TrackId::number),
+            notes: profile.notes(),
+        }
+    }
+}

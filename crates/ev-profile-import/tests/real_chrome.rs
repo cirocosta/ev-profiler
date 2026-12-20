@@ -2,9 +2,10 @@
 //! file by a script that shares no code with the decoder. How the
 //! fixture was made is in the README of its directory.
 
-use ev_profile::spans::occurrences;
-use ev_profile::{Costs, Kind, Selection, Unit};
 use ev_profile_import::{Options, decode};
+use evp_analysis::spans::occurrences;
+use evp_analysis::{Costs, Selection};
+use evp_model::{Kind, Unit};
 use std::collections::BTreeMap;
 
 #[test]

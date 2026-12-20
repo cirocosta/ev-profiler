@@ -1,10 +1,10 @@
 //! The report: a Markdown document to paste into a pull request or an
 //! issue. Rules are MD-n in docs/spec/cli.md. Like the text form it
-//! renders values of `ev_profile::query` and computes nothing itself.
+//! renders values of `evp_query` and computes nothing itself.
 
 use crate::text::{count, narrowed, place, points, record_noun, share, time, weight};
-use ev_profile::Unit;
-use ev_profile::query::{
+use evp_model::Unit;
+use evp_query::{
     Diff, DiffSort, Functions, Recording, SelectionSummary, ShareChange, Stacks, Status,
     share_change,
 };

@@ -4,7 +4,7 @@
 use crate::demangle::demangle;
 use crate::error::{AtLine, Flaw};
 use crate::text::{count, lines};
-use ev_profile::{
+use evp_model::{
     Builder, Kind, Limits, PathId, Profile, SymbolId, SymbolRef, TrackId, TrackSpec, Unit,
 };
 

@@ -6,13 +6,12 @@
 //! like real ones: deep stacks that share long prefixes, a few thousand
 //! functions, several threads. The budgets are in docs/scale.md.
 
-use ev_profile::flame::Flame;
-use ev_profile::query::RowLimit;
-use ev_profile::query::{Cut, Pick, Tracks, functions, pick, tree};
-use ev_profile::{
-    Builder, Costs, Kind, PathId, Profile, Selection, Sort, SymbolRef, TrackSpec, Unit,
-};
 use ev_profile_import::{Format, Limits, decode_as};
+use evp_analysis::{Costs, Selection, Sort};
+use evp_chart::flame::Flame;
+use evp_model::{Builder, Kind, PathId, Profile, SymbolRef, TrackSpec, Unit};
+use evp_query::RowLimit;
+use evp_query::{Cut, Pick, Tracks, functions, pick, tree};
 use std::fmt::Write as _;
 use std::process::Command;
 use std::time::{Duration, Instant};

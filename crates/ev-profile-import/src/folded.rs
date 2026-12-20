@@ -4,7 +4,7 @@
 use crate::demangle::demangle;
 use crate::error::{AtLine, Flaw};
 use crate::text::{count, lines};
-use ev_profile::{Builder, Kind, Limits, PathId, Profile, SymbolRef, TrackSpec, Unit};
+use evp_model::{Builder, Kind, Limits, PathId, Profile, SymbolRef, TrackSpec, Unit};
 
 pub(crate) const FORMAT: &str = "folded";
 

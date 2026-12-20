@@ -1,13 +1,14 @@
 //! The human form. Rules are TEXT-n and DIFF-8 in docs/spec/cli.md.
-//! Everything here renders a value of `ev_profile::query`; nothing is
+//! Everything here renders a value of `evp_query`; nothing is
 //! computed from the profile, so text and JSON cannot disagree.
 
 use crate::Answer;
-use ev_profile::query::{
+use evp_analysis::Sort;
+use evp_model::{Kind, Unit};
+use evp_query::{
     CallerRows, Diff, DiffSort, Function, Functions, GroupBy, Groups, Omitted, Recording,
     SelectionSummary, ShareChange, SpanNames, SpanRows, Stacks, Status, Tree, share_change,
 };
-use ev_profile::{Kind, Sort, Unit};
 use std::fmt::Write as _;
 
 /// TEXT-2: a name from a recording, made safe to print on one line.

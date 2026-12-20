@@ -10,7 +10,9 @@ name = "ev-profiler"
 doctest = false
 
 [dependencies]
-ev-profile = { workspace = true }
+evp-model = { workspace = true }
+evp-analysis = { workspace = true }
+evp-query = { workspace = true }
 ev-profile-import = { workspace = true }
 ev-profile-record = { workspace = true }
 serde = { workspace = true }

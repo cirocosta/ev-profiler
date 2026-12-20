@@ -8,7 +8,10 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
-ev-profile = { path = "crates/ev-profile" }
+evp-model = { path = "crates/model" }
+evp-analysis = { path = "crates/analysis" }
+evp-chart = { path = "crates/chart" }
+evp-query = { path = "crates/query" }
 ev-profile-import = { path = "crates/ev-profile-import" }
 ev-profile-record = { path = "crates/ev-profile-record" }
 serde = { version = "1", features = ["derive"] }

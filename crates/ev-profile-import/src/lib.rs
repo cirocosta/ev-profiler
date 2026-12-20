@@ -25,10 +25,10 @@ mod speedscope;
 mod text;
 
 pub use error::{ImportError, PERF_EXPORT};
-pub use ev_profile::Limits;
+pub use evp_model::Limits;
 pub use source::MAX_BYTES;
 
-use ev_profile::Profile;
+use evp_model::Profile;
 use std::path::Path;
 
 /// The formats that can be read.

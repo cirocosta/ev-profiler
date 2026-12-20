@@ -7,7 +7,7 @@
 use crate::demangle::demangle;
 use crate::error::Flaw;
 use crate::proto::{Fields, Value};
-use ev_profile::{
+use evp_model::{
     Builder, Kind, Limits, PathId, Profile, SymbolId, SymbolRef, TrackId, TrackSpec, Unit,
 };
 use std::collections::HashMap;

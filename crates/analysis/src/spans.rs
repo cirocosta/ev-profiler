@@ -1,0 +1,163 @@
+//! Occurrences: the times a named span was open on an intervals track.
+//! They are what a selection is narrowed to when the question is "what
+//! ran during X". Rules are OCCUR-n in docs/spec/model.md.
+
+use evp_model::{LabelId, Profile, TrackId};
+use std::cmp::Reverse;
+use std::collections::HashMap;
+use std::ops::Range;
+
+/// OCCUR-1: one time the span was open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Occurrence {
+    /// OCCUR-3: from 1, in order of start.
+    pub number: usize,
+    pub track: TrackId,
+    pub range: Range<u64>,
+    /// OCCUR-4: what the recording says of this one.
+    pub label: Option<LabelId>,
+}
+
+impl Occurrence {
+    pub fn ticks(&self) -> u64 {
+        self.range.end - self.range.start
+    }
+}
+
+/// OCCUR-1 to OCCUR-4: the occurrences of the spans named `name` on
+/// `tracks`, in order of start.
+pub fn occurrences(profile: &Profile, tracks: &[TrackId], name: &str) -> Vec<Occurrence> {
+    let named: Vec<bool> = profile
+        .symbols()
+        .iter()
+        .map(|symbol| *symbol.name == *name)
+        .collect();
+    let mut found = Vec::new();
+    for &id in tracks {
+        // OCCUR-1: spans are in order of start, the outer first, so a
+        // span inside a named one starts before that one ends.
+        let mut inside_until = 0;
+        for span in profile.track(id).spans() {
+            if !named[span.symbol.index()] || span.start < inside_until {
+                continue;
+            }
+            inside_until = span.end;
+            found.push(Occurrence {
+                number: 0,
+                track: id,
+                range: span.range(),
+                label: span.label,
+            });
+        }
+    }
+    // OCCUR-3: tracks were walked in the order given, and the sort
+    // keeps that order among equal starts.
+    found.sort_by_key(|occurrence| occurrence.range.start);
+    for (i, occurrence) in found.iter_mut().enumerate() {
+        occurrence.number = i + 1;
+    }
+    found
+}
+
+/// The occurrences of one name, added up over a recording.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameSummary<'p> {
+    pub name: &'p str,
+    /// the tracks that have an occurrence, in the order of the recording.
+    pub tracks: Vec<TrackId>,
+    pub occurrences: usize,
+    /// the ticks of all occurrences together.
+    pub ticks: u64,
+    pub shortest: u64,
+    pub longest: u64,
+    /// the end of the occurrence that the walk is inside of, on the
+    /// track it is at (the last of `tracks`).
+    inside_until: u64,
+}
+
+/// OCCUR-1, OCCUR-2: every name that has an occurrence in the
+/// recording, in the order the names are first met.
+pub fn names(profile: &Profile) -> Vec<NameSummary<'_>> {
+    let mut names: Vec<NameSummary<'_>> = Vec::new();
+    // OCCUR-1: symbols of one name are one name.
+    let mut by_name: HashMap<&str, usize> = HashMap::new();
+    let mut of_symbol: Vec<Option<usize>> = vec![None; profile.symbols().len()];
+    for id in profile.track_ids() {
+        for span in profile.track(id).spans() {
+            let at = *of_symbol[span.symbol.index()].get_or_insert_with(|| {
+                let name = &*profile.symbol(span.symbol).name;
+                *by_name.entry(name).or_insert_with(|| {
+                    names.push(NameSummary {
+                        name,
+                        tracks: Vec::new(),
+                        occurrences: 0,
+                        ticks: 0,
+                        shortest: u64::MAX,
+                        longest: 0,
+                        inside_until: 0,
+                    });
+                    names.len() - 1
+                })
+            });
+            let summary = &mut names[at];
+            if summary.tracks.last() != Some(&id) {
+                summary.tracks.push(id);
+                summary.inside_until = 0;
+            }
+            // as in `occurrences`.
+            if span.start < summary.inside_until {
+                continue;
+            }
+            summary.inside_until = span.end;
+            summary.occurrences += 1;
+            summary.ticks += span.ticks();
+            summary.shortest = summary.shortest.min(span.ticks());
+            summary.longest = summary.longest.max(span.ticks());
+        }
+    }
+    names
+}
+
+/// OCCUR-5: which occurrences to keep.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Choice {
+    /// only these numbers.
+    pub numbers: Option<Vec<usize>>,
+    /// only those at least this long, in ticks.
+    pub longer: Option<u64>,
+    /// only those whose label is this text.
+    pub label: Option<String>,
+    /// of what the others leave, only this many of the longest.
+    pub slowest: Option<usize>,
+}
+
+impl Choice {
+    pub fn is_all(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// OCCUR-5: the occurrences that the choice keeps, in order of
+    /// start.
+    pub fn of(&self, profile: &Profile, mut all: Vec<Occurrence>) -> Vec<Occurrence> {
+        all.retain(|occurrence| {
+            let numbered = self
+                .numbers
+                .as_ref()
+                .is_none_or(|numbers| numbers.contains(&occurrence.number));
+            let long = self.longer.is_none_or(|ticks| occurrence.ticks() >= ticks);
+            let labelled = self.label.as_ref().is_none_or(|text| {
+                occurrence
+                    .label
+                    .is_some_and(|label| profile.label(label) == text)
+            });
+            numbered && long && labelled
+        });
+        if let Some(count) = self.slowest {
+            // the longest first, and the earlier of two equals.
+            all.sort_by_key(|occurrence| (Reverse(occurrence.ticks()), occurrence.number));
+            all.truncate(count);
+            all.sort_by_key(|occurrence| occurrence.number);
+        }
+        all
+    }
+}

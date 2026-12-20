@@ -3,8 +3,8 @@
 // fixtures name a profile and tracks with one letter.
 #![allow(clippy::many_single_char_names)]
 
-use ev_profile::{BuildError, Kind, Limit, PathId, Profile, Track, Unit};
 use ev_profile_import::{Format, ImportError, Limits, Options, decode, decode_as};
+use evp_model::{BuildError, Kind, Limit, PathId, Profile, Track, Unit};
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::time::{Duration, Instant};

@@ -11,7 +11,7 @@ use crate::demangle::demangle;
 use crate::error::Flaw;
 use crate::index::Index;
 use crate::json::{Json, ValueKind, scaled, whole};
-use ev_profile::{
+use evp_model::{
     BuildError, Builder, Kind, Limits, PathId, Profile, SymbolId, SymbolRef, TrackSpec, Unit,
 };
 use std::collections::HashMap;

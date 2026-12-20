@@ -1,0 +1,430 @@
+//! What a question is asked of: some tracks, a range, optionally
+//! windows inside the range, and optionally a filter on the call paths.
+
+use crate::Unfiltered;
+use evp_model::{Kind, PathId, Profile, Symbol, Track, TrackId, Unit};
+use std::fmt;
+use std::ops::Range;
+use std::sync::Arc;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SelectError {
+    /// no track was named.
+    NoTracks,
+    /// a track index past the end. `count` is how many tracks there are.
+    UnknownTrack { index: usize, count: usize },
+    /// the same track was named twice.
+    Repeated { index: usize },
+    /// SEL-1: the tracks do not measure the same thing.
+    Incompatible { first: usize, other: usize },
+    /// SEL-4: several tracks without a clock take no range.
+    RangeOverAggregates,
+    /// SEL-3: nothing of the range lies inside the recording.
+    Outside { end: u64 },
+    /// the tracks' weights together do not fit 64 bits.
+    Overflow,
+    /// SEL-10: windows are spans of the clock.
+    WindowsWithoutClock,
+    /// SEL-11: no tick of any window lies inside the selection.
+    NoWindow,
+}
+
+impl fmt::Display for SelectError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoTracks => f.write_str("select at least one track"),
+            Self::UnknownTrack { index, count } => {
+                write!(f, "no track {}: the recording has {count}", index + 1)
+            }
+            Self::Repeated { index } => write!(f, "track {} is selected twice", index + 1),
+            Self::Incompatible { first, other } => write!(
+                f,
+                "tracks {} and {} differ in kind, unit or event and cannot be added",
+                first + 1,
+                other + 1
+            ),
+            Self::RangeOverAggregates => {
+                f.write_str("several tracks without a clock cannot share a range")
+            }
+            Self::Outside { end } => {
+                write!(f, "the range is outside the recording, which ends at {end}")
+            }
+            Self::Overflow => f.write_str("the selected tracks' total weight overflows"),
+            Self::WindowsWithoutClock => {
+                f.write_str("windows need a clock, and the selected track has none")
+            }
+            Self::NoWindow => f.write_str("no window lies inside the selection"),
+        }
+    }
+}
+
+impl std::error::Error for SelectError {}
+
+#[derive(Clone, Debug)]
+pub struct Selection<'p> {
+    profile: &'p Profile,
+    tracks: Vec<TrackId>,
+    range: Range<u64>,
+    // SEL-10: in order, apart, none empty, all inside `range`. `None`
+    // when the selection is the whole of its range.
+    windows: Option<Vec<Range<u64>>>,
+    // SEL-11: windows that were asked for and lie outside the range.
+    outside: usize,
+    // one flag per call path; narrowing the clock shares the mask.
+    keep: Option<Arc<Vec<bool>>>,
+}
+
+/// SEL-11: in order, and merged where they overlap. Windows that only
+/// touch stay apart.
+fn normal(windows: &[Range<u64>]) -> Vec<Range<u64>> {
+    let mut sorted: Vec<_> = windows.iter().filter(|w| !w.is_empty()).cloned().collect();
+    sorted.sort_by_key(|w| (w.start, w.end));
+    let mut out: Vec<Range<u64>> = Vec::with_capacity(sorted.len());
+    for window in sorted {
+        match out.last_mut() {
+            Some(last) if window.start < last.end => last.end = last.end.max(window.end),
+            _ => out.push(window),
+        }
+    }
+    out
+}
+
+/// SEL-13: windows are in order and apart, so a sample that reaches
+/// into two of them is met twice in a row. `counted` is the end of the
+/// samples that earlier windows of one track met; this gives how many
+/// at the head of `inside` they met already, and moves `counted` on.
+pub(crate) fn seen_before(counted: &mut usize, inside: &Range<usize>) -> usize {
+    let again = counted.saturating_sub(inside.start).min(inside.len());
+    *counted = (*counted).max(inside.end);
+    again
+}
+
+/// COVER-1: what the selected tracks hold of one stretch of the clock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    pub samples: usize,
+    /// of an interval that reaches past the stretch, the part inside.
+    pub weight: u64,
+}
+
+/// COVER-1 to COVER-4: what the selected tracks hold of the windows of
+/// a selection, before its filter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Coverage {
+    /// the windows of the selection.
+    pub windows: usize,
+    /// their lengths together, in ticks.
+    pub ticks: u64,
+    /// windows that hold at least one sample.
+    pub sampled: usize,
+    /// windows that hold none, between the first and the last sample
+    /// of the selected tracks.
+    pub empty: usize,
+    /// windows that hold none and lie before the first or after the
+    /// last sample of every selected track.
+    pub unrecorded: usize,
+    /// SEL-11: windows that were asked for and lie outside the range
+    /// of the selection. They are not among `windows`.
+    pub outside: usize,
+    pub samples: usize,
+    pub weight: u64,
+}
+
+impl<'p> Selection<'p> {
+    /// SEL-1 to SEL-4. Without a range the selection covers the whole
+    /// clock, or the whole of each track that has none.
+    pub fn new(
+        profile: &'p Profile,
+        tracks: &[TrackId],
+        range: Option<Range<u64>>,
+    ) -> Result<Self, SelectError> {
+        let count = profile.tracks().len();
+        let Some(&first) = tracks.first() else {
+            return Err(SelectError::NoTracks);
+        };
+        let mut total = 0u64;
+        for (i, &id) in tracks.iter().enumerate() {
+            let index = id.index();
+            if index >= count {
+                return Err(SelectError::UnknownTrack { index, count });
+            }
+            if tracks[..i].contains(&id) {
+                return Err(SelectError::Repeated { index });
+            }
+            let track = profile.track(id);
+            if !track.compatible(profile.track(first)) {
+                return Err(SelectError::Incompatible {
+                    first: first.index(),
+                    other: index,
+                });
+            }
+            total = total
+                .checked_add(track.total())
+                .ok_or(SelectError::Overflow)?;
+        }
+        let head = profile.track(first);
+        let full = if head.kind() == Kind::Aggregate && tracks.len() > 1 {
+            if range.is_some() {
+                return Err(SelectError::RangeOverAggregates);
+            }
+            0..u64::MAX
+        } else {
+            profile.domain(head)
+        };
+        let range = match range {
+            None => full,
+            Some(asked) => {
+                let clipped = asked.start..asked.end.min(full.end);
+                if clipped.is_empty() {
+                    return Err(SelectError::Outside { end: full.end });
+                }
+                clipped
+            }
+        };
+        Ok(Self {
+            profile,
+            tracks: tracks.to_vec(),
+            range,
+            windows: None,
+            outside: 0,
+            keep: None,
+        })
+    }
+
+    /// SEL-10, SEL-11: narrow the selection to windows of the clock.
+    /// What is already selected bounds them: a window is cut to the
+    /// range, and to the windows of an earlier call.
+    pub fn within(mut self, windows: &[Range<u64>]) -> Result<Self, SelectError> {
+        if self.kind() == Kind::Aggregate {
+            return Err(SelectError::WindowsWithoutClock);
+        }
+        let asked = normal(windows);
+        let mut kept = Vec::with_capacity(asked.len());
+        let mut outside = 0;
+        // both lists are in order and apart, so one pass cuts each
+        // window by what it meets.
+        let mut from = 0;
+        for window in &asked {
+            let bounds = self.windows();
+            while from < bounds.len() && bounds[from].end <= window.start {
+                from += 1;
+            }
+            let before = kept.len();
+            for bound in &bounds[from..] {
+                if bound.start >= window.end {
+                    break;
+                }
+                kept.push(window.start.max(bound.start)..window.end.min(bound.end));
+            }
+            outside += usize::from(kept.len() == before);
+        }
+        if kept.is_empty() {
+            return Err(SelectError::NoWindow);
+        }
+        self.windows = Some(kept);
+        self.outside += outside;
+        Ok(self)
+    }
+
+    /// The whole of one track.
+    pub fn track(profile: &'p Profile, track: TrackId) -> Self {
+        Self::new(profile, &[track], None).expect("one whole track is a valid selection")
+    }
+
+    #[inline]
+    pub fn profile(&self) -> &'p Profile {
+        self.profile
+    }
+
+    pub fn track_ids(&self) -> &[TrackId] {
+        &self.tracks
+    }
+
+    pub fn tracks(&self) -> impl Iterator<Item = &'p Track> + '_ {
+        self.tracks.iter().map(|&id| self.profile.track(id))
+    }
+
+    /// Ticks for timed tracks, weight for a track without a clock.
+    #[inline]
+    pub fn range(&self) -> &Range<u64> {
+        &self.range
+    }
+
+    /// SEL-10: where the selection lies inside its range: the windows
+    /// it was narrowed to, or the range itself.
+    #[inline]
+    pub fn windows(&self) -> &[Range<u64>] {
+        self.windows
+            .as_deref()
+            .unwrap_or(std::slice::from_ref(&self.range))
+    }
+
+    /// Whether [`Selection::within`] narrowed the selection.
+    pub fn narrowed(&self) -> bool {
+        self.windows.is_some()
+    }
+
+    /// COVER-1: what the selected tracks hold of one stretch of the
+    /// clock, before the filter.
+    pub fn held(&self, window: &Range<u64>) -> Held {
+        let mut held = Held::default();
+        for track in self.tracks() {
+            let inside = track.samples_in(window);
+            held.samples += inside.len();
+            for &sample in &track.samples()[inside] {
+                held.weight += track.weight_in(sample, window);
+            }
+        }
+        held
+    }
+
+    /// COVER-1 to COVER-4
+    pub fn coverage(&self) -> Coverage {
+        self.coverage_with_totals(None)
+    }
+
+    /// COVER-1 to COVER-4, with the samples and the weight of the
+    /// windows taken from costs of this same selection
+    /// ([`Costs::unfiltered`]), which counted them before the filter,
+    /// in place of counting them again.
+    ///
+    /// [`Costs::unfiltered`]: crate::Costs::unfiltered
+    pub fn coverage_with_totals(&self, totals: Option<Unfiltered>) -> Coverage {
+        let windows = self.windows();
+        let Unfiltered { samples, weight } = totals.unwrap_or_default();
+        let mut coverage = Coverage {
+            windows: windows.len(),
+            outside: self.outside,
+            samples,
+            weight,
+            ..Coverage::default()
+        };
+        // whether any track holds a sample in each window.
+        let mut holds = vec![false; windows.len()];
+        for track in self.tracks() {
+            let mut counted = 0;
+            for (window, holds) in windows.iter().zip(&mut holds) {
+                if totals.is_some() && *holds {
+                    continue;
+                }
+                let inside = track.samples_in(window);
+                *holds |= !inside.is_empty();
+                if totals.is_none() {
+                    // SEL-13: a sample that reaches into two windows is
+                    // one sample.
+                    coverage.samples += inside.len() - seen_before(&mut counted, &inside);
+                    for &sample in &track.samples()[inside] {
+                        coverage.weight += track.weight_in(sample, window);
+                    }
+                }
+            }
+        }
+        // COVER-3: from the first to the last sample of any track.
+        let recorded = self
+            .tracks()
+            .filter_map(Track::sampled)
+            .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
+            .unwrap_or(0..0);
+        for (window, holds) in windows.iter().zip(holds) {
+            coverage.ticks += window.end - window.start;
+            if holds {
+                coverage.sampled += 1;
+            } else if window.start < recorded.end && recorded.start < window.end {
+                coverage.empty += 1;
+            } else {
+                coverage.unrecorded += 1;
+            }
+        }
+        coverage
+    }
+
+    pub fn kind(&self) -> Kind {
+        self.profile.track(self.tracks[0]).kind()
+    }
+
+    pub fn unit(&self) -> Unit {
+        self.profile.track(self.tracks[0]).unit()
+    }
+
+    pub fn event(&self) -> Option<&'p str> {
+        self.profile.track(self.tracks[0]).event()
+    }
+
+    pub fn filtered(&self) -> bool {
+        self.keep.is_some()
+    }
+
+    /// FILT-1: keep only samples whose path has a frame that matches.
+    #[must_use]
+    pub fn focus(self, matches: impl Fn(&Symbol) -> bool) -> Self {
+        self.filter(matches, true)
+    }
+
+    /// FILT-1: drop samples whose path has a frame that matches.
+    #[must_use]
+    pub fn ignore(self, matches: impl Fn(&Symbol) -> bool) -> Self {
+        self.filter(matches, false)
+    }
+
+    // a path has a matching frame if its parent has one or its leaf
+    // matches. parents come first, so one pass settles every path.
+    fn filter(mut self, matches: impl Fn(&Symbol) -> bool, wanted: bool) -> Self {
+        let profile = self.profile;
+        let symbols: Vec<bool> = profile.symbols().iter().map(matches).collect();
+        let mut hit = vec![false; profile.path_count()];
+        for path in profile.path_ids() {
+            let leaf = profile.leaf(path).expect("not the root");
+            hit[path.index()] = hit[profile.parent(path).index()] || symbols[leaf.index()];
+        }
+        if let Some(keep) = &mut self.keep {
+            for (keep, hit) in Arc::make_mut(keep).iter_mut().zip(hit) {
+                *keep &= hit == wanted;
+            }
+        } else {
+            if !wanted {
+                for matched in &mut hit {
+                    *matched = !*matched;
+                }
+            }
+            self.keep = Some(Arc::new(hit));
+        }
+        self
+    }
+
+    pub(crate) fn keeps(&self, path: PathId) -> bool {
+        self.keep.as_ref().is_none_or(|keep| keep[path.index()])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use evp_model::{Builder, SymbolRef, TrackSpec};
+
+    #[test]
+    fn brushing_shares_filter_and_refining_does_not_change_the_original() {
+        let mut builder = Builder::new("filter");
+        let outer = builder.symbol(SymbolRef::new("outer")).unwrap();
+        let inner = builder.symbol(SymbolRef::new("inner")).unwrap();
+        let through_inner = builder.path(&[outer, inner]).unwrap();
+        let outer_only = builder.path(&[outer]).unwrap();
+        let track = builder
+            .track(TrackSpec::new("track", Kind::Points, Unit::Samples))
+            .unwrap();
+        builder.point(track, 0, 1, through_inner).unwrap();
+        builder.point(track, 1, 1, outer_only).unwrap();
+        let profile = builder.finish().unwrap();
+        let original = Selection::track(&profile, track).focus(|symbol| &*symbol.name == "outer");
+        let brushed = original.clone().within(&[0..1, 1..2]).unwrap();
+        assert_eq!(
+            original.keep.as_ref().unwrap().as_ptr(),
+            brushed.keep.as_ref().unwrap().as_ptr()
+        );
+
+        let refined = brushed.ignore(|symbol| &*symbol.name == "inner");
+        assert!(!refined.keeps(through_inner));
+        assert!(refined.keeps(outer_only));
+        assert!(original.keeps(through_inner));
+        assert!(original.keeps(outer_only));
+    }
+}

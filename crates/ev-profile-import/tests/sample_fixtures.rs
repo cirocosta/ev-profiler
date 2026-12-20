@@ -1,8 +1,9 @@
 //! A real `sample` recording, checked against the tool's own summary.
 //! See tests/fixtures/sample/README.md.
 
-use ev_profile::{Costs, Kind, Selection, Unit};
 use ev_profile_import::{Options, decode};
+use evp_analysis::{Costs, Selection};
+use evp_model::{Kind, Unit};
 
 const RECORDING: &str = include_str!("fixtures/sample/workload.sample.txt");
 

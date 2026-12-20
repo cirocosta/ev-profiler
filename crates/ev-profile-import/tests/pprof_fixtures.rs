@@ -1,8 +1,9 @@
 //! Profiles written by Go, checked against `go tool pprof -top` on the
 //! same files. See tests/fixtures/pprof/README.md.
 
-use ev_profile::{Costs, Kind, Selection, Unit};
 use ev_profile_import::{Options, open};
+use evp_analysis::{Costs, Selection};
+use evp_model::{Kind, Unit};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -97,7 +98,7 @@ fn allocation_profile_agrees_with_go_tool_pprof() {
     check("allocs.pprof", "alloc_objects", Unit::Count, "");
     check("allocs.pprof", "inuse_space", Unit::Bytes, "B");
     let p = open(&fixture("allocs.pprof"), &Options::default()).unwrap();
-    let names: Vec<_> = p.tracks().iter().map(ev_profile::Track::name).collect();
+    let names: Vec<_> = p.tracks().iter().map(evp_model::Track::name).collect();
     assert_eq!(
         names,
         [

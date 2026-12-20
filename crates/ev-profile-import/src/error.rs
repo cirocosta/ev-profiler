@@ -1,6 +1,6 @@
 //! Why a file could not be read as a profile.
 
-use ev_profile::BuildError;
+use evp_model::BuildError;
 use std::borrow::Cow;
 use std::fmt;
 

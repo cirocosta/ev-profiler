@@ -11,7 +11,7 @@
 use crate::demangle::demangle;
 use crate::error::Flaw;
 use crate::json::{Json, ValueKind, Wide, scaled_wide};
-use ev_profile::{
+use evp_model::{
     Builder, Kind, Limits, PathId, Profile, SymbolId, SymbolRef, TrackId, TrackSpec, Unit,
 };
 

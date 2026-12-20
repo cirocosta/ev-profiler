@@ -5,7 +5,7 @@ use crate::PERF_EXPORT;
 use crate::demangle::demangle;
 use crate::error::{AtLine, Flaw};
 use crate::text::{count, file_name, lines};
-use ev_profile::{Builder, Kind, Limits, PathId, Profile, SymbolRef, TrackId, TrackSpec, Unit};
+use evp_model::{Builder, Kind, Limits, PathId, Profile, SymbolRef, TrackId, TrackSpec, Unit};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
