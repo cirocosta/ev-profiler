@@ -165,7 +165,7 @@ impl Costs {
         self.samples
     }
 
-    /// How many marks lie in the range.
+    /// How many marks lie in the windows.
     pub fn marks(&self) -> usize {
         self.marks
     }

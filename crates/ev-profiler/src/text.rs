@@ -2,6 +2,7 @@
 //! Everything here renders a value of `ev_profile::query`; nothing is
 //! computed from the profile, so text and JSON cannot disagree.
 
+use crate::Answer;
 use ev_profile::query::{
     CallerRows, Diff, DiffSort, Function, Functions, GroupBy, Groups, Omitted, Recording, Selected,
     SpanNames, SpanRows, Stacks, Status, Tree, share_change,
@@ -196,7 +197,8 @@ pub fn recording(out: &mut String, recording: &Recording<'_>, selected: &[usize]
         let hidden = recording.tracks.len() - selected.len();
         let _ = writeln!(
             out,
-            "  ({hidden} more tracks; ev-profiler summary lists them)"
+            "  ({}; ev-profiler summary lists them)",
+            count(hidden, "more track")
         );
     }
 }
@@ -279,9 +281,22 @@ pub fn narrowed(selected: &Selected<'_>, quote: impl Fn(&str) -> String) -> Vec<
     lines
 }
 
+/// TEXT-8 to TEXT-18: the answer of a command, after the head.
+/// `min_millionths` is the share below which a tree leaves rows out.
+pub fn answer(out: &mut String, answer: &Answer<'_>, selected: &Selected<'_>, min_millionths: u32) {
+    match answer {
+        Answer::Functions(list) => functions(out, list, selected),
+        Answer::Groups(list) => groups(out, list, selected),
+        Answer::Tree(shown) => tree(out, shown, selected, min_millionths),
+        Answer::Callers(list) => callers(out, list, selected, min_millionths),
+        Answer::Stacks(list) => stacks(out, list, selected),
+        Answer::Occurrences(list) => occurrences(out, list, selected),
+    }
+}
+
 /// TEXT-17
 pub fn span_names(out: &mut String, list: &SpanNames<'_>) {
-    if list.names.is_empty() {
+    if list.total == 0 {
         out.push_str("\nThe recording holds no spans: no track of it is of intervals.\n");
         return;
     }

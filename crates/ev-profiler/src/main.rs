@@ -7,10 +7,10 @@ mod text;
 
 use args::{Args, Bounds, Command, Parsed, Usage};
 use ev_profile::query::{
-    CallerRows, Cut, Diff, Elsewhere, Functions, Pick, Recording, SCHEMA, Selected, Side,
+    CallerRows, Cut, Diff, Elsewhere, Functions, Pick, Recording, RowLimit, SCHEMA, Selected, Side,
     SpanNames, SpanRows, Stacks, Tracks, Tree,
 };
-use ev_profile::{Costs, Profile, query};
+use ev_profile::{Costs, Profile, Sort, query};
 use ev_profile_import::{Format, MAX_BYTES, Options};
 use ev_profile_record::xctrace::{self, Signposts};
 use serde::Serialize;
@@ -18,7 +18,9 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-/// CMD-6: what went wrong, as the one line that is printed.
+/// CMD-6: what went wrong, as the one line that is printed. the
+/// message may quote the recording, so it is made safe where it is
+/// printed and nowhere else.
 struct Failure(String);
 
 fn at(path: &Path, error: impl std::fmt::Display) -> Failure {
@@ -27,7 +29,7 @@ fn at(path: &Path, error: impl std::fmt::Display) -> Failure {
     } else {
         path.to_string_lossy()
     };
-    Failure(format!("{}: {error}", text::safe(&path)))
+    Failure(format!("{path}: {error}"))
 }
 
 /// CMD-4, CMD-13
@@ -72,12 +74,32 @@ fn load(path: &Path, format: Option<Format>, run: Option<u32>) -> Result<Profile
     .map_err(|error| at(path, error))
 }
 
-/// One recording with its selection and costs.
+/// One recording and the path it was read from, as given.
 struct Loaded {
     path: String,
     profile: Profile,
 }
 
+/// MD-5: the stacks a report lists of one recording, and their depth.
+const REPORT_STACKS: usize = 5;
+const REPORT_STACK_DEPTH: usize = 6;
+
+/// What a command says of one selection. It is one value with two
+/// renderings: the member of this name in the JSON form (JSON-OUT-2),
+/// and the text that `text::answer` writes.
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Answer<'a> {
+    Functions(Functions<'a>),
+    Groups(query::Groups<'a>),
+    Tree(Tree<'a>),
+    Callers(CallerRows<'a>),
+    Stacks(Stacks<'a>),
+    Occurrences(SpanRows),
+}
+
+/// One recording with the selection that was asked of it, and the
+/// costs of that selection.
 struct Asked<'a> {
     loaded: &'a Loaded,
     pick: Pick<'a>,
@@ -132,24 +154,103 @@ impl<'a> Asked<'a> {
     /// MD-5, MD-6: what a report says of one recording.
     fn part(&'a self, args: &Args) -> markdown::Part<'a> {
         let profile = &self.loaded.profile;
-        let limit = args.limit.unwrap_or(10);
+        let costs = &self.costs;
         markdown::Part {
             recording: self.recording(),
             selected: self.selected(),
-            functions: query::functions(profile, &self.costs, ev_profile::Sort::Own, true, limit),
-            stacks: query::stacks(profile, &self.costs, 5, 6),
+            functions: query::functions(profile, costs, Sort::Own, true, args.row_limit()),
+            stacks: query::stacks(
+                profile,
+                costs,
+                RowLimit::new(REPORT_STACKS),
+                REPORT_STACK_DEPTH,
+            ),
         }
     }
 
     /// CMD-9: `--min`, `--depth` and `--limit` for a tree.
-    fn cut(&self, args: &Args, depth: usize) -> Cut {
-        let millionths = u128::from(args.min.unwrap_or(10_000));
+    fn cut(&self, args: &Args) -> Cut {
+        let millionths = u128::from(args.min_millionths());
         let min = (u128::from(self.costs.total()) * millionths).div_ceil(1_000_000);
         Cut {
             min_weight: u64::try_from(min).expect("a share of a 64-bit weight"),
-            depth: args.depth.unwrap_or(depth),
-            limit: args.limit.unwrap_or(60),
+            depth: args.max_depth(),
+            limit: args.row_limit(),
         }
+    }
+
+    /// What the command says of the selection.
+    fn answer(&'a self, args: &Args, command: View) -> Answer<'a> {
+        let (profile, costs) = (&self.loaded.profile, &self.costs);
+        match command {
+            View::Summary => Answer::Functions(query::functions(
+                profile,
+                costs,
+                args.sort,
+                true,
+                args.row_limit(),
+            )),
+            View::Top => match args.by {
+                Some(by) => Answer::Groups(query::groups(
+                    profile,
+                    costs,
+                    by,
+                    args.sort,
+                    args.row_limit(),
+                )),
+                None => Answer::Functions(query::functions(
+                    profile,
+                    costs,
+                    args.sort,
+                    false,
+                    args.row_limit(),
+                )),
+            },
+            View::Tree => Answer::Tree(query::tree(profile, costs, self.cut(args))),
+            View::Callers => {
+                let wanted = args.function.as_deref().unwrap_or("");
+                let starts = |symbol: &ev_profile::Symbol| symbol.name.contains(wanted);
+                Answer::Callers(query::callers(profile, costs, starts, self.cut(args)))
+            }
+            View::Stacks => Answer::Stacks(query::stacks(
+                profile,
+                costs,
+                args.row_limit(),
+                args.max_depth(),
+            )),
+            View::Occurrences => {
+                Answer::Occurrences(query::span_rows(&self.picked, args.row_limit()))
+            }
+        }
+    }
+
+    /// The answer of a command in the form that was asked for.
+    fn reply(&'a self, args: &Args, view: View) -> String {
+        let answer = self.answer(args, view);
+        if args.json {
+            return json(&Single {
+                schema: SCHEMA,
+                command: args.command.name(),
+                recording: self.recording(),
+                selection: self.selected(),
+                answer,
+            });
+        }
+        let summary = view == View::Summary;
+        let mut out = String::new();
+        let selected = self.head(&mut out, summary);
+        text::answer(&mut out, &answer, &selected, args.min_millionths());
+        // TEXT-6: what the import left out is said once, by `summary`.
+        let notes = self.loaded.profile.notes();
+        if summary && !notes.is_empty() {
+            out.push('\n');
+            for note in notes {
+                out.push_str("Note: ");
+                out.push_str(&text::safe(note));
+                out.push('\n');
+            }
+        }
+        out
     }
 
     /// TEXT-6, TEXT-7: what every text output starts with.
@@ -162,54 +263,35 @@ impl<'a> Asked<'a> {
     }
 }
 
+/// The commands that answer with an [`Answer`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum View {
+    Summary,
+    Top,
+    Tree,
+    Callers,
+    Stacks,
+    Occurrences,
+}
+
 /// JSON-OUT-2
 #[derive(Serialize)]
-struct Single<'a, T: Serialize> {
+struct Single<'a> {
     schema: u32,
     command: &'static str,
     recording: Recording<'a>,
     selection: Selected<'a>,
     #[serde(flatten)]
-    answer: T,
+    answer: Answer<'a>,
 }
 
-#[derive(Serialize)]
-struct OccurrencesAnswer {
-    occurrences: SpanRows,
-}
-
-/// TEXT-17
+/// TEXT-17, JSON-OUT-13
 #[derive(Serialize)]
 struct SpansOut<'a> {
     schema: u32,
     command: &'static str,
     recording: Recording<'a>,
     spans: SpanNames<'a>,
-}
-
-#[derive(Serialize)]
-struct FunctionsAnswer<'a> {
-    functions: Functions<'a>,
-}
-
-#[derive(Serialize)]
-struct GroupsAnswer<'a> {
-    groups: query::Groups<'a>,
-}
-
-#[derive(Serialize)]
-struct TreeAnswer<'a> {
-    tree: Tree<'a>,
-}
-
-#[derive(Serialize)]
-struct CallersAnswer<'a> {
-    callers: CallerRows<'a>,
-}
-
-#[derive(Serialize)]
-struct StacksAnswer<'a> {
-    stacks: Stacks<'a>,
 }
 
 #[derive(Serialize)]
@@ -241,30 +323,41 @@ fn json(value: &impl Serialize) -> String {
     text
 }
 
-fn single<T: Serialize>(args: &Args, asked: &Asked<'_>, answer: T) -> String {
-    json(&Single {
-        schema: SCHEMA,
-        command: args.command.name(),
-        recording: asked.recording(),
-        selection: asked.selected(),
-        answer,
-    })
+/// CMD-1: `formats`
+fn formats(args: &Args) -> String {
+    let formats: Vec<_> = Format::ALL.into_iter().map(Format::name).collect();
+    if args.json {
+        json(&FormatsOut {
+            schema: SCHEMA,
+            command: args.command.name(),
+            formats,
+        })
+    } else {
+        formats.join("\n") + "\n"
+    }
 }
 
-fn run(args: &Args) -> Result<Vec<u8>, Failure> {
-    if args.command == Command::Formats {
-        let formats: Vec<_> = Format::ALL.into_iter().map(Format::name).collect();
-        return Ok(if args.json {
-            json(&FormatsOut {
-                schema: SCHEMA,
-                command: args.command.name(),
-                formats,
-            })
-        } else {
-            formats.join("\n") + "\n"
-        }
-        .into_bytes());
+/// TEXT-17: the names of the spans are a fact of the recording, and no
+/// selection is made for them.
+fn span_names(args: &Args, loaded: &Loaded) -> String {
+    let recording = Recording::of(&loaded.profile, &loaded.path);
+    let spans = query::span_names(&loaded.profile, args.row_limit());
+    if args.json {
+        return json(&SpansOut {
+            schema: SCHEMA,
+            command: args.command.name(),
+            recording,
+            spans,
+        });
     }
+    let mut out = String::new();
+    text::recording(&mut out, &recording, &[], true);
+    text::span_names(&mut out, &spans);
+    out
+}
+
+/// CMD-4, CMD-13: the recordings of the command, in the order given.
+fn load_all(args: &Args) -> Result<Vec<Loaded>, Failure> {
     let mut loaded = Vec::new();
     for (i, path) in args.files.iter().enumerate() {
         // CMD-13: the first of two files is the one before.
@@ -279,6 +372,11 @@ fn run(args: &Args) -> Result<Vec<u8>, Failure> {
             profile: load(path, args.format, run)?,
         });
     }
+    Ok(loaded)
+}
+
+fn run(args: &Args) -> Result<Vec<u8>, Failure> {
+    let loaded = load_all(args)?;
     // CMD-15: the recording that has the spans, and the instant that
     // lines it up with the one that is asked.
     let elsewhere = match &args.spans {
@@ -288,7 +386,7 @@ fn run(args: &Args) -> Result<Vec<u8>, Failure> {
         }),
         None => None,
     };
-    let spans = elsewhere
+    let span_source = elsewhere
         .as_ref()
         .zip(args.anchor)
         .map(|(other, anchor)| Elsewhere {
@@ -296,128 +394,35 @@ fn run(args: &Args) -> Result<Vec<u8>, Failure> {
             path: &other.path,
             anchor,
         });
-    // TEXT-17: the names of the spans are a fact of the recording, and
-    // no selection is made for them.
-    if args.command == Command::Spans && args.during.is_none() {
-        let one = &loaded[0];
-        let recording = Recording::of(&one.profile, &one.path);
-        let spans = query::span_names(&one.profile, args.limit.unwrap_or(40));
-        if args.json {
-            return Ok(json(&SpansOut {
-                schema: SCHEMA,
-                command: args.command.name(),
-                recording,
-                spans,
-            })
-            .into_bytes());
-        }
-        let mut out = String::new();
-        text::recording(&mut out, &recording, &[], true);
-        text::span_names(&mut out, &spans);
-        return Ok(out.into_bytes());
-    }
-    match (args.command, &loaded[..]) {
-        (Command::Diff | Command::Report, [before, after]) => {
-            return diff(args, before, after).map(String::into_bytes);
-        }
-        (Command::Report, [one]) => {
-            let asked = Asked::new(one, args, &args.track, args.range, spans)?;
-            return Ok(markdown::report(&asked.part(args)).into_bytes());
-        }
-        _ => {}
-    }
-    let asked = Asked::new(&loaded[0], args, &args.track, args.range, spans)?;
-    Ok(answer(args, &asked))
-}
-
-/// What a command says of one recording, in the form asked for.
-fn answer(args: &Args, asked: &Asked<'_>) -> Vec<u8> {
-    let profile = &asked.loaded.profile;
-    let mut out = String::new();
-    match args.command {
-        Command::Top if args.by.is_some() => {
-            let by = args.by.expect("checked by the guard");
-            let limit = args.limit.unwrap_or(20);
-            let groups = query::groups(profile, &asked.costs, by, args.sort, limit);
-            if args.json {
-                return single(args, asked, GroupsAnswer { groups }).into_bytes();
-            }
-            let selected = asked.head(&mut out, false);
-            text::groups(&mut out, &groups, &selected);
-        }
-        Command::Summary | Command::Top => {
-            let summary = args.command == Command::Summary;
-            let limit = args.limit.unwrap_or(20);
-            let functions = query::functions(profile, &asked.costs, args.sort, summary, limit);
-            if args.json {
-                return single(args, asked, FunctionsAnswer { functions }).into_bytes();
-            }
-            let selected = asked.head(&mut out, summary);
-            text::functions(&mut out, &functions, &selected);
-            if summary && !profile.notes().is_empty() {
-                out.push('\n');
-                for note in profile.notes() {
-                    out.push_str("Note: ");
-                    out.push_str(&text::safe(note));
-                    out.push('\n');
-                }
-            }
-        }
-        Command::Tree => {
-            let tree = query::tree(profile, &asked.costs, asked.cut(args, 64));
-            if args.json {
-                return single(args, asked, TreeAnswer { tree }).into_bytes();
-            }
-            let selected = asked.head(&mut out, false);
-            text::tree(&mut out, &tree, &selected, args.min.unwrap_or(10_000));
-        }
-        Command::Callers => {
-            let wanted = args.function.as_deref().unwrap_or("");
-            let callers = query::callers(
-                profile,
-                &asked.costs,
-                |symbol| symbol.name.contains(wanted),
-                asked.cut(args, 8),
-            );
-            if args.json {
-                return single(args, asked, CallersAnswer { callers }).into_bytes();
-            }
-            let selected = asked.head(&mut out, false);
-            text::callers(&mut out, &callers, &selected, args.min.unwrap_or(10_000));
-        }
-        Command::Stacks => {
-            let limit = args.limit.unwrap_or(10);
-            let stacks = query::stacks(profile, &asked.costs, limit, args.depth.unwrap_or(12));
-            if args.json {
-                return single(args, asked, StacksAnswer { stacks }).into_bytes();
-            }
-            let selected = asked.head(&mut out, false);
-            text::stacks(&mut out, &stacks, &selected);
-        }
-        Command::Spans if args.during.is_some() => {
-            let limit = args.limit.unwrap_or(40);
-            let occurrences = query::span_rows(&asked.picked, limit);
-            if args.json {
-                return single(args, asked, OccurrencesAnswer { occurrences }).into_bytes();
-            }
-            let selected = asked.head(&mut out, false);
-            text::occurrences(&mut out, &occurrences, &selected);
-        }
-        Command::Spans => unreachable!("handled above"),
-        Command::Folded => {
+    // one recording, asked as the options say.
+    let one = || Asked::new(&loaded[0], args, &args.track, args.range, span_source);
+    let text = match (args.command, &loaded[..]) {
+        (Command::Formats, _) => formats(args),
+        (Command::Diff | Command::Report, [before, after]) => compare(args, before, after)?,
+        (Command::Report, _) => markdown::report(&one()?.part(args)),
+        (Command::Folded, _) => {
+            let asked = one()?;
             let mut bytes = Vec::new();
-            query::folded(profile, &asked.costs, &mut bytes).expect("writing to memory");
-            return bytes;
+            query::folded(&asked.loaded.profile, &asked.costs, &mut bytes)
+                .expect("writing to memory");
+            return Ok(bytes);
         }
-        Command::Diff | Command::Report | Command::Formats | Command::Help => {
-            unreachable!("handled above")
-        }
-    }
-    out.into_bytes()
+        (Command::Spans, [recording, ..]) if args.during.is_none() => span_names(args, recording),
+        (Command::Spans, _) => one()?.reply(args, View::Occurrences),
+        (Command::Summary, _) => one()?.reply(args, View::Summary),
+        (Command::Top, _) => one()?.reply(args, View::Top),
+        (Command::Tree, _) => one()?.reply(args, View::Tree),
+        (Command::Callers, _) => one()?.reply(args, View::Callers),
+        (Command::Stacks, _) => one()?.reply(args, View::Stacks),
+        // CMD-3: `help` is answered before anything is read.
+        (Command::Diff | Command::Help, _) => unreachable!("the parser counts the files"),
+    };
+    Ok(text.into_bytes())
 }
 
-/// DIFF-1 to DIFF-9
-fn diff(args: &Args, before: &Loaded, after: &Loaded) -> Result<String, Failure> {
+/// DIFF-1 to DIFF-9, MD-7: two recordings, as a comparison or as a
+/// report of one.
+fn compare(args: &Args, before: &Loaded, after: &Loaded) -> Result<String, Failure> {
     let before = Asked::new(
         before,
         args,
@@ -431,11 +436,7 @@ fn diff(args: &Args, before: &Loaded, after: &Loaded) -> Result<String, Failure>
         after.side(),
         &args.aliases,
         args.diff_sort,
-        args.limit.unwrap_or(if args.command == Command::Report {
-            10
-        } else {
-            20
-        }),
+        args.row_limit(),
     )
     .map_err(|error| Failure(error.to_string()))?;
     if args.command == Command::Report {
@@ -488,7 +489,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(Failure(message)) => {
-            eprintln!("ev-profiler: {message}");
+            eprintln!("ev-profiler: {}", text::safe(&message));
             ExitCode::from(1)
         }
     }

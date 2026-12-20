@@ -15,6 +15,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fmt;
 use std::io;
+use std::num::NonZeroUsize;
 use std::ops::Range;
 
 /// JSON-OUT-2: grows when a member is removed, renamed or changes
@@ -193,7 +194,8 @@ fn span_tracks(profile: &Profile, name: &str) -> Result<Vec<TrackId>, PickError>
 }
 
 /// PICK-11 to PICK-13: narrow a selection to the chosen occurrences of
-/// a span, which is open on the tracks `spans` of `source`.
+/// the span `name`, which is open on the tracks `spans` of the recording
+/// that has the spans (`pick.spans`, or the selection's own).
 fn narrow<'p>(
     selection: Selection<'p>,
     pick: &Pick<'_>,
@@ -570,6 +572,28 @@ impl<'a> Selected<'a> {
     }
 }
 
+/// CMD-9: how many rows an answer may list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowLimit(Option<NonZeroUsize>);
+
+impl RowLimit {
+    pub const NONE: Self = Self(None);
+
+    /// At most `rows` rows. 0 is no limit, as `--limit 0` says it.
+    pub fn new(rows: usize) -> Self {
+        Self(NonZeroUsize::new(rows))
+    }
+
+    /// The number of rows to keep of any number there are.
+    pub fn rows(self) -> usize {
+        self.0.map_or(usize::MAX, NonZeroUsize::get)
+    }
+
+    fn reached(self, rows: usize) -> bool {
+        rows >= self.rows()
+    }
+}
+
 // ---- spans ----
 
 /// TEXT-17: one name of a span and its occurrences together.
@@ -593,7 +617,7 @@ pub struct SpanNames<'a> {
 /// TEXT-17: the names of the spans of the recording, the one with the
 /// most time first. A name counts once per stretch of the clock during
 /// which it was open (OCCUR-1, OCCUR-2).
-pub fn span_names(profile: &Profile, limit: usize) -> SpanNames<'_> {
+pub fn span_names(profile: &Profile, limit: RowLimit) -> SpanNames<'_> {
     #[derive(Clone, Default)]
     struct Seen {
         tracks: Vec<usize>,
@@ -679,7 +703,7 @@ pub fn span_names(profile: &Profile, limit: usize) -> SpanNames<'_> {
         .collect();
     names.sort_by(|a, b| (Reverse(a.time_ns), a.name).cmp(&(Reverse(b.time_ns), b.name)));
     let total = names.len();
-    names.truncate(limit);
+    names.truncate(limit.rows());
     SpanNames { names, total }
 }
 
@@ -703,12 +727,12 @@ pub struct SpanRows {
 
 /// TEXT-18: the occurrences that a selection was narrowed to, with
 /// what its tracks hold of each before the filter.
-pub fn span_rows(picked: &Picked<'_>, limit: usize) -> SpanRows {
+pub fn span_rows(picked: &Picked<'_>, limit: RowLimit) -> SpanRows {
     let selection = &picked.selection;
     let chosen = picked.during.as_ref().map_or(&[][..], |d| &d.chosen[..]);
     let rows = chosen
         .iter()
-        .take(limit)
+        .take(limit.rows())
         .map(|occurrence| {
             // the part of it that the range of the selection keeps.
             let bounds = selection.range();
@@ -775,13 +799,13 @@ pub struct FunctionRow<'a> {
 }
 
 /// TEXT-10: the functions of a selection in some order. `own_only`
-/// leaves out functions that only call others. A `limit` of 0 is none.
+/// leaves out functions that only call others.
 pub fn functions<'a>(
     profile: &'a Profile,
     costs: &Costs,
     sort: Sort,
     own_only: bool,
-    limit: usize,
+    limit: RowLimit,
 ) -> Functions<'a> {
     let sorted;
     let ids: &[SymbolId] = match (sort, own_only) {
@@ -799,7 +823,7 @@ pub fn functions<'a>(
         rows: ids
             .iter()
             .filter(qualifies)
-            .take(if limit == 0 { usize::MAX } else { limit })
+            .take(limit.rows())
             .map(|&id| {
                 let cost = costs.function(id);
                 FunctionRow {
@@ -821,13 +845,13 @@ pub struct Cut {
     pub min_weight: u64,
     /// levels, counted from 1.
     pub depth: usize,
-    /// rows in all. 0 is no limit.
-    pub limit: usize,
+    /// rows in all.
+    pub limit: RowLimit,
 }
 
 impl Cut {
     fn full(&self, rows: usize) -> bool {
-        self.limit != 0 && rows >= self.limit
+        self.limit.reached(rows)
     }
 }
 
@@ -1002,13 +1026,13 @@ pub struct GroupRow<'a> {
 
 /// TEXT-16: the functions of a selection added up by module or by
 /// file. A group's total counts a stack once, however many of the
-/// group's functions are on it (COST-10). A `limit` of 0 is none.
+/// group's functions are on it (COST-10).
 pub fn groups<'a>(
     profile: &'a Profile,
     costs: &Costs,
     by: GroupBy,
     sort: Sort,
-    limit: usize,
+    limit: RowLimit,
 ) -> Groups<'a> {
     let key = |symbol: &'a Symbol| -> &'a str {
         match by {
@@ -1048,9 +1072,7 @@ pub fn groups<'a>(
         Sort::Name => rows.sort_unstable_by_key(|r| r.name),
     }
     let count = rows.len();
-    if limit != 0 {
-        rows.truncate(limit);
-    }
+    rows.truncate(limit.rows());
     Groups {
         by,
         sort,
@@ -1079,14 +1101,19 @@ pub struct StackRow<'a> {
 /// TEXT-15: the call paths with the largest own cost, heaviest first,
 /// each as at most `depth` frames from the leaf outward. A `limit` of
 /// 0 is none.
-pub fn stacks<'a>(profile: &'a Profile, costs: &Costs, limit: usize, depth: usize) -> Stacks<'a> {
+pub fn stacks<'a>(
+    profile: &'a Profile,
+    costs: &Costs,
+    limit: RowLimit,
+    depth: usize,
+) -> Stacks<'a> {
     let mut leaves: Vec<_> = costs.leaves().collect();
     let order = |path: &crate::PathId| (Reverse(costs.path(*path).own), *path);
     let count = leaves.len();
-    if limit != 0 && limit < count {
+    if limit.rows() < count {
         // only the rows that are shown need to be in order.
-        leaves.select_nth_unstable_by_key(limit, order);
-        leaves.truncate(limit);
+        leaves.select_nth_unstable_by_key(limit.rows(), order);
+        leaves.truncate(limit.rows());
     }
     leaves.sort_unstable_by_key(order);
     Stacks {
@@ -1227,13 +1254,13 @@ pub fn share_change(b: u64, whole_b: u64, a: u64, whole_a: u64) -> (bool, u128) 
     (right > left, left.abs_diff(right))
 }
 
-/// DIFF-1 to DIFF-7. A `limit` of 0 is none.
+/// DIFF-1 to DIFF-7.
 pub fn diff<'a>(
     before: Side<'a>,
     after: Side<'a>,
     aliases: &'a [(String, String)],
     sort: DiffSort,
-    limit: usize,
+    limit: RowLimit,
 ) -> Result<Diff<'a>, DiffError> {
     let (units, events) = (
         (before.selection.unit(), after.selection.unit()),
@@ -1333,7 +1360,7 @@ pub fn diff<'a>(
         unchanged: names.len() - changed,
         rows: rows
             .into_iter()
-            .take(if limit == 0 { usize::MAX } else { limit })
+            .take(limit.rows())
             .map(|(_, row)| row)
             .collect(),
     })

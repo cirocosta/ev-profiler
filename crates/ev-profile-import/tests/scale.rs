@@ -6,6 +6,7 @@
 //! like real ones: deep stacks that share long prefixes, a few thousand
 //! functions, several threads. The budgets are in docs/scale.md.
 
+use ev_profile::query::RowLimit;
 use ev_profile::query::{Cut, Pick, Tracks, functions, pick, tree};
 use ev_profile::{
     Builder, Costs, Kind, PathId, Profile, Selection, Sort, SymbolRef, TrackSpec, Unit,
@@ -153,7 +154,7 @@ fn measure(label: &str, format: Format, bytes: &[u8]) -> Measured {
     }
     let again = started.elapsed() / 10;
     let started = Instant::now();
-    let rows = functions(&profile, &costs, Sort::Total, false, 100)
+    let rows = functions(&profile, &costs, Sort::Total, false, RowLimit::new(100))
         .rows
         .len()
         + tree(
@@ -162,7 +163,7 @@ fn measure(label: &str, format: Format, bytes: &[u8]) -> Measured {
             Cut {
                 min_weight: costs.total() / 1000,
                 depth: 64,
-                limit: 1000,
+                limit: RowLimit::new(1000),
             },
         )
         .rows
@@ -253,9 +254,9 @@ fn at_the_limits() -> String {
     let cut = Cut {
         min_weight: costs.total() / 1000,
         depth: 64,
-        limit: 1000,
+        limit: RowLimit::new(1000),
     };
-    let rows = functions(&profile, &costs, Sort::Total, false, 100)
+    let rows = functions(&profile, &costs, Sort::Total, false, RowLimit::new(100))
         .rows
         .len()
         + tree(&profile, &costs, cut).rows.len();

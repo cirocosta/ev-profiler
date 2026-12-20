@@ -57,14 +57,18 @@ command may be standard input.
 `--name value` and `--name=value` are the same. `--` ends the options.
 An option that is not known, an option without its value, an option
 given twice (except `--alias`), an option that the command does not
-take, or a wrong number of files is a usage error.
+take, or a wrong number of files is a usage error. `report` takes some
+options with one file only and some with two only (CMD-9, CMD-11,
+CMD-15); the other kind is a usage error too:
+`report with one file does not take --alias`.
 
 **CMD-6.** Exit status: 0 on success, 1 when a recording cannot be read
 or a selection cannot be made, 2 on a usage error. On failure nothing is
 written to standard output. The message goes to standard error as one
 line, `ev-profiler: MESSAGE`. When it concerns a file the message starts
 with the path as given and `: `. A usage error adds the line
-`Try: ev-profiler help`.
+`Try: ev-profiler help`. A message can quote the recording (the name of
+a track, of an event), so the whole line is made safe as TEXT-2.
 
 **CMD-7.** Options that read:
 
@@ -80,6 +84,10 @@ option. A bundle of several runs needs `--run N`, counted from 1, and
 the error that asks for it lists the runs. `diff` and `report` with two
 files take `--before-run N` for the first file where it differs.
 `--run` with a file that is not a bundle is an error.
+When the signposts of a bundle cannot be exported for another reason
+than the run having none (BUNDLE-18), the command goes on with the time
+profile and writes one line to standard error first:
+`ev-profiler: warning: PATH: the signposts of the run were not read: xctrace export <what went wrong>`.
 
 **CMD-14.** Options that narrow the selection to the occurrences of a
 span (model, OCCUR rules; PICK-10 to PICK-12). Every command that
@@ -99,7 +107,8 @@ apply to both files.
 
 **CMD-15.** Options that take the spans of `--during` from another
 recording of the same run (PICK-13). Every command that reads one
-recording takes them; `diff` and `report` with two files do not.
+recording takes them; `diff` does not, and `report` with two files does
+not (CMD-5).
 
 | Option | Meaning |
 | --- | --- |
@@ -124,7 +133,7 @@ one without being told: files that share a clock say so with
 | Option | Commands | Meaning | Default |
 | --- | --- | --- | --- |
 | `--json` | all but `folded`, `report`, `help` | print the machine form | text |
-| `--limit N` | `summary`, `top`, `tree`, `callers`, `stacks`, `diff`, `report` | at most N rows; `0` is no limit | 20; `tree` and `callers` 60; `stacks` and `report` 10 |
+| `--limit N` | `summary`, `top`, `tree`, `callers`, `stacks`, `spans`, `diff`, `report` | at most N rows; `0` is no limit | 20; `tree` and `callers` 60; `spans` 40; `stacks` and `report` 10 |
 | `--sort KEY` | `top` | `own`, `total` or `name` | `own` |
 | `--sort KEY` | `diff`, `report` with two files | `share` or `weight` | `share` |
 | `--by KEY` | `top` | add functions up by `function`, `module` or `file` | `function` |
@@ -156,11 +165,11 @@ recording. A number outside `1..=N` fails with
 the most samples; ties go to the most marks, then the lowest number.
 
 **PICK-3.** `--track all` selects every track that is compatible with
-the track of PICK-2: same kind, unit and event (model, SEL-2).
+the track of PICK-2: same kind, unit and event (model, SEL-1).
 
 **PICK-4.** A list of several tracks selects them together. They must
 be compatible; otherwise the command fails with the model's message
-(SEL-2). A number given twice counts once.
+(SEL-1). A number given twice counts once.
 
 **PICK-5.** When the selection is PICK-2's own choice and other tracks
 are compatible with it, text output says how many and names

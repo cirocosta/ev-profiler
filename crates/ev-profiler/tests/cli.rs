@@ -348,6 +348,81 @@ fn pick_13_spans_of_another_file_lined_up_by_an_anchor() {
 }
 
 #[test]
+fn cmd_6_text_2_a_failure_is_one_safe_line_whatever_the_recording_says() {
+    // the name of an event is text of the recording, and DIFF-2 quotes
+    // it in its message.
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let perf = |event: &str| {
+        format!("app 1 [000] 1.000000: 1 {event}: \n\t0000000000001000 main+0x0 (/bin/app)\n\n")
+    };
+    let (before, after) = (dir.join("safe-a.perf"), dir.join("safe-b.perf"));
+    std::fs::write(&before, perf("cycles")).unwrap();
+    std::fs::write(&after, perf("cy\u{1b}[31mcles")).unwrap();
+    let ran = run(&["diff", before.to_str().unwrap(), after.to_str().unwrap()]);
+    assert_eq!((ran.status, ran.out.as_str()), (1, ""));
+    assert_eq!(
+        ran.err,
+        "ev-profiler: the selections count different events: cycles before, \
+         cy\u{fffd}[31mcles after\n"
+    );
+}
+
+#[test]
+fn text_3_text_6_tracks_that_are_not_listed_are_counted_with_the_right_noun() {
+    // thirteen threads, so the listing is cut to the selected tracks.
+    let threads: Vec<String> = (1..=13)
+        .map(|thread| {
+            let tid = 100 + thread;
+            format!(
+                "t{thread:02} 10/{tid} [000] 5.00{thread:02}00000: 1 cycles:u:\n\t1 f (/bin/app)\n"
+            )
+        })
+        .collect();
+    let perf = threads.join("\n") + "\n";
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("thirteen.perf");
+    std::fs::write(&path, perf).unwrap();
+    let path = path.to_str().unwrap();
+    let ran = run(&["top", path, "--track", "1,2,3,4,5,6,7,8,9,10,11,12"]);
+    assert_eq!(ran.status, 0, "{}", ran.err);
+    assert!(
+        ran.out
+            .contains("\n  (1 more track; ev-profiler summary lists them)\n"),
+        "{}",
+        ran.out
+    );
+    let ran = run(&["top", path, "--track", "1"]);
+    assert!(
+        ran.out
+            .contains("\n  (12 more tracks; ev-profiler summary lists them)\n"),
+        "{}",
+        ran.out
+    );
+}
+
+#[test]
+fn cmd_9_no_limit_lists_every_span_and_every_occurrence() {
+    let names = run(&["spans", FRAMES, "--limit", "0"]);
+    assert_eq!(names.status, 0, "{}", names.err);
+    assert!(
+        names.out.contains("\nSpans by time (3 of 3)\n"),
+        "{}",
+        names.out
+    );
+    let one = run(&["spans", FRAMES, "--limit", "1"]);
+    assert!(
+        one.out.contains("\nSpans by time (1 of 3)\n"),
+        "{}",
+        one.out
+    );
+    let all = run(&[
+        "spans", FRAMES, "--during", "paint", "--limit", "0", "--json",
+    ]);
+    let all: serde_json::Value = serde_json::from_str(&all.out).unwrap();
+    assert_eq!(all["occurrences"]["total"], 120);
+    assert_eq!(all["occurrences"]["rows"].as_array().unwrap().len(), 120);
+}
+
+#[test]
 fn md_1_to_7_reports_in_markdown() {
     golden(
         "report-cpu.md",

@@ -5,6 +5,7 @@
 // a list of windows that holds one window is what is meant.
 #![allow(clippy::single_range_in_vec_init)]
 
+use ev_profile::query::RowLimit;
 use ev_profile::query::{
     Elsewhere, Pick, PickError, Selected, Tracks, pick, span_names, span_rows,
 };
@@ -465,7 +466,7 @@ fn json_out_13_the_selection_says_what_narrowed_it() {
 #[test]
 fn text_17_the_names_of_the_spans() {
     let p = frames();
-    let names = span_names(&p, 10);
+    let names = span_names(&p, RowLimit::new(10));
     let rows: Vec<_> = names
         .names
         .iter()
@@ -496,7 +497,7 @@ fn text_17_the_names_of_the_spans() {
         let ticks: u64 = found.iter().map(Occurrence::ticks).sum();
         assert_eq!(ticks, row.time_ns, "{}", row.name);
     }
-    let limited = span_names(&p, 1);
+    let limited = span_names(&p, RowLimit::new(1));
     assert_eq!((limited.names.len(), limited.total), (1, 3));
 }
 
@@ -505,7 +506,7 @@ fn text_18_the_occurrences_and_what_each_holds() {
     let p = frames();
     let asked = during("frame", Tracks::Default, Choice::default());
     let picked = pick(&p, &asked).unwrap();
-    let list = span_rows(&picked, 10);
+    let list = span_rows(&picked, RowLimit::new(10));
     let rows: Vec<_> = list
         .rows
         .iter()
@@ -528,7 +529,7 @@ fn text_18_the_occurrences_and_what_each_holds() {
             (3, 1, [500, 560], Some("serial=3"), 0, 0),
         ]
     );
-    let limited = span_rows(&picked, 2);
+    let limited = span_rows(&picked, RowLimit::new(2));
     assert_eq!((limited.rows.len(), limited.total), (2, 3));
 }
 
@@ -600,7 +601,7 @@ fn pick_13_spans_of_another_recording_line_up_by_one_instant() {
     // labels come from the recording that has the spans.
     let frame = asked("frame", Choice::default());
     let picked = pick(&p, &frame).unwrap();
-    let rows = span_rows(&picked, 10);
+    let rows = span_rows(&picked, RowLimit::new(10));
     let row = &rows.rows[0];
     assert_eq!(
         (row.range_ns, row.label.as_deref()),

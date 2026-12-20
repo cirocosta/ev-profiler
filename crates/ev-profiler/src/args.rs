@@ -2,7 +2,7 @@
 //! docs/spec/cli.md. Nothing here reads a file.
 
 use ev_profile::Sort;
-use ev_profile::query::{DiffSort, GroupBy, Tracks};
+use ev_profile::query::{DiffSort, GroupBy, RowLimit, Tracks};
 use ev_profile::spans::Choice;
 use ev_profile_import::Format;
 use std::ffi::OsString;
@@ -54,6 +54,25 @@ impl Command {
         }
     }
 
+    /// CMD-9: the rows listed when `--limit` is not given.
+    fn default_limit(self) -> usize {
+        match self {
+            Self::Tree | Self::Callers => 60,
+            Self::Spans => 40,
+            Self::Stacks | Self::Report => 10,
+            _ => 20,
+        }
+    }
+
+    /// CMD-9: the levels shown when `--depth` is not given.
+    fn default_depth(self) -> usize {
+        match self {
+            Self::Callers => 8,
+            Self::Stacks => 12,
+            _ => 64,
+        }
+    }
+
     /// CMD-1: how many files the command takes, at least and at most.
     fn files(self) -> (usize, usize) {
         match self {
@@ -64,26 +83,142 @@ impl Command {
             _ => (1, 1),
         }
     }
+}
 
-    /// CMD-7 to CMD-11: which options the command takes.
-    fn takes(self, option: &str) -> bool {
-        let reads = !matches!(self, Self::Formats | Self::Help);
-        match option {
-            "format" | "run" | "track" | "range" | "focus" | "ignore" | "during" | "longer"
-            | "slowest" | "nth" | "labelled" => reads,
+/// CMD-7 to CMD-15: one option. the name, the commands that take it
+/// and what it sets are each one exhaustive match on this, so an
+/// option cannot be in one and missing from another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opt {
+    Format,
+    Run,
+    BeforeRun,
+    Track,
+    BeforeTrack,
+    Range,
+    BeforeRange,
+    During,
+    Longer,
+    Slowest,
+    Nth,
+    Labelled,
+    Spans,
+    Anchor,
+    Focus,
+    Ignore,
+    Function,
+    Json,
+    Limit,
+    Sort,
+    By,
+    Min,
+    Depth,
+    Alias,
+}
+
+impl Opt {
+    const ALL: [Self; 24] = [
+        Self::Format,
+        Self::Run,
+        Self::BeforeRun,
+        Self::Track,
+        Self::BeforeTrack,
+        Self::Range,
+        Self::BeforeRange,
+        Self::During,
+        Self::Longer,
+        Self::Slowest,
+        Self::Nth,
+        Self::Labelled,
+        Self::Spans,
+        Self::Anchor,
+        Self::Focus,
+        Self::Ignore,
+        Self::Function,
+        Self::Json,
+        Self::Limit,
+        Self::Sort,
+        Self::By,
+        Self::Min,
+        Self::Depth,
+        Self::Alias,
+    ];
+
+    /// The name as it is written after `--`.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Format => "format",
+            Self::Run => "run",
+            Self::BeforeRun => "before-run",
+            Self::Track => "track",
+            Self::BeforeTrack => "before-track",
+            Self::Range => "range",
+            Self::BeforeRange => "before-range",
+            Self::During => "during",
+            Self::Longer => "longer",
+            Self::Slowest => "slowest",
+            Self::Nth => "nth",
+            Self::Labelled => "labelled",
+            Self::Spans => "spans",
+            Self::Anchor => "anchor",
+            Self::Focus => "focus",
+            Self::Ignore => "ignore",
+            Self::Function => "function",
+            Self::Json => "json",
+            Self::Limit => "limit",
+            Self::Sort => "sort",
+            Self::By => "by",
+            Self::Min => "min",
+            Self::Depth => "depth",
+            Self::Alias => "alias",
+        }
+    }
+
+    fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|opt| opt.name() == name)
+    }
+
+    /// Whether `command` takes the option, whatever its files.
+    fn goes_with(self, command: Command) -> bool {
+        use Command::{Callers, Diff, Folded, Formats, Help, Report, Stacks, Top, Tree};
+        let reads = !matches!(command, Formats | Help);
+        match self {
+            Self::Format
+            | Self::Run
+            | Self::Track
+            | Self::Range
+            | Self::Focus
+            | Self::Ignore
+            | Self::During
+            | Self::Longer
+            | Self::Slowest
+            | Self::Nth
+            | Self::Labelled => reads,
             // CMD-15: an anchor ties one recording to the spans.
-            "spans" | "anchor" => reads && !matches!(self, Self::Diff),
-            "json" => !matches!(self, Self::Folded | Self::Report | Self::Help),
-            "limit" => reads && self != Self::Folded,
-            "sort" => matches!(self, Self::Top | Self::Diff | Self::Report),
-            "by" => self == Self::Top,
-            "min" => matches!(self, Self::Tree | Self::Callers),
-            "depth" => matches!(self, Self::Tree | Self::Callers | Self::Stacks),
-            "function" => self == Self::Callers,
-            "before-track" | "before-range" | "before-run" | "alias" => {
-                matches!(self, Self::Diff | Self::Report)
+            Self::Spans | Self::Anchor => reads && command != Diff,
+            Self::Json => !matches!(command, Folded | Report | Help),
+            Self::Limit => reads && command != Folded,
+            Self::Sort => matches!(command, Top | Diff | Report),
+            Self::By => command == Top,
+            Self::Min => matches!(command, Tree | Callers),
+            Self::Depth => matches!(command, Tree | Callers | Stacks),
+            Self::Function => command == Callers,
+            Self::BeforeRun | Self::BeforeTrack | Self::BeforeRange | Self::Alias => {
+                matches!(command, Diff | Report)
             }
-            _ => false,
+        }
+    }
+
+    /// CMD-9, CMD-11, CMD-15: `report` reads one recording or compares
+    /// two, and some options are for one of the two only. `None` when
+    /// the option goes with any number of files.
+    fn files_of_report(self) -> Option<usize> {
+        match self {
+            Self::BeforeRun | Self::BeforeTrack | Self::BeforeRange | Self::Alias | Self::Sort => {
+                Some(2)
+            }
+            Self::Spans | Self::Anchor => Some(1),
+            _ => None,
         }
     }
 }
@@ -125,6 +260,56 @@ pub struct Args {
     pub min: Option<u32>,
     pub depth: Option<usize>,
     pub aliases: Vec<(String, String)>,
+}
+
+/// CMD-9: `--min` when it is not given, 1% in millionths.
+const DEFAULT_MIN_MILLIONTHS: u32 = 10_000;
+
+impl Args {
+    /// CMD-9: `--limit`, or what the command lists without it.
+    pub fn row_limit(&self) -> RowLimit {
+        RowLimit::new(self.limit.unwrap_or(self.command.default_limit()))
+    }
+
+    /// CMD-9: `--depth`, or what the command shows without it.
+    pub fn max_depth(&self) -> usize {
+        self.depth.unwrap_or(self.command.default_depth())
+    }
+
+    /// CMD-9: `--min` in millionths of the selection.
+    pub fn min_millionths(&self) -> u32 {
+        self.min.unwrap_or(DEFAULT_MIN_MILLIONTHS)
+    }
+
+    /// What `command` does when no option is given.
+    fn new(command: Command) -> Self {
+        Self {
+            command,
+            files: Vec::new(),
+            format: None,
+            run: None,
+            before_run: None,
+            track: Tracks::Default,
+            before_track: None,
+            range: None,
+            before_range: None,
+            during: None,
+            choice: Choice::default(),
+            spans: None,
+            anchor: None,
+            focus: None,
+            ignore: None,
+            function: None,
+            json: false,
+            limit: None,
+            sort: Sort::Own,
+            by: None,
+            diff_sort: DiffSort::Share,
+            min: None,
+            depth: None,
+            aliases: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -207,18 +392,20 @@ Comparing:
 ";
 
 /// One bound of a range: a decimal number and a unit, as nanoseconds.
-fn time(text: &str) -> Option<u64> {
+/// A number without a unit is milliseconds. "ms" stands before "s" in
+/// the list because both end in "s".
+fn parse_time(text: &str) -> Option<u64> {
     let (number, digits_below) = [("ns", 0), ("us", 3), ("ms", 6), ("s", 9)]
         .into_iter()
         .find_map(|(unit, below)| Some((text.strip_suffix(unit)?, below)))
         .unwrap_or((text, 6));
-    decimal(number, digits_below)
+    parse_decimal(number, digits_below)
 }
 
 /// A decimal number as an integer of its `below`th decimal place.
 /// Digits, and at most one point with digits on both sides. A fraction
 /// finer than `below` places is refused.
-fn decimal(text: &str, below: u32) -> Option<u64> {
+fn parse_decimal(text: &str, below: u32) -> Option<u64> {
     let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
     let (whole, fraction) = match text.split_once('.') {
         Some((whole, fraction)) if digits(fraction) => (whole, fraction),
@@ -241,10 +428,10 @@ fn decimal(text: &str, below: u32) -> Option<u64> {
         .checked_add(fraction * 10u64.pow(below - places))
 }
 
-fn range(text: &str) -> Result<Bounds, Usage> {
+fn parse_range(text: &str) -> Result<Bounds, Usage> {
     let bound = |part: &str| match part {
         "" => Some(None),
-        part => time(part).map(Some),
+        part => parse_time(part).map(Some),
     };
     text.split_once("..")
         .and_then(|(start, end)| Some((bound(start)?, bound(end)?)))
@@ -255,29 +442,25 @@ fn range(text: &str) -> Result<Bounds, Usage> {
         })
 }
 
-fn tracks(text: &str) -> Result<Tracks, Usage> {
+fn parse_tracks(text: &str) -> Result<Tracks, Usage> {
     if text == "all" {
         return Ok(Tracks::All);
     }
-    text.split(',')
-        .map(|number| number.parse::<usize>().ok().filter(|&n| n != 0))
-        .collect::<Option<Vec<_>>>()
-        .map(Tracks::Numbers)
-        .ok_or_else(|| {
-            Usage(format!(
-                "--track takes numbers from 1 joined by commas, or all: {text}"
-            ))
-        })
+    parse_numbers(text).map(Tracks::Numbers).ok_or_else(|| {
+        Usage(format!(
+            "--track takes numbers from 1 joined by commas, or all: {text}"
+        ))
+    })
 }
 
-fn alias(text: &str) -> Result<(String, String), Usage> {
+fn parse_alias(text: &str) -> Result<(String, String), Usage> {
     match text.split_once('=') {
         Some((old, new)) if !old.is_empty() && !new.is_empty() => Ok((old.into(), new.into())),
         _ => usage(format!("--alias takes OLD=NEW: {text}")),
     }
 }
 
-fn number(option: &str, text: &str, least: usize) -> Result<usize, Usage> {
+fn parse_count(option: &str, text: &str, least: usize) -> Result<usize, Usage> {
     match text.parse() {
         Ok(n) if n >= least => Ok(n),
         _ => usage(format!(
@@ -287,59 +470,208 @@ fn number(option: &str, text: &str, least: usize) -> Result<usize, Usage> {
 }
 
 /// CMD-13: runs are numbered from 1.
-fn run(option: &str, text: &str) -> Result<u32, Usage> {
+fn parse_run(option: &str, text: &str) -> Result<u32, Usage> {
     match text.parse() {
         Ok(n) if n >= 1 => Ok(n),
         _ => usage(format!("--{option} takes a run number from 1: {text}")),
     }
 }
 
-/// CMD-1 to CMD-13. `args` are the arguments after the program name.
-#[allow(clippy::too_many_lines)] // one arm per option
+/// `--nth`: numbers from 1 joined by commas.
+fn parse_numbers(text: &str) -> Option<Vec<usize>> {
+    text.split(',')
+        .map(|number| number.parse::<usize>().ok().filter(|&n| n != 0))
+        .collect()
+}
+
+impl Args {
+    /// Take the value of one option. `Opt::Json` has none and is not
+    /// set here.
+    fn set(&mut self, opt: Opt, value: String) -> Result<(), Usage> {
+        let name = opt.name();
+        // CMD-12
+        let needle = |value: String| {
+            if value.is_empty() {
+                usage(format!("--{name} needs text to look for"))
+            } else {
+                Ok(Some(value))
+            }
+        };
+        match opt {
+            Opt::Json => self.json = true,
+            Opt::Format => {
+                self.format = Some(Format::from_name(&value).ok_or_else(|| {
+                    Usage(format!(
+                        "no format is named {value}. ev-profiler formats lists the names"
+                    ))
+                })?);
+            }
+            Opt::Run => self.run = Some(parse_run(name, &value)?),
+            Opt::BeforeRun => self.before_run = Some(parse_run(name, &value)?),
+            Opt::Track => self.track = parse_tracks(&value)?,
+            Opt::BeforeTrack => self.before_track = Some(parse_tracks(&value)?),
+            Opt::Range => self.range = Some(parse_range(&value)?),
+            Opt::BeforeRange => self.before_range = Some(parse_range(&value)?),
+            Opt::During => self.during = Some(value),
+            Opt::Longer => {
+                self.choice.longer = Some(parse_time(&value).ok_or_else(|| {
+                    Usage(format!(
+                        "--longer takes a time with unit ns, us, ms or s, such as 4ms: {value}"
+                    ))
+                })?);
+            }
+            Opt::Slowest => self.choice.slowest = Some(parse_count(name, &value, 1)?),
+            Opt::Nth => {
+                self.choice.numbers = Some(parse_numbers(&value).ok_or_else(|| {
+                    Usage(format!(
+                        "--nth takes numbers from 1 joined by commas: {value}"
+                    ))
+                })?);
+            }
+            Opt::Labelled => self.choice.label = Some(value),
+            Opt::Spans => self.spans = Some(value.into()),
+            Opt::Anchor => {
+                let pair = value
+                    .split_once('=')
+                    .and_then(|(there, here)| Some((parse_time(there)?, parse_time(here)?)));
+                self.anchor = Some(pair.ok_or_else(|| {
+                    Usage(format!(
+                        "--anchor takes THERE=HERE, two times with units ns, us, ms or s, \
+                         such as 94977036182750ns=702.864ms: {value}"
+                    ))
+                })?);
+            }
+            Opt::Focus => self.focus = needle(value)?,
+            Opt::Ignore => self.ignore = needle(value)?,
+            Opt::Function => self.function = needle(value)?,
+            Opt::Limit => self.limit = Some(parse_count(name, &value, 0)?),
+            Opt::Depth => self.depth = Some(parse_count(name, &value, 1)?),
+            Opt::Min => {
+                let millionths = parse_decimal(&value, 4).filter(|&m| m <= 1_000_000);
+                let millionths = millionths.and_then(|m| u32::try_from(m).ok());
+                self.min = Some(millionths.ok_or_else(|| {
+                    Usage(format!(
+                        "--min takes a percentage from 0 to 100 with at most 4 decimals: {value}"
+                    ))
+                })?);
+            }
+            Opt::Sort => self.set_sort(&value)?,
+            Opt::By => {
+                self.by = match value.as_str() {
+                    "function" => None,
+                    "module" => Some(GroupBy::Module),
+                    "file" => Some(GroupBy::File),
+                    _ => return usage(format!("--by takes function, module or file: {value}")),
+                };
+            }
+            Opt::Alias => {
+                let (old, new) = parse_alias(&value)?;
+                if self.aliases.iter().any(|(seen, _)| *seen == old) {
+                    return usage(format!("--alias names {old} twice"));
+                }
+                self.aliases.push((old, new));
+            }
+        }
+        Ok(())
+    }
+
+    /// CMD-9: `top` sorts functions, and a comparison sorts changes.
+    fn set_sort(&mut self, value: &str) -> Result<(), Usage> {
+        let command = self.command;
+        match (command, value) {
+            (Command::Top, "own") => self.sort = Sort::Own,
+            (Command::Top, "total") => self.sort = Sort::Total,
+            (Command::Top, "name") => self.sort = Sort::Name,
+            (Command::Top, _) => return usage(format!("top sorts by own, total or name: {value}")),
+            (_, "share") => self.diff_sort = DiffSort::Share,
+            (_, "weight") => self.diff_sort = DiffSort::Weight,
+            (_, _) => {
+                return usage(format!(
+                    "{} sorts by share or weight: {value}",
+                    command.name()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// What can be said only when every argument was read: CMD-1,
+    /// CMD-4, and the options that depend on the files or on each
+    /// other. `given` are the options in the order they were written.
+    fn validate(&self, given: &[Opt]) -> Result<(), Usage> {
+        let command = self.command;
+        let (least, most) = command.files();
+        if !(least..=most).contains(&self.files.len()) {
+            return usage(match (command, self.files.len()) {
+                (Command::Diff, _) => "diff takes two files: BEFORE AFTER".to_owned(),
+                (Command::Report, _) => "report takes one file, or two: BEFORE AFTER".to_owned(),
+                (Command::Formats, _) => "formats takes no file".to_owned(),
+                (Command::Help, _) => "help takes at most a command name".to_owned(),
+                (_, 0) => format!("{} needs a file", command.name()),
+                (_, _) => format!("{} takes one file", command.name()),
+            });
+        }
+        // CMD-4
+        let stdin = |file: &&PathBuf| file.as_os_str() == "-";
+        if self.files.iter().filter(stdin).count() > 1 {
+            return usage("only one file can be standard input");
+        }
+        // CMD-5: an option for the other kind of report is not taken.
+        if command == Command::Report {
+            let files = self.files.len();
+            let other = |opt: &&Opt| opt.files_of_report().is_some_and(|needs| needs != files);
+            if let Some(opt) = given.iter().find(other) {
+                let files = if files == 1 { "one file" } else { "two files" };
+                return usage(format!(
+                    "report with {files} does not take --{}",
+                    opt.name()
+                ));
+            }
+        }
+        // CMD-14: a choice is a choice among the occurrences of a span.
+        if self.during.is_none() && !self.choice.is_all() {
+            return usage("--longer, --slowest, --nth and --labelled need --during NAME");
+        }
+        // CMD-15: two clocks are never taken for one without being told.
+        match (&self.spans, self.anchor) {
+            (Some(_), None) => usage(
+                "--spans needs --anchor THERE=HERE: one instant on the clock of the spans \
+                 and on the clock of FILE",
+            ),
+            (None, Some(_)) => usage("--anchor needs --spans FILE"),
+            (Some(_), Some(_)) if self.during.is_none() => usage("--spans needs --during NAME"),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// CMD-3: help and the version are asked for wherever they stand,
+/// before `--`.
+fn help_or_version(args: &[OsString]) -> Option<Parsed> {
+    args.iter()
+        .take_while(|arg| *arg != "--")
+        .find_map(|arg| match arg.to_str() {
+            Some("-h" | "--help") => Some(Parsed::Help),
+            Some("--version") => Some(Parsed::Version),
+            _ => None,
+        })
+}
+
+/// CMD-1 to CMD-15. `args` are the arguments after the program name.
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, Usage> {
     let args: Vec<OsString> = args.into_iter().collect();
-    let text = |arg: &OsString| arg.to_str().map(str::to_owned);
-    // CMD-3: wherever it stands, before `--`.
-    for arg in args.iter().take_while(|arg| *arg != "--") {
-        match arg.to_str() {
-            Some("-h" | "--help") => return Ok(Parsed::Help),
-            Some("--version") => return Ok(Parsed::Version),
-            _ => {}
-        }
+    if let Some(parsed) = help_or_version(&args) {
+        return Ok(parsed);
     }
     // CMD-2
     let named = args
         .first()
         .and_then(|first| Command::ALL.into_iter().find(|c| first == c.name()));
     let command = named.unwrap_or(Command::Summary);
-    let mut out = Args {
-        command,
-        files: Vec::new(),
-        format: None,
-        run: None,
-        before_run: None,
-        track: Tracks::Default,
-        before_track: None,
-        range: None,
-        before_range: None,
-        during: None,
-        choice: Choice::default(),
-        spans: None,
-        anchor: None,
-        focus: None,
-        ignore: None,
-        function: None,
-        json: false,
-        limit: None,
-        sort: Sort::Own,
-        diff_sort: DiffSort::Share,
-        min: None,
-        depth: None,
-        by: None,
-        aliases: Vec::new(),
-    };
-    let mut seen = Vec::<String>::new();
+    let mut out = Args::new(command);
+    let mut given = Vec::<Opt>::new();
     let mut rest = args.into_iter().skip(usize::from(named.is_some()));
+    // CMD-5: until `--`.
     let mut options = true;
     while let Some(arg) = rest.next() {
         let option = arg
@@ -348,11 +680,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, Usage> 
             .and_then(|arg| arg.strip_prefix("--"));
         let Some(option) = option else {
             // a lone `-` is standard input, not an option.
-            if options
-                && arg
-                    .to_str()
-                    .is_some_and(|arg| arg.len() > 1 && arg.starts_with('-'))
-            {
+            let dashed = |arg: &str| arg.len() > 1 && arg.starts_with('-');
+            if options && arg.to_str().is_some_and(dashed) {
                 return usage(format!("unknown option {}", arg.to_string_lossy()));
             }
             out.files.push(arg.into());
@@ -366,178 +695,30 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, Usage> 
             Some((name, value)) => (name, Some(value.to_owned())),
             None => (option, None),
         };
-        if !Command::ALL.iter().any(|c| c.takes(name)) {
+        let Some(opt) = Opt::named(name) else {
             return usage(format!("unknown option --{name}"));
-        }
-        if !command.takes(name) {
+        };
+        if !opt.goes_with(command) {
             return usage(format!("{} does not take --{name}", command.name()));
         }
-        if name != "alias" && seen.iter().any(|seen| seen == name) {
+        if opt != Opt::Alias && given.contains(&opt) {
             return usage(format!("--{name} is given twice"));
         }
-        seen.push(name.to_owned());
-        if name == "json" {
-            if inline.is_some() {
-                return usage("--json takes no value");
-            }
-            out.json = true;
-            continue;
-        }
-        let value = match inline {
-            Some(value) => value,
-            None => rest
+        given.push(opt);
+        let value = match (opt, inline) {
+            (Opt::Json, Some(_)) => return usage("--json takes no value"),
+            (Opt::Json, None) => String::new(),
+            (_, Some(value)) => value,
+            (_, None) => rest
                 .next()
-                .as_ref()
-                .and_then(text)
+                .and_then(|value| value.into_string().ok())
                 .ok_or_else(|| Usage(format!("--{name} needs a value")))?,
         };
-        // CMD-12
-        let needle = |value: String| {
-            if value.is_empty() {
-                usage(format!("--{name} needs text to look for"))
-            } else {
-                Ok(Some(value))
-            }
-        };
-        match name {
-            "format" => {
-                out.format = Some(Format::from_name(&value).ok_or_else(|| {
-                    Usage(format!(
-                        "no format is named {value}. ev-profiler formats lists the names"
-                    ))
-                })?);
-            }
-            "run" => out.run = Some(run(name, &value)?),
-            "before-run" => out.before_run = Some(run(name, &value)?),
-            "track" => out.track = tracks(&value)?,
-            "before-track" => out.before_track = Some(tracks(&value)?),
-            "range" => out.range = Some(range(&value)?),
-            "during" => out.during = Some(value),
-            "longer" => {
-                out.choice.longer = Some(time(&value).ok_or_else(|| {
-                    Usage(format!(
-                        "--longer takes a time with unit ns, us, ms or s, such as 4ms: {value}"
-                    ))
-                })?);
-            }
-            "slowest" => out.choice.slowest = Some(number(name, &value, 1)?),
-            "nth" => {
-                let numbers = value
-                    .split(',')
-                    .map(|number| number.parse::<usize>().ok().filter(|&n| n != 0))
-                    .collect::<Option<Vec<_>>>();
-                out.choice.numbers = Some(numbers.ok_or_else(|| {
-                    Usage(format!(
-                        "--nth takes numbers from 1 joined by commas: {value}"
-                    ))
-                })?);
-            }
-            "labelled" => out.choice.label = Some(value),
-            "spans" => out.spans = Some(value.into()),
-            "anchor" => {
-                let pair = value
-                    .split_once('=')
-                    .and_then(|(there, here)| Some((time(there)?, time(here)?)));
-                out.anchor = Some(pair.ok_or_else(|| {
-                    Usage(format!(
-                        "--anchor takes THERE=HERE, two times with units ns, us, ms or s, \
-                         such as 94977036182750ns=702.864ms: {value}"
-                    ))
-                })?);
-            }
-            "before-range" => out.before_range = Some(range(&value)?),
-            "focus" => out.focus = needle(value)?,
-            "ignore" => out.ignore = needle(value)?,
-            "function" => out.function = needle(value)?,
-            "limit" => out.limit = Some(number(name, &value, 0)?),
-            "depth" => out.depth = Some(number(name, &value, 1)?),
-            "min" => {
-                let millionths = decimal(&value, 4).filter(|&m| m <= 1_000_000);
-                let millionths = millionths.and_then(|m| u32::try_from(m).ok());
-                out.min = Some(millionths.ok_or_else(|| {
-                    Usage(format!(
-                        "--min takes a percentage from 0 to 100 with at most 4 decimals: {value}"
-                    ))
-                })?);
-            }
-            "sort" => match (command, value.as_str()) {
-                (Command::Top, "own") => out.sort = Sort::Own,
-                (Command::Top, "total") => out.sort = Sort::Total,
-                (Command::Top, "name") => out.sort = Sort::Name,
-                (Command::Diff | Command::Report, "share") => out.diff_sort = DiffSort::Share,
-                (Command::Diff | Command::Report, "weight") => out.diff_sort = DiffSort::Weight,
-                (Command::Top, _) => {
-                    return usage(format!("top sorts by own, total or name: {value}"));
-                }
-                (_, _) => {
-                    return usage(format!(
-                        "{} sorts by share or weight: {value}",
-                        command.name()
-                    ));
-                }
-            },
-            "by" => {
-                out.by = match value.as_str() {
-                    "function" => None,
-                    "module" => Some(GroupBy::Module),
-                    "file" => Some(GroupBy::File),
-                    _ => return usage(format!("--by takes function, module or file: {value}")),
-                };
-            }
-            "alias" => {
-                let (old, new) = alias(&value)?;
-                if out.aliases.iter().any(|(seen, _)| *seen == old) {
-                    return usage(format!("--alias names {old} twice"));
-                }
-                out.aliases.push((old, new));
-            }
-            _ => unreachable!("every option that is taken is handled"),
-        }
+        out.set(opt, value)?;
     }
-    let (least, most) = command.files();
-    if !(least..=most).contains(&out.files.len()) {
-        return usage(match (command, out.files.len()) {
-            (Command::Diff, _) => "diff takes two files: BEFORE AFTER".to_owned(),
-            (Command::Report, _) => "report takes one file, or two: BEFORE AFTER".to_owned(),
-            (Command::Formats, _) => "formats takes no file".to_owned(),
-            (Command::Help, _) => "help takes at most a command name".to_owned(),
-            (_, 0) => format!("{} needs a file", command.name()),
-            (_, _) => format!("{} takes one file", command.name()),
-        });
-    }
-    // CMD-4
-    if out
-        .files
-        .iter()
-        .filter(|file| file.as_os_str() == "-")
-        .count()
-        > 1
-    {
-        return usage("only one file can be standard input");
-    }
+    out.validate(&given)?;
     if command == Command::Help {
         return Ok(Parsed::Help);
-    }
-    // CMD-14: a choice is a choice among the occurrences of a span.
-    if out.during.is_none() && !out.choice.is_all() {
-        return usage("--longer, --slowest, --nth and --labelled need --during NAME");
-    }
-    // CMD-15: two clocks are never taken for one without being told.
-    match (&out.spans, out.anchor) {
-        (Some(_), None) => {
-            return usage(
-                "--spans needs --anchor THERE=HERE: one instant on the clock of the spans \
-                 and on the clock of FILE",
-            );
-        }
-        (None, Some(_)) => return usage("--anchor needs --spans FILE"),
-        (Some(_), Some(_)) if out.during.is_none() => {
-            return usage("--spans needs --during NAME");
-        }
-        (Some(_), Some(_)) if out.files.len() == 2 => {
-            return usage("--spans goes with one recording, and report has two");
-        }
-        _ => {}
     }
     Ok(Parsed::Run(Box::new(out)))
 }
@@ -616,7 +797,28 @@ mod tests {
             ),
             (
                 "report a b --during p --spans s --anchor 1=2",
-                "--spans goes with one recording, and report has two",
+                "report with two files does not take --spans",
+            ),
+            // CMD-5, CMD-11: and what compares is not taken by one file.
+            (
+                "report a --alias old=new",
+                "report with one file does not take --alias",
+            ),
+            (
+                "report a --before-track 2",
+                "report with one file does not take --before-track",
+            ),
+            (
+                "report --before-range 1s..2s a",
+                "report with one file does not take --before-range",
+            ),
+            (
+                "report a --before-run 2",
+                "report with one file does not take --before-run",
+            ),
+            (
+                "report a --sort weight",
+                "report with one file does not take --sort",
             ),
             ("diff a b --spans s", "diff does not take --spans"),
             (
@@ -740,7 +942,7 @@ mod tests {
                 (Some(0), Some(18_446_744_073_000_000_000)),
             ),
         ] {
-            assert_eq!(range(text), Ok(expected), "{text}");
+            assert_eq!(parse_range(text), Ok(expected), "{text}");
         }
         for bad in [
             "",
@@ -760,7 +962,7 @@ mod tests {
             ".5ms..1",
             "0..1.ms",
         ] {
-            assert!(range(bad).is_err(), "{bad}");
+            assert!(parse_range(bad).is_err(), "{bad}");
         }
     }
 }

@@ -3,6 +3,7 @@
 // fixtures name a builder, tracks, a profile and symbols with one letter.
 #![allow(clippy::many_single_char_names)]
 
+use ev_profile::query::RowLimit;
 use ev_profile::query::{
     Cut, DiffError, DiffSort, Omitted, Pick, PickError, Picked, Recording, Selected, Side, Status,
     Tracks, callers, default_track, diff, folded, functions, pick, share_change, tree,
@@ -261,7 +262,7 @@ fn text_10_functions_in_an_order_with_the_count_of_all() {
     let p = work();
     let costs = Costs::of(&pick(&p, &Pick::default()).unwrap().selection);
     let rows = |sort, own_only, limit| {
-        let list = functions(&p, &costs, sort, own_only, limit);
+        let list = functions(&p, &costs, sort, own_only, RowLimit::new(limit));
         let rows: Vec<_> = list
             .rows
             .iter()
@@ -286,7 +287,8 @@ fn text_10_functions_in_an_order_with_the_count_of_all() {
         rows(Sort::Name, true, 2),
         (5, vec![("draw", 30, 30), ("idle", 1, 1)])
     );
-    let json = serde_json::to_value(functions(&p, &costs, Sort::Own, true, 1)).unwrap();
+    let json =
+        serde_json::to_value(functions(&p, &costs, Sort::Own, true, RowLimit::new(1))).unwrap();
     assert_eq!(
         json,
         serde_json::json!({"sort": "own", "count": 5, "rows": [
@@ -321,7 +323,7 @@ fn text_12_the_tree_is_cut_by_weight_depth_and_rows_and_says_what_it_left() {
     let all = Cut {
         min_weight: 0,
         depth: 64,
-        limit: 0,
+        limit: RowLimit::new(0),
     };
     assert_eq!(
         rows(all),
@@ -365,7 +367,10 @@ fn text_12_the_tree_is_cut_by_weight_depth_and_rows_and_says_what_it_left() {
         )
     );
     assert_eq!(
-        rows(Cut { limit: 3, ..all }),
+        rows(Cut {
+            limit: RowLimit::new(3),
+            ..all
+        }),
         (
             vec![
                 (0, "main", 4, 99, 1, 45),
@@ -404,7 +409,7 @@ fn text_13_callers_start_at_hot_functions_and_walk_outward() {
     let all = Cut {
         min_weight: 0,
         depth: 8,
-        limit: 0,
+        limit: RowLimit::new(0),
     };
     assert_eq!(
         rows("read", all),
@@ -425,7 +430,7 @@ fn text_13_callers_start_at_hot_functions_and_walk_outward() {
             Cut {
                 min_weight: 20,
                 depth: 2,
-                limit: 0
+                limit: RowLimit::new(0)
             }
         ),
         (
@@ -433,7 +438,13 @@ fn text_13_callers_start_at_hot_functions_and_walk_outward() {
             Omitted::default()
         )
     );
-    let (hot, left) = rows("", Cut { limit: 2, ..all });
+    let (hot, left) = rows(
+        "",
+        Cut {
+            limit: RowLimit::new(2),
+            ..all
+        },
+    );
     assert_eq!(hot, [(0, "read", 55, 1, 15), (1, "parse", 40, 1, 40)]);
     assert_eq!(
         left,
@@ -483,18 +494,18 @@ fn text_16_functions_add_up_by_module_and_a_stack_counts_once() {
         (out.count, rows)
     };
     assert_eq!(
-        rows(GroupBy::Module, Sort::Own, 0),
+        rows(GroupBy::Module, Sort::Own, RowLimit::new(0)),
         (
             3,
             vec![("app", 2, 10, 10), ("libgpu", 1, 5, 15), ("", 1, 1, 1)]
         )
     );
     assert_eq!(
-        rows(GroupBy::Module, Sort::Total, 1),
+        rows(GroupBy::Module, Sort::Total, RowLimit::new(1)),
         (3, vec![("libgpu", 1, 5, 15)])
     );
     assert_eq!(
-        rows(GroupBy::File, Sort::Name, 0),
+        rows(GroupBy::File, Sort::Name, RowLimit::new(0)),
         (
             3,
             vec![("", 2, 6, 16), ("main.rs", 1, 0, 10), ("ui.rs", 1, 10, 10)]
@@ -507,7 +518,7 @@ fn text_15_the_heaviest_stacks_from_the_leaf_outward() {
     let p = work();
     let costs = Costs::of(&pick(&p, &Pick::default()).unwrap().selection);
     let rows = |limit, depth| {
-        let out = ev_profile::query::stacks(&p, &costs, limit, depth);
+        let out = ev_profile::query::stacks(&p, &costs, RowLimit::new(limit), depth);
         assert_eq!(out.count, 6);
         out.rows
             .iter()
@@ -608,7 +619,7 @@ fn diff_3_5_6_functions_match_by_name_and_module_and_order_by_change() {
     // shares before and after: parse 20 > 25, sort 60 > 55, old 10 > 0,
     // cache 0 > 10, same 10 > 10, main 0 > 0.
     assert_eq!(
-        run(DiffSort::Share, 0),
+        run(DiffSort::Share, RowLimit::new(0)),
         (
             4,
             2,
@@ -622,7 +633,7 @@ fn diff_3_5_6_functions_match_by_name_and_module_and_order_by_change() {
     );
     // by weight, `same` did change and `sort` leads.
     assert_eq!(
-        run(DiffSort::Weight, 2),
+        run(DiffSort::Weight, RowLimit::new(2)),
         (
             5,
             1,
@@ -643,7 +654,7 @@ fn diff_3_5_6_functions_match_by_name_and_module_and_order_by_change() {
             side(&after, &pa, &ca),
             &[],
             DiffSort::Share,
-            1,
+            RowLimit::new(1),
         )
         .unwrap(),
     )
@@ -685,7 +696,7 @@ fn diff_3_4_lines_do_not_split_a_function_and_an_alias_joins_modules() {
             side(&after, &pa, &ca),
             aliases,
             DiffSort::Share,
-            0,
+            RowLimit::new(0),
         )
     };
     let aliases = [("app-1.0".to_owned(), "app-2.0".to_owned())];
@@ -750,7 +761,7 @@ fn diff_2_7_what_cannot_be_compared() {
         side(&p, &heap, &ch),
         &[],
         DiffSort::Share,
-        0,
+        RowLimit::new(0),
     )
     .unwrap_err();
     assert_eq!(
@@ -763,7 +774,7 @@ fn diff_2_7_what_cannot_be_compared() {
             side(&flat, &samples, &cs),
             &[],
             DiffSort::Weight,
-            0
+            RowLimit::new(0)
         )
         .is_err()
     );
@@ -773,7 +784,7 @@ fn diff_2_7_what_cannot_be_compared() {
         side(&p, &wall, &cw),
         &[],
         DiffSort::Weight,
-        0,
+        RowLimit::new(0),
     )
     .unwrap();
     assert_eq!(out.changed, 2);
@@ -785,7 +796,15 @@ fn diff_2_7_what_cannot_be_compared() {
     };
     let empty = pick(&p, &asked).unwrap();
     let ce = costs(&empty);
-    let run = |sort| diff(side(&p, &empty, &ce), side(&p, &one, &c1), &[], sort, 0);
+    let run = |sort| {
+        diff(
+            side(&p, &empty, &ce),
+            side(&p, &one, &c1),
+            &[],
+            sort,
+            RowLimit::new(0),
+        )
+    };
     assert_eq!(run(DiffSort::Share).unwrap_err(), DiffError::Empty);
     assert_eq!(run(DiffSort::Weight).unwrap().changed, 2);
 }
