@@ -561,6 +561,19 @@ pub(crate) fn scaled_sum(a: &str, b: &str, power: u32) -> Option<u64> {
     u64::try_from(sum).ok()
 }
 
+/// JSON-22 for a sum of fractions: the value times ten to `power` as a
+/// whole part and `digits` more decimal digits, the last of them rounded
+/// half up on the magnitude. Terms can then be added before anything is
+/// rounded to a whole unit. Gives the sign, the whole part and the
+/// fraction, which is below ten to `digits`.
+pub(crate) fn split(text: &str, power: u32, digits: u32) -> Option<(bool, u64, u64)> {
+    let wide = scaled_wide(text, power.checked_add(digits)?)?;
+    let unit = 10u128.checked_pow(digits)?;
+    let whole = u64::try_from(wide.magnitude / unit).ok()?;
+    let fraction = u64::try_from(wide.magnitude % unit).ok()?;
+    Some((wide.negative, whole, fraction))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -822,6 +835,38 @@ mod tests {
             "", "-", "abc", "1e", "1e+", "1.2.3", "\"12\"", "1 ", "+1", "١",
         ] {
             assert_eq!(scaled(bad, 0), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn json_22_split_keeps_digits_below_the_unit() {
+        for (text, power, digits, expected) in [
+            ("4e-7", 6, 9, Some((0, 400_000_000))),
+            ("1.25", 6, 9, Some((1_250_000, 0))),
+            ("0.000001", 6, 9, Some((1, 0))),
+            ("4.1234567894", 6, 3, Some((4_123_456, 789))),
+            ("4.1234567895", 6, 3, Some((4_123_456, 790))),
+            // nines carry into the whole part.
+            ("0.9995", 0, 3, Some((1, 0))),
+            ("0.9994", 0, 3, Some((0, 999))),
+            ("12", 0, 0, Some((12, 0))),
+            ("12.5", 0, 0, Some((13, 0))),
+            ("1e-99999999999999999999", 6, 9, Some((0, 0))),
+            ("18446744073709551615", 0, 9, Some((u64::MAX, 0))),
+            ("18446744073709551615.9999999995", 0, 9, None),
+            ("1e25", 6, 9, None),
+            ("1", 0, 20, Some((1, 0))),
+            ("0.99999999999999999999", 0, 20, None),
+            ("abc", 0, 3, None),
+        ] {
+            let got = split(text, power, digits).map(|(_, whole, fraction)| (whole, fraction));
+            assert_eq!(got, expected, "{text} e{power} +{digits}");
+        }
+        assert_eq!(split("-0.5", 0, 1), Some((true, 0, 5)));
+        // the same value as the rounded conversion when no digit is kept.
+        for text in ["1.2346", "0.0005", "5e-1", "12355e-2"] {
+            let (_, whole, _) = split(text, 3, 0).unwrap();
+            assert_eq!(Some(whole), scaled(text, 3).map(|(_, value)| value));
         }
     }
 

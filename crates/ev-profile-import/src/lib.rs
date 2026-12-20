@@ -12,7 +12,6 @@ mod error;
 mod firefox;
 mod folded;
 mod instruments;
-#[allow(dead_code)] // until the json decoders land
 mod json;
 mod perf;
 mod pprof;

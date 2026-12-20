@@ -715,3 +715,187 @@ and three records at 0, 1 and 1 ns.
     more than any producer writes. It is pinned by a test (deltas of 4e-7
     ms). The rewrite can choose another internal precision as long as the
     examples of FIREFOX-35 still hold.
+
+## Changes in the rewrite
+
+The rules above record the old behavior. The new decoder keeps them except
+where a rule below says otherwise. These rules win. They answer weaknesses
+1, 11, 13 and 18, and parts of 3, 4, 5, 6, 7, 9, 12 and 17.
+
+- **FIREFOX-61** Replaces FIREFOX-1 and FIREFOX-2. The decoder receives the
+  whole document and finds `meta`, `threads`, `shared`, `libs` and
+  `counters` itself, so it works when a caller forces it (JSON-39). The
+  top level must be an object, and it is walked to its end before anything
+  is decoded, so a file that is not JSON is refused as such. A member that
+  is `null` is absent. Without `meta` or `threads`: "expected a Firefox
+  profile with meta and threads". The positional name of the top level is
+  `Firefox profile`. Errors carry the format name `firefox`; the label
+  `Firefox / Samply` is gone.
+- **FIREFOX-62** Replaces FIREFOX-5 in part. The layout is still taken
+  from the members that exist. Two cases get words of their own:
+  - `meta.preprocessedProfileVersion` is absent and `meta.version` is
+    there. This is the unprocessed Gecko profile: "this is an unprocessed
+    Gecko profile: it has meta.version and no
+    meta.preprocessedProfileVersion. Load it in Firefox Profiler and save
+    the profile from there". Without `meta.version` the message of
+    FIREFOX-4 stays.
+  - The version is above 79, the newest in the format's changelog when the
+    decoder was written. The file is read, with the note "The profile's
+    format version (N) is newer than the newest that this reader knows
+    (79). Its layout was taken from the members it has."
+- **FIREFOX-63** Replaces the detail of FIREFOX-19 and FIREFOX-20. A
+  symbol has four parts: name, module, file and line. The module is the
+  library or resource of the function (FIREFOX-64). The file is found as
+  in FIREFOX-19 step 2, and the line is `funcTable.lineNumber`; a line
+  without a file is dropped, and so is a line that is 0 or absent.
+  `columnNumber` is not read. Two functions are one symbol when all four
+  parts are equal. A name like `0x2a` keeps its module, so an address
+  still says which library it is in.
+
+  | Resource | File | Line | Module | File | Line |
+  | --- | --- | --- | --- | --- | --- |
+  | `lib.so` | none | none | `lib.so` | empty | none |
+  | none | `index.js` | 8 | empty | `index.js` | 8 |
+  | `libA` | `frame.rs` | 8 | `libA` | `frame.rs` | 8 |
+  | none | none | 8 | empty | empty | none |
+
+- **FIREFOX-64** Replaces "`lib` is ignored" in FIREFOX-13 and
+  FIREFOX-22. The module of a function is the first of these that exists:
+  1. the `name` of the library at `resourceTable.lib[resource]` (the
+     layout before version 70);
+  2. the `name` of the library at `frameTable.lib` of the frame through
+     which a sample first reaches the function (version 70 and later);
+     with a `frameTable.flags` column the value counts only when bit 1
+     (value 2) is set;
+  3. the resource name of FIREFOX-19 step 1, as it is written;
+  4. nothing.
+
+  A library `name` is the short name (`libxul.so`), where the resource
+  name can be a full path. Libraries are the top-level `libs` array, or
+  the thread's own `libs` when the top level has none (the layout before
+  version 41). Each element is an object whose `name` is a string, `null`
+  or absent. A `lib` value is a signed 32-bit integer or `null`; `null`,
+  a negative number, an index outside the list and a library with a blank
+  name all mean "no library". A `lib` column has the length of its table.
+  The positional name is `Firefox libraries`, and the list holds at most
+  500,000 entries.
+- **FIREFOX-65** Adds to FIREFOX-18. A symbol name is demangled before it
+  is interned, so the Rust and C++ names that Samply writes for a file
+  without debug information read like source. A blank name is
+  `(unnamed)`. The check for an address-like name (FIREFOX-57) uses the
+  name as it is written.
+- **FIREFOX-66** Replaces FIREFOX-21. Every index of every row of every
+  table in use is checked when the table is read, used or not: frame,
+  function, string, resource and source indices and the parent of each
+  stack row. A symbol and a call path are made only when a sample reaches
+  them. So a function that no sample uses does not count against the
+  limits of the model, does not spend the label budget, and cannot raise
+  the unsymbolicated note. A stack row deeper than 1,024 is refused only
+  when a kept sample uses it, with the model's message, which names the
+  limit and no longer holds the word "depth". Stack rows are resolved in a
+  loop with a memo per row, never by recursion.
+- **FIREFOX-67** Replaces the label limit of FIREFOX-12 and FIREFOX-58.
+  The longest label is the model's (65,536 bytes by default, and what the
+  caller's limits say), and a longer one is the model's refusal. A string
+  index outside the array is "invalid Firefox string index".
+- **FIREFOX-68** Adds to FIREFOX-29. The track name is unchanged. The
+  track also carries the process id and thread id as numbers, when the
+  file's value is a non-negative integer or a string of decimal digits,
+  and the process name as `processName` has it. An id like `44.1` stays
+  in the name only.
+- **FIREFOX-69** `meta.initialSelectedThreads` is an array of
+  non-negative integers, `null` or absent. Its first element is an index
+  into `threads`. That thread's track is the profile's preferred track,
+  when it is kept.
+- **FIREFOX-70** Idle time is reported, not removed. `meta.categories` is
+  an array of objects, `null` or absent; the first with the `name` `Idle`
+  is the idle category. `frameTable.category` is then read: a signed
+  32-bit integer or `null` per frame. With a `frameTable.flags` column
+  (version 71 and later) a category counts only when bit 2 (value 4) is
+  set. The category of a stack row is that of its frame, or else that of
+  its parent row, or else not idle. When at least one kept sample is
+  idle, a note says "Samples in the Idle category count like any other (N
+  of M samples with a category, P.p%)." N and M count kept rows, not
+  weights, over the tables that have a category column. Without an `Idle`
+  category nothing is read and nothing is said.
+- **FIREFOX-71** Replaces the second sentence of FIREFOX-40. Rows with a
+  stack and weight 0 are counted over the whole file: "Skipped samples
+  with zero weight (N)". The example of section 12 now has this note with
+  N = 1.
+- **FIREFOX-72** Adds to FIREFOX-44. `μs` with U+03BC GREEK SMALL LETTER
+  MU is the same unit as `µs` with U+00B5.
+- **FIREFOX-73** Replaces the mark part of FIREFOX-58. The label of a
+  mark is made once for each pair of name and suffix, and spends the label
+  budget once. A function spends its name, module and file once, when it
+  is first used. A profile with many markers of one long name is no longer
+  refused.
+- **FIREFOX-74** Replaces the last sentence of FIREFOX-51. A marker table
+  with `length` 0 needs no column. A column that is there must be an empty
+  array.
+- **FIREFOX-75** `shared.stackTable` without `shared.stringArray` is
+  refused: "Firefox shared call path tables need shared.stringArray for
+  their names". No real layout has one without the other.
+- **FIREFOX-76** A file with a non-empty top-level `counters` array, or a
+  thread whose `jsAllocations` or `nativeAllocations` is not `null`, gets
+  the note "Counters and allocation tables are not read." The members are
+  checked as JSON and not decoded.
+- **FIREFOX-77** Replaces FIREFOX-56 for files with a time below zero.
+  The model counts ticks from 0 up and cannot store an origin below zero.
+  Such a file is read twice: once to find its earliest time, and once
+  more with that time as tick 0. All ticks are distances from it, so the
+  records and marks are those of FIREFOX-54 and FIREFOX-56. The stored
+  origin is 0, and a note says "The file's clock starts below zero. Tick 0
+  of the profile is N ns on that clock." For the example of section 12, N
+  is -1000000. A file without a time below zero is read once and its
+  origin is as in FIREFOX-56. The reversed interval of FIREFOX-53 is
+  judged on the rounded nanoseconds.
+- **FIREFOX-78** Messages. No message repeats text of the file (JSON-29).
+  - A limit of FIREFOX-58 states its value: "more than 4000000 Firefox
+    samples or markers", "more than 2000000 Firefox strings", "more than
+    2000000 Firefox stacks or frames", "more than 500000 Firefox
+    functions", "more than 500000 Firefox resources or sources", "more
+    than 500000 Firefox libraries", "Firefox labels expand to more than
+    256 MiB of text".
+  - A column of the wrong length: "a Firefox table column does not have
+    the length of its table".
+  - A negative weight: "a Firefox sample weight is negative. Comparison
+    profiles are not supported".
+  - Positions are those of JSON-34: line and column in the whole file.
+  - The columns of samples and of markers are read side by side, a row at
+    a time. When two columns are wrong, the error is that of the earlier
+    row. A column that is too short or too long is found at the row where
+    it ends, so an error in an earlier row comes first.
+  - A weight that is not whole is found in bounded time, whatever its
+    exponent says.
+- **FIREFOX-79** The version column of section 3 was checked against the
+  changelog of the format, and all five rows are right: `shared.stringArray`
+  since 56, `sources` since 58, shared call path tables since 60,
+  `prefixOffset` since 66, `funcTable.flags` since 75. The changelog has
+  more that matters here. The decoder follows each by the members that
+  exist, like the rest:
+
+  | Since | Change | Rule |
+  | --- | --- | --- |
+  | 41 | `libs` moved from each thread to the top level | FIREFOX-64 |
+  | 50 | `timeDeltas` may replace `time` | FIREFOX-33 |
+  | 53 | `stackTable` lost `category`; a stack has the category of its frame or of its parent | FIREFOX-70 |
+  | 70 | `lib` moved from `resourceTable` to `frameTable`, -1 for none | FIREFOX-64 |
+  | 71 | `frameTable.flags`: bit 1 guards `lib` and `address`, bit 2 guards `category`; no `null` in the columns | FIREFOX-64, FIREFOX-70 |
+  | 76 to 79 | marker schemas and one column of `sources`; nothing that is read | |
+
+Still open: the unprocessed Gecko profile (weakness 2, now with a message
+of its own); the line, column, address and inline depth of a frame, and
+categories other than idle (3); counters, allocation tables and overhead,
+which are noted and not read (4); grouping by process, thread order and
+`isMainThread` (5); marker payloads, spans for interval markers and the
+pairing of phases 2 and 3 (6); `null` inside a `weight` column (8);
+`variable CPU cycles` and the unvalidated column of an unknown unit (9);
+CPU deltas of dropped rows (10); the numbers of the limits, which no real
+profile has been measured against (12); thread names (14); the wall-clock
+anchor (15); overlapping `tracing-ms` rows (16); `shared.sources` beside
+per-thread strings (17); a track for every thread before its content is
+known (19). A file whose rows all have weight 0 still fails with the
+model's refusal of an empty profile, so its note of FIREFOX-71 is not
+seen. Idle samples are counted and noted; the model has no way yet to
+hold them apart. An origin below zero needs a signed origin in the model;
+until then FIREFOX-77 stands in.
