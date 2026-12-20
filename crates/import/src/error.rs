@@ -59,7 +59,7 @@ impl fmt::Display for ImportError {
             Self::Gzip(error) => write!(f, "cannot read the gzip recording ({error})"),
             Self::Compressed(codec) => write!(
                 f,
-                "the recording is compressed with {codec}. Decompress it first; only gzip is read"
+                "the recording is compressed with {codec}. Decompress it first; one layer of gzip is read"
             ),
             Self::RawPerf => write!(
                 f,
@@ -67,8 +67,8 @@ impl fmt::Display for ImportError {
             ),
             Self::Empty => f.write_str("the recording is empty"),
             Self::NotText { format: None } => f.write_str(
-                "the recording is not text in UTF-8, and it is not a pprof profile or a gzip \
-                 of a recording: no format that is read fits",
+                "the recording is not text in UTF-8, and it is not a pprof profile or a \
+                 gzip: no format that is read fits",
             ),
             Self::NotText {
                 format: Some(format),
