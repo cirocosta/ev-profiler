@@ -896,3 +896,53 @@ fn pick_10_occurrences_outside_the_range_are_counted_one_by_one() {
     assert_eq!(selected["windows"]["count"], 1);
     assert_eq!(selected["windows"]["outside"], 2);
 }
+
+#[test]
+fn coverage_summary_retains_unfiltered_totals_across_split_intervals_and_gaps() {
+    use ev_profile::query::Picked;
+
+    let mut builder = Builder::new("coverage");
+    let track = builder
+        .track(TrackSpec::new("main", Kind::Intervals, Unit::Time))
+        .unwrap();
+    let other = builder
+        .track(TrackSpec::new("second", Kind::Intervals, Unit::Time))
+        .unwrap();
+    let work = builder.symbol(SymbolRef::new("work")).unwrap();
+    let path = builder.path(&[work]).unwrap();
+    builder.mark(track, 0, work).unwrap();
+    builder.interval(track, 3..10, path).unwrap();
+    builder.interval(other, 15..16, path).unwrap();
+    let profile = builder.finish().unwrap();
+    let selection = Selection::new(&profile, &[track, other], None)
+        .unwrap()
+        .within(&[0..2, 3..5, 7..9, 10..12, 15..16])
+        .unwrap()
+        .focus(|_| false);
+    let picked = Picked {
+        selection,
+        compatible: vec![],
+        default: false,
+        during: None,
+    };
+    let asked = Pick {
+        focus: Some("missing"),
+        ..Pick::default()
+    };
+    let summary = SelectionSummary::of(&picked, &asked, &Costs::of(&picked.selection));
+    assert_eq!((summary.samples, summary.weight), (0, 0));
+    let windows = summary.windows.unwrap();
+    assert_eq!(
+        (
+            windows.count,
+            windows.sampled,
+            windows.empty,
+            windows.unrecorded
+        ),
+        (5, 3, 1, 1)
+    );
+    assert_eq!(
+        (windows.time_ns, windows.samples, windows.weight),
+        (9, 2, 5)
+    );
+}

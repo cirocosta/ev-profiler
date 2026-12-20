@@ -113,7 +113,7 @@ impl<'a> SelectionSummary<'a> {
                 slowest: pick.choice.slowest,
             }),
             windows: selection.narrowed().then(|| {
-                let coverage = selection.coverage();
+                let coverage = selection.coverage_with_totals(Some(costs.unfiltered()));
                 // PICK-10: occurrences, where the windows came from
                 // them; else the windows that the range left out.
                 let outside = picked
