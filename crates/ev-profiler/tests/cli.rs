@@ -172,6 +172,25 @@ fn diff_8_9_two_recordings_side_by_side() {
     );
 }
 
+/// Two profiles on one clock: one sampled, one of open and close events.
+const SPEEDSCOPE: &str = r#"{"$schema":"https://www.speedscope.app/file-format-schema.json",
+ "activeProfileIndex":1,
+ "shared":{"frames":[{"name":"main","file":"src/main.rs","line":3},{"name":"parse"},
+  {"name":"_ZN4core3fmt5write17h0123456789abcdefE"},{"name":"render","file":"src/ui.rs","line":40}]},
+ "profiles":[
+  {"type":"sampled","name":"worker","unit":"milliseconds","startValue":10,"endValue":20,
+   "samples":[[0,1],[0,1,2],[],[0,3]],"weights":[2.5,4,1,2.5]},
+  {"type":"evented","name":"ui","unit":"milliseconds","startValue":10,"endValue":22,
+   "events":[{"type":"O","frame":0,"at":10},{"type":"O","frame":3,"at":12},
+    {"type":"C","frame":3,"at":19.5},{"type":"C","frame":0,"at":22}]}]}"#;
+
+#[test]
+fn speedscope_is_found_by_its_content_and_puts_samples_on_the_clock() {
+    golden("summary-speedscope.txt", &["-"], SPEEDSCOPE.as_bytes());
+    let args = ["top", "-", "--track", "1", "--range", "2ms..", "--json"];
+    golden("top-speedscope-range.json", &args, SPEEDSCOPE.as_bytes());
+}
+
 #[test]
 fn md_1_to_7_reports_in_markdown() {
     golden(

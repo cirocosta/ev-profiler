@@ -553,3 +553,143 @@ applied to track 0.
     the rejection of `1e-80`. A value such as `1e-30` seconds is rejected as
     "too small" although it is harmless; rounding it to zero would be
     kinder.
+
+## Changes in the rewrite
+
+The rules above record the old behavior. The new decoder keeps them
+except where a rule below says otherwise. These rules win. They answer
+weaknesses 1, 14 and 16, and parts of 8, 12 and 15. `model.md` wins over
+both: a symbol is (name, module, file, line), not (name, detail).
+
+- **SPEEDSCOPE-38** Replaces SPEEDSCOPE-6 and the word "detail" in
+  SPEEDSCOPE-8 and SPEEDSCOPE-21. A frame's `file` is the symbol's file
+  and its `line` is the symbol's line. The module is empty. `col` is
+  checked for its type and then dropped. A `line` below 0 or above
+  4,294,967,295 does not fit the model and is stored as 0, "not known";
+  the file is not refused over it. Frames with equal name, file and line
+  are one symbol, whatever their `col`. The symbol of an empty stack is
+  `[no stack]` with nothing else.
+
+  | Frame | Name | File | Line |
+  | --- | --- | --- | --- |
+  | `{"name":"λ","file":"src/ui.js","line":11,"col":0}` | `λ` | `src/ui.js` | 11 |
+  | `{"name":"f","line":5}` | `f` | empty | 5 |
+  | `{"name":"f","file":"a.js","col":3}` | `f` | `a.js` | 0 |
+  | `{"name":"","file":"b.js","line":-4}` | `(anonymous)` | `b.js` | 0 |
+
+- **SPEEDSCOPE-39** A frame name is demangled before it is interned
+  (SYM-5, in place of MODEL-16). Two mangled Rust names that differ only
+  in their hash are one symbol. SPEEDSCOPE-5 looks at the name as it is
+  written.
+- **SPEEDSCOPE-40** The decoder receives the whole document and finds
+  `shared`, `profiles` and `activeProfileIndex` itself (JSON-39), so it
+  reads the same whether selection chose it or a caller named it. It
+  walks the top-level object to its end first. A syntax error anywhere
+  in the document, a top level that is not an object, or anything after
+  it (JSON-14) is a positional error for `speedscope file`. Then
+  JSON-10 applies. A `shared` or `profiles` that is `null` is absent
+  (JSON-6). So is a `samples`, `weights` or `events` of a profile. When
+  a frame, a profile or an event lacks a required member, the position
+  reported is the opening brace of that object.
+- **SPEEDSCOPE-41** Replaces the first row of SPEEDSCOPE-12 and the
+  paragraph under its table. A `sampled` profile with a time unit is a
+  `points` track with unit `time`, on the shared clock.
+  - Sample `k` stands at `startValue` plus the exact sum of the weights
+    before it. Its tick is that value rounded as SPEEDSCOPE-27 rounds
+    the place of an event. Its weight is the weight of SPEEDSCOPE-19.
+  - The file origin of SPEEDSCOPE-27 is the smallest `startValue` of
+    all profiles with a time unit, sampled or evented.
+  - A sample that leaves no record declares its tick (CLOCK-5), so the
+    clock still covers it. That is a sample with an empty stack, or one
+    whose weight is 0 after SPEEDSCOPE-19. There is no `[no stack]`
+    symbol on the clock: the weight of an empty stack moves the samples
+    after it and is charged to nothing. SPEEDSCOPE-21 still holds for
+    `bytes` and `none`, which have no clock to carry it.
+  - When any sample was placed this way, one note is added: `Sampled
+    profiles hold no timestamps. Each sample is placed at startValue
+    plus the weights before it.`
+  - `endValue` is still only validated (weakness 11).
+
+  Why. The file gives an order and a weight per sample and no
+  timestamp, so any position is derived. This one is the format's own:
+  speedscope lays the samples out in file order from `startValue`, each
+  as wide as its weight, and the common exporters write the gap between
+  consecutive samples as the weight (weakness 1). A point says less
+  than an interval would: the sample was seen at that instant with that
+  weight, and nothing is claimed about the time until the next one
+  (charter, principle 1). A file whose samples were merged by stack has
+  no order in time, and a writer that leaves samples out compresses the
+  axis. The decoder cannot tell such a file from one in time order,
+  which is why the note is there.
+
+  The example of section 5 now gives, for `main`: `points` / `time`,
+  total 500,000,000, records (0, 125,000,000, `root > λ > λ`) and
+  (130,000,000, 375,000,000, `[idle]`), origin 42,000,000,000 and
+  duration 130,000,001. The empty stack of 5 ms is the gap before
+  `[idle]`. `allocations` is unchanged.
+- **SPEEDSCOPE-42** Replaces SPEEDSCOPE-32. The model keeps the origin
+  itself (CLOCK-2), a decoder cannot move it, and a tick is not
+  negative.
+  - File origin at or above zero: a tick is the file origin rounded
+    half up to whole nanoseconds, plus the rounded difference of
+    SPEEDSCOPE-27. The profile's origin is then the absolute position of
+    its earliest record, mark or declared tick on the file's clock, as
+    before. Example 1 keeps 1,700,000,000,123,456,001.
+  - File origin below zero: a tick is the rounded difference alone, so
+    tick 0 is the file origin. One note is added: `The file's clock
+    starts below zero. Times are counted from its earliest startValue.`
+    Example 2 has origin 0 and this note, where the old code stored -1.
+  - A tick that does not fit unsigned 64 bits: "speedscope clock range
+    or weight overflow".
+- **SPEEDSCOPE-43** Replaces the part of SPEEDSCOPE-2 about
+  `activeProfileIndex`. When it is a JSON integer, written without
+  fraction or exponent, that names a profile by its position from 0,
+  that profile's track is the preferred track (TRACK-10). If the track
+  is removed for being empty there is no preferred track. Any other
+  value, of any type, is ignored: a hint is no reason to refuse a file.
+  The top-level `name` is still ignored.
+- **SPEEDSCOPE-44** Replaces the "too small" case of SPEEDSCOPE-14.
+  A time is rounded half up at the 18th decimal below a nanosecond and
+  is never refused for being small. `1e-80` seconds is 0. A weight that
+  is written as more than zero and is 0 after this rounding counts for
+  the note of SPEEDSCOPE-34. A time is "too large" when its magnitude in
+  nanoseconds is above 18,446,744,073,709,551,615; a `bytes` or `none`
+  value above that is "speedscope clock range or weight overflow".
+- **SPEEDSCOPE-45** Answers weakness 14. Profiles are read in file
+  order and the first profile that has a flaw ends the import with that
+  flaw. Within one profile the header is checked first, in this order:
+  syntax and types of its members, missing members, `type`, `unit`,
+  `startValue` and `endValue`, the missing `samples`, `weights` or
+  `events`, then what the model refuses about the track. Then its
+  samples or events in order. The frame table is read before all
+  profiles. The headers of all profiles are read before the first
+  sample, because they give the file origin, but a flaw found there
+  waits until the profiles before it were read to their end.
+- **SPEEDSCOPE-46** Settles SPEEDSCOPE-10, SPEEDSCOPE-14 and
+  SPEEDSCOPE-25, which disagree about a value that is not a number. A
+  `startValue`, `endValue`, weight or `at` that is not a JSON number is
+  a positional error (JSON-26, JSON-27) for `speedscope profiles`,
+  `speedscope weights` or `speedscope events`. "invalid or overflowing
+  speedscope time" is left for a number that is too large. A weight
+  written with a leading `-` is negative, `-0` included (JSON-24).
+- **SPEEDSCOPE-47** Replaces the last sentence of SPEEDSCOPE-35.
+  `samples` and `weights` are read side by side, one stack and one
+  weight at a time, and nothing is kept per sample. Of pair `k` the
+  stack is read first. Unequal lengths are found when one list ends
+  before the other, so after any flaw in the pairs before that point.
+  The path of every sample is interned, also when its weight is 0, so
+  the depth limit applies to it too.
+- **SPEEDSCOPE-48** The limits of SPEEDSCOPE-35 on frames, on samples
+  plus events and on the bytes of a `file` belong to the decoder and are
+  fixed. The limits of the model are the caller's (`model.md`, Limits)
+  and their messages are the model's. Every profile counts as a track
+  when its header is read, empty or not, and the header is all that is
+  held of a profile, so the track limit bounds that memory.
+
+Still open: `none` as `count` or `samples` (weakness 2), the unchecked
+`$schema` (3), strict evented profiles (4), profiles that do not share
+a clock or a unit (5, 6), which sample receives a sub-nanosecond (7),
+`[no stack]`, vanished gaps and vanished zero-width calls on `bytes`
+and `none` profiles (8, 9), marks without nesting (10), the unused
+`endValue` of sampled profiles (11), strict frame members (12), unused
+frames as symbols (13) and the top-level `name` (15).

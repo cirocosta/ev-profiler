@@ -26,9 +26,9 @@ for a program. Both come from the same selection: `--track`, `--range`,
 [docs/spec/cli.md](docs/spec/cli.md).
 
 Formats that are read today: Go pprof, folded stacks, macOS `sample`,
-Linux `perf script`. Gzip is read as is. Chrome traces, V8 CPU
-profiles, Firefox Profiler and Samply profiles, speedscope and
-Instruments exports are being written.
+Linux `perf script`, speedscope. Gzip is read as is. Chrome traces, V8
+CPU profiles, Firefox Profiler and Samply profiles and Instruments
+exports are being written.
 
 ## Work on it
 

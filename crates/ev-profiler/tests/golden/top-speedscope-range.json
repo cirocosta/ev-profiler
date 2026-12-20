@@ -1,0 +1,109 @@
+{
+  "schema": 1,
+  "command": "top",
+  "recording": {
+    "path": "-",
+    "format": "speedscope",
+    "origin_ns": "10000000",
+    "duration_ns": 12000000,
+    "functions": 4,
+    "tracks": [
+      {
+        "number": 1,
+        "name": "worker",
+        "kind": "points",
+        "unit": "time",
+        "event": null,
+        "process": null,
+        "pid": null,
+        "tid": null,
+        "samples": 3,
+        "marks": 0,
+        "weight": 9000000,
+        "extent_ns": [
+          0,
+          7500001
+        ],
+        "cpu": null
+      },
+      {
+        "number": 2,
+        "name": "ui",
+        "kind": "intervals",
+        "unit": "time",
+        "event": null,
+        "process": null,
+        "pid": null,
+        "tid": null,
+        "samples": 3,
+        "marks": 0,
+        "weight": 12000000,
+        "extent_ns": [
+          0,
+          12000000
+        ],
+        "cpu": null
+      }
+    ],
+    "preferred": 2,
+    "notes": [
+      "Sampled profiles hold no timestamps. Each sample is placed at startValue plus the weights before it."
+    ]
+  },
+  "selection": {
+    "tracks": [
+      1
+    ],
+    "compatible": [],
+    "kind": "points",
+    "unit": "time",
+    "event": null,
+    "range": [
+      2000000,
+      12000000
+    ],
+    "explicit": true,
+    "samples": 2,
+    "marks": 0,
+    "weight": 6500000,
+    "filter": null
+  },
+  "functions": {
+    "sort": "own",
+    "count": 4,
+    "rows": [
+      {
+        "name": "core::fmt::write",
+        "module": "",
+        "file": "",
+        "line": 0,
+        "own": 4000000,
+        "total": 4000000
+      },
+      {
+        "name": "render",
+        "module": "",
+        "file": "src/ui.rs",
+        "line": 40,
+        "own": 2500000,
+        "total": 2500000
+      },
+      {
+        "name": "main",
+        "module": "",
+        "file": "src/main.rs",
+        "line": 3,
+        "own": 0,
+        "total": 6500000
+      },
+      {
+        "name": "parse",
+        "module": "",
+        "file": "",
+        "line": 0,
+        "own": 0,
+        "total": 4000000
+      }
+    ]
+  }
+}

@@ -1,0 +1,14 @@
+stdin: speedscope, 12.00 ms recorded, 2 tracks, 4 functions
+
+     #  kind       unit  samples    weight  name
+     1  points     time        3   9.00 ms  worker
+  >  2  intervals  time        3  12.00 ms  ui
+
+Selection: track 2, all of it: 3 intervals, 12.00 ms
+
+Functions by own cost (2 of 2)
+      own    own%     total   total%  function
+  7.50 ms  62.50%   7.50 ms   62.50%  render
+  4.50 ms  37.50%  12.00 ms  100.00%  main
+
+Note: Sampled profiles hold no timestamps. Each sample is placed at startValue plus the weights before it.
