@@ -49,9 +49,6 @@ fn thread_header(label: &str) -> Option<ThreadHeader> {
         None if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) => count(id),
         Some(_) | None => return None,
     };
-    // the largest id that fits has no number either: `u64::MAX` was
-    // what stood for "too long" here, and what is read stays the same.
-    let tid = tid.filter(|&tid| tid != u64::MAX);
     Some(ThreadHeader { tid })
 }
 

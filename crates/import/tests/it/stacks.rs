@@ -341,6 +341,23 @@ fn sample_26_a_thread_and_1024_frames_is_the_deepest_graph() {
     assert!(graph(1025).is_err());
 }
 
+#[test]
+fn sample_28_every_id_that_fits_64_bits_is_the_thread_id() {
+    let tid_of = |header: &str| {
+        let text = format!("Call graph:\n1 {header}\n  1 f  (in app)\n");
+        let p = forced(Format::Sample, &text).unwrap();
+        p.tracks()[0].thread().tid
+    };
+    assert_eq!(tid_of("Thread_7"), Some(7));
+    assert_eq!(tid_of("Thread 0x1a2b"), Some(0x1a2b));
+    // the largest one fits, in both spellings.
+    assert_eq!(tid_of("Thread_18446744073709551615"), Some(u64::MAX));
+    assert_eq!(tid_of("Thread 0xffffffffffffffff"), Some(u64::MAX));
+    // one more does not: still a thread, without a number.
+    assert_eq!(tid_of("Thread_18446744073709551616"), None);
+    assert_eq!(tid_of("Thread 0x10000000000000000"), None);
+}
+
 // ---- perf script ----
 
 const PERF: &str = "\
