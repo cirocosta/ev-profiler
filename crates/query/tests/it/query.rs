@@ -967,3 +967,21 @@ fn limited_functions_match_prefix_of_full_order_with_ties() {
         }
     }
 }
+
+#[test]
+fn the_range_of_a_clock_that_ends_at_the_last_tick_is_that_range() {
+    // only several tracks without a clock have no range in common. a
+    // clock may end at the largest number too.
+    let mut b = Builder::new("test");
+    let f = b.symbol(SymbolRef::new("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let t = b.track(track("t", Kind::Points, Unit::Samples)).unwrap();
+    b.point(t, 0, 3, path).unwrap();
+    b.point(t, u64::MAX - 1, 4, path).unwrap();
+    let p = b.finish().unwrap();
+    let asked = Pick::default();
+    let picked = pick(&p, &asked).unwrap();
+    let costs = Costs::of(&picked.selection);
+    let summary = SelectionSummary::of(&picked, &asked, &costs);
+    assert_eq!(summary.range, [0, u64::MAX]);
+}

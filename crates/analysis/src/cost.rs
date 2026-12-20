@@ -285,15 +285,19 @@ impl Costs {
         self.depth
     }
 
+    /// The cost of a path. A path that these costs do not know, as
+    /// every path is before the first rebuild, has none.
     #[inline]
     pub fn path(&self, path: PathId) -> Cost {
-        self.paths[path.index()]
+        self.paths.get(path.index()).copied().unwrap_or_default()
     }
 
     /// the callees of a path that have a cost, heaviest first.
     #[inline]
     pub fn children(&self, path: PathId) -> &[PathId] {
-        let (start, count) = self.kids[path.index()];
+        let Some(&(start, count)) = self.kids.get(path.index()) else {
+            return &[];
+        };
         &self.children[start as usize..][..count as usize]
     }
 
@@ -310,9 +314,13 @@ impl Costs {
             .filter(|&path| self.path(path).own != 0)
     }
 
+    /// The cost of a function, with the same answer as [`Costs::path`]
+    /// for one that is not known.
     #[inline]
     pub fn function(&self, symbol: SymbolId) -> Cost {
-        self.symbols[symbol.index()].cost
+        self.symbols
+            .get(symbol.index())
+            .map_or(Cost::default(), |function| function.cost)
     }
 
     /// where "go to this function" leads: of the paths that

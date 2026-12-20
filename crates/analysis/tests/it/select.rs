@@ -421,3 +421,31 @@ fn function_costs_agree_with_a_walk_of_the_tree() {
         assert_eq!(listed.len(), costed);
     }
 }
+
+#[test]
+fn a_stretch_without_length_holds_nothing() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(sym("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let t = b.track(track("t", Kind::Intervals, Unit::Time)).unwrap();
+    b.interval(t, 0..10, path).unwrap();
+    let p = b.finish().unwrap();
+    let selection = Selection::track(&p, t);
+    let held = selection.held(&(5..5));
+    assert_eq!((held.samples, held.weight), (0, 0));
+    let held = selection.held(&(5..6));
+    assert_eq!((held.samples, held.weight), (1, 1));
+}
+
+#[test]
+fn the_time_of_a_span_name_on_many_tracks_stops_at_the_largest_number() {
+    let mut b = Builder::new("test");
+    let paint = b.symbol(sym("paint")).unwrap();
+    for name in ["a", "b", "c"] {
+        let t = b.track(track(name, Kind::Intervals, Unit::Time)).unwrap();
+        b.span(t, 0..u64::MAX / 2, paint, None).unwrap();
+    }
+    let p = b.finish().unwrap();
+    let names = evp_analysis::spans::names(&p);
+    assert_eq!((names[0].occurrences, names[0].ticks), (3, u64::MAX));
+}

@@ -249,6 +249,10 @@ impl Track {
     #[inline]
     pub fn samples_in(&self, range: &Range<u64>) -> Range<usize> {
         let end = self.samples.partition_point(|s| s.at < range.end);
+        // a sample that spans a range without length does not touch it.
+        if range.is_empty() {
+            return end..end;
+        }
         let start = self.samples[..end].partition_point(|s| self.end(*s) <= range.start);
         start..end
     }

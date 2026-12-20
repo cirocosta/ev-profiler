@@ -279,3 +279,33 @@ fn an_empty_layout_answers_everything() {
     assert_eq!(flame.locate(&p, PathId::ROOT), None);
     assert_eq!(Costs::default().site(symbol(&p, "a")), None);
 }
+
+#[test]
+fn costs_that_were_never_built_lay_out_as_nothing() {
+    let flame = Flame::of(&Costs::default());
+    assert_eq!(flame.rows(), 0);
+    let mut out = Vec::new();
+    assert_eq!(flame.draw(0, &(0..10), 100, &mut out), 0);
+    assert_eq!(out, []);
+}
+
+#[test]
+fn a_range_or_a_width_that_holds_nothing_draws_nothing() {
+    let (_, flame) = flame(&gap(), None);
+    let bars = u32::try_from(flame.row(1).len()).unwrap();
+    assert!(bars > 1);
+    let whole = 0..flame.total();
+    let mut out = Vec::new();
+    // no pixel columns: every bar is hidden.
+    assert_eq!(flame.draw(1, &whole, 0, &mut out), bars);
+    assert_eq!(out, []);
+    // a range that is turned around shows nothing, in the middle of a
+    // bar as anywhere.
+    for row in 0..flame.rows() {
+        #[allow(clippy::reversed_empty_ranges)]
+        for reversed in [10..2, 6..4, 22..0, 13..12] {
+            assert_eq!(flame.draw(row, &reversed, 100, &mut out), 0);
+            assert_eq!(out, []);
+        }
+    }
+}

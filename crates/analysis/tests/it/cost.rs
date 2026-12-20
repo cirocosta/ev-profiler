@@ -336,3 +336,22 @@ fn nothing_selected_costs_nothing_whatever_came_before() {
     assert!(kept.unfiltered().samples >= recording.profile.path_count() / 2);
     assert_eq!(read(&recording, &kept), count(&recording, &asked));
 }
+
+#[test]
+fn costs_that_were_never_built_answer_as_an_empty_selection_does() {
+    // `Costs::default()` and then `rebuild` is how a caller keeps the
+    // allocations. Until the first rebuild every question has the
+    // answer of a selection that holds nothing.
+    let mut b = Builder::new("test");
+    let f = b.symbol(SymbolRef::new("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let costs = Costs::default();
+    assert_eq!((costs.total(), costs.samples(), costs.depth()), (0, 0, 0));
+    assert_eq!(costs.functions(), []);
+    assert_eq!(costs.leaves().count(), 0);
+    assert_eq!(costs.children(PathId::ROOT), []);
+    assert_eq!(costs.children(path), []);
+    assert_eq!(costs.path(PathId::ROOT), Cost::default());
+    assert_eq!(costs.path(path), Cost::default());
+    assert_eq!(costs.function(f), Cost::default());
+}

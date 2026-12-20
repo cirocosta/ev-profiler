@@ -80,9 +80,10 @@ impl Axis {
         let new = (self.span.round() as u64).clamp(1, full);
         let delta =
             anchor.clamp(0.0, 1.0) * (float(old) - float(new)) + pan * float(old) + self.residual;
-        // a float that large saturates, and the clamp below holds it.
+        // a float that large saturates, and so does the sum: the clamp
+        // below holds both.
         #[allow(clippy::cast_possible_truncation)]
-        let origin = i128::from(self.shown.start) + delta.round() as i128;
+        let origin = i128::from(self.shown.start).saturating_add(delta.round() as i128);
         let start = origin.clamp(i128::from(self.full.start), i128::from(self.full.end - new));
         self.residual = if origin == start {
             delta - delta.round()
@@ -119,8 +120,11 @@ pub fn unit_at(range: &Range<u64>, position: f64) -> u64 {
 /// the pixel edge of a unit, where `shown` fills `width`
 /// columns. Rounded half up, in integers, so two bars that share a unit
 /// share the edge. A unit left of the range gives 0 and one right of it
-/// gives `width`.
+/// gives `width`. A range that is turned around has no pixels: 0.
 pub fn edge(shown: &Range<u64>, width: u32, unit: u64) -> u32 {
+    if shown.end < shown.start {
+        return 0;
+    }
     let span = u128::from(shown.end - shown.start).max(1);
     let offset = u128::from(unit.clamp(shown.start, shown.end) - shown.start);
     let edge = (offset * 2 * u128::from(width) + span) / (2 * span);
@@ -280,6 +284,18 @@ mod tests {
 
     fn shown(axis: &Axis) -> (u64, u64) {
         (axis.shown().start, axis.shown().end)
+    }
+
+    #[test]
+    fn a_pan_that_is_larger_than_any_axis_stops_at_its_end() {
+        for pan in [1e6, 1e18, 1e30, 1e300] {
+            let mut axis = Axis::new(1000..2000);
+            axis.show(1100..1200);
+            axis.move_by(0.5, 1.0, pan);
+            assert_eq!(shown(&axis), (1900, 2000), "{pan:e} widths to the right");
+            axis.move_by(0.5, 1.0, -pan);
+            assert_eq!(shown(&axis), (1000, 1100), "{pan:e} widths to the left");
+        }
     }
 
     #[test]
