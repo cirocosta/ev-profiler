@@ -3,10 +3,13 @@
 //! its call chain, the leaf first.
 
 use crate::PERF_EXPORT;
-use crate::demangle::demangle;
+use crate::demangle::{candidate, demangle};
 use crate::error::{AtLine, Flaw};
 use crate::text::{count, file_name, lines};
-use evp_model::{Builder, Kind, Limits, PathId, Profile, SymbolRef, TrackId, TrackSpec, Unit};
+use evp_model::{
+    BuildError, Builder, Kind, Limits, PathId, Profile, SymbolId, SymbolRef, TrackId, TrackSpec,
+    Unit,
+};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -16,6 +19,7 @@ pub(crate) const FORMAT: &str = "perf-script";
 /// have together. A longer line is not a header.
 const MAX_HEADER_TEXT: usize = 128 * 1024;
 const MAX_DEPTH: usize = 1024;
+const MAX_CACHED: usize = 4096;
 
 struct Header<'a> {
     comm: &'a str,
@@ -114,7 +118,39 @@ struct Frame<'a> {
     source: Option<(&'a str, u32)>,
 }
 
+// input slices and ids only. if the table fills without a hit, avoid
+// probing it for every subsequent name in a high-cardinality trace.
+#[derive(Default)]
+struct RustSymbols<'a> {
+    ids: HashMap<SymbolRef<'a>, SymbolId>,
+    reused: bool,
+}
+
 impl<'a> Frame<'a> {
+    fn intern(
+        &self,
+        builder: &mut Builder,
+        image: &'a str,
+        rust: &mut RustSymbols<'a>,
+    ) -> Result<SymbolId, BuildError> {
+        // cache raw Rust names without keeping a second formatted copy.
+        // a PC can change its source or inherit a different caller image.
+        let (file, line) = self.source.unwrap_or_default();
+        let raw = SymbolRef::new(self.symbol).module(image).file(file, line);
+        let room = rust.ids.len() < MAX_CACHED;
+        let cacheable = (room || rust.reused) && candidate(self.symbol);
+        if cacheable && let Some(&id) = rust.ids.get(&raw) {
+            rust.reused = true;
+            return Ok(id);
+        }
+        let name = self.name();
+        let id = builder.symbol(SymbolRef { name: &name, ..raw })?;
+        if room && cacheable && matches!(name, Cow::Owned(_)) {
+            rust.ids.insert(raw, id);
+        }
+        Ok(id)
+    }
+
     fn name(&self) -> Cow<'a, str> {
         match self.symbol {
             "[unknown]" | "??" | "???" => format!("0x{}", self.digits).into(),
@@ -211,6 +247,7 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     // written: `52` and `51/52` are two tracks.
     let mut tracks = HashMap::<(&str, &str, Option<u64>, &str), TrackId>::new();
     let mut frames = Vec::new();
+    let mut rust = RustSymbols::default();
     // like folded stacks, reuse a common caller prefix. store the raw
     // frames so even Rust formatting is skipped on a hit. a changed
     // caller invalidates its whole suffix, including inherited images.
@@ -276,10 +313,8 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
                 continue;
             }
             last.truncate(depth);
-            let name = frame.name();
-            let (file, line) = frame.source.unwrap_or_default();
-            let symbol = builder
-                .symbol(SymbolRef::new(&name).module(image).file(file, line))
+            let symbol = frame
+                .intern(&mut builder, image, &mut rust)
                 .at(line_number)?;
             path = builder.push(path, symbol).at(line_number)?;
             last.push((frame, path));
@@ -396,6 +431,32 @@ mod tests {
         }
         let long = format!("{} 1 1.5: cycles:", "c".repeat(MAX_HEADER_TEXT));
         assert!(header(&long).is_none());
+    }
+
+    #[test]
+    fn rust_names_survive_a_full_cache_and_keep_their_locations() {
+        let mut builder = Builder::with_limits(FORMAT, Limits::default());
+        let mut rust = RustSymbols::default();
+        let mut frame = frame("1 _RNvCs1234_3foo3bar (app)").unwrap();
+        let first = frame.intern(&mut builder, "app", &mut rust).unwrap();
+        assert_eq!(rust.ids.len(), 1);
+        assert!(!rust.reused);
+        for line in 1..=u32::try_from(MAX_CACHED).unwrap() {
+            frame.source = Some(("a.rs", line));
+            assert_ne!(first, frame.intern(&mut builder, "app", &mut rust).unwrap());
+        }
+        assert_eq!(rust.ids.len(), MAX_CACHED);
+        frame.source = None;
+        assert_eq!(first, frame.intern(&mut builder, "app", &mut rust).unwrap());
+        assert_ne!(first, frame.intern(&mut builder, "lib", &mut rust).unwrap());
+        assert!(!rust.reused);
+
+        let mut warm = RustSymbols::default();
+        for _ in 0..2 {
+            assert_eq!(first, frame.intern(&mut builder, "app", &mut warm).unwrap());
+        }
+        assert!(warm.reused);
+        assert_ne!(first, frame.intern(&mut builder, "lib", &mut warm).unwrap());
     }
 
     #[test]
