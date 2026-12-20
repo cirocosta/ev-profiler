@@ -508,3 +508,23 @@ fn notes_past_the_limit_are_dropped() {
     assert_eq!(p.notes()[0], "note 0");
     assert_eq!(p.format(), "test");
 }
+
+#[test]
+fn track_10_the_preferred_track_survives_dropped_neighbours() {
+    let build = |prefer: usize| {
+        let mut b = Builder::new("test");
+        let f = b.symbol(sym("f")).unwrap();
+        let path = b.path(&[f]).unwrap();
+        let tracks = ["empty", "first", "hollow", "second"]
+            .map(|name| b.track(track(name, Kind::Aggregate, Unit::Count)).unwrap());
+        b.add(tracks[1], 1, path).unwrap();
+        b.add(tracks[3], 1, path).unwrap();
+        b.prefer(tracks[prefer]);
+        let p = b.finish().unwrap();
+        p.preferred().map(|id| p.track(id).name().to_owned())
+    };
+    assert_eq!(build(1).as_deref(), Some("first"));
+    assert_eq!(build(3).as_deref(), Some("second"));
+    assert_eq!(build(0), None);
+    assert_eq!(build(2), None);
+}

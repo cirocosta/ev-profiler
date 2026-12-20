@@ -77,6 +77,9 @@ A track has a name, a kind, a unit and optionally an event.
   format reported and how many values were missing.
 - **TRACK-9** After building, tracks with neither samples nor marks are
   dropped. A profile with no tracks left is an error.
+- **TRACK-10** An importer may name one track as preferred: the one the
+  format itself would show first. If that track is dropped, the profile
+  has no preferred track.
 
 ## The clock
 

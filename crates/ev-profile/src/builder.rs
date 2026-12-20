@@ -69,6 +69,7 @@ pub struct Builder {
     notes: Vec<String>,
     // CLOCK-5: the first and last tick declared without a cost.
     clock: Option<(u64, u64)>,
+    preferred: Option<TrackId>,
 }
 
 fn over(limit: Limit, max: impl TryInto<u64>) -> BuildError {
@@ -95,6 +96,7 @@ impl Builder {
             tracks: Vec::new(),
             notes: Vec::new(),
             clock: None,
+            preferred: None,
         }
     }
 
@@ -316,6 +318,11 @@ impl Builder {
         *last = (*last).max(tick);
     }
 
+    /// TRACK-10: the track to show when the reader names none.
+    pub fn prefer(&mut self, track: TrackId) {
+        self.preferred = Some(track);
+    }
+
     /// A sentence for the reader. Notes past the limit are dropped.
     pub fn note(&mut self, message: impl Into<String>) {
         let message = message.into();
@@ -330,12 +337,19 @@ impl Builder {
             mut tracks,
             notes,
             clock,
+            preferred,
             symbols,
             nodes,
             ..
         } = self;
-        // TRACK-9
-        tracks.retain(|t| !t.samples.is_empty() || !t.marks.is_empty());
+        // TRACK-9. the preferred track moves down by the tracks dropped
+        // before it, and is forgotten if it was dropped itself.
+        let used = |t: &Track| !t.samples.is_empty() || !t.marks.is_empty();
+        let preferred = preferred
+            .filter(|id| tracks.get(id.index()).is_some_and(used))
+            .map(|id| tracks[..id.index()].iter().filter(|t| used(t)).count())
+            .map(|i| TrackId(u32::try_from(i).expect("the track limit fits u32")));
+        tracks.retain(used);
         if tracks.is_empty() {
             return Err(BuildError::Empty);
         }
@@ -358,6 +372,7 @@ impl Builder {
             format,
             tracks,
             notes,
+            preferred,
             origin: i128::from(origin),
             duration,
             symbols: symbols.symbols,

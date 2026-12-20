@@ -9,6 +9,7 @@ pub struct Profile {
     pub(crate) format: &'static str,
     pub(crate) tracks: Vec<Track>,
     pub(crate) notes: Vec<String>,
+    pub(crate) preferred: Option<TrackId>,
     pub(crate) origin: i128,
     pub(crate) duration: u64,
     pub(crate) symbols: Vec<Symbol>,
@@ -31,6 +32,11 @@ impl Profile {
 
     pub fn track_ids(&self) -> impl ExactSizeIterator<Item = TrackId> + use<> {
         (0..u32::try_from(self.tracks.len()).expect("the track limit fits u32")).map(TrackId)
+    }
+
+    /// TRACK-10: the track the format itself would show first, if it says.
+    pub fn preferred(&self) -> Option<TrackId> {
+        self.preferred
     }
 
     /// What the reader should know about how the recording was read.
