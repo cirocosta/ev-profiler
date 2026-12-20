@@ -1,0 +1,52 @@
+//! Answers as plain values that can be printed. Every command of the
+//! command line is one of these, and its text and its JSON are two
+//! renderings of the same value. Rules are in docs/spec/cli.md.
+//!
+//! The values serialize to the JSON form as they are: field order is
+//! the order of the members, numbers are integers, names are raw.
+
+mod diff;
+mod functions;
+mod pick;
+mod recording;
+mod selection;
+mod spans;
+mod stacks;
+mod tree;
+
+pub use diff::*;
+pub use functions::*;
+pub use pick::*;
+pub use recording::*;
+pub use selection::*;
+pub use spans::*;
+pub use stacks::*;
+pub use tree::*;
+
+use std::num::NonZeroUsize;
+
+/// JSON-OUT-2: grows when a member is removed, renamed or changes
+/// meaning.
+pub const SCHEMA: u32 = 1;
+
+/// CMD-9: how many rows an answer may list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowLimit(Option<NonZeroUsize>);
+
+impl RowLimit {
+    pub const NONE: Self = Self(None);
+
+    /// At most `rows` rows. 0 is no limit, as `--limit 0` says it.
+    pub fn new(rows: usize) -> Self {
+        Self(NonZeroUsize::new(rows))
+    }
+
+    /// The number of rows to keep of any number there are.
+    pub fn rows(self) -> usize {
+        self.0.map_or(usize::MAX, NonZeroUsize::get)
+    }
+
+    fn reached(self, rows: usize) -> bool {
+        rows >= self.rows()
+    }
+}

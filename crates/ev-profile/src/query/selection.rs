@@ -1,0 +1,142 @@
+//! What a selection is, as an answer says it: the tracks, the range,
+//! the windows and the filter.
+
+use super::{Pick, Picked};
+use crate::{Costs, Kind, TrackId, Unit};
+use serde::Serialize;
+
+/// JSON-OUT-4
+#[derive(Clone, Debug, Serialize)]
+pub struct Selected<'a> {
+    pub tracks: Vec<usize>,
+    pub compatible: Vec<usize>,
+    pub kind: Kind,
+    pub unit: Unit,
+    pub event: Option<&'a str>,
+    pub range: [u64; 2],
+    pub explicit: bool,
+    pub samples: usize,
+    pub marks: usize,
+    pub weight: u64,
+    pub filter: Option<Filter<'a>>,
+    /// JSON-OUT-13
+    pub during: Option<During<'a>>,
+    /// JSON-OUT-13
+    pub windows: Option<Windows>,
+    /// PICK-5: whether the tracks were chosen for the user.
+    #[serde(skip)]
+    pub default: bool,
+}
+
+/// JSON-OUT-13: the span that narrowed the selection and the choice
+/// among its occurrences.
+#[derive(Clone, Debug, Serialize)]
+pub struct During<'a> {
+    pub name: &'a str,
+    /// PICK-13: the recording that has the spans, when it is another,
+    /// and the instant that lines the two up.
+    pub file: Option<&'a str>,
+    pub anchor_ns: Option<[u64; 2]>,
+    pub tracks: Vec<usize>,
+    pub occurrences: usize,
+    pub chosen: usize,
+    pub numbers: Option<Vec<usize>>,
+    pub longer_ns: Option<u64>,
+    pub label: Option<String>,
+    pub slowest: Option<usize>,
+}
+
+/// JSON-OUT-13, COVER-1 to COVER-4: the windows of a narrowed
+/// selection and what the selected tracks hold of them.
+#[derive(Clone, Debug, Serialize)]
+pub struct Windows {
+    pub count: usize,
+    pub time_ns: u64,
+    pub sampled: usize,
+    pub empty: usize,
+    pub unrecorded: usize,
+    pub outside: usize,
+    pub samples: usize,
+    pub weight: u64,
+    pub ranges_ns: Vec<[u64; 2]>,
+}
+
+/// What a filter was given and what the selection held before it.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Filter<'a> {
+    pub focus: Option<&'a str>,
+    pub ignore: Option<&'a str>,
+    pub samples: usize,
+    pub weight: u64,
+}
+
+impl<'a> Selected<'a> {
+    pub fn of(picked: &Picked<'a>, pick: &Pick<'a>, costs: &Costs) -> Self {
+        let selection = &picked.selection;
+        let numbers = |ids: &[TrackId]| ids.iter().map(|id| id.index() + 1).collect();
+        let range = selection.range();
+        // several tracks without a clock have no common range.
+        let end = if range.end == u64::MAX {
+            costs.unfiltered().weight
+        } else {
+            range.end
+        };
+        Self {
+            tracks: numbers(selection.track_ids()),
+            compatible: numbers(&picked.compatible),
+            kind: selection.kind(),
+            unit: selection.unit(),
+            event: selection.event(),
+            range: [range.start, end],
+            explicit: pick.range.is_some(),
+            samples: costs.samples(),
+            marks: costs.marks(),
+            weight: costs.total(),
+            filter: selection.filtered().then(|| Filter {
+                focus: pick.focus,
+                ignore: pick.ignore,
+                samples: costs.unfiltered().samples,
+                weight: costs.unfiltered().weight,
+            }),
+            during: picked.during.as_ref().map(|narrowed| During {
+                name: pick.during.unwrap_or_default(),
+                file: pick.spans.map(|elsewhere| elsewhere.path),
+                anchor_ns: pick
+                    .spans
+                    .map(|elsewhere| [elsewhere.anchor.0, elsewhere.anchor.1]),
+                tracks: narrowed.tracks.clone(),
+                occurrences: narrowed.found,
+                chosen: narrowed.chosen,
+                numbers: pick.choice.numbers.clone(),
+                longer_ns: pick.choice.longer,
+                label: pick.choice.label.clone(),
+                slowest: pick.choice.slowest,
+            }),
+            windows: selection.narrowed().then(|| {
+                let coverage = selection.coverage();
+                // PICK-10: occurrences, where the windows came from
+                // them; else the windows that the range left out.
+                let outside = picked
+                    .during
+                    .as_ref()
+                    .map_or(coverage.outside, |narrowed| narrowed.outside);
+                Windows {
+                    count: coverage.windows,
+                    time_ns: coverage.ticks,
+                    sampled: coverage.sampled,
+                    empty: coverage.empty,
+                    unrecorded: coverage.unrecorded,
+                    outside,
+                    samples: coverage.samples,
+                    weight: coverage.weight,
+                    ranges_ns: selection
+                        .windows()
+                        .iter()
+                        .map(|w| [w.start, w.end])
+                        .collect(),
+                }
+            }),
+            default: picked.default,
+        }
+    }
+}
