@@ -74,7 +74,7 @@ fails, the error is the operating system's message (for example "No such
 file or directory").
 
 **DETECT-5.** A directory is handed to the `.trace` bundle import
-(`import-instruments.md`, TRACE rules) without reading anything from it.
+(`import-instruments.md`, BUNDLE rules) without reading anything from it.
 This holds for every directory, whatever its name. The bundle import
 does its own name check.
 

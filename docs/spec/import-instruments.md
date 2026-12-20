@@ -5,7 +5,7 @@ Two inputs, one decoder. A Time Profiler table exported by
 bundle is first exported by running `xctrace`, and the output goes
 through the same decoder.
 
-Rule ids are stable. Tests cite them as `XML-n` and `TRACE-n`.
+Rule ids are stable. Tests cite them as `XML-n` and `BUNDLE-n`.
 `import-detect.md` says how an input gets here: a payload whose first
 byte is `<` (DETECT-25), or a path that is a directory (DETECT-5).
 
@@ -118,7 +118,7 @@ first, is `start` (detail `demo · a&b.rs:20`), `paint<T>`, `paint<T>`
 ### Document
 
 **XML-1.** The decoder works on every platform. Only the bundle export
-(TRACE rules) needs macOS.
+(BUNDLE rules) needs macOS.
 
 **XML-2.** The input must be valid UTF-8. Leading U+FEFF characters are
 ignored. An encoding named in the XML declaration is not honored. Old
@@ -467,35 +467,35 @@ document says.
 xcrun xctrace export --input FILE.trace --xpath '/trace-toc/run[@number="1"]/data/table[@schema="time-profile"]' --output profile.xml
 ```
 
-It appears in the messages of XML-3 and XML-8 and in TRACE-2, TRACE-8
-and TRACE-11.
+It appears in the messages of XML-3 and XML-8 and in BUNDLE-2, BUNDLE-8
+and BUNDLE-11.
 
 **XML-40.** No message contains text from the document: no symbol
 names, paths or attribute values. Positions are byte offsets.
 
 ## `.trace` bundle rules
 
-**TRACE-1.** A path that is a directory is treated as a candidate
+**BUNDLE-1.** A path that is a directory is treated as a candidate
 Instruments bundle (DETECT-5). Nothing inside the directory is read by
 this tool.
 
-**TRACE-2.** On a platform other than macOS the import fails at once,
+**BUNDLE-2.** On a platform other than macOS the import fails at once,
 without looking at the name and without starting a process. The message
 tells the user to export the trace on a Mac with Xcode and contains the
 command of XML-39.
 
-**TRACE-3.** The path is made absolute and all symbolic links are
+**BUNDLE-3.** The path is made absolute and all symbolic links are
 resolved. If that fails the message says the bundle cannot be opened
 and carries the system's reason. Old wording:
 `cannot open Instruments bundle (<reason>)`.
 
-**TRACE-4.** The resolved path must be a directory whose extension is
+**BUNDLE-4.** The resolved path must be a directory whose extension is
 `trace`, compared without regard to ASCII case. Otherwise the import
 fails without starting a process. The message must contain
 `.trace bundle`. Old wording: `expected an Instruments .trace bundle`.
 A test pins that an ordinary directory is refused.
 
-**TRACE-5.** The export runs this process, with each item a separate
+**BUNDLE-5.** The export runs this process, with each item a separate
 argument and no shell:
 
 ```
@@ -507,47 +507,47 @@ output. Nothing is written to disk. The query selects the Time Profiler
 table of every run, unlike the manual command of XML-39, which selects
 run 1.
 
-**TRACE-6.** Environment. If `DEVELOPER_DIR` is not set and the file
+**BUNDLE-6.** Environment. If `DEVELOPER_DIR` is not set and the file
 `/Applications/Xcode.app/Contents/Developer/usr/bin/xctrace` exists,
 the process gets `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`.
 This makes the export work when the active developer directory is the
 Command Line Tools, which have no `xctrace`. A `DEVELOPER_DIR` set by
 the user is left alone. The rest of the environment is inherited.
 
-**TRACE-7.** Standard input is closed (null). Standard error is
+**BUNDLE-7.** Standard input is closed (null). Standard error is
 discarded. Standard output is captured.
 
-**TRACE-8.** If the process cannot be started, the message says `xcrun`
+**BUNDLE-8.** If the process cannot be started, the message says `xcrun`
 cannot be launched, carries the system's reason and contains the manual
 command of XML-39.
 
-**TRACE-9.** At most 268,435,456 bytes of output are accepted. More
+**BUNDLE-9.** At most 268,435,456 bytes of output are accepted. More
 fails with the size message of detection (DETECT-11). The output is not
 checked for gzip.
 
-**TRACE-10.** The whole export has 120 seconds: the output must be
+**BUNDLE-10.** The whole export has 120 seconds: the output must be
 complete and the process must have exited within that time, counted
 from the start of reading. Otherwise the import fails. Old wording:
 `Instruments export timed out after 120 seconds`.
 
-**TRACE-11.** The process must exit successfully. On any other exit
+**BUNDLE-11.** The process must exit successfully. On any other exit
 status the output is discarded, even if it is complete, and the message
 gives the status, tells the user to check Xcode, and contains the
 manual command. Old wording:
 `xctrace export failed (<status>), check Xcode and try <command>`.
 
-**TRACE-12.** On every failure after the process started (size, timeout,
+**BUNDLE-12.** On every failure after the process started (size, timeout,
 exit status, read error) the process is killed if still running and
 reaped. No child process outlives the import.
 
-**TRACE-13.** On success the captured bytes go straight to the XML
+**BUNDLE-13.** On success the captured bytes go straight to the XML
 decoder. The result is the same as opening a file holding those bytes.
 All XML rules and messages apply. In particular a bundle with more than
 one run that has a Time Profiler table fails with the "multiple tables"
 message of XML-8, and a bundle without Time Profiler data fails with
 the "no table" message.
 
-**TRACE-14.** Only the path the user gave is passed to `xctrace`. No
+**BUNDLE-14.** Only the path the user gave is passed to `xctrace`. No
 path, query or name taken from the exported XML is ever passed to a
 tool or opened (XML-38).
 
@@ -645,7 +645,7 @@ Changing `id="13"` to `id="4294967295"` must still import (XML-16).
     `/Applications/Xcode.app`. An Xcode installed under another name
     (`Xcode-beta.app`) is only found through `xcode-select` or
     `DEVELOPER_DIR`.
-17. **The extension check uses the resolved path** (TRACE-4). A
+17. **The extension check uses the resolved path** (BUNDLE-4). A
     symbolic link `run.trace` to a directory with another name is
     refused. A link with any name to a real `.trace` is accepted.
 18. **Byte offsets in messages** (XML-11) count from the start of the
@@ -657,3 +657,227 @@ Changing `id="13"` to `id="4294967295"` must still import (XML-16).
     across runs. Binary plus offset would be stable. That needs the
     binary's load address, which the export is believed to carry in a
     `binary` attribute this decoder ignores. Check it on a fixture.
+
+## Changes in the rewrite
+
+The new decoder follows the rules above except where a rule below says
+otherwise. `model.md` wins over the "model contract" section and over
+every mention of a symbol's detail. The bundle rules were renumbered
+from `TRACE-n` to `BUNDLE-n`, with the same numbers, because the Chrome
+trace spec owns `TRACE-n`.
+
+**XML-41.** Replaces the byte offsets of XML-11 and XML-40. A position
+is a line and a column in the text the decoder received, both counted
+from 1. A column is a character, not a byte. Every message of this
+decoder ends with ` at line L, column C`, except the messages that hold
+the export command (XML-3, XML-8, XML-55). For an element the position
+is where its start tag
+begins. For an attribute it is where the value begins. For a bad
+reference in text or in a value it is the `&`. For a truncated document
+it is the end. A refusal by the model names the line of the element or
+row it refused. A refusal when the profile is finished names no line.
+
+**XML-42.** Replaces the detail of XML-31, and the `line` check of
+XML-16. A symbol has the frame's name (XML-31, unchanged), the binary's
+base name as its module, and the source file's base name as its file.
+Its line is always 0. The `line` attribute of `source` is not read. It
+is the line that was running, not the line where the function is
+defined (`model.md`, SYM-3): a real export gives `main` the line of the
+call it was in. So all samples of one function in one file are one
+symbol. The hidden discriminator is unchanged: the full source path
+(SYM-4).
+
+**XML-43.** Replaces "demangling by the model" in the model contract.
+The decoder demangles each frame name before it is interned (SYM-5).
+Two mangled names that print the same are one symbol.
+
+**XML-44.** Replaces XML-19, and the checks of XML-16 on elements that
+are not recognized. Every element inside a row that XML-14, XML-46 and
+XML-47 do not name is unknown. There is no list of ignored names:
+`core`, `thread-state` and `device-session` are unknown like any future
+column. An unknown element yields nothing. Its attributes and its text
+are not read, so its `id` and `ref` may hold anything, repeat, collide
+or name nothing. The limits on the number and the size of attributes
+(XML-37) still apply to it. The elements inside it are read like
+anywhere else: a recognized one is checked and registers its id, so a
+later reference to it resolves. An unknown element is content, so one
+inside a reference still fails XML-18.
+
+**XML-45.** Replaces the last two bullets of XML-18 where a value is
+not used, and "checked" in XML-20. A reference whose id is not
+registered, or was registered by an element of another name, fails only
+where its value is used:
+
+| Reference | Used as a child of |
+| --- | --- |
+| `sample-time`, `weight`, `thread`, `tagged-backtrace`, `backtrace` | the row |
+| `tid`, `process` | a `thread` |
+| `pid` | a `process` |
+| `binary`, `source` | a `frame` |
+| `path` | a `source` |
+| `frame` | a `tagged-backtrace` or a `backtrace` |
+| `backtrace` | a `tagged-backtrace` |
+
+Anywhere else it is ignored. Example: a row-level `<process ref="777"/>`
+with no id 777 imports. The first two bullets of XML-18 still hold for
+every recognized element. A definition is read, checked and registered
+wherever it stands. A recognized element in a place that has no use for
+it is otherwise ignored, except inside a `source` (XML-33).
+
+**XML-46.** New. Changes `pid` in XML-14 from ignored to recognized.
+Its text is a number (XML-15), it registers its id and it can be
+referenced. A track says which thread it is (`model.md`, TRACK-4): the
+thread id is the `tid` child of the `thread`, the process id is the
+`pid` child of its `process`, and the process name is the `fmt` of that
+`process`. When that `fmt` ends with ` (N)` and N is the process id,
+the process name is the part before it: `demo (6)` with pid 6 is
+`demo`. The track name of XML-28 is unchanged and uses the whole `fmt`.
+
+**XML-47.** New. Answers the first open question for the layouts it
+names. `backtrace` is recognized like `tagged-backtrace`: its `frame`
+children are a call path, it registers its id, and only a `backtrace`
+can refer to it. A `tagged-backtrace` holds frames, or one `backtrace`
+whose call path it takes. A `tagged-backtrace` with frames and a
+`backtrace`, or with two, is rejected. The stack of a row is its direct
+child `tagged-backtrace` or `backtrace`. Two of them in any mix are a
+repeated field (XML-20). A `backtrace` inside a `backtrace` is not
+used.
+
+**XML-48.** Replaces the second bullet of XML-25, and narrows XML-26.
+A row without a stack element gets `[no stack]` when any direct child
+of the row is a `sentinel`, wherever it stands. XML-26 rejects a row
+only when it has neither. A `sentinel` never stands for a missing
+`sample-time`, `weight` or `thread`.
+
+**XML-49.** Replaces the single message of XML-37 and three rows of its
+table. Each limit has its own message, which names the limit and its
+value:
+
+| Limit | Message starts with |
+| --- | --- |
+| Open elements, 32 | `more than 32 nested elements` |
+| Attributes on one element inside a row, 32 | `more than 32 attributes on one element` |
+| One attribute value inside a row, 65,536 bytes before unescaping | `an attribute value of more than 65536 bytes` |
+| Text of one element that is read, 65,536 bytes before unescaping | `more than 65536 bytes of text in one element` |
+| `process` `fmt`, 4,096 bytes | `a process label of more than 4096 bytes` |
+| `binary` base name, 4,096 bytes | `a binary name of more than 4096 bytes` |
+| Source base name, 4,096 bytes | `a source file name of more than 4096 bytes` |
+| `process` definitions + `binary` definitions + distinct source paths, 500,000 | `more than 500000 processes, binaries and source files` |
+| Bytes of `process` labels, `binary` base names and distinct source paths together, 64 MiB | `more than 67108864 bytes of process, binary and source file names` |
+| Registered ids, 4,000,000 | `more than 4000000 ids` |
+
+The text limit covers `path` and the four numbers, with all pieces of
+the text added up. The 64 MiB budget used to cover source paths only.
+The limit on pending values is gone: a row keeps one value per column,
+and the frames of one backtrace are bounded by the model's depth limit
+and fail with its message (XML-24). A repeated source path still costs
+nothing. The two attribute limits apply to every element inside a row,
+read or not.
+
+**XML-50.** New. What XML-9 to XML-13 leave open about the XML itself.
+A CDATA section is text and is not unescaped. Outside the root element
+it is invalid. A character reference must name a character that XML 1.0
+allows, so `&#0;` is an error like an unknown entity, and at most 16
+bytes may stand between `&` and `;`. A `<` inside an attribute value is
+invalid. An attribute must be set off by whitespace. One of `id`,
+`ref`, `name`, `fmt` and `addr` given twice on a recognized element is
+invalid. Every `<!` that does not open a comment or a CDATA section is
+rejected as a document type declaration (XML-9). Element and attribute
+names are not checked against the XML name grammar. Line breaks and
+tabs inside an attribute value are kept as written.
+
+**XML-51.** New. A `frame` with two `binary` children or two `source`
+children is rejected. A `process` with two `pid` children is rejected.
+This matches XML-29 for threads.
+
+**XML-52.** New. A `path` whose text has no file name, because it is
+empty or ends in `/` or `\`, gives its frame no file and no hidden
+discriminator. The frame is the same symbol as one without a `source`.
+
+**XML-53.** New. XML-17 does not say when an id is registered. It is
+registered when its element closes. An element therefore cannot refer
+to itself or to an element around it, and an id shared by an element
+and one inside it is reported at the outer element.
+
+**XML-54.** New. A document without any element fails with the message
+of XML-3. The `name` of a `schema` is compared as written, without
+unescaping (XML-6).
+
+**XML-55.** Replaces the silent skip of XML-6 for rows that no `schema`
+precedes. A `row` in a node that has had no `schema` yet is rejected.
+The message says the table has no schema, tells the user to export one
+table of one run, and contains the command of XML-39. The reason is in
+the real export: `xctrace` writes the `schema` only in the first node
+of a document. A second run's Time Profiler table is such a node, and
+it cannot be told from any other table. Under XML-6 its samples were
+dropped without a word. A node without rows needs no schema. A node
+whose schema is not `time-profile` is still skipped (XML-7). BUNDLE-13
+expects the "multiple tables" message for a bundle with several runs.
+With this `xctrace` it gets this message instead.
+
+### Checked against a real export
+
+`xctrace` 27.3 (Xcode 27.3, 27C47) on macOS 27.2.1, Time Profiler
+template, three recordings of one launched process each. The exports
+match "Format facts":
+
+- `tagged-backtrace` holds its `frame` elements directly. It has an
+  `id` and no `fmt`. The layouts with `backtrace` (XML-47) were not
+  seen.
+- A missing stack is a `<sentinel/>` as the last child of the row.
+- `source` has a `line` attribute and no `id`. Its `path` child has the
+  `id` or the `ref`.
+- `core` and `thread-state` are referenced with `ref` from the second
+  row on. Under XML-19 as written, only the hard-coded list let such a
+  file import.
+- `process` holds `pid` and `device-session`. Its `fmt` is `NAME (PID)`.
+  The `fmt` of `thread` is `NAME (0xTID) (PROCESS, pid: PID)`.
+- `binary` has `name`, `UUID`, `arch`, `load-addr` and `path`. This
+  answers weakness 20: the load address is there.
+- An unsymbolicated frame has a `name` that is itself an address. It
+  differs from `addr` and repeats across frames, so it looks like the
+  start of the function.
+- The `schema` holds `col` elements with `name` children. The `xpath`
+  attribute of `node` is in single quotes. The only entities are
+  `&lt;`, `&gt;` and `&amp;`.
+
+Exports of several tables, and of a bundle with two runs through the
+query of BUNDLE-5, differ from "Format facts":
+
+- Only the first `node` has a `schema`. Every later node starts with
+  its rows (XML-55).
+- Ids run on across nodes, and a later node refers to values that an
+  earlier node defined. So XML-7, which registers nothing from a
+  skipped node, cannot read a Time Profiler table that is not first.
+- In the second run's table the main thread's rows refer to the
+  `thread` and the `process` that the first run defined, with the first
+  run's pid. A second thread got a definition of its own. The two runs
+  cannot be read from one document.
+
+No real export is checked in yet. The charter's first quality gate
+still needs fixtures from each supported Xcode version.
+
+### Weaknesses after the rewrite
+
+Closed: 2 (XML-44), 12 (XML-48), 14 (XML-45), 15 (XML-55), 19
+(XML-49). Closed in
+part: 1 (XML-47 reads the three layouts, but only one was seen in a
+real export) and 18 (XML-41 gives lines and columns, but they still
+count from the payload after detection removed leading whitespace, so
+the line is off by the blank lines in front). All others stay open,
+including the bundle ones.
+
+New:
+
+21. **The id limit is reached before the record limit.** Every row
+    with a new sample time registers it. The real exports register
+    between 0.9 and 1.6 ids per row. An export of about 2.5 million
+    samples can fail with the id message of XML-49, although the model
+    takes 4,000,000 records.
+22. **Ids are kept for the whole table.** The table is the decoder's
+    main memory cost: 16 bytes per id, and up to twice that while it
+    grows. Most ids, the sample times, are never referenced.
+23. **One document cannot hold two runs.** See the facts above. This
+    narrows weakness 3: the bundle import has to export each run on its
+    own, with the run number in the query, and the query of BUNDLE-5
+    has to change.
