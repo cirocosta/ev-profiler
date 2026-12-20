@@ -388,6 +388,45 @@ fn intervals_on_one_track_do_not_overlap() {
 }
 
 #[test]
+fn a_message_holds_the_start_of_a_long_track_name() {
+    // a name is text of the recording, and may be as long as a label.
+    let long = "é".repeat(30_000);
+    let short = format!("{}...", "é".repeat(80));
+    for (error, expected) in [
+        (
+            BuildError::Overlap {
+                track: long.clone(),
+                at: 7,
+            },
+            format!("intervals overlap on track \"{short}\" at 7 ns from its start"),
+        ),
+        (
+            BuildError::Crossing {
+                track: long.clone(),
+                at: 7,
+            },
+            format!("a span that starts at 7 ns crosses the one around it on track \"{short}\""),
+        ),
+        (
+            BuildError::SpansAndSamples {
+                track: long.clone(),
+            },
+            format!("track \"{short}\" was given spans and samples"),
+        ),
+    ] {
+        assert_eq!(error.to_string(), expected);
+    }
+    // a name of 80 characters is whole.
+    let whole = BuildError::SpansAndSamples {
+        track: "n".repeat(80),
+    };
+    assert_eq!(
+        whole.to_string(),
+        format!("track \"{}\" was given spans and samples", "n".repeat(80))
+    );
+}
+
+#[test]
 fn touching_intervals_are_not_an_overlap() {
     let mut b = Builder::new("test");
     let f = b.symbol(sym("f")).unwrap();

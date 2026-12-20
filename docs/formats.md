@@ -40,15 +40,16 @@ The format is detected. The first rule that fits decides:
 2. The content has a byte below `0x09` and parses as a pprof message
    with sample types and strings: pprof, whatever the name. This is
    how a profile from a pipe is found.
-3. Leading whitespace is removed. Content that starts with `PERFILE2`,
-   `2ELIFREP` or `PERFFILE` is a raw perf capture: refused.
+3. Leading whitespace is skipped by the rules below. Content that
+   starts with `PERFILE2`, `2ELIFREP` or `PERFFILE` is a raw perf
+   capture: refused.
 4. Nothing is left: `the recording is empty`.
 5. The name ends in `.folded` or `.collapsed`: folded. In `.perf` or
    `.perf-script`: perf-script.
 6. The content is not UTF-8: refused.
-7. The first character is `<` or `[` and the first line is a line of
-   folded stacks (frames with `;` between them, whitespace, a weight in
-   digits): folded. A kernel stack starts with `[kernel]`.
+7. The first character is `<`, `[` or `{` and the first line is a
+   line of folded stacks (frames with `;` between them, whitespace, a
+   weight in digits): folded. A kernel stack starts with `[kernel]`.
 8. The first character is `<`: instruments. It is `{` or `[`: JSON,
    chosen by the table below.
 9. The text starts with `Analysis of sampling ` or has a line that is
@@ -69,20 +70,18 @@ top level. A member that is `null` counts as absent.
 | `snapshot` | refused: a V8 heap snapshot |
 | `head` | refused: a legacy CPU profile or a sampling heap profile |
 
-`--format NAME` skips detection. The decoder gets the content after
-gzip and the byte order mark, leading whitespace included, and an
-empty file is answered by the decoder: `folded: no samples, intervals
-or marks that can be used`. A `.trace` directory has one format: with
-it `--format` takes `instruments` and nothing else.
+`--format NAME` skips detection, and an empty file is then answered by
+the decoder: `folded: no samples, intervals or marks that can be
+used`. A `.trace` directory has one format: with it `--format` takes
+`instruments` and nothing else.
 
-Two edges of detection:
+Detected or named, the decoder reads the content after gzip and the
+byte order mark, with the whitespace it starts with: a line or a
+column in a message is the one an editor shows.
 
-- A folded file whose first stack has one frame (`main 5`) is not
-  recognized: one word and a number say too little. A `.folded` name
-  or `--format folded` reads it.
-- Line and column numbers in messages count from the first character
-  that is not whitespace when the format was detected, and from the
-  true start of the file with `--format`.
+One edge of detection: a folded file whose first stack has one frame
+(`main 5`) is not recognized. One word and a number say too little. A
+`.folded` name or `--format folded` reads it.
 
 ## Limits
 
@@ -100,6 +99,7 @@ A recording that exceeds a limit is refused, with the message shown.
 | bytes of one function (name, module, file), track name or label | 65,536 | `the recording exceeds 65536 bytes in one name` |
 | bytes of all names | 67,108,864 | `the recording exceeds 67108864 bytes of names` |
 | JSON nesting | 128 levels | a positional error at the bracket that opens level 129 |
+| pprof: mappings, locations, functions; lines of all locations, strings | 2,000,000 each; 4,000,000 each | `more than 2000000 pprof locations` |
 | chrome-trace: events kept | 4,000,000 | `more than 4000000 trace events to keep` |
 | chrome-trace: threads and CPU profiles; named threads and processes | 16,384 each | `more than 16384 threads and CPU profiles` |
 | chrome-trace: a thread or process name; an event `id` | 4,096 bytes; 256 bytes | `a thread or process name is longer than 4096 bytes`; the event is skipped |

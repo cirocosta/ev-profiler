@@ -19,8 +19,8 @@ pub(crate) fn looks_like(text: &str) -> bool {
 /// Whether the first line of `text` is a line of this format and
 /// nothing else: frames with a `;` between them, then whitespace and a
 /// weight in digits. It tells a stack whose outermost frame is
-/// `[kernel]` or `<main>` from the array or the document that such a
-/// line starts like.
+/// `[kernel]`, `<main>` or `{closure}` from the array, the document or
+/// the object that such a line starts like.
 pub(crate) fn starts_with_a_stack(text: &str) -> bool {
     let line = text.lines().next().unwrap_or_default().trim_end();
     line.rsplit_once(char::is_whitespace)

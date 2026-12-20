@@ -133,8 +133,8 @@ fn payload(name: &str, bytes: &[u8], options: &Options) -> Result<Profile, Impor
         return Err(ImportError::Compressed("gzip twice"));
     }
     let bytes = detect::strip_bom(bytes);
-    let (format, bytes) = match options.format {
-        Some(format) => (format, bytes),
+    let format = match options.format {
+        Some(format) => format,
         None => detect::detect(name, bytes)?,
     };
     decode_as(format, bytes, options.limits)

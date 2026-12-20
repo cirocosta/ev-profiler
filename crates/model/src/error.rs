@@ -3,6 +3,20 @@
 use crate::{Kind, Limit};
 use std::fmt;
 
+/// The start of a track name, for a message. The name is text of the
+/// recording and may be as long as a label may be; a message is a line.
+struct Start<'a>(&'a str);
+
+impl fmt::Display for Start<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const SHOWN: usize = 80;
+        match self.0.char_indices().nth(SHOWN) {
+            Some((end, _)) => write!(f, "{}...", &self.0[..end]),
+            None => f.write_str(self.0),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BuildError {
     /// the recording holds more than the limit allows.
@@ -57,14 +71,16 @@ impl fmt::Display for BuildError {
             Self::ClockOverflow => f.write_str("the clock range overflows"),
             Self::Overlap { track, at } => write!(
                 f,
-                "intervals overlap on track \"{track}\" at {at} ns from its start"
+                "intervals overlap on track \"{}\" at {at} ns from its start",
+                Start(track)
             ),
             Self::Crossing { track, at } => write!(
                 f,
-                "a span that starts at {at} ns crosses the one around it on track \"{track}\""
+                "a span that starts at {at} ns crosses the one around it on track \"{}\"",
+                Start(track)
             ),
             Self::SpansAndSamples { track } => {
-                write!(f, "track \"{track}\" was given spans and samples")
+                write!(f, "track \"{}\" was given spans and samples", Start(track))
             }
             Self::MarkWithoutClock => f.write_str("a track without a clock cannot hold marks"),
             Self::ThreadCpu(why) => write!(f, "thread CPU deltas {why}"),

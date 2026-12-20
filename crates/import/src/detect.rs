@@ -20,8 +20,9 @@ pub(crate) fn strip_bom(bytes: &[u8]) -> &[u8] {
 }
 
 /// The decoder for content that has no gzip layer and no byte order
-/// mark, and the bytes it should read.
-pub(crate) fn detect<'a>(name: &str, bytes: &'a [u8]) -> Result<(Format, &'a [u8]), ImportError> {
+/// mark. The decoder reads all of `bytes`, with the whitespace they
+/// start with: the lines it counts are the lines of the file.
+pub(crate) fn detect(name: &str, bytes: &[u8]) -> Result<Format, ImportError> {
     let extension = extension(name);
     let extension = extension.as_deref();
     // pprof is looked for before leading whitespace is removed: a
@@ -32,10 +33,9 @@ pub(crate) fn detect<'a>(name: &str, bytes: &'a [u8]) -> Result<(Format, &'a [u8
         .chunks(4096)
         .any(|block| block.iter().fold(0, |found, &b| found | u8::from(b < 0x09)) != 0);
     if matches!(extension, Some("pprof" | "prof" | "pb")) || (binary && pprof::looks_like(bytes)) {
-        return Ok((Format::Pprof, bytes));
+        return Ok(Format::Pprof);
     }
-    // leading whitespace is not content. the tests below do not see it,
-    // and neither does the decoder.
+    // leading whitespace is not content: the tests below do not see it.
     let payload = bytes.trim_ascii_start();
     // a raw `perf.data` file, by its magic alone: a text export that is
     // named `perf.data` is read as text.
@@ -52,35 +52,32 @@ pub(crate) fn detect<'a>(name: &str, bytes: &'a [u8]) -> Result<(Format, &'a [u8
     // lines of these formats can start with `<` or `[`, which
     // sniffing would take for XML or JSON.
     match extension {
-        Some("folded" | "collapsed") => return Ok((Format::Folded, payload)),
-        Some("perf" | "perf-script") => return Ok((Format::PerfScript, payload)),
+        Some("folded" | "collapsed") => return Ok(Format::Folded),
+        Some("perf" | "perf-script") => return Ok(Format::PerfScript),
         _ => {}
     }
     // every decoder from here on reads text.
-    let text = std::str::from_utf8(payload).map_err(|_| ImportError::NotText { format: None })?;
+    let whole = std::str::from_utf8(bytes).map_err(|_| ImportError::NotText { format: None })?;
+    let text = whole.trim_ascii_start();
     match payload[0] {
-        b'<' | b'[' if folded::starts_with_a_stack(text) => {
-            return Ok((Format::Folded, payload));
-        }
-        b'<' => return Ok((Format::Instruments, payload)),
-        b'{' | b'[' => {
-            let format = json(text).map_err(|flaw| flaw.in_format("json"))?;
-            return Ok((format, payload));
-        }
+        b'<' | b'[' | b'{' if folded::starts_with_a_stack(text) => return Ok(Format::Folded),
+        b'<' => return Ok(Format::Instruments),
+        // the document is checked from the first byte of the file, so
+        // that a flaw is at the line and column an editor shows.
+        b'{' | b'[' => return json(whole).map_err(|flaw| flaw.in_format("json")),
         _ => {}
     }
     // in this order. folded stacks come last: their test is the loosest,
     // a `;` in one line.
-    let sniffed = if sample::looks_like(text) {
-        Format::Sample
+    if sample::looks_like(text) {
+        Ok(Format::Sample)
     } else if perf::looks_like(text) {
-        Format::PerfScript
+        Ok(Format::PerfScript)
     } else if folded::looks_like(text) {
-        Format::Folded
+        Ok(Format::Folded)
     } else {
-        return Err(ImportError::Unrecognized);
-    };
-    Ok((sniffed, payload))
+        Err(ImportError::Unrecognized)
+    }
 }
 
 /// Which JSON format a document is, from the members of its outer
@@ -220,15 +217,11 @@ mod tests {
     fn pprof_by_extension_or_by_its_look() {
         // sample_type {1, 2}, then strings "", "a", "b".
         let message = [0x0a, 4, 8, 1, 16, 2, 0x32, 0, 0x32, 1, b'a', 0x32, 1, b'b'];
-        assert_eq!(detect("capture", &message).unwrap().0, Format::Pprof);
-        // the leading line feed byte is part of the message.
-        assert_eq!(detect("capture", &message).unwrap().1, message);
+        // the message starts with a line feed byte, which is not
+        // whitespace here.
+        assert_eq!(detect("capture", &message).unwrap(), Format::Pprof);
         for name in ["cpu.pprof", "cpu.prof", "heap.pb.gz", "CPU.PPROF"] {
-            assert_eq!(
-                detect(name, b"anything").unwrap().0,
-                Format::Pprof,
-                "{name}"
-            );
+            assert_eq!(detect(name, b"anything").unwrap(), Format::Pprof, "{name}");
         }
         // text that happens to parse as a message is still text.
         let text = b"\n\x042222\n";
@@ -246,18 +239,18 @@ mod tests {
     #[test]
     fn a_first_byte_sends_to_xml_or_json() {
         assert_eq!(
-            detect("capture", b" \n<?xml?>").unwrap().0,
+            detect("capture", b" \n<?xml?>").unwrap(),
             Format::Instruments
         );
-        assert_eq!(detect("x.json", b"[]").unwrap().0, Format::ChromeTrace);
+        assert_eq!(detect("x.json", b"[]").unwrap(), Format::ChromeTrace);
         // the extension says nothing.
-        assert_eq!(detect("x.xml", b"[1").unwrap().0, Format::ChromeTrace);
+        assert_eq!(detect("x.xml", b"[1").unwrap(), Format::ChromeTrace);
     }
 
     #[test]
     fn the_outer_members_choose_the_decoder() {
         let chosen = |doc: &str| match detect("capture", doc.as_bytes()) {
-            Ok((format, _)) => Ok(format),
+            Ok(format) => Ok(format),
             Err(error) => Err(error.to_string()),
         };
         for (doc, format) in [

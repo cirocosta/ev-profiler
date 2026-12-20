@@ -5,7 +5,7 @@
 use crate::ImportError;
 use flate2::read::MultiGzDecoder;
 use std::borrow::Cow;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 
 /// the default bound on input bytes, compressed
@@ -18,7 +18,7 @@ pub(crate) fn read_path(path: &Path, limit: u64) -> Result<Vec<u8>, ImportError>
     if meta.is_file() && meta.len() > limit {
         return Err(ImportError::TooLarge { limit });
     }
-    read(BufReader::new(std::fs::File::open(path)?), limit)
+    read(std::fs::File::open(path)?, limit)
 }
 
 /// Borrow input already in memory unless one layer of gzip must be removed.
@@ -32,12 +32,29 @@ pub(crate) fn from_slice(bytes: &[u8], limit: u64) -> Result<Cow<'_, [u8]>, Impo
     }
 }
 
+/// the longest of the magics that `is_gzip` knows.
+const MAGIC: usize = 6;
+
 /// the content, with one layer of gzip removed.
-pub(crate) fn read(mut source: impl BufRead, limit: u64) -> Result<Vec<u8>, ImportError> {
-    if is_gzip(source.fill_buf()?)? {
-        inflate(source, limit)
+pub(crate) fn read(mut source: impl Read, limit: u64) -> Result<Vec<u8>, ImportError> {
+    // a pipe may hand over one byte, then the rest: the start is read
+    // until it can hold a magic, or the input ends.
+    let mut head = [0; MAGIC];
+    let mut filled = 0;
+    while filled < MAGIC {
+        match source.read(&mut head[filled..]) {
+            Ok(0) => break,
+            Ok(count) => filled += count,
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let head = &head[..filled];
+    let whole = head.chain(source);
+    if is_gzip(head)? {
+        inflate(whole, limit)
     } else {
-        bounded(source, limit)?.ok_or(ImportError::TooLarge { limit })
+        bounded(whole, limit)?.ok_or(ImportError::TooLarge { limit })
     }
 }
 
@@ -76,7 +93,7 @@ fn bounded(input: impl Read, limit: u64) -> std::io::Result<Option<Vec<u8>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::io::{BufReader, Write};
 
     fn gzip(content: &[u8]) -> Vec<u8> {
         let mut writer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
@@ -146,6 +163,47 @@ mod tests {
         ));
         let nested = gzip(&whole);
         assert_eq!(read(&nested[..], 64).unwrap(), whole);
+    }
+
+    /// One byte for each read, as a pipe may hand them over.
+    struct Trickle<'a>(&'a [u8]);
+
+    impl Read for Trickle<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            match (self.0.split_first(), buffer.first_mut()) {
+                (Some((&byte, rest)), Some(slot)) => {
+                    *slot = byte;
+                    self.0 = rest;
+                    Ok(1)
+                }
+                _ => Ok(0),
+            }
+        }
+    }
+
+    #[test]
+    fn the_compression_is_told_when_the_first_read_is_one_byte() {
+        let trickle = |bytes| BufReader::with_capacity(1, Trickle(bytes));
+        let whole = gzip(b"profile");
+        assert_eq!(read(trickle(&whole), 64).unwrap(), b"profile");
+        assert!(matches!(
+            read(trickle(&[0x28, 0xb5, 0x2f, 0xfd, 0, 0]), 64),
+            Err(ImportError::Compressed("zstd"))
+        ));
+        assert!(matches!(
+            read(trickle(&[0xfd, b'7', b'z', b'X', b'Z', 0, 0]), 64),
+            Err(ImportError::Compressed("xz"))
+        ));
+        // shorter than any magic, and the start of one.
+        assert_eq!(read(trickle(b"a"), 64).unwrap(), b"a");
+        assert_eq!(read(trickle(&[0x1f]), 64).unwrap(), [0x1f]);
+        assert_eq!(read(trickle(b""), 64).unwrap(), b"");
+        // the limit counts the bytes that were read for the magic.
+        assert_eq!(read(trickle(b"1234567"), 7).unwrap(), b"1234567");
+        assert!(matches!(
+            read(trickle(b"12345678"), 7),
+            Err(ImportError::TooLarge { limit: 7 })
+        ));
     }
 
     #[test]

@@ -593,6 +593,8 @@ fn folded_stacks_that_start_as_json_or_xml_does_are_stacks() {
         "[kernel];idle 1\n[kernel];work 2\n",
         "<main>;run 1\n<main>;stop 2\n",
         "\n\n[unknown];f;g 3\n",
+        "{closure#0};f 3\n",
+        "{{closure}};f 1\nmain 2\n",
     ] {
         let p = evp_import::decode("", text.as_bytes(), &evp_import::Options::default())
             .unwrap_or_else(|error| panic!("{text:?}: {error}"));
@@ -603,4 +605,25 @@ fn folded_stacks_that_start_as_json_or_xml_does_are_stacks() {
     let events = r#"[{"ph":"X","ts":1,"dur":2,"pid":1,"tid":1,"name":"a;b"}]"#;
     let p = evp_import::decode("", events.as_bytes(), &evp_import::Options::default()).unwrap();
     assert_eq!(p.format(), "chrome-trace");
+    let events = "{\"traceEvents\": [\n{\"ph\":\"X\",\"ts\":1,\"dur\":2,\"pid\":1,\"tid\":1,\"name\":\"a;b\"}]}";
+    let p = evp_import::decode("", events.as_bytes(), &evp_import::Options::default()).unwrap();
+    assert_eq!(p.format(), "chrome-trace");
+}
+
+#[test]
+fn a_line_number_counts_from_the_start_of_the_file() {
+    // three blank lines, a good line, and a bad one: line 5, whether
+    // the format was detected or named.
+    let text = "\n\n\nmain;f 1\nmain;g x\n";
+    let named = decode_as(Format::Folded, text.as_bytes(), Limits::default()).unwrap_err();
+    let detected = read("x.txt", text).unwrap_err();
+    assert_eq!(
+        named.to_string(),
+        "folded: line 5 needs a stack and a positive integer weight"
+    );
+    assert_eq!(detected.to_string(), named.to_string());
+    // and a line and a column of JSON.
+    let json = "\n\n  {\"nodes\": [}";
+    let detected = read("x.json", json).unwrap_err().to_string();
+    assert!(detected.ends_with("at line 3, column 14"), "{detected}");
 }
