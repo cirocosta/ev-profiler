@@ -445,6 +445,45 @@ fn perf_an_inlined_frame_belongs_to_its_callers_image() {
 }
 
 #[test]
+fn perf_source_lines_belong_to_the_preceding_pc() {
+    let text = "\
+task 7 1.5: cycles:
+  123 paint+0x1 (inlined)
+  /tree with spaces/a.rs:42
+  abc caller+0x2 (/bin/app)
+  caller.rs:0
+task 7 2.5: cycles: 456 paint+0x3 (/bin/app)
+  /tree with spaces/a.rs:47
+  7ffe [unknown] ([vdso])
+  [vdso][abc]
+";
+    let p = read("capture", text).unwrap();
+    let [t] = p.tracks() else { panic!() };
+    assert_eq!(
+        rows(&p, t),
+        [
+            (0, vec!["caller", "paint"], 1),
+            (1_000_000_000, vec!["0x7ffe", "paint"], 1),
+        ]
+    );
+    let places = p
+        .symbols()
+        .iter()
+        .map(|s| (&*s.module, &*s.file, s.line))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        places,
+        [
+            ("app", "caller.rs", 0),
+            ("app", "/tree with spaces/a.rs", 42),
+            ("[vdso]", "", 0),
+            ("app", "/tree with spaces/a.rs", 47),
+        ]
+    );
+    assert!(p.notes().iter().any(|s| s.contains("sampled")));
+}
+
+#[test]
 fn perf_idle_threads_split_by_cpu_and_equal_times_keep_order() {
     let text = "\
 swapper 0 [000] 0.000: cpu-clock: 1 wait ([kernel.kallsyms])
@@ -479,6 +518,11 @@ fn perf_structural_failures_name_the_line_and_the_export() {
         ("task 1 18446744074.1: cycles:\n1 a (lib)", 1),
         ("task 1 0.0000000001: cycles:\n1 a (lib)", 1),
         ("task 1 2.0: cycles:\ninvalid stack row", 2),
+        ("task 1 2.0: cycles:\n  f.rs:1", 2),
+        ("task 1 2.0: cycles: 1 a (lib)\n  f.rs:1\n  g.rs:2", 3),
+        ("task 1 2.0: cycles: 1 a (lib)\n  bad:4294967296", 2),
+        ("task 1 2.0: cycles: 1 a (lib)\n  wrong[abc]", 2),
+        ("task 1 2.0: cycles: 1 a (lib)\n  lib[zz]", 2),
         ("task 1 2.0: cycles:\n11 foo ()", 2),
         ("task 1 2.0: cycles:\n1 a (lib)\n\n2 b (lib)", 4),
         ("task 1 2.0: cycles:\n1 a (lib)\ntask 1 3.0: cycles:", 3),

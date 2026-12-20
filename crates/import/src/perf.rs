@@ -109,6 +109,24 @@ struct Frame<'a> {
     name: Cow<'a, str>,
     /// `None` for a frame that perf marks as inlined.
     image: Option<&'a str>,
+    source: Option<(&'a str, u32)>,
+}
+
+/// `perf script -F +srcline` prints a separate indented line after
+/// each resolved PC. without debug info it can print the image and
+/// offset instead. neither form adds a frame to the stack.
+fn source<'a>(text: &'a str, image: Option<&str>) -> Option<(&'a str, u32)> {
+    if let Some((file, line)) = text.rsplit_once(':')
+        && !file.is_empty()
+        && let Some(number) = count(line)
+    {
+        return Some((file, u32::try_from(number).ok()?));
+    }
+    let (name, offset) = text.strip_suffix(']')?.rsplit_once('[')?;
+    (name == module(image?)
+        && (1..=16).contains(&offset.len())
+        && offset.bytes().all(|b| b.is_ascii_hexdigit()))
+    .then_some(("", 0))
 }
 
 /// A frame: `PC SYMBOL (IMAGE)`. The image is in the last pair of
@@ -151,6 +169,7 @@ fn frame(line: &str) -> Option<Frame<'_>> {
         name,
         // perf prints `(inlined)` where the image would be.
         image: (image != "inlined").then_some(image),
+        source: None,
     })
 }
 
@@ -186,11 +205,10 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     let mut frames = Vec::new();
     let mut periods = false;
     let mut samples = 0u64;
-    // indentation carries no meaning.
-    let mut rows = lines(text)
-        .map(|(line_number, line)| (line_number, line.trim()))
-        .peekable();
+    let mut sources = false;
+    let mut rows = lines(text).peekable();
     while let Some((line_number, line)) = rows.next() {
+        let line = line.trim();
         // blank lines and comments are passed over between samples.
         // inside a sample they end its call chain.
         if line.is_empty() || line.starts_with('#') {
@@ -204,10 +222,22 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
         if let Some(inline) = head.inline {
             frames.push(frame(inline).ok_or_else(|| not_an_event(line_number))?);
         }
-        while let Some(&(at, next)) = rows.peek() {
+        while let Some(&(at, raw)) = rows.peek() {
+            let next = raw.trim();
             if next.is_empty() || next.starts_with('#') || (stamped(next) && header(next).is_some())
             {
                 break;
+            }
+            if !next.ends_with(')')
+                && raw.starts_with("  ")
+                && let Some(last) = frames.last_mut()
+                && last.source.is_none()
+                && let Some(site) = source(next, last.image)
+            {
+                last.source = Some(site);
+                sources |= !site.0.is_empty();
+                rows.next();
+                continue;
             }
             if frames.len() == MAX_DEPTH {
                 return Err(
@@ -227,9 +257,11 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
         let mut image = "";
         for frame in frames.iter().rev() {
             image = frame.image.map_or(image, module);
-            let symbol = builder
-                .symbol(SymbolRef::new(&frame.name).module(image))
-                .at(line_number)?;
+            let mut symbol = SymbolRef::new(&frame.name).module(image);
+            if let Some((file, line)) = frame.source {
+                symbol = symbol.file(file, line);
+            }
+            let symbol = builder.symbol(symbol).at(line_number)?;
             path = builder.push(path, symbol).at(line_number)?;
         }
         // the idle threads share tid 0, one per CPU.
@@ -255,6 +287,9 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     }
     if samples == 0 {
         return Err(format!("no perf samples. Export with: {PERF_EXPORT}").into());
+    }
+    if sources {
+        builder.note("Perf source lines identify sampled instructions and call sites. One function can appear on several lines.");
     }
     if periods {
         builder.note("Each perf observation counts once. Event periods are ignored.");
