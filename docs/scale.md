@@ -136,6 +136,7 @@ so that a slow machine passes and a quadratic change does not.
 | Costs and flame graph of a ten-thousandth of the clock at the limits | below 2 ms |
 | Costs of 7,200 windows at the limits | below 100 ms |
 | Function table and call tree at the limits | below 50 ms |
+| Costs or flame graph of everything at the limits, after it is told to stop | ends within 4 ms |
 
 ## Consequences for the viewer
 
@@ -146,8 +147,15 @@ Two things follow for the viewer, and one for the core:
   swaps the result in. Frames in between draw the costs they have.
 - Pan, zoom, scroll and hover never change costs. They read them.
 - A small range is cheap in the core (item 5 above). A wide one is
-  not, and has no way to be cancelled yet: the viewer needs that
-  before it computes costs while the user drags.
+  not, so the viewer gives up the work that a newer question replaced:
+  `Costs::rebuild_unless` and `Flame::rebuild_unless` ask whether they
+  are stopped once for every 4,096 samples, paths or bars, in every
+  stage: the last one of a cost rebuild, which puts the children of
+  each path in order, is 22 of the 46 ms. Told to stop at every half
+  millisecond of their course at the limits, the costs of everything
+  ran on for 0.8 ms at the worst and the flame graph for 0.1 ms. Asking
+  costs nothing that the runs above can show: the costs of everything
+  took 47.0 ms without it and 46.6 ms with it, the best of six runs.
 
 Still to measure: recordings of real programs in every format
 (Instruments exports are the largest in practice), and the JSON and XML

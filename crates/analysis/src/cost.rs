@@ -250,11 +250,7 @@ impl Costs {
                 }
             }
         }
-        if stopped() {
-            return false;
-        }
-        self.arrange(profile);
-        true
+        self.arrange(profile, &mut pace, stopped)
     }
 
     /// The points of one window of one track. `false` when it stopped.
@@ -336,33 +332,53 @@ impl Costs {
     }
 
     /// The children of every path with a cost, and the functions, in
-    /// their orders.
-    fn arrange(&mut self, profile: &Profile) {
+    /// their orders. `false` when it stopped.
+    fn arrange(&mut self, profile: &Profile, pace: &mut Pace, stopped: &impl Fn() -> bool) -> bool {
         // the root first and then up the ids: where the children of
         // each path go. the count becomes the cursor.
-        let mut next = 0u32;
-        for path in [PathId::ROOT].iter().chain(self.touched.iter().rev()) {
-            let (start, count) = &mut self.kids[path.index()];
-            *start = next;
-            next += std::mem::take(count);
+        let root = &mut self.kids[PathId::ROOT.index()];
+        let mut next = std::mem::take(&mut root.1);
+        root.0 = 0;
+        for some in self.touched.rchunks(STRIDE) {
+            if pace.due(some.len()) && stopped() {
+                return false;
+            }
+            for path in some.iter().rev() {
+                let (start, count) = &mut self.kids[path.index()];
+                *start = next;
+                next += std::mem::take(count);
+            }
         }
         self.children.clear();
         self.children.resize(next as usize, PathId::ROOT);
-        for &path in self.touched.iter().rev() {
-            let (start, count) = &mut self.kids[profile.parent(path).index()];
-            self.children[(*start + *count) as usize] = path;
-            *count += 1;
+        for some in self.touched.rchunks(STRIDE) {
+            if pace.due(some.len()) && stopped() {
+                return false;
+            }
+            for &path in some.iter().rev() {
+                let (start, count) = &mut self.kids[profile.parent(path).index()];
+                self.children[(*start + *count) as usize] = path;
+                *count += 1;
+            }
         }
-        // the children of a path, heaviest first, then by id.
+        // the children of a path, heaviest first, then by id. the
+        // work of a sort follows the children, so they are counted
+        // with the path.
         let paths = &self.paths;
         for path in [PathId::ROOT].iter().chain(&self.touched) {
             let (start, count) = self.kids[path.index()];
+            if pace.due(1 + count as usize) && stopped() {
+                return false;
+            }
             if count > 1 {
                 self.children[start as usize..][..count as usize].sort_unstable_by(|a, b| {
                     let (a_total, b_total) = (paths[a.index()].total, paths[b.index()].total);
                     b_total.cmp(&a_total).then(a.cmp(b))
                 });
             }
+        }
+        if stopped() {
+            return false;
         }
         // by own cost, then by total, largest first, then by id. the
         // functions with an own cost are then at the head, which is
@@ -375,6 +391,7 @@ impl Costs {
         self.hot = self
             .functions
             .partition_point(|f| symbols[f.index()].cost.own != 0);
+        true
     }
 
     /// The total of a path is final: hand it to the parent and to the

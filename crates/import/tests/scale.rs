@@ -273,6 +273,64 @@ fn draw_frame(flame: &Flame, width: u32, zoom: u64) -> (Duration, usize) {
     (times[times.len() / 2], count / times.len())
 }
 
+/// The longest that `work` runs on after it is told to stop, over
+/// stops at every half millisecond of its course. `work` is given the
+/// question to ask and says whether it finished. A run that finishes
+/// after it was told to stop ran on as well: a stage that never asks
+/// is counted, not passed over.
+fn stop_latency(mut work: impl FnMut(&dyn Fn() -> bool) -> bool) -> Duration {
+    let mut worst = Duration::ZERO;
+    let mut after = Duration::ZERO;
+    loop {
+        let started = Instant::now();
+        let finished = work(&|| started.elapsed() >= after);
+        let took = started.elapsed();
+        if finished && took <= after {
+            return worst;
+        }
+        worst = worst.max(took.saturating_sub(after));
+        after += Duration::from_micros(500);
+    }
+}
+
+/// A viewer gives up work that a newer question replaced: how long
+/// until the thread is free again, for the costs of `whole` and for
+/// the layout of them.
+fn stopping(whole: &Selection<'_>, costs: &Costs, flame: &mut Flame) -> String {
+    let layout = stop_latency(|stopped| flame.rebuild_unless(costs, stopped));
+    let mut given_up = Costs::default();
+    let rebuild = stop_latency(|stopped| given_up.rebuild_unless(whole, stopped));
+    assert_eq!(given_up.total(), costs.total());
+    // a frame at 120 Hz is 8.3 ms.
+    assert!(
+        rebuild < Duration::from_millis(4) && layout < Duration::from_millis(4),
+        "work that is stopped runs on for {rebuild:?} (costs), {layout:?} (flame graph)"
+    );
+    format!(
+        "stopped part way, at the worst of a stop every 0.5 ms: costs of everything run on \
+         for {:.2} ms, the flame graph of everything for {:.2} ms",
+        rebuild.as_secs_f64() * 1000.0,
+        layout.as_secs_f64() * 1000.0,
+    )
+}
+
+/// How long the function table and the call tree of `costs` take.
+fn answers(profile: &Profile, costs: &Costs) -> Duration {
+    let started = Instant::now();
+    let cut = Cut {
+        min_weight: costs.total() / 1000,
+        depth: 64,
+        limit: RowLimit::new(1000),
+    };
+    let rows = functions(profile, costs, Sort::Total, false, RowLimit::new(100))
+        .rows
+        .len()
+        + tree(profile, costs, cut).rows.len();
+    let answers = started.elapsed();
+    assert!(rows > 100);
+    answers
+}
+
 fn at_the_limits() -> String {
     let (profile, finish) = largest_profile();
     let samples = SAMPLES_AT_THE_LIMITS;
@@ -287,23 +345,13 @@ fn at_the_limits() -> String {
     let started = Instant::now();
     costs.rebuild(&brush);
     let again = started.elapsed();
-    let started = Instant::now();
-    let cut = Cut {
-        min_weight: costs.total() / 1000,
-        depth: 64,
-        limit: RowLimit::new(1000),
-    };
-    let rows = functions(&profile, &costs, Sort::Total, false, RowLimit::new(100))
-        .rows
-        .len()
-        + tree(&profile, &costs, cut).rows.len();
-    let answers = started.elapsed();
-    assert!(rows > 100);
+    let answers = answers(&profile, &costs);
     // the flame graph of everything, from the costs of everything.
     costs.rebuild(&whole);
     let started = Instant::now();
     let mut flame = Flame::of(&costs);
     let layout = started.elapsed();
+    let stopping = stopping(&whole, &costs, &mut flame);
     let (full_draw, full_bars) = draw_frame(&flame, 1536, 1);
     let (zoom_draw, zoom_bars) = draw_frame(&flame, 1536, 10);
     // a brush over a ten-thousandth of the recording. the least of a
@@ -352,8 +400,7 @@ fn at_the_limits() -> String {
         small < Duration::from_millis(2),
         "a small range at the limits takes {small:?}"
     );
-    // many windows cost what lies between them, not a search of every
-    // track for each.
+    // many windows cost what lies between them, not a search for each.
     assert!(
         windows < Duration::from_millis(100),
         "{FRAMES} windows at the limits take {windows:?}"
@@ -369,7 +416,7 @@ fn at_the_limits() -> String {
          a ten-thousandth of the clock {:.3} ms; costs of {FRAMES} windows that hold \
          {in_windows} samples {:.2} ms, their coverage {:.2} ms\n\n\
          drawing lists at 1536 px, median of 20 frames: full {:.3} ms ({full_bars} bars), \
-         panning at 10x {:.3} ms ({zoom_bars} bars on average)",
+         panning at 10x {:.3} ms ({zoom_bars} bars on average)\n\n{stopping}",
         profile.path_count(),
         profile.symbols().len(),
         ms(finish),
