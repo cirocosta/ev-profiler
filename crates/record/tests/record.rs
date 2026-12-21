@@ -12,7 +12,11 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+
+/// Nobody asks these recordings to stop.
+static NEVER: AtomicBool = AtomicBool::new(false);
 
 const SAMPLE: &str = "app 1 1.000000000: cpu-clock:u:\n\t1 main (/bin/app)\n";
 
@@ -100,6 +104,7 @@ fn launch<'a>(dir: &'a Path, program: &'a str, args: &'a [OsString]) -> Request<
             args,
         },
         time_limit: None,
+        stop: &NEVER,
     }
 }
 
@@ -172,6 +177,7 @@ fn perf_is_asked_to_attach_to_a_process() {
         dir: &out,
         target: Target::Attach(4215),
         time_limit: None,
+        stop: &NEVER,
     };
     stage.perf(PERF).record(&request).unwrap();
     let asked = stage.asked("record");
@@ -228,7 +234,11 @@ fn a_start_that_fails_leaves_no_directory_behind() {
     for program in ["/nonexistent/program", "no-such-program-anywhere"] {
         let error = perf.record(&launch(&out, program, &[])).unwrap_err();
         assert!(matches!(error, RecordError::NoProgram), "{error}");
-        assert_eq!(error.to_string(), "the program to record was not found");
+        assert_eq!(
+            error.to_string(),
+            "the program to record was not found as a file that can be run. \
+             One in the working directory is given as ./NAME"
+        );
         assert!(!out.exists());
         assert!(!stage.dir.join("record").exists());
     }
@@ -250,24 +260,138 @@ fn a_start_that_fails_leaves_no_directory_behind() {
     );
     assert!(error.to_string().starts_with("cannot start perf record ("));
     assert!(!out.exists());
-    // the tool fails before it writes anything, as it does where
-    // sampling is not allowed.
-    let refused = stage.perf("echo 'no permission' >&2; exit 255");
-    let error = refused.record(&launch(&out, "/bin/sh", &[])).unwrap_err();
-    assert!(
-        matches!(error, RecordError::NoCapture { status, .. } if status.code() == Some(255)),
-        "{error}"
-    );
-    assert_eq!(
-        error.to_string(),
-        "perf record left no capture (exit status: 255)"
-    );
+    // the tool fails before it writes anything, or after it made a
+    // file that holds nothing, as it does where sampling is not
+    // allowed.
+    for script in [
+        "echo 'no permission' >&2; exit 255",
+        r#"while [ "$1" != -o ]; do shift; done; : > "$2"; exit 255"#,
+    ] {
+        let refused = stage.perf(script);
+        let error = refused.record(&launch(&out, "/bin/sh", &[])).unwrap_err();
+        assert!(
+            matches!(error, RecordError::NoCapture { status, .. } if status.code() == Some(255)),
+            "{error}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "perf record left no capture (exit status: 255)"
+        );
+        assert!(!out.exists(), "{script}");
+    }
+    // a file that cannot be run is no program, wherever it is found.
+    let text = stage.dir.join("notes.txt");
+    fs::write(&text, "not a program").unwrap();
+    let error = stage
+        .perf(PERF)
+        .record(&launch(&out, text.to_str().unwrap(), &[]))
+        .unwrap_err();
+    assert!(matches!(error, RecordError::NoProgram), "{error}");
     assert!(!out.exists());
     // so the same command can be given again.
     stage
         .perf(PERF)
         .record(&launch(&out, "/bin/sh", &args(&["-c", "true"])))
         .unwrap();
+}
+
+/// A recorder that runs until it is interrupted, counts every
+/// interrupt, and takes a moment to save, as the real ones do. `$save`
+/// is how it writes its capture to `$raw`.
+const UNTIL_INTERRUPTED: &str = r#"
+if [ "$1" = record ]; then
+    while [ "$1" != -o ] && [ "$1" != --output ]; do shift; done
+    raw=$2
+    trap 'echo INT >> "$stage/signals"; stop=1' INT
+    : > "$stage/started"
+    while [ -z "$stop" ]; do sleep 0.05; done
+    sleep 0.3
+    eval "$save"
+    exit 130
+fi
+"#;
+
+#[test]
+fn a_recording_that_is_told_to_stop_interrupts_its_recorder_once() {
+    let stage = Stage::new("stop");
+    let perf = stage.perf(&format!(
+        "save='printf raw > \"$raw\"'{UNTIL_INTERRUPTED}printf '{}'",
+        SAMPLE.replace('\n', "\\n").replace('\t', "\\t")
+    ));
+    let out = stage.out();
+    let stop = AtomicBool::new(false);
+    let request = Request {
+        stop: &stop,
+        ..launch(&out, "/bin/sh", &[])
+    };
+    let started = Instant::now();
+    let recorded = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !stage.dir.join("started").exists() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            stop.store(true, Ordering::Relaxed);
+        });
+        perf.record(&request).unwrap()
+    });
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert_eq!(recorded.status.code(), Some(130));
+    assert_eq!(sample(&recorded), SAMPLE);
+    assert_eq!(
+        fs::read_to_string(stage.dir.join("signals")).unwrap(),
+        "INT\n"
+    );
+
+    // the same for the other recorder, which has no time limit of
+    // ours to wait for.
+    let stage = Stage::new("stop-xctrace");
+    let xctrace = stage.xctrace(&format!(
+        "save='mkdir \"$raw\"'{UNTIL_INTERRUPTED}{}",
+        XCTRACE.replace(r#"if [ "$1" = record ]; then"#, "if false; then")
+    ));
+    let out = stage.out();
+    let stop = AtomicBool::new(false);
+    let request = Request {
+        stop: &stop,
+        ..launch(&out, "/bin/sh", &[])
+    };
+    let recorded = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !stage.dir.join("started").exists() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            stop.store(true, Ordering::Relaxed);
+        });
+        xctrace.record(&request).unwrap()
+    });
+    assert_eq!(recorded.status.code(), Some(130));
+    assert!(out.join("recording.trace").is_dir());
+    assert_eq!(
+        fs::read_to_string(stage.dir.join("signals")).unwrap(),
+        "INT\n"
+    );
+}
+
+#[test]
+fn a_recording_that_is_stopped_before_it_starts_starts_nothing() {
+    let stop = AtomicBool::new(true);
+    let stage = Stage::new("stop-early");
+    let out = stage.out();
+    let request = Request {
+        stop: &stop,
+        ..launch(&out, "/bin/sh", &[])
+    };
+    let error = stage.perf(PERF).record(&request).unwrap_err();
+    assert!(matches!(error, RecordError::Stopped), "{error}");
+    assert_eq!(
+        error.to_string(),
+        "the recording was stopped before it began"
+    );
+    let error = stage.xctrace(XCTRACE).record(&request).unwrap_err();
+    assert!(matches!(error, RecordError::Stopped), "{error}");
+    // nothing was run and nothing was made.
+    assert!(!out.exists());
+    assert!(!stage.dir.join("record").exists());
 }
 
 #[test]
@@ -402,6 +526,7 @@ fn xctrace_is_asked_to_attach_to_a_process() {
         dir: &out,
         target: Target::Attach(4215),
         time_limit: None,
+        stop: &NEVER,
     };
     stage.xctrace(XCTRACE).record(&request).unwrap();
     let asked = stage.asked("record");

@@ -437,8 +437,9 @@ Recording:
 An option is --name VALUE or --name=VALUE. After -- every argument is a file,
 and for record the program and its arguments.
 
-Exit status: 0 an answer was printed. 1 a recording could not be read or a
-selection could not be made. 2 the command line was not understood.
+Exit status: 0 an answer was printed, or a recording was made. 1 a recording
+could not be read or made, or a selection could not be made. 2 the command
+line was not understood.
 ";
 
 /// One bound of a range: a decimal number and a unit, as nanoseconds.

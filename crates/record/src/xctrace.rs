@@ -320,10 +320,12 @@ impl Xctrace {
     /// new directory and export the run. The bundle stays in the
     /// directory whatever happens after it was written.
     ///
-    /// A launched program has the caller's working directory,
-    /// environment and standard input. Both of its output streams
-    /// arrive on the caller's standard output: that is how the tool
-    /// passes them on.
+    /// A launched program has the caller's working directory and
+    /// environment, and reads the caller's standard input, whose end
+    /// the tool does not pass on. Both of its output streams arrive
+    /// on the caller's standard output: that is how the tool passes
+    /// them on. It runs in a process group of its own, and the tool
+    /// kills it when the recording is stopped.
     pub fn record(
         &self,
         request: &crate::record::Request<'_>,
@@ -362,10 +364,11 @@ impl Xctrace {
                 .args(args),
             Err(pid) => command.args(["--attach", &pid.to_string()]),
         };
-        if let Some(dir) = &self.developer_dir {
-            command.env("DEVELOPER_DIR", dir);
-        }
-        let status = record::run("xctrace record", &mut command, None)
+        // the developer directory is not given here, as it is to an
+        // export: the program would inherit it, and a build tool that
+        // is recorded would then pick another toolchain than it does
+        // when it is not. the tool, run by its path, records without.
+        let status = record::run("xctrace record", &mut command, None, request.stop)
             .inspect_err(|_| record::abandon(&dir))?;
         // the tool ends with a status of its own when its target fails,
         // when it is interrupted and at a time limit: the bundle that

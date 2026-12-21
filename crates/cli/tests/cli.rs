@@ -1043,6 +1043,12 @@ if [ "$1" = record ]; then
     [ "$MODE" = refused ] && { echo 'not allowed' >&2; exit 21; }
     while [ "$1" != --output ]; do shift; done
     mkdir "$2"
+    [ "$MODE" = waits ] && {
+        trap 'echo INT >> signals; stop=1' INT
+        echo $$ > started.new && mv started.new started
+        while [ -z "$stop" ]; do sleep 0.05; done
+        exit 54
+    }
     while [ "$1" != -- ]; do shift; done
     shift
     "$@"
@@ -1068,6 +1074,12 @@ if [ "$1" = record ]; then
     [ "$MODE" = refused ] && { echo 'not allowed' >&2; exit 21; }
     while [ "$1" != -o ]; do shift; done
     printf raw > "$2"
+    [ "$MODE" = waits ] && {
+        trap 'echo INT >> signals; stop=1' INT
+        echo $$ > started.new && mv started.new started
+        while [ -z "$stop" ]; do sleep 0.05; done
+        exit 54
+    }
     while [ "$1" != -- ]; do shift; done
     shift
     "$@"
@@ -1080,9 +1092,10 @@ printf 'one 1/2 [000] 1.0: cpu-clock:u:\n  1 a (/bin/app)\n\ntwo 1/3 [001] 2.0: 
 "#,
     );
 
-    fn new() -> Self {
+    /// A stage of its own for each test, by its name.
+    fn new(name: &str) -> Self {
         use std::os::unix::fs::PermissionsExt;
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("recorder");
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
         let _ = std::fs::remove_dir_all(&dir);
         let script = |name: &str, text: &str| {
             let path = dir.join("tools").join(name);
@@ -1102,6 +1115,10 @@ printf 'one 1/2 [000] 1.0: cpu-clock:u:\n  1 a (/bin/app)\n\ntwo 1/3 [001] 2.0: 
     /// `ev-profiler record NAME ARGS` in the stage, with the stand-in
     /// behaving as `mode` says.
     fn record(&self, name: &str, mode: &str, args: &[&str]) -> std::process::Output {
+        self.command(name, mode, args).output().unwrap()
+    }
+
+    fn command(&self, name: &str, mode: &str, args: &[&str]) -> Command {
         let tools = self.dir.join("tools");
         let path = format!("{}:/usr/bin:/bin", tools.display());
         let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../import/tests/fixtures");
@@ -1118,14 +1135,66 @@ printf 'one 1/2 [000] 1.0: cpu-clock:u:\n  1 a (/bin/app)\n\ntwo 1/3 [001] 2.0: 
         } else {
             command.env("PATH", path);
         }
-        command.output().unwrap()
+        command
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn record_told_to_stop_by_a_signal_of_its_own_stops_the_recorder_and_exports() {
+    // a supervisor, a script or `kill` signals this process alone: the
+    // recorder has to be told, or it would record on with nobody left
+    // to export what it saves.
+    for signal in ["-INT", "-TERM"] {
+        let stage = Recorder::new(&format!("recorder{signal}"));
+        let (raw, export) = Recorder::FILES;
+        let mut child = stage
+            .command("out", "waits", &["--", "/bin/sh", "-c", "true"])
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        while !stage.dir.join("started").exists() {
+            assert!(child.try_wait().unwrap().is_none(), "ended before it began");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let sent = Command::new("kill")
+            .args([signal, &child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        // a recorder that is not told would wait for ever, and this
+        // test with it.
+        let told = std::time::Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if told.elapsed() > std::time::Duration::from_secs(30) {
+                let recorder = std::fs::read_to_string(stage.dir.join("started")).unwrap();
+                let _ = Command::new("kill").arg(recorder.trim()).status();
+                let _ = child.kill();
+                panic!("{signal}: the recorder was not told to stop");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let ran = child.wait_with_output().unwrap();
+        let err = String::from_utf8(ran.stderr).unwrap();
+        assert_eq!(ran.status.code(), Some(0), "{signal}: {err}");
+        assert!(
+            err.starts_with("ev-profiler: the recorder ended with exit status: 54. "),
+            "{err}"
+        );
+        let dir = stage.dir.join("out");
+        assert!(dir.join(raw).exists() && dir.join(export).is_file());
+        // whatever the signal was, the recorder is interrupted, once.
+        assert_eq!(
+            std::fs::read_to_string(stage.dir.join("signals")).unwrap(),
+            "INT\n"
+        );
     }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn record_keeps_the_capture_and_the_export_and_says_what_it_recorded() {
-    let stage = Recorder::new();
+    let stage = Recorder::new("recorder");
     let (raw, export) = Recorder::FILES;
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
     let launch = [
@@ -1196,7 +1265,7 @@ fn record_keeps_the_capture_and_the_export_and_says_what_it_recorded() {
         (
             "",
             &["--", "/nonexistent/program"][..],
-            "the program to record was not found",
+            "the program to record was not found as a file that can be run",
         ),
     ] {
         let ran = stage.record("none", mode, args);
@@ -1223,6 +1292,23 @@ fn record_keeps_the_capture_and_the_export_and_says_what_it_recorded() {
             "{err}"
         );
         assert!(dir.join(raw).exists() && !dir.join(export).exists());
+        // such a directory is not read as a bundle of its own, and
+        // says what there is in it.
+        let path = dir.to_str().unwrap();
+        let read = run(&["top", path]);
+        assert_eq!(read.status, 1);
+        let what = if cfg!(target_os = "macos") {
+            format!("Its capture can be read: {path}/{raw}\n")
+        } else {
+            format!("Export its capture, {path}/{raw}, with: perf script --ns -i perf.data")
+        };
+        assert!(
+            read.err.starts_with(&format!(
+                "ev-profiler: {path}: the recording was not exported. {what}"
+            )),
+            "{}",
+            read.err
+        );
     }
 }
 

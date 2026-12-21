@@ -60,22 +60,27 @@ ev-profiler diff before after
 
 | | macOS | Linux |
 | --- | --- | --- |
-| recorder | `xctrace record --template 'Time Profiler'` | `perf record -e cpu-clock:u -F 199 --call-graph dwarf,32768` |
+| recorder | `xctrace record --template 'Time Profiler'` | `perf record --sample-cpu -e cpu-clock:u -F 199 --call-graph dwarf,32768` |
 | the capture in DIR | `recording.trace` | `perf.data` |
 | the export in DIR, which is what is read | `samples.xml` | `samples.perf` |
 | needs | Xcode | `perf`, and an account that may sample its own processes |
 
 **The target.** After `--` come the program and its arguments, which
 reach it as they were given: no shell reads them. The program is a path,
-or a name that is looked up in `PATH`. It runs in the working directory
-and with the environment of `ev-profiler`. `--attach PID` records a
-process that runs already and leaves it running.
+or a name that is looked up in `PATH`: one in the working directory is
+`./app`, not `app`. It must be a file that can be run. It runs in the
+working directory and with the environment of `ev-profiler`.
+`--attach PID` records a process that runs already and leaves it
+running.
 
 **The streams.** Standard output is the program's. `ev-profiler` writes
 only to standard error, and last the number of samples and where they
 are. On macOS `xctrace` passes on both output streams of the program
 together, so what the program writes to standard error arrives on
-standard output.
+standard output. The program reads the standard input of `ev-profiler`,
+but on macOS `xctrace` does not pass on its end: a program that reads
+until the end of its input, such as `cat`, never ends there. Give such
+a program its input as a file that it opens, or a `--time-limit`.
 
 **When it stops.** A recording ends when the program ends, at
 `--time-limit TIME` (written as a bound of `--range` is: `5s`, `250ms`),
@@ -83,22 +88,34 @@ or at Ctrl-C. In each case what was recorded until then is exported and
 kept, and the exit status is 0: it says that a recording was made, not
 how the program ended. A program that fails is still recorded, and a
 line says how the recorder ended. At the time limit a program that the
-recorder started is stopped. A second Ctrl-C ends `ev-profiler` at once,
-and the capture, if the recorder got to write it, stays without an
-export.
+recorder started is stopped.
+
+An interrupt or a termination signal that is sent to `ev-profiler`
+alone, as `kill` or a supervisor does, ends the recording in the same
+way: the recorder is interrupted once, and what it saved is exported. A
+second signal, or a second Ctrl-C, ends `ev-profiler` at once, and the
+capture, if the recorder got to write it, stays without an export.
+
+On macOS the program runs in a process group of its own, so Ctrl-C
+does not reach it: `xctrace` kills it when the recording stops, and the
+program gets no chance to clean up. On Linux the program gets the
+interrupt of the terminal as `perf` does.
 
 **When it fails.** The exit status is 1, and what is left depends on
 how far the recording got:
 
 - DIR exists: nothing is started. A recording never goes into a
   directory that holds something.
-- The program is not found, the recorder cannot be started, or it ends
-  without a capture (no permission to sample, no such process): DIR is
-  removed, so the same command can be given again.
+- The program is not found or cannot be run, the recorder cannot be
+  started, or it ends without a capture (no permission to sample, no
+  such process): DIR is removed, so the same command can be given again.
 - The export fails, takes more than 120 seconds, is larger than 256 MiB,
   cannot be read or holds no sample: the capture stays in DIR and the
   message names it. Open it with Instruments or `perf report`, or
-  [export it by hand](formats.md). DIR is then not a recording to read.
+  [export it by hand](formats.md). DIR is then not a recording, and a
+  command that is given it says where the capture is. A program that
+  uses no CPU while it is recorded, such as `sleep 1`, leaves a capture
+  without a sample and fails in this way.
 
 **What to know.** DIR is made for its owner alone: a capture holds
 function names, paths and arguments, and on Linux copies of stack

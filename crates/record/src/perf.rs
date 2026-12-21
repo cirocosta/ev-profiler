@@ -12,7 +12,7 @@ use std::process::Command;
 use std::time::Duration;
 
 /// the capture as `perf record` writes it.
-pub const RAW: &str = "perf.data";
+pub const RAW: &str = crate::PERF_RAW;
 
 /// the tool, and what one export may take.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,11 +65,22 @@ impl Perf {
             Target::Launch { program, args } => command.arg("--").arg(program).args(args),
             Target::Attach(pid) => command.args(["-p", &pid.to_string()]),
         };
-        let status = record::run("perf record", &mut command, request.time_limit)
-            .inspect_err(|_| record::abandon(&dir))?;
+        let status = record::run(
+            "perf record",
+            &mut command,
+            request.time_limit,
+            request.stop,
+        )
+        .inspect_err(|_| record::abandon(&dir))?;
         // perf ends as its command does, and with a status of its own
         // when it is interrupted: what it wrote is the recording.
         if !raw.metadata().is_ok_and(|file| file.len() > 0) {
+            // perf makes the file before it knows whether it may
+            // sample. one that holds nothing is not a capture, and
+            // would keep the directory from being given again.
+            if raw.metadata().is_ok_and(|file| file.is_file()) {
+                let _ = std::fs::remove_file(&raw);
+            }
             record::abandon(&dir);
             return Err(RecordError::NoCapture {
                 tool: "perf record",

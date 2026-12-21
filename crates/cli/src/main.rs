@@ -49,6 +49,26 @@ fn is_bundle(path: &Path) -> bool {
     path.is_dir() && export_of(path).is_none()
 }
 
+/// Why a directory that `record` began and did not finish cannot be
+/// read, and what can be: it holds a capture and no export of it.
+fn unexported(dir: &Path) -> Option<String> {
+    let name = dir.to_string_lossy();
+    let name = name.trim_end_matches('/');
+    if dir.join(xctrace::RAW).is_dir() {
+        let raw = xctrace::RAW;
+        return Some(format!(
+            "the recording was not exported. Its capture can be read: {name}/{raw}"
+        ));
+    }
+    let raw = evp_record::PERF_RAW;
+    dir.join(raw).is_file().then(|| {
+        format!(
+            "the recording was not exported. Export its capture, {name}/{raw}, with: {}",
+            evp_import::PERF_EXPORT
+        )
+    })
+}
+
 /// Read one recording: standard input for `-`, the export in it for a
 /// directory that `record` made, an Instruments `.trace` bundle for
 /// another directory, and else a file. `run` is the run of a bundle,
@@ -69,6 +89,9 @@ fn load(path: &Path, format: Option<Format>, run: Option<u32>) -> Result<Profile
             .map_err(|error| at(path, error))?;
         evp_import::decode("", &bytes, &options)
     } else if path.is_dir() && export.is_none() {
+        if let Some(why) = unexported(path) {
+            return Err(at(path, why));
+        }
         // what xcode exports has one format, and a name for another
         // would be passed over without a word.
         if let Some(format) = format.filter(|&format| format != Format::Instruments) {
@@ -580,19 +603,22 @@ fn record(
     time_limit: Option<Duration>,
 ) -> Result<Vec<u8>, Failure> {
     use evp_record::record::{Request, Target};
-    use signal_hook::consts::SIGINT;
+    use signal_hook::consts::{SIGINT, SIGTERM};
     use signal_hook::flag;
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
     // Ctrl-C reaches the recorder too, which stops and writes what it
     // has. this process has to outlive that to export it, so the first
-    // interrupt only sets a flag. a second one ends this process as it
-    // would any other.
-    let interrupted = Arc::new(AtomicBool::new(false));
-    flag::register_conditional_default(SIGINT, Arc::clone(&interrupted))
-        .and_then(|_| flag::register(SIGINT, interrupted))
-        .map_err(|error| Failure(format!("cannot wait for an interrupt ({error})")))?;
+    // signal only sets a flag, and the recorder is interrupted for it:
+    // a signal that was sent to this process alone has not reached the
+    // recorder. a second one ends this process as it would any other.
+    let stop = Arc::new(AtomicBool::new(false));
+    for signal in [SIGINT, SIGTERM] {
+        flag::register_conditional_default(signal, Arc::clone(&stop))
+            .and_then(|_| flag::register(signal, Arc::clone(&stop)))
+            .map_err(|error| Failure(format!("cannot wait for a signal ({error})")))?;
+    }
 
     let request = Request {
         dir,
@@ -601,11 +627,18 @@ fn record(
             RecordTarget::Attach(pid) => Target::Attach(*pid),
         },
         time_limit,
+        stop: &stop,
     };
     let (format, _, export) = RECORDER;
     let recorded = recorder(&request)?;
     for warning in &recorded.warnings {
         eprintln!("ev-profiler: warning: {}", text::sanitize(warning));
+    }
+    // what is kept as the export is what a later command reads, with
+    // the bound of any file.
+    if recorded.export.len() as u64 > MAX_BYTES {
+        let limit = MAX_BYTES;
+        return Err(lost(dir, &evp_import::ImportError::TooLarge { limit }));
     }
     // an export that does not read, or that holds nothing, is not kept
     // as one: the capture is what there is.
@@ -620,9 +653,17 @@ fn record(
         return Err(lost(dir, &evp_record::record::RecordError::Empty));
     }
     let export = dir.join(export);
-    std::fs::File::create_new(&export)
-        .and_then(|mut file| file.write_all(&recorded.export))
+    let mut file = std::fs::File::create_new(&export)
         .map_err(|error| lost(dir, &format!("cannot write the export ({error})")))?;
+    if let Err(error) = file
+        .write_all(&recorded.export)
+        .and_then(|()| file.sync_all())
+    {
+        // half an export would be read as a shorter recording.
+        drop(file);
+        let _ = std::fs::remove_file(&export);
+        return Err(lost(dir, &format!("cannot write the export ({error})")));
+    }
     // the recorder ends as its target does, and with a status of its
     // own when it is stopped. neither is a failure to record.
     if !recorded.status.success() {

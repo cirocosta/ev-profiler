@@ -13,14 +13,15 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::DirBuilder;
 use std::io;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// How often the exit of a recorder is asked for while a time limit
-/// runs.
+/// How often a recorder is asked whether it has ended, and the
+/// caller whether it is to stop.
 const EXIT_POLL: Duration = Duration::from_millis(20);
 
 /// What is recorded.
@@ -37,13 +38,20 @@ pub enum Target<'a> {
 }
 
 /// One recording to make.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub struct Request<'a> {
     /// the directory to make for the recording. It must not exist.
     pub dir: &'a Path,
     pub target: Target<'a>,
     /// when to stop, if the target has not ended by then.
     pub time_limit: Option<Duration>,
+    /// set from a signal handler or another thread when the recording
+    /// is to end now. The recorder is then interrupted once, as at a
+    /// time limit, and what it saved is exported. A recorder that
+    /// shares the caller's terminal has the interrupt of Ctrl-C
+    /// already; one that was told by a signal to the caller alone has
+    /// not.
+    pub stop: &'a AtomicBool,
 }
 
 /// A recording that was made and exported.
@@ -65,8 +73,11 @@ pub struct Recorded {
 pub enum RecordError {
     /// the directory exists, or cannot be made.
     Directory(io::Error),
-    /// the program to launch is not a file, as given or on `PATH`.
+    /// the program to launch is not a file that can be run, as given
+    /// or on `PATH`.
     NoProgram,
+    /// the caller asked to stop before the recorder was started.
+    Stopped,
     /// the recorder could not be started.
     Start {
         tool: &'static str,
@@ -96,7 +107,11 @@ impl fmt::Display for RecordError {
             Self::Directory(error) => {
                 write!(f, "cannot make a new directory for the recording ({error})")
             }
-            Self::NoProgram => f.write_str("the program to record was not found"),
+            Self::NoProgram => f.write_str(
+                "the program to record was not found as a file that can be run. \
+                 One in the working directory is given as ./NAME",
+            ),
+            Self::Stopped => f.write_str("the recording was stopped before it began"),
             Self::Start { tool, error } => write!(f, "cannot start {tool} ({error})"),
             Self::Wait { tool, error } => write!(f, "cannot wait for {tool} ({error})"),
             Self::NoCapture { tool, status } => {
@@ -117,7 +132,7 @@ impl std::error::Error for RecordError {
             }
             Self::Script(error) => Some(error),
             Self::Bundle(error) => Some(error),
-            Self::NoProgram | Self::NoCapture { .. } | Self::Empty => None,
+            Self::NoProgram | Self::Stopped | Self::NoCapture { .. } | Self::Empty => None,
         }
     }
 }
@@ -143,61 +158,67 @@ pub(crate) fn abandon(dir: &Path) {
 }
 
 /// The file that starting `program` would run: the path itself when
-/// it names a directory, and else the first file of that name in the
-/// directories of `path`, as the system looks a command up.
+/// it has a directory part, and else the first file of that name that
+/// can be run in the directories of `path`, as the system looks a
+/// command up.
 pub(crate) fn find(program: &OsStr, path: Option<&OsStr>) -> Option<PathBuf> {
+    // a file that nobody may execute is passed over on a search path
+    // and refused when it is named. whether this user may is for the
+    // system to say when it starts it.
+    let runs = |file: &Path| {
+        file.metadata()
+            .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
+    };
     let named = Path::new(program);
     if named.components().count() > 1 {
-        return named.is_file().then(|| named.to_owned());
+        return runs(named).then(|| named.to_owned());
     }
     std::env::split_paths(path?)
         .map(|dir| dir.join(named))
-        .find(|file| file.is_file())
+        .find(|file| runs(file))
 }
 
 /// Starts a recorder on the caller's streams and waits for it. At the
-/// time limit it is interrupted as Ctrl-C would, which is how a
-/// recorder is told to stop and to write what it has: killing it
-/// would lose the capture. `kill` is run for that, because a signal
-/// cannot be sent from here without `unsafe` code.
+/// time limit, or when `stop` is set, it is interrupted as Ctrl-C
+/// would, once: that is how a recorder is told to stop and to write
+/// what it has, and killing it would lose the capture. `kill` is run
+/// for that, because a signal cannot be sent from here without
+/// `unsafe` code.
 pub(crate) fn run(
     tool: &'static str,
     command: &mut Command,
     time_limit: Option<Duration>,
+    stop: &AtomicBool,
 ) -> Result<ExitStatus, RecordError> {
+    // an interrupt that came while the recorder was looked for.
+    if stop.load(Ordering::Relaxed) {
+        return Err(RecordError::Stopped);
+    }
     let mut child = command
         .spawn()
         .map_err(|error| RecordError::Start { tool, error })?;
     let waited = |error| RecordError::Wait { tool, error };
-    if let Some(limit) = time_limit
-        && !exits_within(&mut child, limit).map_err(waited)?
-    {
-        let sent = Command::new("kill")
-            .args(["-INT", &child.id().to_string()])
-            .stdin(Stdio::null())
-            .status();
-        // a recorder that cannot be told to stop would run on with
-        // nobody to stop it.
-        if !sent.is_ok_and(|status| status.success()) {
-            let _ = child.kill();
+    let deadline = time_limit.map(|limit| Instant::now() + limit);
+    loop {
+        if let Some(status) = child.try_wait().map_err(waited)? {
+            return Ok(status);
         }
+        let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        if left.is_some_and(|left| left.is_zero()) || stop.load(Ordering::Relaxed) {
+            break;
+        }
+        thread::sleep(left.map_or(EXIT_POLL, |left| left.min(EXIT_POLL)));
+    }
+    let sent = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .stdin(Stdio::null())
+        .status();
+    // a recorder that cannot be told to stop would run on with nobody
+    // to stop it.
+    if !sent.is_ok_and(|status| status.success()) {
+        let _ = child.kill();
     }
     child.wait().map_err(waited)
-}
-
-/// Whether `child` exits before `limit` has passed.
-fn exits_within(child: &mut Child, limit: Duration) -> io::Result<bool> {
-    let deadline = Instant::now() + limit;
-    loop {
-        if child.try_wait()?.is_some() {
-            return Ok(true);
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Ok(false);
-        }
-        thread::sleep(EXIT_POLL.min(left));
-    }
 }
 
 /// The last lines of what a tool wrote to standard error, to show
@@ -243,6 +264,23 @@ mod tests {
         assert_eq!(find(OsStr::new("/bin"), Some(path)), None);
         assert_eq!(find(OsStr::new("sh"), None), None);
         assert_eq!(find(OsStr::new("no-such-program"), Some(path)), None);
+        // a file that cannot be run is passed over for one that can,
+        // and is not a program when it is named.
+        let dir = std::env::temp_dir().join(format!("ev-find-{}", std::process::id()));
+        let (first, second) = (dir.join("first"), dir.join("second"));
+        for (dir, mode) in [(&first, 0o644), (&second, 0o755)] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("tool"), "#!/bin/sh\n").unwrap();
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(dir.join("tool"), mode).unwrap();
+        }
+        let path = std::env::join_paths([&first, &second]).unwrap();
+        assert_eq!(
+            find(OsStr::new("tool"), Some(&path)),
+            Some(second.join("tool"))
+        );
+        assert_eq!(find(first.join("tool").as_os_str(), None), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -272,7 +310,9 @@ mod tests {
         let started = Instant::now();
         let mut command = Command::new("/bin/sh");
         command.args(["-c", &script]);
-        let status = run("tool", &mut command, Some(Duration::from_millis(300))).unwrap();
+        let never = AtomicBool::new(false);
+        let limit = Some(Duration::from_millis(300));
+        let status = run("tool", &mut command, limit, &never).unwrap();
         assert_eq!(status.code(), Some(7));
         assert_eq!(std::fs::read_to_string(&saved).unwrap(), "kept\n");
         assert!(started.elapsed() < Duration::from_secs(20));
@@ -280,7 +320,7 @@ mod tests {
         let started = Instant::now();
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "exit 3"]);
-        let status = run("tool", &mut command, Some(Duration::from_secs(60))).unwrap();
+        let status = run("tool", &mut command, Some(Duration::from_secs(60)), &never).unwrap();
         assert_eq!(status.code(), Some(3));
         assert!(started.elapsed() < Duration::from_secs(20));
         std::fs::remove_dir_all(dir).unwrap();
