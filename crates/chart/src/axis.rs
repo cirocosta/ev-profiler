@@ -121,27 +121,43 @@ pub fn unit_at(range: &Range<u64>, position: f64) -> u64 {
 /// columns. Rounded half up, in integers, so two bars that share a unit
 /// share the edge. A unit left of the range gives 0 and one right of it
 /// gives `width`. A range that is turned around has no pixels: 0.
+#[inline]
 pub fn edge(shown: &Range<u64>, width: u32, unit: u64) -> u32 {
-    if shown.end < shown.start {
+    if shown.end <= shown.start {
         return 0;
     }
-    let span = u128::from(shown.end - shown.start).max(1);
-    let offset = u128::from(unit.clamp(shown.start, shown.end) - shown.start);
-    let edge = (offset * 2 * u128::from(width) + span) / (2 * span);
-    u32::try_from(edge).expect("at most the width")
+    let span = shown.end - shown.start;
+    let offset = unit.clamp(shown.start, shown.end) - shown.start;
+    // round half up. when span fits u32, offset * width plus the
+    // rounding bias fits u64 even at the maximum width.
+    if u32::try_from(span).is_ok() {
+        let edge = (offset * u64::from(width) + span / 2) / span;
+        u32::try_from(edge).expect("at most the width")
+    } else {
+        let biased = u128::from(offset) * u128::from(width) + u128::from(span / 2);
+        u32::try_from(biased / u128::from(span)).expect("at most the width")
+    }
 }
 
 /// the first unit whose pixel edge is at or right of `edge`,
 /// the inverse of [`edge`]. Past the last edge it is the range's end.
+/// Without a column or a positive span it is the range's start.
+#[inline]
 pub fn unit_of(shown: &Range<u64>, width: u32, edge: u32) -> u64 {
-    let span = u128::from(shown.end - shown.start).max(1);
-    if width == 0 {
+    if width == 0 || shown.end <= shown.start {
         return shown.start;
     }
-    // the smallest offset with (offset * 2w + span) / 2span >= edge.
-    let wanted = (u128::from(edge) * 2 * span).saturating_sub(span);
-    let offset = wanted.div_ceil(2 * u128::from(width)).min(span);
-    shown.start + u64::try_from(offset).expect("at most the span")
+    let span = shown.end - shown.start;
+    // invert the same bias as edge, rounding up to the first unit.
+    let offset = if u32::try_from(span).is_ok() {
+        let goal = (u64::from(edge) * span).saturating_sub(span / 2);
+        goal.div_ceil(u64::from(width)).min(span)
+    } else {
+        let goal = (u128::from(edge) * u128::from(span)).saturating_sub(u128::from(span / 2));
+        let offset = goal.div_ceil(u128::from(width)).min(u128::from(span));
+        u64::try_from(offset).expect("at most the span")
+    };
+    shown.start + offset
 }
 
 /// A unit of time that a label is written in.
@@ -398,6 +414,18 @@ mod tests {
     }
 
     #[test]
+    fn empty_and_reversed_axes_have_no_next_unit() {
+        let reversed = Range { start: 9, end: 3 };
+        for shown in [u64::MAX..u64::MAX, 11..11, reversed] {
+            for width in [0, 1, u32::MAX] {
+                for column in [0, 1, width] {
+                    assert_eq!(unit_of(&shown, width, column), shown.start);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn edges_are_exact_and_units_invert_them() {
         // a chart of 100 columns over [0, 1000).
         let shown = 0..1000;
@@ -430,6 +458,40 @@ mod tests {
             }
         }
         assert_eq!(edge(&(0..10), 0, 5), 0);
+    }
+
+    #[test]
+    fn pixel_rounding_matches_the_wide_formula_at_both_sizes() {
+        for span in [
+            1,
+            2,
+            17,
+            u64::from(u32::MAX) - 1,
+            u64::from(u32::MAX),
+            1 << 32,
+            u64::MAX,
+        ] {
+            let shown = u64::MAX - span..u64::MAX;
+            let n = u128::from(span);
+            for width in [1, 17, 1536, u32::MAX] {
+                let w = u128::from(width);
+                for offset in [0, 1, span / 2, span - 1, span] {
+                    let expected = (2 * u128::from(offset) * w + n) / (2 * n);
+                    assert_eq!(
+                        u128::from(edge(&shown, width, shown.start + offset)),
+                        expected
+                    );
+                }
+                for column in [0, 1, width / 2, width - 1, width, u32::MAX] {
+                    let need = (2 * u128::from(column) * n).saturating_sub(n);
+                    let expected = need.div_ceil(2 * w).min(n);
+                    assert_eq!(
+                        u128::from(unit_of(&shown, width, column) - shown.start),
+                        expected
+                    );
+                }
+            }
+        }
     }
 
     fn ruler(shown: Range<u64>, most: usize) -> (u64, Vec<String>) {
