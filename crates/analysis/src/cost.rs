@@ -37,6 +37,32 @@ pub struct Costs {
     unfiltered: Unfiltered,
 }
 
+/// How much work a rebuild does between two times of asking whether
+/// it is stopped: this many samples or paths. At the rates measured
+/// in `docs/scale.md` that is some tens of microseconds.
+const STRIDE: usize = 4096;
+
+/// Counts work down to the next time of asking, across the windows
+/// and the tracks of a selection: thousands of small windows do not
+/// ask thousands of times.
+#[derive(Default)]
+struct Pace {
+    done: usize,
+}
+
+impl Pace {
+    /// Whether, with `work` more, it is time to ask.
+    #[inline]
+    fn due(&mut self, work: usize) -> bool {
+        self.done += work;
+        if self.done < STRIDE {
+            return false;
+        }
+        self.done = 0;
+        true
+    }
+}
+
 /// What the paths that end in one function add up to.
 #[derive(Clone, Copy, Debug)]
 struct Function {
@@ -89,9 +115,53 @@ impl Costs {
     /// one that holds at least half as many samples as the recording
     /// has paths, a pass over every path is cheaper and is what runs.
     pub fn rebuild(&mut self, selection: &Selection<'_>) {
+        self.rebuild_unless(selection, || false);
+    }
+
+    /// [`Costs::rebuild`], given up when `stopped` says so: a wide
+    /// selection of a large recording takes many frames of a viewer to
+    /// compute, and one that is not wanted any more must not hold up
+    /// the next. `stopped` is asked once for every few thousand samples
+    /// and paths. Gives whether the costs were computed. When they were
+    /// not, they are as costs that were never built, and the next
+    /// rebuild starts from nothing.
+    pub fn rebuild_unless(
+        &mut self,
+        selection: &Selection<'_>,
+        stopped: impl Fn() -> bool,
+    ) -> bool {
+        let built = self.build(selection, &stopped);
+        if !built {
+            self.abandon();
+        }
+        built
+    }
+
+    /// Leave nothing of a rebuild that stopped part way. What it wrote
+    /// is not on the lists that the next rebuild clears by, so all of
+    /// it goes. The allocations stay.
+    fn abandon(&mut self) {
+        self.paths.clear();
+        self.kids.clear();
+        self.children.clear();
+        self.touched.clear();
+        self.met.clear();
+        self.symbols.clear();
+        self.functions.clear();
+        self.hot = 0;
+        self.depth = 0;
+        self.samples = 0;
+        self.marks = 0;
+        self.unfiltered = Unfiltered::default();
+    }
+
+    /// The rebuild. `false` when it stopped, with the costs half
+    /// written.
+    fn build(&mut self, selection: &Selection<'_>, stopped: &impl Fn() -> bool) -> bool {
         let profile = selection.profile();
         let n = profile.path_count();
         self.forget(profile);
+        let mut pace = Pace::default();
         // each sample gives its own path what it weighs inside each
         // window, added up over the windows.
         for track in selection.tracks() {
@@ -108,7 +178,9 @@ impl Costs {
                 // its whole weight. advance past it for the next search.
                 if track.kind() == Kind::Points {
                     samples_from = inside.end;
-                    self.points(selection, &track.samples()[inside]);
+                    if !self.points(selection, &track.samples()[inside], &mut pace, stopped) {
+                        return false;
+                    }
                     continue;
                 }
                 samples_from = inside.start;
@@ -116,14 +188,21 @@ impl Costs {
                 let again = seen_before(&mut counted, &inside);
                 self.unfiltered.samples += inside.len() - again;
                 let mut kept = 0;
-                for (i, &sample) in track.samples()[inside].iter().enumerate() {
-                    let weight = track.weight_in(sample, window);
-                    self.unfiltered.weight += weight;
-                    if selection.keeps(sample.path) {
-                        let path = sample.path.index();
-                        self.paths[path].own += weight;
-                        self.met[path >> 6] |= 1 << (path & 63);
-                        kept += usize::from(i >= again);
+                let mut at = 0;
+                for some in track.samples()[inside].chunks(STRIDE) {
+                    if pace.due(some.len()) && stopped() {
+                        return false;
+                    }
+                    for &sample in some {
+                        let weight = track.weight_in(sample, window);
+                        self.unfiltered.weight += weight;
+                        if selection.keeps(sample.path) {
+                            let path = sample.path.index();
+                            self.paths[path].own += weight;
+                            self.met[path >> 6] |= 1 << (path & 63);
+                            kept += usize::from(at >= again);
+                        }
+                        at += 1;
                     }
                 }
                 self.samples += kept;
@@ -133,11 +212,23 @@ impl Costs {
         // ids meets every child before its parent.
         if self.samples >= n / 2 {
             // Many retained samples can make a walk over every path cheaper.
-            for index in (1..n).rev() {
-                self.climb(profile, index);
+            let mut end = n;
+            while end > 1 {
+                if pace.due(STRIDE) && stopped() {
+                    return false;
+                }
+                let start = end.saturating_sub(STRIDE).max(1);
+                for index in (start..end).rev() {
+                    self.climb(profile, index);
+                }
+                end = start;
             }
         } else {
             for word in (0..self.met.len()).rev() {
+                // a word is 64 paths.
+                if pace.due(64) && stopped() {
+                    return false;
+                }
                 // a parent may be in the word of its child, below it:
                 // the word is held here and takes those bits itself.
                 let mut bits = self.met[word];
@@ -159,35 +250,55 @@ impl Costs {
                 }
             }
         }
+        if stopped() {
+            return false;
+        }
         self.arrange(profile);
+        true
     }
 
-    fn points(&mut self, selection: &Selection<'_>, samples: &[Sample]) {
+    /// The points of one window of one track. `false` when it stopped.
+    fn points(
+        &mut self,
+        selection: &Selection<'_>,
+        samples: &[Sample],
+        pace: &mut Pace,
+        stopped: &impl Fn() -> bool,
+    ) -> bool {
         self.unfiltered.samples += samples.len();
-        if selection.filtered() {
-            for sample in samples {
-                self.unfiltered.weight += sample.weight;
-                if selection.keeps(sample.path) {
-                    let path = sample.path.index();
-                    self.paths[path].own += sample.weight;
-                    self.met[path >> 6] |= 1 << (path & 63);
-                    self.samples += 1;
-                }
-            }
-        } else {
-            // all points are kept. once the dense walk is certain
-            // there is no need to keep marking paths in the bitmap.
+        // all points are kept without a filter. once the dense walk is
+        // certain there is no need to keep marking paths in the bitmap.
+        let filtered = selection.filtered();
+        if !filtered {
             self.samples = self.unfiltered.samples;
-            let sparse = self.samples < self.paths.len() / 2;
-            for sample in samples {
-                let path = sample.path.index();
-                self.unfiltered.weight += sample.weight;
-                self.paths[path].own += sample.weight;
-                if sparse {
-                    self.met[path >> 6] |= 1 << (path & 63);
+        }
+        let sparse = self.samples < self.paths.len() / 2;
+        for some in samples.chunks(STRIDE) {
+            if pace.due(some.len()) && stopped() {
+                return false;
+            }
+            if filtered {
+                for sample in some {
+                    self.unfiltered.weight += sample.weight;
+                    if selection.keeps(sample.path) {
+                        let path = sample.path.index();
+                        self.paths[path].own += sample.weight;
+                        self.met[path >> 6] |= 1 << (path & 63);
+                        self.samples += 1;
+                    }
+                }
+            } else {
+                for sample in some {
+                    let path = sample.path.index();
+                    self.unfiltered.weight += sample.weight;
+                    self.paths[path].own += sample.weight;
+                    if sparse {
+                        self.met[path >> 6] |= 1 << (path & 63);
+                    }
                 }
             }
         }
+        true
     }
 
     /// Clear what the last rebuild wrote: one path at a time while

@@ -434,6 +434,79 @@ fn point_windows_cross_the_dense_cutoff_and_back() {
     assert_eq!(costs.children(caller), [right, left]);
 }
 
+/// what costs that were never built answer.
+fn assert_never_built(costs: &Costs) {
+    assert_eq!(
+        (costs.total(), costs.samples(), costs.marks(), costs.depth()),
+        (0, 0, 0, 0)
+    );
+    assert_eq!(costs.unfiltered().samples, 0);
+    assert_eq!(costs.unfiltered().weight, 0);
+    assert_eq!(costs.functions(), []);
+    assert_eq!(costs.hot(), []);
+    assert_eq!(costs.path_count(), 0);
+    assert_eq!(costs.leaves().count(), 0);
+    assert_eq!(costs.children(PathId::ROOT), []);
+    assert_eq!(costs.path(PathId::ROOT), Cost::default());
+}
+
+#[test]
+fn a_rebuild_that_is_stopped_leaves_costs_that_were_never_built() {
+    let mut numbers = Numbers(0xD1B5_4A32_D192_ED03);
+    let recording = recording(&mut numbers, 12, 3000, 40_000);
+    let tracks = recording.tracks.clone();
+    // everything, which walks every path; a filter over it; and a
+    // narrow range, which follows the few paths that it holds.
+    for asked in [
+        Asked {
+            tracks: tracks.clone(),
+            windows: only(0..recording.ticks),
+            focus: None,
+        },
+        Asked {
+            tracks: tracks.clone(),
+            windows: only(0..recording.ticks),
+            focus: Some("f3".to_owned()),
+        },
+        Asked {
+            tracks: tracks.clone(),
+            windows: vec![100..160, 9000..9300, 30_000..30_010],
+            focus: None,
+        },
+    ] {
+        let selection = select(&recording, &asked);
+        let want = count(&recording, &asked);
+        let mut costs = Costs::default();
+        // stop at the first time of asking, at the second, and so on,
+        // until a rebuild is not asked that often: wherever it stops,
+        // nothing of it is left.
+        let mut stops = 0;
+        loop {
+            let asked_times = std::cell::Cell::new(0);
+            let built = costs.rebuild_unless(&selection, || {
+                asked_times.set(asked_times.get() + 1);
+                asked_times.get() > stops
+            });
+            if built {
+                break;
+            }
+            assert_never_built(&costs);
+            stops += 1;
+            // and the costs are as good as new for another selection.
+            if stops % 3 == 0 {
+                let other = ask(&mut numbers, &recording);
+                costs.rebuild(&select(&recording, &other));
+                assert_eq!(read(&recording, &costs), count(&recording, &other));
+            }
+        }
+        assert_eq!(read(&recording, &costs), want);
+        // a rebuild that is never asked to stop a second time would
+        // not be stopped while a user drags.
+        let whole = asked.windows == only(0..recording.ticks);
+        assert!(stops >= if whole { 8 } else { 1 }, "{stops}");
+    }
+}
+
 #[test]
 fn costs_that_were_never_built_answer_as_an_empty_selection_does() {
     // `Costs::default()` and then `rebuild` is how a caller keeps the
