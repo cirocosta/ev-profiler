@@ -385,6 +385,56 @@ fn nothing_selected_costs_nothing_whatever_came_before() {
 }
 
 #[test]
+fn point_windows_cross_the_dense_cutoff_and_back() {
+    let mut builder = Builder::new("windows");
+    builder.clock(0);
+    let f = builder.symbol(SymbolRef::new("f")).unwrap();
+    let g = builder.symbol(SymbolRef::new("g")).unwrap();
+    let h = builder.symbol(SymbolRef::new("h")).unwrap();
+    let caller = builder.path(&[f, f, f, f]).unwrap();
+    let left = builder.push(caller, g).unwrap();
+    let right = builder.push(caller, h).unwrap();
+    let early = builder
+        .track(TrackSpec::new("early", Kind::Points, Unit::Samples))
+        .unwrap();
+    let late = builder
+        .track(TrackSpec::new("late", Kind::Points, Unit::Samples))
+        .unwrap();
+    builder.point(early, 10, 3, left).unwrap();
+    builder.point(early, 10, 5, right).unwrap();
+    builder.point(early, 11, 100, left).unwrap();
+    builder.point(late, 30, 2, left).unwrap();
+    builder.mark(late, 30, f).unwrap();
+    let profile = builder.finish().unwrap();
+    assert_eq!(profile.path_count() / 2, 3);
+    let both = Selection::new(&profile, &[early, late], None)
+        .unwrap()
+        .within(&[10..11, 20..21, 30..31])
+        .unwrap();
+    let first = both.clone().within(&only(10..11)).unwrap();
+    let mut costs = Costs::of(&first);
+    assert_eq!(costs.children(caller), [right, left]);
+
+    costs.rebuild(&both);
+    assert_eq!((costs.samples(), costs.total(), costs.marks()), (3, 10, 1));
+    // equal totals keep the original id order.
+    assert_eq!(costs.children(caller), [left, right]);
+
+    costs.rebuild(&both.focus(|symbol| &*symbol.name == "h"));
+    assert_eq!((costs.samples(), costs.total(), costs.marks()), (1, 5, 1));
+    assert_eq!(
+        (costs.unfiltered().samples, costs.unfiltered().weight),
+        (3, 10)
+    );
+    assert_eq!(costs.children(caller), [right]);
+    assert_eq!(costs.path(left), Cost::default());
+
+    costs.rebuild(&first);
+    assert_eq!((costs.samples(), costs.total(), costs.marks()), (2, 8, 0));
+    assert_eq!(costs.children(caller), [right, left]);
+}
+
+#[test]
 fn costs_that_were_never_built_answer_as_an_empty_selection_does() {
     // `Costs::default()` and then `rebuild` is how a caller keeps the
     // allocations. Until the first rebuild every question has the

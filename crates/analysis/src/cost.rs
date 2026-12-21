@@ -5,7 +5,7 @@
 
 use crate::Selection;
 use crate::select::seen_before;
-use evp_model::{PathId, Profile, SymbolId};
+use evp_model::{Kind, PathId, Profile, Sample, SymbolId};
 use std::cmp::Reverse;
 
 /// `own` is what profilers call self cost: weight observed with this
@@ -104,6 +104,13 @@ impl Costs {
                 marks_from = marks.end;
                 self.marks += marks.len();
                 let inside = track.samples_from(samples_from, window);
+                // a point belongs to at most one window and contributes
+                // its whole weight. advance past it for the next search.
+                if track.kind() == Kind::Points {
+                    samples_from = inside.end;
+                    self.points(selection, &track.samples()[inside]);
+                    continue;
+                }
                 samples_from = inside.start;
                 // a sample that reaches into two windows is one sample.
                 let again = seen_before(&mut counted, &inside);
@@ -153,6 +160,34 @@ impl Costs {
             }
         }
         self.arrange(profile);
+    }
+
+    fn points(&mut self, selection: &Selection<'_>, samples: &[Sample]) {
+        self.unfiltered.samples += samples.len();
+        if selection.filtered() {
+            for sample in samples {
+                self.unfiltered.weight += sample.weight;
+                if selection.keeps(sample.path) {
+                    let path = sample.path.index();
+                    self.paths[path].own += sample.weight;
+                    self.met[path >> 6] |= 1 << (path & 63);
+                    self.samples += 1;
+                }
+            }
+        } else {
+            // all points are kept. once the dense walk is certain
+            // there is no need to keep marking paths in the bitmap.
+            self.samples = self.unfiltered.samples;
+            let sparse = self.samples < self.paths.len() / 2;
+            for sample in samples {
+                let path = sample.path.index();
+                self.unfiltered.weight += sample.weight;
+                self.paths[path].own += sample.weight;
+                if sparse {
+                    self.met[path >> 6] |= 1 << (path & 63);
+                }
+            }
+        }
     }
 
     /// Clear what the last rebuild wrote: one path at a time while
