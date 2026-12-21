@@ -137,6 +137,9 @@ so that a slow machine passes and a quadratic change does not.
 | Costs of 7,200 windows at the limits | below 100 ms |
 | Function table and call tree at the limits | below 50 ms |
 | Costs or flame graph of everything at the limits, after it is told to stop | ends within 4 ms |
+| A frame of a drag at the limits (ask, take, draw at 1536 px), the worker computing | 99th percentile below 4 ms, the worst below 8.3 ms |
+| Asking and taking, of that frame | below 0.5 ms |
+| Scenes shown in 240 frames of that drag | at least 20 |
 
 ## Consequences for the viewer
 
@@ -145,6 +148,20 @@ Two things follow for the viewer, and one for the core:
 
 - A change of range or filter computes costs off the frame path and
   swaps the result in. Frames in between draw the costs they have.
+  `evp_chart::scene` is that: a worker thread computes the scene of
+  the newest scope (costs, flame graph, coverage), and a frame asks,
+  takes what is ready and draws what it has. A scope that waits gives
+  way to a newer one; the one that runs is finished, so that scenes
+  keep coming while the user drags, or given up when the change makes
+  it worthless. Dragging a tenth of the clock across the recording at
+  the limits for 240 frames at 120 Hz showed 72 scenes, one every 27
+  ms. A frame took 2.1 ms at the 99th percentile and 2.7 ms at the
+  worst, of which asking and taking are a microsecond. Three scenes
+  rotate between the frames and the worker and none is made after
+  that. At the limits they add 230 to 245 MiB beside the 314 MiB of
+  the recording: each holds costs for every call path. That is the
+  price of a frame that never waits and never allocates, and it
+  follows the call paths: a tenth of them is a tenth of it.
 - Pan, zoom, scroll and hover never change costs. They read them.
 - A small range is cheap in the core (item 5 above). A wide one is
   not, so the viewer gives up the work that a newer question replaced:

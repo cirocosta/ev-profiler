@@ -85,7 +85,10 @@ What the tests are made of:
 - **A viewer** on [ev-ui]: flame graph and timeline as components that
   other applications can embed. Its gate is 120 Hz: every pan, zoom,
   scroll and hover frame inside 8.3 ms on the largest supported
-  recording, CPU p99 under 4 ms, and no frame drawn while idle.
+  recording, CPU p99 under 4 ms, and no frame drawn while idle. What it
+  draws from is here already and is held to that gate without a window
+  by `make scale`: the flame graph's drawing lists, and the worker that
+  computes a new selection off the frame path ([scale.md](scale.md)).
 
 ## Out of scope
 

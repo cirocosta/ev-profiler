@@ -10,7 +10,7 @@ tool is for and how a change is checked is in [design.md](design.md).
 flowchart TD
     model["evp-model<br/>the recording in memory"]
     analysis["evp-analysis<br/>selections, costs, callers"]
-    chart["evp-chart<br/>flame graph, axis"]
+    chart["evp-chart<br/>flame graph, axis, scenes"]
     query["evp-query<br/>the answers, as values"]
     import["evp-import<br/>every decoder, detection, gzip"]
     record["evp-record<br/>xctrace and perf as subprocesses"]
@@ -29,7 +29,7 @@ flowchart TD
 | --- | --- | --- | --- |
 | `evp-model` | `crates/model` | Ids, symbols, call paths, tracks, samples, spans, marks, `Profile`, `Builder`, `Limits`. | nothing |
 | `evp-analysis` | `crates/analysis` | `Selection`, windows and filters, `Costs`, `Callers`, occurrences of spans. | model |
-| `evp-chart` | `crates/chart` | Flame graph layout and drawing lists, the axis. What a viewer draws from. | model, analysis |
+| `evp-chart` | `crates/chart` | Flame graph layout and drawing lists, the axis, and the worker that computes the scene of the newest selection off the frame path. What a viewer draws from. | model, analysis |
 | `evp-query` | `crates/query` | `pick` and the answers of the commands as values that serialize, comparison, the JSON schema. | model, analysis, `serde` |
 | `evp-import` | `crates/import` | One module for each decoder, the readers under them (JSON, XML, protobuf), detection, gzip, the size limit, `open` and `decode`. | model, `flate2`, `rustc-demangle` |
 | `evp-record` | `crates/record` | The system recorders as subprocesses: `xctrace` and `perf` record and export, with the export bounded. Decodes nothing. | nothing |

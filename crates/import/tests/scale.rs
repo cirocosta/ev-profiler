@@ -8,12 +8,15 @@
 
 use evp_analysis::{Costs, Selection, Sort};
 use evp_chart::flame::Flame;
+use evp_chart::latest::Latest;
+use evp_chart::scene::{Scenes, Scope, scenes};
 use evp_import::{Format, Limits, decode_as};
-use evp_model::{Builder, Kind, PathId, Profile, SymbolRef, TrackSpec, Unit};
+use evp_model::{Builder, Kind, PathId, Profile, SymbolRef, TrackId, TrackSpec, Unit};
 use evp_query::RowLimit;
 use evp_query::{Cut, Pick, Tracks, functions, pick, tree};
 use std::fmt::Write as _;
 use std::process::Command;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Resident memory of this process in bytes, as the system reports it.
@@ -331,8 +334,110 @@ fn answers(profile: &Profile, costs: &Costs) -> Duration {
     answers
 }
 
+/// Take scenes until the newest scope is answered.
+fn settle(latest: &mut Latest<Scenes>) {
+    let started = Instant::now();
+    while latest.busy() {
+        if let Some(outcome) = latest.update() {
+            outcome.unwrap();
+        }
+        assert!(started.elapsed() < Duration::from_secs(30) && !latest.lost());
+        std::thread::sleep(Duration::from_micros(200));
+    }
+}
+
+/// The frames of a viewer while the user drags a range across the
+/// largest recording, at 120 Hz: every frame asks for the scene of
+/// where the range is now, takes a scene if one is ready, and draws
+/// the flame graph that it has. The costs are computed on the worker.
+/// What is measured is the thread that draws.
+fn dragging(profile: &Arc<Profile>, tracks: &[TrackId]) -> String {
+    const FRAME: Duration = Duration::from_micros(8333);
+    const FRAMES: u64 = 240;
+    let before = resident();
+    let tracks: Arc<[TrackId]> = tracks.into();
+    let mut latest = scenes(Arc::clone(profile), Arc::new(|| {})).unwrap();
+    // the picture before the drag is of everything.
+    latest.replace(Scope::of(Arc::clone(&tracks)));
+    settle(&mut latest);
+    let tenth = profile.duration() / 10;
+    let at = |frame: u64| {
+        let start = (profile.duration() - tenth) * frame / FRAMES;
+        Scope {
+            range: Some(start..start + tenth),
+            ..Scope::of(Arc::clone(&tracks))
+        }
+    };
+    let (mut asks, mut frames, mut taken) = (Vec::new(), Vec::new(), 0);
+    let mut out = Vec::new();
+    let started = Instant::now();
+    for frame in 0..FRAMES {
+        let began = Instant::now();
+        latest.ask(at(frame));
+        if let Some(outcome) = latest.update() {
+            outcome.unwrap();
+            taken += 1;
+        }
+        asks.push(began.elapsed());
+        let flame = &latest.current().flame;
+        let shown = 0..flame.total();
+        for row in 0..flame.rows() {
+            std::hint::black_box(flame.draw(row, &shown, 1536, &mut out));
+        }
+        frames.push(began.elapsed());
+        let next = FRAME * u32::try_from(frame + 1).unwrap();
+        std::thread::sleep(next.saturating_sub(started.elapsed()));
+    }
+    // the pointer rests: where it rests is what ends up on screen.
+    settle(&mut latest);
+    assert_eq!(latest.current().scope, Some(at(FRAMES - 1)));
+    // a change that makes the scene on its way worthless.
+    latest.ask(Scope::of(Arc::clone(&tracks)));
+    std::thread::sleep(Duration::from_millis(10));
+    let began = Instant::now();
+    latest.replace(at(0));
+    settle(&mut latest);
+    let replaced = began.elapsed();
+    // and every one of the three scenes has held everything.
+    for _ in 0..3 {
+        latest.replace(Scope::of(Arc::clone(&tracks)));
+        settle(&mut latest);
+        latest.replace(at(0));
+        settle(&mut latest);
+    }
+    let memory = resident().saturating_sub(before);
+    asks.sort_unstable();
+    frames.sort_unstable();
+    let p99 = |sorted: &[Duration]| sorted[sorted.len() * 99 / 100];
+    let (ask, frame, slowest) = (p99(&asks), p99(&frames), frames[frames.len() - 1]);
+    // results keep coming while the range moves, the thread that draws
+    // never waits for one, and a frame at 120 Hz is 8.3 ms.
+    assert!(taken >= 20, "{taken} scenes in {FRAMES} frames of a drag");
+    assert!(
+        ask < Duration::from_micros(500),
+        "asking and taking take {ask:?} of a frame"
+    );
+    assert!(
+        frame < Duration::from_millis(4) && slowest < FRAME,
+        "a frame of a drag takes {frame:?}, the slowest {slowest:?}"
+    );
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    format!(
+        "a drag of a tenth of the clock over {FRAMES} frames at 120 Hz, the worker computing: \
+         {taken} scenes shown; a frame (ask, take, draw at 1536 px) {:.2} ms at the 99th \
+         percentile and {:.2} ms at the worst, of which asking and taking {:.3} ms; a scene \
+         that replaces one on its way {:.1} ms; the worker and its three scenes add {} MiB",
+        ms(frame),
+        ms(slowest),
+        ms(ask),
+        ms(replaced),
+        memory >> 20,
+    )
+}
+
 fn at_the_limits() -> String {
     let (profile, finish) = largest_profile();
+    let profile = Arc::new(profile);
     let samples = SAMPLES_AT_THE_LIMITS;
     let all: Vec<_> = profile.track_ids().collect();
     let whole = Selection::new(&profile, &all, None).unwrap();
@@ -352,6 +457,7 @@ fn at_the_limits() -> String {
     let mut flame = Flame::of(&costs);
     let layout = started.elapsed();
     let stopping = stopping(&whole, &costs, &mut flame);
+    let dragging = dragging(&profile, &all);
     let (full_draw, full_bars) = draw_frame(&flame, 1536, 1);
     let (zoom_draw, zoom_bars) = draw_frame(&flame, 1536, 10);
     // a brush over a ten-thousandth of the recording. the least of a
@@ -416,7 +522,7 @@ fn at_the_limits() -> String {
          a ten-thousandth of the clock {:.3} ms; costs of {FRAMES} windows that hold \
          {in_windows} samples {:.2} ms, their coverage {:.2} ms\n\n\
          drawing lists at 1536 px, median of 20 frames: full {:.3} ms ({full_bars} bars), \
-         panning at 10x {:.3} ms ({zoom_bars} bars on average)\n\n{stopping}",
+         panning at 10x {:.3} ms ({zoom_bars} bars on average)\n\n{stopping}\n\n{dragging}",
         profile.path_count(),
         profile.symbols().len(),
         ms(finish),
