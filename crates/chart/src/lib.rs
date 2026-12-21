@@ -7,3 +7,4 @@
 
 pub mod axis;
 pub mod flame;
+pub mod latest;
