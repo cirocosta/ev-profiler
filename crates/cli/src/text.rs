@@ -595,11 +595,7 @@ pub fn groups(out: &mut String, list: &Groups<'_>, selected: &SelectionSummary<'
             weight(selected.unit, row.total),
             share(row.total, selected.weight),
             row.functions.to_string(),
-            if row.name.is_empty() {
-                "(unknown)".to_owned()
-            } else {
-                sanitize(row.name)
-            },
+            group_label(row.name),
         ]);
     }
     table.render(out);
@@ -808,8 +804,30 @@ pub fn points(grew: bool, size: u128, whole: u128) -> String {
 }
 
 /// what a reader of a table of totals has to know.
-pub const TOTALS_OVERLAP: &str =
-    "Total cost includes callees: one change shows in every function above it; rows do not add up.";
+pub fn totals_overlap(by: Option<GroupBy>) -> &'static str {
+    match by {
+        None => {
+            "Total cost includes callees: one change shows in every function above it; rows do not add up."
+        }
+        Some(_) => "Total cost counts a stack once per group it visits. Rows can overlap.",
+    }
+}
+
+pub fn grouping(by: Option<GroupBy>) -> &'static str {
+    match by {
+        None => "",
+        Some(GroupBy::Module) => " per module",
+        Some(GroupBy::File) => " per file",
+    }
+}
+
+fn group_label(name: &str) -> String {
+    match name {
+        "" => "(unknown)".to_owned(),
+        _ if name == "(unknown)" || name.starts_with('"') => format!("{:?}", sanitize(name)),
+        _ => sanitize(name),
+    }
+}
 
 /// Whether a comparison has to warn that share and weight tell
 /// different things: the two selections differ in weight by more than
@@ -817,6 +835,33 @@ pub const TOTALS_OVERLAP: &str =
 /// to warn about.
 pub fn differ_in_weight(before: u64, after: u64) -> bool {
     before != 0 && after != 0 && before.abs_diff(after) > before.max(after) / 10
+}
+
+pub fn group_noun(by: GroupBy) -> &'static str {
+    match by {
+        GroupBy::Module => "module",
+        GroupBy::File => "file",
+    }
+}
+
+pub fn unknown_note(diff: &Diff<'_>, unit: Unit, before: u64, after: u64) -> Option<String> {
+    let group = group_noun(diff.by?);
+    let unknown = diff.unknown?;
+    let describe = |value, whole| format!("{} ({})", weight(unit, value), share(value, whole));
+    let mut note = format!(
+        "Unknown {group} at the leaf: {} before, {} after.",
+        describe(unknown.before.own, before),
+        describe(unknown.after.own, after)
+    );
+    if diff.cost == DiffCost::Total {
+        let _ = write!(
+            note,
+            " Anywhere on the stack: {} before, {} after.",
+            describe(unknown.before.total, before),
+            describe(unknown.after.total, after)
+        );
+    }
+    Some(note)
 }
 
 /// What a comparison cannot know about locations without a function
@@ -870,16 +915,20 @@ pub fn diff(
         DiffSort::Share => "share",
         DiffSort::Weight => "weight",
     };
+    if let Some(note) = unknown_note(diff, unit, whole_b, whole_a) {
+        let _ = writeln!(out, "\n{note}");
+    }
     for note in address_notes(diff) {
         let _ = writeln!(out, "\n{note}");
     }
     if diff.cost == DiffCost::Total {
-        let _ = writeln!(out, "\n{TOTALS_OVERLAP}");
+        let _ = writeln!(out, "\n{}", totals_overlap(diff.by));
     }
     let _ = writeln!(
         out,
-        "\nChange in {} cost, by {measure} ({} of {} changed; {} unchanged)",
+        "\nChange in {} cost{}, by {measure} ({} of {} changed; {} unchanged)",
         diff.cost.name(),
+        grouping(diff.by),
         diff.rows.len(),
         diff.changed,
         diff.unchanged
@@ -889,7 +938,13 @@ pub fn diff(
     }
     let mut table = Table::new(
         &[true; 4],
-        &["before", "after", "change", "share", "function"],
+        &[
+            "before",
+            "after",
+            "change",
+            "share",
+            diff.by.map_or("function", group_noun),
+        ],
     );
     for row in &diff.rows {
         let (b, a) = (diff.cost.of(row.before), diff.cost.of(row.after));
@@ -904,7 +959,9 @@ pub fn diff(
             let ShareChange { grew, size } = share_change(b, whole_b, a, whole_a);
             points(grew, size, u128::from(whole_b) * u128::from(whole_a))
         };
-        let mut name = if row.module.is_empty() {
+        let mut name = if diff.by.is_some() {
+            group_label(row.name)
+        } else if row.module.is_empty() {
             sanitize(row.name)
         } else {
             format!("{}  {}", sanitize(row.name), sanitize(row.module))

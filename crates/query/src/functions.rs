@@ -87,12 +87,21 @@ pub fn functions<'a>(
     }
 }
 
-/// What `top --by` adds functions up by.
+/// The key for grouping functions in a listing or comparison.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum GroupBy {
     Module,
     File,
+}
+
+impl GroupBy {
+    pub(crate) fn key(self, symbol: &Symbol) -> &str {
+        match self {
+            Self::Module => &symbol.module,
+            Self::File => &symbol.file,
+        }
+    }
 }
 
 /// What `top --by` answers in place of functions: one row per module
@@ -127,20 +136,14 @@ pub fn groups<'a>(
     sort: Sort,
     limit: RowLimit,
 ) -> Groups<'a> {
-    let key = |symbol: &'a Symbol| -> &'a str {
-        match by {
-            GroupBy::Module => &symbol.module,
-            GroupBy::File => &symbol.file,
-        }
-    };
     let mut names: Vec<&str> = Vec::new();
     let mut numbers: HashMap<&str, u32> = HashMap::new();
     let group_of: Vec<u32> = profile
         .symbols()
         .iter()
         .map(|symbol| {
-            *numbers.entry(key(symbol)).or_insert_with(|| {
-                names.push(key(symbol));
+            *numbers.entry(by.key(symbol)).or_insert_with(|| {
+                names.push(by.key(symbol));
                 u32::try_from(names.len() - 1).expect("the symbol limit fits u32")
             })
         })

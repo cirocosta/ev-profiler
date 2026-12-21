@@ -196,17 +196,18 @@ row they stand beside the costs, not in an object of their own.
 | `stacks` | `count`, the call paths with a cost of their own; `rows`, each `own`, `frames` (functions, the leaf first) and `omitted` |
 | `spans` | `names`, each `name`, `tracks`, `occurrences`, `time_ns`, `shortest_ns`, `longest_ns`; `total`, how many names there are |
 | `occurrences` | `rows`, each `number`, `track`, `range_ns` (`[start, end]` on the recording clock), `label` (string or null), `samples`, `weight`; `total`, how many chosen occurrences there are |
-| `diff` | `sort` (`share` or `weight`); `cost` (`own` or `total`); `aliases`, an array of `[OLD, NEW]`; `changed`, the functions whose cost changed in the measure of `sort`, and `unchanged`, the others; `raw_addresses` and `other_builds`, counts that are absent when zero (below); `rows`, each `name`, `module`, `before` and `after` (each `own` and `total`), `status` (`changed`, `new` or `gone`), and `address` (`absolute` or `build_offset`) when the name was made from an address |
+| `diff` | `sort` (`share` or `weight`); `cost` (`own` or `total`); `aliases`, an array of `[OLD, NEW]`; optional `by` (`module` or `file`), optional `unknown` (costs without the grouping key), `changed`, the functions or groups whose cost changed in the measure of `sort`, and `unchanged`, the others; `raw_addresses` and `other_builds`, counts that are absent when zero (below); `rows`, each `name`, `module`, `before` and `after` (each `own` and `total`), `status` (`changed`, `new` or `gone`), and `address` (`absolute` or `build_offset`) when the name was made from an address |
 
 The rows of `tree` and `callers` are in depth-first order: the parent of
 a row is the nearest row above it with a smaller `depth`. The selection
 itself, `(all)` in the text, is not a row of `tree`. A row of `callers`
 has in `weight` the own cost of the starting function that was observed
 under that chain. In `occurrences`, `samples` and `weight` are what the
-selected tracks hold of the occurrence, before the filter. In `diff`,
-`module` is the module after `--alias`, and a row has both costs of both
-sides whatever `--cost` says; `sort`, `changed`, `unchanged` and the
-order of the rows are about the cost named by `cost`.
+selected tracks hold of the occurrence, before the filter. In `diff`, a row
+has both costs of both sides whatever `--cost` says. The order of the
+rows, `changed` and `unchanged` refer to the cost named by `cost`.
+By default `diff` compares functions, omits `by` and `unknown`, and
+uses the module after `--alias` in `module`.
 
 ```
 $ ev-profiler diff mutex.pprof block.pprof --limit 1 --cost total --json
@@ -233,6 +234,42 @@ $ ev-profiler diff mutex.pprof block.pprof --limit 1 --cost total --json
 ...
 ```
 
+With `--by`, `diff.by` identifies the grouping key. The row's `name` is
+the module after aliases or the recorded file path. An empty `name`
+means the key is unknown. The row's `module` is always empty. A stack
+contributes to each group's `total` once. Grouped comparisons omit
+`raw_addresses` and the row's `address`.
+
+If either selection has a frame without the key, `diff.unknown` gives
+the costs of that group even when its row is unchanged or beyond the
+limit. Both `before` and `after` hold `own` and `total`, as in a row.
+
+```
+$ ev-profiler diff mutex.pprof block.pprof --by file --limit 1 --json
+...
+  "diff": {
+    "by": "file",
+    "sort": "share",
+    "cost": "own",
+    "aliases": [],
+    "changed": 4,
+    "unchanged": 8,
+    "rows": [
+      {
+        "name": "sync/mutex.go",
+        "module": "",
+        "before": {
+          "own": 38324111,
+          "total": 38324111
+        },
+        "after": {
+          "own": 38254885,
+          "total": 38254885
+        },
+        "status": "changed"
+...
+```
+
 ## What was left out
 
 `--limit`, `--min` and `--depth` cut rows, and each answer says how much
@@ -242,7 +279,7 @@ it cut. `--limit 0` asks for every row.
 | --- | --- |
 | `functions`, `groups`, `stacks` | `count` is the number of rows there are; `rows` holds the first of them |
 | `spans`, `occurrences` | `total` is the number of rows there are |
-| `diff` | `changed` is the number of rows there are; `unchanged` functions are never rows |
+| `diff` | `changed` is the number of rows there are; `unchanged` functions or groups are never rows |
 | `tree`, `callers` | `omitted` in each row is `{"count", "weight"}`: its children that are not rows and the sum of their totals (in `callers`, of their weights). `omitted` beside `rows` is the same for the outermost level |
 | a row of `stacks` | `omitted` is an integer: the frames further out than `--depth` |
 
@@ -257,7 +294,7 @@ of a percent, and a reader that wants the same digits does the same.
 The `own` costs of all functions add up to `selection.weight`. Totals
 include callees, so they overlap and do not add up.
 
-For pprof comparisons, `diff.raw_addresses` counts the distinct absolute
+For pprof function comparisons, `diff.raw_addresses` counts the distinct absolute
 address groups across the two selections, including unchanged and omitted
 groups. It is absent when zero. Rows for these groups have
 `"address": "absolute"`. A function literally named `0x42` has no such

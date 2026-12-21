@@ -206,7 +206,7 @@ treatment, and `report` writes these characters as escapes. Only
 | `--json` | all but `folded`, `report`, `help` | print [the machine form](json.md) | text |
 | `--limit N` | all that read, but `folded` | at most N rows; `0` is no limit | 20; `tree`, `callers` 60; `spans` 40; `stacks`, `report` 10 |
 | `--sort KEY` | `top` | `own`, `total` or `name` | `own` |
-| `--by KEY` | `top` | add up by `function`, `module` or `file` | `function` |
+| `--by KEY` | `top`, `diff`, two-file `report` | add up by `function`, `module` or `file` | `function` |
 | `--min PERCENT` | `tree`, `callers` | leave out rows below this share of the selection; 0 to 100, at most 4 decimals | `1` |
 | `--depth N` | `tree`, `callers`, `stacks` | at most N levels, from 1 | 64; `callers` 8; `stacks` 12 |
 | `--function TEXT` | `callers` | start at functions whose name contains TEXT | all with own cost |
@@ -312,6 +312,34 @@ matches itself. `--alias OLD=NEW` reads module OLD of BEFORE as NEW, for
 a module whose name changed. It may be repeated, and an OLD that no
 function of the BEFORE selection is in fails.
 
+When most functions are stripped or move between runs, compare their
+modules instead. For example, two Linux recordings of the same workload
+may have different names for its generated code.
+
+```
+ev-profiler diff before.perf after.perf --by module --track all --alias perf-32320.map=perf-32487.map
+ev-profiler report before.pprof after.pprof --by file --cost total
+```
+
+Use an alias only after identifying the corresponding module. It applies
+before grouping, so two old modules can become one. A stack contributes
+once to each group's total even when several frames match. Equal module
+names or source file paths can cover different code. File matching uses
+the entire recorded file field and does not accept module aliases.
+
+Grouped JSON includes `diff.by`. Each row uses `name` for the key, empty
+when unknown, and leaves `module` empty. Groups compare labels, so no
+function addresses enter the match. A two-file report keeps the separate
+function tables for context.
+
+If a frame lacks the grouping key, the comparison shows how much
+weight has an unknown file or module at the leaf. With `--cost total`
+it also shows the weight of stacks with a missing name anywhere.
+JSON records both costs under `diff.unknown.before` and
+`diff.unknown.after`. These figures include unchanged groups and
+groups outside the row limit. Missing names can hide changes between
+files or modules.
+
 For unnamed pprof frames, `diff` matches the recorded build ID, file
 offset and module when all are available. An alias still renames only
 the module. Named functions match across builds as before.
@@ -370,7 +398,7 @@ compares, and the shares print as `-`.
 
 `report` writes Markdown to standard output. It takes the options that
 read and select, and `--limit`; with two files also `--sort`, `--cost`,
-`--alias` and the `--before-` options. Text from a recording is written
+`--by`, `--alias` and the `--before-` options. Text from a recording is written
 as inline code with its backticks, bars, backslashes and control
 characters escaped.
 

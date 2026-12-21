@@ -1,6 +1,6 @@
-//! Two selections compared function by function.
+//! Compare selections by function, module or file.
 
-use super::RowLimit;
+use super::{GroupBy, RowLimit};
 use evp_analysis::{Cost, Costs, Selection};
 use evp_model::{SymbolOrigin, Unit};
 use serde::Serialize;
@@ -59,6 +59,8 @@ pub enum DiffError {
     Events { before: String, after: String },
     /// no function of the first selection is in this module.
     NoModule(String),
+    /// file keys never use module names.
+    FileAlias,
     /// a selection that holds nothing has no shares to order by.
     Empty(EmptySide),
 }
@@ -82,6 +84,7 @@ impl fmt::Display for DiffError {
                 f,
                 "the selections count different events: {before} before, {after} after"
             ),
+            Self::FileAlias => f.write_str("--alias cannot be used with --by file"),
             Self::NoModule(module) => write!(f, "no function is in module {module}"),
             Self::Empty(side) => {
                 f.write_str(match side {
@@ -101,12 +104,15 @@ impl std::error::Error for DiffError {}
 /// own summaries, so a reader can compute every share exactly.
 #[derive(Clone, Debug, Serialize)]
 pub struct Diff<'a> {
+    /// absent for the default function comparison.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<GroupBy>,
     pub sort: DiffSort,
     /// the cost that `sort`, `changed` and the order of the
     /// rows are about.
     pub cost: DiffCost,
     pub aliases: &'a [(String, String)],
-    /// functions whose `cost` changed in the measure of `sort`, shown
+    /// groups whose `cost` changed in the measure of `sort`, shown
     /// or not.
     pub changed: usize,
     pub unchanged: usize,
@@ -120,7 +126,20 @@ pub struct Diff<'a> {
     /// not code that came or went. Counted as `raw_addresses` is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub other_builds: Option<std::num::NonZeroUsize>,
+    /// cost without a module or file, even if unchanged or outside the limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unknown: Option<UnknownCosts>,
     pub rows: Vec<DiffRow<'a>>,
+}
+
+/// own counts leaves without a name for the grouping key. total counts
+/// stacks that visit at least one such frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct UnknownCosts {
+    #[serde(serialize_with = "super::ser::cost")]
+    pub before: Cost,
+    #[serde(serialize_with = "super::ser::cost")]
+    pub after: Cost,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -135,6 +154,7 @@ pub enum Status {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct DiffRow<'a> {
+    /// function name or group key. an empty group key means unknown.
     pub name: &'a str,
     pub module: &'a str,
     #[serde(
@@ -274,17 +294,47 @@ pub fn diff<'a>(
     cost: DiffCost,
     limit: RowLimit,
 ) -> Result<Diff<'a>, DiffError> {
+    diff_by(before, after, aliases, sort, cost, limit, None)
+}
+
+fn group_key<'a>(
+    symbol: &'a evp_model::Symbol,
+    by: Option<GroupBy>,
+    rename: &mut dyn FnMut(&'a str) -> &'a str,
+) -> (&'a str, &'a str, SymbolOrigin) {
+    match by {
+        None => (&symbol.name, rename(&symbol.module), symbol.origin),
+        Some(GroupBy::Module) => (rename(&symbol.module), "", SymbolOrigin::Named),
+        Some(GroupBy::File) => (&symbol.file, "", SymbolOrigin::Named),
+    }
+}
+
+/// As [`diff`], optionally combining functions by the same key as
+/// [`super::groups`]. A stack contributes once to a group's total even
+/// when several of its frames belong to the group.
+pub fn diff_by<'a>(
+    before: Side<'a>,
+    after: Side<'a>,
+    aliases: &'a [(String, String)],
+    sort: DiffSort,
+    cost: DiffCost,
+    limit: RowLimit,
+    by: Option<GroupBy>,
+) -> Result<Diff<'a>, DiffError> {
+    if by == Some(GroupBy::File) && !aliases.is_empty() {
+        return Err(DiffError::FileAlias);
+    }
     let (whole_b, whole_a) = comparable(before, after, sort)?;
     // a function is a name and a module. a name that the reader made
     // from an address never matches a function of that name.
     let mut keys = HashMap::new();
     let mut names = Vec::new();
-    let mut group = |side: Side<'a>, rename: &dyn Fn(&'a str) -> &'a str| {
+    let mut group = |side: Side<'a>, rename: &mut dyn FnMut(&'a str) -> &'a str| {
         let profile = side.selection.profile();
         let mut group_of = vec![u32::MAX; profile.symbols().len()];
         for &id in side.costs.functions() {
             let symbol = profile.symbol(id);
-            let key = (&*symbol.name, rename(&symbol.module), symbol.origin);
+            let key = group_key(symbol, by, rename);
             group_of[id.index()] = *keys.entry(key).or_insert_with(|| {
                 names.push(key);
                 u32::try_from(names.len() - 1).expect("fewer functions than the symbol limit")
@@ -295,23 +345,20 @@ pub fn diff<'a>(
     // an alias reads a module of the first side under another name,
     // for matching only. one that no function uses is a mistake.
     let mut used = vec![false; aliases.len()];
-    let groups_b = {
-        let used = std::cell::RefCell::new(&mut used);
-        group(
-            before,
-            &|module| match aliases.iter().position(|(old, _)| old == module) {
-                Some(i) => {
-                    used.borrow_mut()[i] = true;
-                    &aliases[i].1
-                }
-                None => module,
-            },
-        )
-    };
+    let groups_b = group(before, &mut |module| match aliases
+        .iter()
+        .position(|(old, _)| old == module)
+    {
+        Some(i) => {
+            used[i] = true;
+            &aliases[i].1
+        }
+        None => module,
+    });
     if let Some(i) = used.iter().position(|used| !used) {
         return Err(DiffError::NoModule(aliases[i].0.clone()));
     }
-    let groups_a = group(after, &|module| module);
+    let groups_a = group(after, &mut |module| module);
     let costs_b = before
         .costs
         .by_group(before.selection.profile(), &groups_b, names.len());
@@ -321,10 +368,17 @@ pub fn diff<'a>(
     // the size of each change, in the cost and the measure that were
     // asked for. a function that did not change is not a row.
     let mut rows: Vec<(u128, DiffRow<'a>)> = Vec::new();
+    let mut unknown = None;
     let mut raw_addresses = 0;
     for (i, &(name, module, origin)) in names.iter().enumerate() {
         raw_addresses += usize::from(origin == SymbolOrigin::Absolute);
         let (b, a) = (costs_b[i], costs_a[i]);
+        if by.is_some() && name.is_empty() {
+            unknown = Some(UnknownCosts {
+                before: b,
+                after: a,
+            });
+        }
         let (compared_b, compared_a) = (cost.of(b), cost.of(a));
         let size = match sort {
             DiffSort::Share => share_change(compared_b, whole_b, compared_a, whole_a).size,
@@ -356,11 +410,13 @@ pub fn diff<'a>(
     let changed = rows.len();
     let other_builds = other_builds(&names, &costs_b, &costs_a);
     Ok(Diff {
+        by,
         sort,
         cost,
         aliases,
         changed,
         unchanged: names.len() - changed,
+        unknown,
         raw_addresses: std::num::NonZeroUsize::new(raw_addresses),
         other_builds: std::num::NonZeroUsize::new(other_builds),
         rows: rows

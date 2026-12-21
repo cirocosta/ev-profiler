@@ -200,8 +200,7 @@ impl Opt {
             Self::Spans | Self::Anchor => reads && command != Diff,
             Self::Json => !matches!(command, Folded | Report | Help),
             Self::Limit => reads && command != Folded,
-            Self::Sort => matches!(command, Top | Diff | Report),
-            Self::By => command == Top,
+            Self::Sort | Self::By => matches!(command, Top | Diff | Report),
             Self::Min => matches!(command, Tree | Callers),
             Self::Depth => matches!(command, Tree | Callers | Stacks),
             Self::Function => command == Callers,
@@ -221,6 +220,7 @@ impl Opt {
             | Self::BeforeRange
             | Self::Alias
             | Self::Sort
+            | Self::By
             | Self::Cost => Some(2),
             Self::Spans | Self::Anchor => Some(1),
             _ => None,
@@ -385,9 +385,9 @@ Output:
                          spans 40; stacks, report 10)
   --sort KEY             top: own, total, name (own).
                          diff, report of two files: share, weight (share)
-  --cost KEY             diff, report of two files: compare the own cost of
-                         each function, or its total with what it calls (own)
-  --by KEY               top: add up by function, module or file (function)
+  --cost KEY             diff, report of two files: own or total cost (own)
+  --by KEY               top, diff, report of two files: group by function,
+                         module or file (function)
   --min PERCENT          tree, callers: leave out rows below this share (1)
   --depth N              tree, callers, stacks: at most N levels (64, 8, 12)
   --function TEXT        callers: start at functions whose name contains TEXT
@@ -396,7 +396,8 @@ Comparing:
   --before-track LIST    tracks of BEFORE, where they differ from --track
   --before-run N         the run of BEFORE, where it differs from --run
   --before-range A..B    range of BEFORE, where it differs from --range
-  --alias OLD=NEW        read module OLD of BEFORE as NEW; may be repeated
+  --alias OLD=NEW        read module OLD of BEFORE as NEW. repeatable.
+                         unavailable with --by file
 
   -h, --help             this text
   --version              the version
@@ -652,6 +653,9 @@ impl Args {
                 (_, 0) => format!("{} needs a file", command.name()),
                 (_, _) => format!("{} takes one file", command.name()),
             });
+        }
+        if self.by == Some(GroupBy::File) && !self.aliases.is_empty() {
+            return usage(evp_query::DiffError::FileAlias.to_string());
         }
         // the file of the spans is a file too.
         let stdin = |file: &&PathBuf| file.as_os_str() == "-";
@@ -981,6 +985,14 @@ mod tests {
                 "--by takes function, module or file: crate",
             ),
             ("tree x --by module", "tree does not take --by"),
+            (
+                "report x --by file",
+                "report with one file does not take --by",
+            ),
+            (
+                "diff a b --alias a=b --by file",
+                "--alias cannot be used with --by file",
+            ),
             ("top x --limit 1 --limit=2", "--limit is given twice"),
             ("top x --min 1", "top does not take --min"),
             ("folded x --json", "folded does not take --json"),
