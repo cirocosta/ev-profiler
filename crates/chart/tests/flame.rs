@@ -291,6 +291,47 @@ fn an_empty_layout_answers_everything() {
 }
 
 #[test]
+fn a_layout_that_is_stopped_is_an_empty_one() {
+    // a tree of 30,000 paths: wide rows and narrow ones, several
+    // thousand bars each.
+    let mut fixture = Fixture::aggregate();
+    for i in 0..30_000u32 {
+        let frames = format!("main > a{} > b{} > c{i}", i % 7, i % 4000);
+        fixture.sample(&frames, u64::from(i % 5) + 1);
+    }
+    let profile = fixture.builder.finish().unwrap();
+    let costs = Costs::of(&Selection::track(&profile, fixture.track));
+    let whole = Flame::of(&costs);
+    let all = |flame: &Flame| -> Vec<Bar> {
+        (0..flame.rows())
+            .flat_map(|row| flame.row(row).to_vec())
+            .collect()
+    };
+    let mut flame = Flame::default();
+    // stop at the first time of asking, at the second, and so on.
+    let mut stops = 0;
+    loop {
+        let asked = std::cell::Cell::new(0);
+        let built = flame.rebuild_unless(&costs, || {
+            asked.set(asked.get() + 1);
+            asked.get() > stops
+        });
+        if built {
+            break;
+        }
+        assert_eq!((flame.total(), flame.rows(), flame.first_row()), (0, 0, 0));
+        assert_eq!(
+            flame.locate(&profile, costs.children(PathId::ROOT)[0]),
+            None
+        );
+        stops += 1;
+    }
+    assert!(stops >= 4, "{stops}");
+    assert_eq!(flame.total(), whole.total());
+    assert_eq!(all(&flame), all(&whole));
+}
+
+#[test]
 fn costs_that_were_never_built_lay_out_as_nothing() {
     let flame = Flame::of(&Costs::default());
     assert_eq!(flame.rows(), 0);

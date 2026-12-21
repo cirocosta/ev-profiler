@@ -48,6 +48,10 @@ const LONG_ROW: usize = 8192;
 // below this density a direct search was faster when zooming.
 const BARS_PER_PIXEL: usize = 48;
 
+// how many bars get their children between two times of asking
+// whether a layout is stopped.
+const STRIDE: usize = 4096;
+
 #[derive(Debug)]
 struct Row {
     bars: Range<usize>,
@@ -73,6 +77,13 @@ impl Flame {
     /// Lay out again for other costs, keeping the allocations. The work
     /// follows the number of paths that have a cost.
     pub fn rebuild(&mut self, costs: &Costs) {
+        self.rebuild_unless(costs, || false);
+    }
+
+    /// [`Flame::rebuild`], given up when `stopped` says so, which is
+    /// asked once for every few thousand bars. Gives whether the layout
+    /// was made. When it was not, the layout is an empty one.
+    pub fn rebuild_unless(&mut self, costs: &Costs, stopped: impl Fn() -> bool) -> bool {
         self.total = costs.total();
         self.bars.clear();
         self.rows.clear();
@@ -84,12 +95,25 @@ impl Flame {
         while first < self.bars.len() {
             let last = self.bars.len();
             self.finish_row(first);
-            for i in first..last {
-                let Bar { path, offset, .. } = self.bars[i];
-                self.place(costs, path, offset);
+            let mut from = first;
+            while from < last {
+                if stopped() {
+                    self.total = 0;
+                    self.bars.clear();
+                    self.rows.clear();
+                    self.ends.clear();
+                    return false;
+                }
+                let to = last.min(from + STRIDE);
+                for i in from..to {
+                    let Bar { path, offset, .. } = self.bars[i];
+                    self.place(costs, path, offset);
+                }
+                from = to;
             }
             first = last;
         }
+        true
     }
 
     fn finish_row(&mut self, first: usize) {
