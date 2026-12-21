@@ -368,10 +368,16 @@ fn mapped_addresses_use_exact_build_ids_and_checked_file_offsets() {
         b"abc def",
         b"abc\n",
         b"abc\xff",
-        &[b'x'; 257],
+        &[b'x'; 97],
     ] {
         assert_eq!(mapped(10, 20, 16, 10, bad), "0xa");
     }
+    // the longest id that is kept.
+    let longest = "x".repeat(96);
+    assert_eq!(
+        mapped(10, 20, 16, 10, longest.as_bytes()),
+        format!("+0x10 (build {longest})")
+    );
 }
 
 #[test]

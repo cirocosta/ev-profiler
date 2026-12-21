@@ -836,6 +836,70 @@ fn diff_counts_address_groups_before_limits_and_keeps_literal_names_apart() {
 }
 
 #[test]
+fn diff_says_how_many_offsets_are_in_a_build_that_the_other_side_lacks() {
+    // one sample of weight 1 for each (module, name), all offsets in a build.
+    let recording = |frames: &[(&str, &str)]| {
+        let mut b = Builder::new("test");
+        let t = b.track(track("t", Kind::Aggregate, Unit::Samples)).unwrap();
+        for &(module, name) in frames {
+            let symbol = b
+                .symbol(SymbolRef {
+                    origin: evp_model::SymbolOrigin::BuildOffset,
+                    ..SymbolRef::new(name).module(module)
+                })
+                .unwrap();
+            let path = b.path(&[symbol]).unwrap();
+            b.add(t, 1, path).unwrap();
+        }
+        b.finish().unwrap()
+    };
+    let other_builds = |before: &[(&str, &str)], after: &[(&str, &str)], aliases: &[_]| {
+        let (before, after) = (recording(before), recording(after));
+        let pb = pick(&before, &Pick::default()).unwrap();
+        let pa = pick(&after, &Pick::default()).unwrap();
+        let (cb, ca) = (Costs::of(&pb.selection), Costs::of(&pa.selection));
+        let out = diff(
+            side(&pb, &cb),
+            side(&pa, &ca),
+            aliases,
+            DiffSort::Weight,
+            DiffCost::Own,
+            // counted whatever the limit shows.
+            RowLimit::new(1),
+        )
+        .unwrap();
+        out.other_builds.map(std::num::NonZeroUsize::get)
+    };
+    let old = [
+        ("lib", "+0x10 (build aaa)"),
+        ("lib", "+0x20 (build aaa)"),
+        ("app", "+0x10 (build ccc)"),
+    ];
+    // the library is another build on the other side: its two offsets
+    // here and its two there say nothing about each other.
+    let rebuilt = [
+        ("lib", "+0x10 (build bbb)"),
+        ("lib", "+0x30 (build bbb)"),
+        ("app", "+0x10 (build ccc)"),
+    ];
+    assert_eq!(other_builds(&old, &rebuilt, &[]), Some(4));
+    // one build on both sides: an offset on one side alone is a
+    // location that was sampled on one side alone.
+    let same = [("lib", "+0x10 (build aaa)"), ("app", "+0x10 (build ccc)")];
+    assert_eq!(other_builds(&old, &same, &[]), None);
+    // a module that one side does not have at all is not another build.
+    assert_eq!(
+        other_builds(&old, &[("app", "+0x10 (build ccc)")], &[]),
+        None
+    );
+    // an alias makes two names one module, and then the builds differ.
+    let renamed = [("lib2", "+0x10 (build bbb)"), ("app", "+0x10 (build ccc)")];
+    assert_eq!(other_builds(&old, &renamed, &[]), None);
+    let aliases = [("lib".into(), "lib2".into())];
+    assert_eq!(other_builds(&old, &renamed, &aliases), Some(3));
+}
+
+#[test]
 fn diff_lines_do_not_split_a_function_and_an_alias_joins_modules() {
     // one function seen at two lines, and once under itself.
     let mut b = Builder::new("test");

@@ -3,7 +3,7 @@
 //! computes nothing itself.
 
 use crate::text::{
-    TOTALS_OVERLAP, address_note, caveats, count, differ_in_weight, narrowed, places, points,
+    TOTALS_OVERLAP, address_notes, caveats, count, differ_in_weight, narrowed, places, points,
     record_noun, share, time, weight,
 };
 use evp_model::{SymbolOrigin, Unit};
@@ -305,7 +305,7 @@ fn changes(out: &mut String, diff: &Diff<'_>, change: &Change) {
             weight(change.unit, whole_a)
         );
     }
-    if let Some(note) = address_note(diff) {
+    for note in address_notes(diff) {
         let _ = write!(out, "{note}\n\n");
     }
     if cost == DiffCost::Total {
@@ -397,7 +397,11 @@ pub fn comparison(before: &Part<'_>, after: &Part<'_>, diff: &Diff<'_>) -> Strin
             );
         }
     } else if diff.raw_addresses.is_some() {
-        let _ = writeln!(out, "No recorded group changed in {} cost.", cost.name());
+        let _ = writeln!(
+            out,
+            "No function or address changed in {} cost.",
+            cost.name()
+        );
     } else {
         let _ = writeln!(out, "No function changed in {} cost.", cost.name());
     }

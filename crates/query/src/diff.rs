@@ -114,6 +114,12 @@ pub struct Diff<'a> {
     /// unchanged groups and those beyond the row limit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_addresses: Option<std::num::NonZeroUsize>,
+    /// the groups that are an offset in a build of their module which
+    /// the other selection has no sample in, while it has samples in
+    /// another build of that module. Such a group has no match: it is
+    /// not code that came or went. Counted as `raw_addresses` is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub other_builds: Option<std::num::NonZeroUsize>,
     pub rows: Vec<DiffRow<'a>>,
 }
 
@@ -157,6 +163,45 @@ fn address<S: serde::Serializer>(origin: &SymbolOrigin, to: S) -> Result<S::Ok, 
         SymbolOrigin::Absolute => to.serialize_str("absolute"),
         SymbolOrigin::BuildOffset => to.serialize_str("build_offset"),
     }
+}
+
+/// The build in the name of an offset, as the pprof reader writes it:
+/// `+0x197be1 (build 3f2a9c1e)`.
+fn build_of(name: &str) -> Option<&str> {
+    name.strip_suffix(')')?
+        .rsplit_once(" (build ")
+        .map(|(_, build)| build)
+}
+
+/// How many groups are offsets in a build that the other side has no
+/// cost in, of a module that the other side has in another build.
+fn other_builds(names: &[(&str, &str, SymbolOrigin)], before: &[Cost], after: &[Cost]) -> usize {
+    // which sides have a cost in each module, and in each build of it.
+    let mut modules = HashMap::<&str, [bool; 2]>::new();
+    let mut builds = HashMap::<(&str, &str), [bool; 2]>::new();
+    let offsets = || {
+        names
+            .iter()
+            .enumerate()
+            .filter(|(_, group)| group.2 == SymbolOrigin::BuildOffset)
+            .filter_map(|(i, &(name, module, _))| {
+                let sides = [before[i].total != 0, after[i].total != 0];
+                Some((module, build_of(name)?, sides))
+            })
+    };
+    for (module, build, [b, a]) in offsets() {
+        let seen = modules.entry(module).or_default();
+        *seen = [seen[0] | b, seen[1] | a];
+        let seen = builds.entry((module, build)).or_default();
+        *seen = [seen[0] | b, seen[1] | a];
+    }
+    offsets()
+        .filter(|&(module, build, _)| {
+            let (module, build) = (modules[module], builds[&(module, build)]);
+            // the build is on one side, and the module on both.
+            build != [true, true] && module == [true, true]
+        })
+        .count()
 }
 
 /// One side of a comparison.
@@ -230,7 +275,8 @@ pub fn diff<'a>(
     limit: RowLimit,
 ) -> Result<Diff<'a>, DiffError> {
     let (whole_b, whole_a) = comparable(before, after, sort)?;
-    // a synthesized label never matches a literal function name.
+    // a function is a name and a module. a name that the reader made
+    // from an address never matches a function of that name.
     let mut keys = HashMap::new();
     let mut names = Vec::new();
     let mut group = |side: Side<'a>, rename: &dyn Fn(&'a str) -> &'a str| {
@@ -308,6 +354,7 @@ pub fn diff<'a>(
     }
     rows.sort_unstable_by_key(|&(size, row)| (Reverse(size), row.name, row.module, row.origin));
     let changed = rows.len();
+    let other_builds = other_builds(&names, &costs_b, &costs_a);
     Ok(Diff {
         sort,
         cost,
@@ -315,6 +362,7 @@ pub fn diff<'a>(
         changed,
         unchanged: names.len() - changed,
         raw_addresses: std::num::NonZeroUsize::new(raw_addresses),
+        other_builds: std::num::NonZeroUsize::new(other_builds),
         rows: rows
             .into_iter()
             .take(limit.rows())

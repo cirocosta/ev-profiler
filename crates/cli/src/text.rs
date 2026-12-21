@@ -819,17 +819,31 @@ pub fn differ_in_weight(before: u64, after: u64) -> bool {
     before != 0 && after != 0 && before.abs_diff(after) > before.max(after) / 10
 }
 
-pub fn address_note(diff: &Diff<'_>) -> Option<String> {
-    let n = diff.raw_addresses?.get();
-    let groups = if n == 1 {
-        "1 group uses an absolute address".to_owned()
-    } else {
-        format!("{n} groups use absolute addresses")
-    };
-    Some(format!(
-        "{groups}. Relocation can split one location into new and gone rows. \
-         Reusing an address can hide a change."
-    ))
+/// What a comparison cannot know about locations without a function
+/// name, one note for each kind, in the order they are printed.
+pub fn address_notes(diff: &Diff<'_>) -> Vec<String> {
+    let mut notes = Vec::new();
+    if let Some(n) = diff.raw_addresses {
+        let locations = match n.get() {
+            1 => "1 location is an absolute address".to_owned(),
+            n => format!("{n} locations are absolute addresses"),
+        };
+        notes.push(format!(
+            "{locations}. Relocation can split one location into new and gone rows. \
+             Reusing an address can hide a change."
+        ));
+    }
+    if let Some(n) = diff.other_builds {
+        let locations = match n.get() {
+            1 => "1 location is an offset in a build".to_owned(),
+            n => format!("{n} locations are offsets in a build"),
+        };
+        notes.push(format!(
+            "{locations} that the other recording does not hold. Nothing there matches \
+             them: new and gone say that the build changed, not that the code did."
+        ));
+    }
+    notes
 }
 
 /// The table of what changed between two selections, in own or in
@@ -856,7 +870,7 @@ pub fn diff(
         DiffSort::Share => "share",
         DiffSort::Weight => "weight",
     };
-    if let Some(note) = address_note(diff) {
+    for note in address_notes(diff) {
         let _ = writeln!(out, "\n{note}");
     }
     if diff.cost == DiffCost::Total {

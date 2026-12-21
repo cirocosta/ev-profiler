@@ -196,7 +196,7 @@ row they stand beside the costs, not in an object of their own.
 | `stacks` | `count`, the call paths with a cost of their own; `rows`, each `own`, `frames` (functions, the leaf first) and `omitted` |
 | `spans` | `names`, each `name`, `tracks`, `occurrences`, `time_ns`, `shortest_ns`, `longest_ns`; `total`, how many names there are |
 | `occurrences` | `rows`, each `number`, `track`, `range_ns` (`[start, end]` on the recording clock), `label` (string or null), `samples`, `weight`; `total`, how many chosen occurrences there are |
-| `diff` | `sort` (`share` or `weight`); `cost` (`own` or `total`); `aliases`, an array of `[OLD, NEW]`; `changed`, the functions whose cost changed in the measure of `sort`, and `unchanged`, the others; `rows`, each `name`, `module`, `before` and `after` (each `own` and `total`), `status` (`changed`, `new` or `gone`) |
+| `diff` | `sort` (`share` or `weight`); `cost` (`own` or `total`); `aliases`, an array of `[OLD, NEW]`; `changed`, the functions whose cost changed in the measure of `sort`, and `unchanged`, the others; `raw_addresses` and `other_builds`, counts that are absent when zero (below); `rows`, each `name`, `module`, `before` and `after` (each `own` and `total`), `status` (`changed`, `new` or `gone`), and `address` (`absolute` or `build_offset`) when the name was made from an address |
 
 The rows of `tree` and `callers` are in depth-first order: the parent of
 a row is the nearest row above it with a smaller `depth`. The selection
@@ -265,6 +265,9 @@ field. Two recordings can load the same code at different addresses, or
 different code at the same address. A row identified by a file offset
 and a build ID has `"address": "build_offset"`. The name includes both
 values. These rows do not contribute to `raw_addresses`.
+`diff.other_builds` counts the rows of this kind whose build the other
+selection has no cost in, while it has a cost in another build of the
+same module: they have no match there. It is absent when zero.
 
 In `diff` the two wholes are `before.selection.weight` (`B`) and
 `after.selection.weight` (`A`). For a row with costs `b` and `a`, the

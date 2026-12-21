@@ -320,8 +320,14 @@ An unnamed pprof frame can appear as an absolute address. These labels
 match only other address labels in the same module. A library that
 loads at a different address can produce a pair of `new` and `gone`
 rows. The same address can also refer to different code. Both `diff` and
-`report` count these groups across the two selections before the row
-limit, even when their weights are unchanged.
+`report` count these locations across the two selections before the row
+limit, even when their weights are unchanged, and say how many there
+are.
+
+An offset in a build matches nothing in another build of the module.
+When the two recordings hold a module in different builds, its unnamed
+frames are `new` and `gone` rows on both sides, and `diff` and `report`
+say how many: the build changed, and what the code did is not known.
 
 ```
 $ ev-profiler diff mutex.pprof block.pprof --limit 3

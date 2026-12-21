@@ -205,7 +205,7 @@ fn diff_marks_absolute_addresses_even_when_rows_are_limited() {
         let ran = run_with(&[command, "cpu.pprof", "-", "--limit", "1"], input);
         assert_eq!(ran.status, 0, "{}", ran.err);
         assert!(
-            ran.out.contains("1 group uses an absolute address"),
+            ran.out.contains("1 location is an absolute address"),
             "{}",
             ran.out
         );
@@ -265,12 +265,26 @@ fn diff_matches_a_relocated_address_only_in_the_same_build() {
         assert_eq!(diff["rows"][0]["before"]["own"], 7);
         assert_eq!(diff["rows"][changes - 1]["after"]["own"], 3);
         assert_eq!(diff.get("raw_addresses").is_some(), build == 0);
+        // another build of the library on the other side: two
+        // locations that have no match.
+        assert_eq!(diff.get("other_builds").is_some(), build == 5);
+        if build == 5 {
+            assert_eq!(diff["other_builds"], 2);
+        }
         for command in ["diff", "report"] {
             let ran = run_with(&[command, file, "-", "--sort", "weight"], &after);
             assert_eq!(ran.status, 0, "{}", ran.err);
             assert!(ran.out.contains("+0x12 (build abc)"));
             assert_eq!(ran.out.contains("absolute address"), build == 0);
             assert_eq!(ran.out.contains("+0x12 (build def)"), build == 5);
+            assert_eq!(
+                ran.out.contains(
+                    "2 locations are offsets in a build that the other recording does not hold."
+                ),
+                build == 5,
+                "{}",
+                ran.out
+            );
         }
     }
     std::fs::remove_file(path).unwrap();

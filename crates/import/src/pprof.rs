@@ -24,6 +24,8 @@ pub(crate) const FORMAT: &str = "pprof";
 const MAX_ROWS: usize = 2_000_000;
 const MAX_LINES: usize = 4_000_000;
 const MAX_STRINGS: usize = 4_000_000;
+/// the longest build id that goes into a name.
+const MAX_BUILD_ID: usize = 96;
 /// how many leaps are remembered (`Reader::leaps`).
 const MAX_LEAPS: usize = 2_000_000;
 
@@ -264,9 +266,12 @@ impl<'a> Tables<'a> {
         self.raw(index).map(String::from_utf8_lossy)
     }
 
-    // A file offset identifies the same instruction across load
-    // addresses only for the same build. Never shorten or repair the
-    // id. Bound how much of it we copy into each synthesized name.
+    /// The name of an address by its place in the file of mapping
+    /// `at`. a file offset is the same instruction at another load
+    /// address only in the same build, so the build id is in the name,
+    /// whole: a shortened id could match another build. the id is
+    /// copied into the name of every such location, which bounds it:
+    /// the ids of GNU ld (40 or 64 characters) and of Go (83) fit.
     fn build_offset(&self, at: usize, address: u64) -> Option<String> {
         let m = &self.mappings.rows[at];
         if address == 0 || !(m.start..m.limit).contains(&address) {
@@ -274,7 +279,7 @@ impl<'a> Tables<'a> {
         }
         let offset = (address - m.start).checked_add(m.offset)?;
         let id = self.raw(m.build_id).ok()?;
-        if id.is_empty() || id.len() > 256 || !id.iter().all(u8::is_ascii_graphic) {
+        if id.is_empty() || id.len() > MAX_BUILD_ID || !id.iter().all(u8::is_ascii_graphic) {
             return None;
         }
         let id = std::str::from_utf8(id).ok()?;
