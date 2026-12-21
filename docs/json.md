@@ -294,7 +294,8 @@ of a percent, and a reader that wants the same digits does the same.
 The `own` costs of all functions add up to `selection.weight`. Totals
 include callees, so they overlap and do not add up.
 
-For pprof function comparisons, `diff.raw_addresses` counts the distinct absolute
+For function comparisons of pprof, `perf script` and macOS `sample`
+recordings, `diff.raw_addresses` counts the distinct absolute
 address groups across the two selections, including unchanged and omitted
 groups. It is absent when zero. Rows for these groups have
 `"address": "absolute"`. A function literally named `0x42` has no such

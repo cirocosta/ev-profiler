@@ -6,7 +6,8 @@ use crate::demangle::demangle;
 use crate::error::{AtLine, Flaw};
 use crate::text::{count, lines};
 use evp_model::{
-    Builder, Kind, Limits, PathId, Profile, SymbolId, SymbolRef, TrackId, TrackSpec, Unit,
+    Builder, Kind, Limits, PathId, Profile, SymbolId, SymbolOrigin, SymbolRef, TrackId, TrackSpec,
+    Unit,
 };
 
 pub(crate) const FORMAT: &str = "sample";
@@ -76,9 +77,9 @@ fn source_file(candidate: &str) -> &str {
 }
 
 /// a frame label as name, image and source file.
-fn frame(label: &str, line_number: usize) -> Result<(&str, &str, &str), Flaw> {
+fn frame(label: &str, line_number: usize) -> Result<SymbolRef<'_>, Flaw> {
     let Some(at) = label.rfind(" (in ") else {
-        return Ok((label, "", ""));
+        return Ok(SymbolRef::new(label));
     };
     let mut name = label[..at].trim_end();
     let rest = &label[at + " (in ".len()..];
@@ -104,6 +105,7 @@ fn frame(label: &str, line_number: usize) -> Result<(&str, &str, &str), Flaw> {
     // an address in brackets names a frame that has no name. the
     // location is after the address when that text has a `:`, and before
     // it otherwise.
+    let mut origin = SymbolOrigin::Named;
     let mut candidate = trailer;
     if let Some(open) = trailer.rfind('[')
         && let Some(len) = trailer[open..].find(']')
@@ -111,6 +113,7 @@ fn frame(label: &str, line_number: usize) -> Result<(&str, &str, &str), Flaw> {
         let address = &trailer[open + 1..open + len];
         if name == "???" && !address.trim().is_empty() {
             name = address.trim();
+            origin = SymbolOrigin::Absolute;
         }
         let after = &trailer[open + len + 1..];
         candidate = if after.contains(':') {
@@ -126,7 +129,10 @@ fn frame(label: &str, line_number: usize) -> Result<(&str, &str, &str), Flaw> {
     } else {
         ""
     };
-    Ok((name, image, file))
+    Ok(SymbolRef {
+        origin,
+        ..SymbolRef::new(name).module(image).file(file, 0)
+    })
 }
 
 struct Row {
@@ -243,9 +249,9 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
                     format!("children exceed their parent's count on line {line_number}")
                 })?;
             let above = parent.path;
-            let (name, image, file) = frame(label, line_number)?;
-            let name = demangle(name);
-            let symbol = SymbolRef::new(&name).module(image).file(file, 0);
+            let raw = frame(label, line_number)?;
+            let name = demangle(raw.name);
+            let symbol = SymbolRef { name: &name, ..raw };
             let symbol = reader.builder.symbol(symbol).at(line_number)?;
             reader.builder.push(above, symbol).at(line_number)?
         };
@@ -328,7 +334,12 @@ mod tests {
             ("semaphore_wait_trap", ("semaphore_wait_trap", "", "")),
             ("f  (in a (in b)) + 1  [0x1]", ("f  (in a", "b", "")),
         ] {
-            assert_eq!(frame(label, 1).unwrap(), expected, "{label}");
+            let symbol = frame(label, 1).unwrap();
+            assert_eq!(
+                (symbol.name, symbol.module, symbol.file),
+                expected,
+                "{label}"
+            );
         }
     }
 

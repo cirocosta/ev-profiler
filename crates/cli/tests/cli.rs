@@ -698,6 +698,35 @@ fn spans_of_another_file_lined_up_by_an_anchor() {
 }
 
 #[test]
+fn perf_address_changes_are_marked_even_beyond_a_row_limit() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let (before, after) = (dir.join("moved-a.perf"), dir.join("moved-b.perf"));
+    for (path, pc) in [(&before, "1234"), (&after, "5678")] {
+        std::fs::write(
+            path,
+            format!("app 1 1.0: cycles: {pc} [unknown] (/lib/libc.so)\n"),
+        )
+        .unwrap();
+    }
+    let (a, b) = (before.to_str().unwrap(), after.to_str().unwrap());
+    for command in ["diff", "report"] {
+        let ran = run(&[command, a, b, "--limit", "1"]);
+        assert_eq!(ran.status, 0, "{}", ran.err);
+        assert!(
+            ran.out.contains("2 locations are absolute addresses"),
+            "{}",
+            ran.out
+        );
+        assert!(ran.out.contains("(absolute)"));
+    }
+    let result = run(&["diff", a, b, "--json"]);
+    let value: serde_json::Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(value["diff"]["raw_addresses"], 2);
+    assert_eq!(value["diff"]["rows"][0]["address"], "absolute");
+    assert_eq!(value["diff"]["rows"][1]["address"], "absolute");
+}
+
+#[test]
 fn a_failure_is_one_safe_line_whatever_the_recording_says() {
     // the name of an event is text of the recording, and the error for
     // two different events quotes it in its message.

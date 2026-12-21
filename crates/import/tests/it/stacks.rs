@@ -424,6 +424,58 @@ fn perf_samples_become_points_on_one_track_per_thread_and_event() {
 }
 
 #[test]
+fn sample_and_perf_distinguish_literal_names_from_fallback_addresses() {
+    use evp_model::SymbolOrigin::{Absolute, Named};
+    for (format, text) in [
+        (
+            Format::PerfScript,
+            "task 7 1.0: cycles: 42 [unknown] (app)\ntask 7 2.0: cycles: 7 0x42 (app)\n",
+        ),
+        (
+            Format::Sample,
+            "Call graph:\n    2 Thread_7\n    + 1 ??? (in app) [0x42]\n    + 1 0x42 (in app) [0x7]\n",
+        ),
+    ] {
+        let p = forced(format, text).unwrap();
+        let [t] = p.tracks() else { panic!() };
+        assert_eq!(t.total(), 2);
+        assert_eq!(p.symbols().len(), 2, "{format:?}");
+        let a = &p.symbols()[0];
+        let b = &p.symbols()[1];
+        assert_eq!((&*a.name, &*a.module, a.origin), ("0x42", "app", Absolute));
+        assert_eq!((&*b.name, &*b.module, b.origin), ("0x42", "app", Named));
+    }
+}
+
+#[test]
+fn perf_marks_each_unknown_spelling_after_stripping_an_offset() {
+    use evp_model::SymbolOrigin::Absolute;
+    for token in ["[unknown]", "??", "???"] {
+        let text = format!("task 1 1.0: cycles:\n 42 {token}+0x3 (inlined)\n 1 outer (/bin/app)\n");
+        let p = forced(Format::PerfScript, &text).unwrap();
+        let sample = p.tracks()[0].samples()[0];
+        let leaf = p.symbol(*p.frames(sample.path).last().unwrap());
+        assert_eq!(
+            (&*leaf.name, &*leaf.module, leaf.origin),
+            ("0x42", "app", Absolute)
+        );
+    }
+}
+
+#[test]
+fn sample_needs_a_nonempty_address_to_replace_an_unknown_name() {
+    for suffix in ["", " []", " [  ]"] {
+        let text = format!("Call graph:\n    1 Thread_7\n    + 1 ??? (in app){suffix}\n");
+        let p = forced(Format::Sample, &text).unwrap();
+        let [f] = p.symbols() else { panic!() };
+        assert_eq!(
+            (&*f.name, f.origin),
+            ("???", evp_model::SymbolOrigin::Named)
+        );
+    }
+}
+
+#[test]
 fn perf_an_inlined_frame_belongs_to_its_callers_image() {
     let text = "task 1 1.0: cycles:\n 3 leaf (inlined)\n 2 mid (inlined)\n 1 outer (/bin/app)\n 0 start (/lib/libc.so.6)\n";
     let p = forced(Format::PerfScript, text).unwrap();
