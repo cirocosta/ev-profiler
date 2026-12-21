@@ -32,6 +32,8 @@ removed: a gzip of a gzip is named and refused, and so are zstd and
 xz. A UTF-8 byte order mark is removed, and every
 format but pprof must be UTF-8. At most 268,435,456 bytes (256 MiB)
 are read: of the file, of standard input, of what gzip expands to.
+After a member of a gzip file, line feeds, spaces and zero bytes are
+passed over, as `gzip` does. Anything else there is a damaged file.
 
 The format is detected. The first rule that fits decides:
 

@@ -3,9 +3,9 @@
 //! the decompressor.
 
 use crate::ImportError;
-use flate2::read::MultiGzDecoder;
+use flate2::bufread::GzDecoder;
 use std::borrow::Cow;
-use std::io::{ErrorKind, Read};
+use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::path::Path;
 
 /// the default bound on input bytes, compressed
@@ -71,14 +71,57 @@ fn is_gzip(head: &[u8]) -> Result<bool, ImportError> {
 
 fn inflate(source: impl Read, limit: u64) -> Result<Vec<u8>, ImportError> {
     // A pipe has no size to check first, and a file can grow while it is read.
-    let mut compressed = source.take(limit.saturating_add(1));
-    let bytes = bounded(MultiGzDecoder::new(&mut compressed), limit);
-    if compressed.limit() == 0 {
+    let mut compressed = BufReader::new(source.take(limit.saturating_add(1)));
+    let mut bytes = Vec::new();
+    let fits = members(&mut compressed, limit, &mut bytes);
+    if compressed.get_ref().limit() == 0 {
         return Err(ImportError::TooLarge { limit });
     }
-    bytes
-        .map_err(ImportError::Gzip)?
-        .ok_or(ImportError::ExpandsTooLarge { limit })
+    if fits.map_err(ImportError::Gzip)? {
+        Ok(bytes)
+    } else {
+        Err(ImportError::ExpandsTooLarge { limit })
+    }
+}
+
+/// Every member of a gzip file into `bytes`, one after the other, as
+/// `gzip` reads them. `false` when they expand to more than `limit`.
+/// After a member comes another, or padding to the end of the input:
+/// a line feed that a tool put after the file, or the zeros that fill
+/// the last block of a tape. Anything else is a damaged file.
+fn members(
+    compressed: &mut impl BufRead,
+    limit: u64,
+    bytes: &mut Vec<u8>,
+) -> std::io::Result<bool> {
+    loop {
+        let room = limit.saturating_add(1) - bytes.len() as u64;
+        GzDecoder::new(&mut *compressed)
+            .take(room)
+            .read_to_end(bytes)?;
+        if bytes.len() as u64 > limit {
+            return Ok(false);
+        }
+        loop {
+            let ahead = match compressed.fill_buf() {
+                Ok(ahead) => ahead,
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+            if ahead.is_empty() {
+                return Ok(true);
+            }
+            let padding = ahead
+                .iter()
+                .take_while(|&&byte| byte == 0 || byte.is_ascii_whitespace())
+                .count();
+            let member = padding < ahead.len();
+            compressed.consume(padding);
+            if member {
+                break;
+            }
+        }
+    }
 }
 
 /// At most `limit` bytes, or `None` when there are more.
@@ -163,6 +206,33 @@ mod tests {
         ));
         let nested = gzip(&whole);
         assert_eq!(read(&nested[..], 64).unwrap(), whole);
+    }
+
+    #[test]
+    fn padding_after_the_last_member_is_passed_over() {
+        // a line feed that a tool put after the file, and the zeros
+        // that fill the last block of a tape: `gzip` reads both.
+        let whole = gzip(b"profile");
+        for padding in [&b"\n"[..], b"\r\n", &[0; 512], b" \n\0\0"] {
+            let padded = [&whole[..], padding].concat();
+            assert_eq!(read(&padded[..], 1024).unwrap(), b"profile", "{padding:?}");
+            assert_eq!(read(Trickle(&padded), 1024).unwrap(), b"profile");
+        }
+        // between two members too, and the bound counts what is read.
+        let two = [&whole[..], b"\n", &gzip(b"s")[..], b"\n"].concat();
+        assert_eq!(read(&two[..], 64).unwrap(), b"profiles");
+        assert!(matches!(
+            read(&two[..], two.len() as u64 - 1),
+            Err(ImportError::TooLarge { .. })
+        ));
+        // anything else after a member is a damaged file.
+        for junk in [&b"x"[..], b"\nprofile", &[0x1f]] {
+            let damaged = [&whole[..], junk].concat();
+            assert!(
+                matches!(read(&damaged[..], 64), Err(ImportError::Gzip(_))),
+                "{junk:?}"
+            );
+        }
     }
 
     /// One byte for each read, as a pipe may hand them over.
