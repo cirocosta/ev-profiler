@@ -9,8 +9,8 @@ use crate::demangle::demangle;
 use crate::error::Flaw;
 use crate::proto::{Fields, Value};
 use evp_model::{
-    BuildError, Builder, Kind, Limit, Limits, PathId, Profile, SymbolId, SymbolRef, TrackId,
-    TrackSpec, Unit,
+    BuildError, Builder, Kind, Limit, Limits, PathId, Profile, SymbolId, SymbolOrigin, SymbolRef,
+    TrackId, TrackSpec, Unit,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -33,6 +33,15 @@ struct Function {
     system_name: i64,
     filename: i64,
     start_line: i64,
+}
+
+#[derive(Default)]
+struct Mapping {
+    start: u64,
+    limit: u64,
+    offset: u64,
+    filename: i64,
+    build_id: i64,
 }
 
 #[derive(Default)]
@@ -97,7 +106,7 @@ impl<T> Table<T> {
 
 struct Tables<'a> {
     sample_types: Vec<(i64, i64)>,
-    mappings: Table<i64>,
+    mappings: Table<Mapping>,
     locations: Table<Location>,
     lines: Vec<u64>,
     line_budget: Budget,
@@ -177,15 +186,20 @@ impl<'a> Tables<'a> {
 
     fn mapping(&mut self, bytes: &[u8]) -> Result<(), Flaw> {
         let mut fields = Fields::new(bytes);
-        let (mut id, mut filename) = (0, 0);
+        let mut id = 0;
+        let mut mapping = Mapping::default();
         while let Some((field, value)) = fields.next()? {
             match field {
                 1 => id = value.number()?,
-                5 => filename = value.signed()?,
+                2 => mapping.start = value.number()?,
+                3 => mapping.limit = value.number()?,
+                4 => mapping.offset = value.number()?,
+                5 => mapping.filename = value.signed()?,
+                6 => mapping.build_id = value.signed()?,
                 _ => {}
             }
         }
-        self.mappings.push(id, filename)
+        self.mappings.push(id, mapping)
     }
 
     fn location(&mut self, bytes: &[u8]) -> Result<(), Flaw> {
@@ -250,11 +264,28 @@ impl<'a> Tables<'a> {
         self.raw(index).map(String::from_utf8_lossy)
     }
 
+    // A file offset identifies the same instruction across load
+    // addresses only for the same build. Never shorten or repair the
+    // id. Bound how much of it we copy into each synthesized name.
+    fn build_offset(&self, at: usize, address: u64) -> Option<String> {
+        let m = &self.mappings.rows[at];
+        if address == 0 || !(m.start..m.limit).contains(&address) {
+            return None;
+        }
+        let offset = (address - m.start).checked_add(m.offset)?;
+        let id = self.raw(m.build_id).ok()?;
+        if id.is_empty() || id.len() > 256 || !id.iter().all(u8::is_ascii_graphic) {
+            return None;
+        }
+        let id = std::str::from_utf8(id).ok()?;
+        Some(format!("+0x{offset:x} (build {id})"))
+    }
+
     /// The module that the mapping in row `at` names: the last part of
     /// its file name. Only that part is read. Many locations name one
     /// mapping, and the path before the name can be long.
     fn module(&self, at: usize) -> Result<Cow<'a, str>, Flaw> {
-        let path = self.raw(self.mappings.rows[at])?;
+        let path = self.raw(self.mappings.rows[at].filename)?;
         let name = match path.iter().rposition(|&byte| matches!(byte, b'/' | b'\\')) {
             Some(separator) => &path[separator + 1..],
             None => path,
@@ -349,7 +380,8 @@ impl Reader<'_> {
             return Ok((at, range.clone()));
         }
         let location = &tables.locations.rows[at];
-        let module = match tables.mappings.find(location.mapping) {
+        let mapping = tables.mappings.find(location.mapping);
+        let module = match mapping {
             Some(mapping) => tables.module(mapping)?,
             None => "".into(),
         };
@@ -357,7 +389,18 @@ impl Reader<'_> {
         // Most locations have names. Only format the address on fallback,
         // sharing it between unnamed inline frames at the same location.
         let address = std::cell::OnceCell::new();
-        let fallback = || address.get_or_init(|| format!("0x{:x}", location.address));
+        let fallback = || {
+            let (name, origin) = address.get_or_init(|| {
+                match mapping.and_then(|m| tables.build_offset(m, location.address)) {
+                    Some(name) => (name, SymbolOrigin::BuildOffset),
+                    None => (format!("0x{:x}", location.address), SymbolOrigin::Absolute),
+                }
+            });
+            SymbolRef {
+                origin: *origin,
+                ..SymbolRef::new(name).module(module)
+            }
+        };
         let start = self.frames.len();
         for &function in tables.lines[location.lines.clone()].iter().rev() {
             let row = tables
@@ -369,19 +412,20 @@ impl Reader<'_> {
             if name.is_empty() {
                 name = tables.string(function.system_name)?;
             }
-            let name = if name.is_empty() {
-                fallback().as_str().into()
+            let demangled;
+            let symbol = if name.is_empty() {
+                fallback()
             } else {
-                demangle(&name)
+                demangled = demangle(&name);
+                SymbolRef::new(&demangled).module(module)
             };
             let file = tables.string(function.filename)?;
             let line = u32::try_from(function.start_line).unwrap_or(0);
-            let symbol = SymbolRef::new(&name).module(module).file(&file, line);
-            self.frames.push(self.builder.symbol(symbol)?);
+            self.frames
+                .push(self.builder.symbol(symbol.file(&file, line))?);
         }
         if location.lines.is_empty() {
-            let symbol = SymbolRef::new(fallback()).module(module);
-            self.frames.push(self.builder.symbol(symbol)?);
+            self.frames.push(self.builder.symbol(fallback())?);
         }
         if address.get().is_some() {
             self.unnamed_locations += 1;

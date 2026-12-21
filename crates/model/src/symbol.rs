@@ -14,6 +14,17 @@ impl SymbolId {
     }
 }
 
+/// How the importer obtained a symbol's name. A literal function name
+/// can look exactly like a synthesized address.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SymbolOrigin {
+    #[default]
+    Named,
+    Absolute,
+    /// File offset with the complete build ID recorded by pprof.
+    BuildOffset,
+}
+
 /// A function or a named event. An empty `module` or `file`, or a zero
 /// `line`, means that the recording did not say.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -24,6 +35,7 @@ pub struct Symbol {
     /// where the function is defined.
     pub file: Box<str>,
     pub line: u32,
+    pub origin: SymbolOrigin,
 }
 
 /// A symbol as an importer sees it, before interning.
@@ -33,6 +45,7 @@ pub struct SymbolRef<'a> {
     pub module: &'a str,
     pub file: &'a str,
     pub line: u32,
+    pub origin: SymbolOrigin,
 }
 
 impl<'a> SymbolRef<'a> {
@@ -67,6 +80,7 @@ impl Symbol {
             && *self.module == *other.module
             && *self.file == *other.file
             && self.line == other.line
+            && self.origin == other.origin
     }
 }
 
@@ -128,6 +142,7 @@ impl Interner {
             module: symbol.module.into(),
             file: symbol.file.into(),
             line: symbol.line,
+            origin: symbol.origin,
         });
         self.discriminators.push(discriminator);
         self.next.push(self.heads.insert(hash, id).unwrap_or(END));

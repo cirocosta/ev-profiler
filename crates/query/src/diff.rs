@@ -2,7 +2,7 @@
 
 use super::RowLimit;
 use evp_analysis::{Cost, Costs, Selection};
-use evp_model::Unit;
+use evp_model::{SymbolOrigin, Unit};
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -110,6 +110,10 @@ pub struct Diff<'a> {
     /// or not.
     pub changed: usize,
     pub unchanged: usize,
+    /// absolute address groups across both selections, including
+    /// unchanged groups and those beyond the row limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_addresses: Option<std::num::NonZeroUsize>,
     pub rows: Vec<DiffRow<'a>>,
 }
 
@@ -127,11 +131,32 @@ pub enum Status {
 pub struct DiffRow<'a> {
     pub name: &'a str,
     pub module: &'a str,
+    #[serde(
+        rename = "address",
+        skip_serializing_if = "named",
+        serialize_with = "address"
+    )]
+    pub origin: SymbolOrigin,
     #[serde(serialize_with = "super::ser::cost")]
     pub before: Cost,
     #[serde(serialize_with = "super::ser::cost")]
     pub after: Cost,
     pub status: Status,
+}
+
+// serde hands a reference to the field to both callbacks.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn named(origin: &SymbolOrigin) -> bool {
+    *origin == SymbolOrigin::Named
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn address<S: serde::Serializer>(origin: &SymbolOrigin, to: S) -> Result<S::Ok, S::Error> {
+    match origin {
+        SymbolOrigin::Named => to.serialize_none(),
+        SymbolOrigin::Absolute => to.serialize_str("absolute"),
+        SymbolOrigin::BuildOffset => to.serialize_str("build_offset"),
+    }
 }
 
 /// One side of a comparison.
@@ -205,15 +230,15 @@ pub fn diff<'a>(
     limit: RowLimit,
 ) -> Result<Diff<'a>, DiffError> {
     let (whole_b, whole_a) = comparable(before, after, sort)?;
-    // a function is a name and a module.
-    let mut keys = HashMap::<(&str, &str), u32>::new();
-    let mut names = Vec::<(&str, &str)>::new();
+    // a synthesized label never matches a literal function name.
+    let mut keys = HashMap::new();
+    let mut names = Vec::new();
     let mut group = |side: Side<'a>, rename: &dyn Fn(&'a str) -> &'a str| {
         let profile = side.selection.profile();
         let mut group_of = vec![u32::MAX; profile.symbols().len()];
         for &id in side.costs.functions() {
             let symbol = profile.symbol(id);
-            let key = (&*symbol.name, rename(&symbol.module));
+            let key = (&*symbol.name, rename(&symbol.module), symbol.origin);
             group_of[id.index()] = *keys.entry(key).or_insert_with(|| {
                 names.push(key);
                 u32::try_from(names.len() - 1).expect("fewer functions than the symbol limit")
@@ -250,7 +275,9 @@ pub fn diff<'a>(
     // the size of each change, in the cost and the measure that were
     // asked for. a function that did not change is not a row.
     let mut rows: Vec<(u128, DiffRow<'a>)> = Vec::new();
-    for (i, &(name, module)) in names.iter().enumerate() {
+    let mut raw_addresses = 0;
+    for (i, &(name, module, origin)) in names.iter().enumerate() {
+        raw_addresses += usize::from(origin == SymbolOrigin::Absolute);
         let (b, a) = (costs_b[i], costs_a[i]);
         let (compared_b, compared_a) = (cost.of(b), cost.of(a));
         let size = match sort {
@@ -272,13 +299,14 @@ pub fn diff<'a>(
             DiffRow {
                 name,
                 module,
+                origin,
                 before: b,
                 after: a,
                 status,
             },
         ));
     }
-    rows.sort_unstable_by_key(|&(size, row)| (Reverse(size), row.name, row.module));
+    rows.sort_unstable_by_key(|&(size, row)| (Reverse(size), row.name, row.module, row.origin));
     let changed = rows.len();
     Ok(Diff {
         sort,
@@ -286,6 +314,7 @@ pub fn diff<'a>(
         aliases,
         changed,
         unchanged: names.len() - changed,
+        raw_addresses: std::num::NonZeroUsize::new(raw_addresses),
         rows: rows
             .into_iter()
             .take(limit.rows())
