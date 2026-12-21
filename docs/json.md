@@ -185,7 +185,12 @@ windows before the filter; and `ranges_ns`, every window as
 ## The answers
 
 A function is the four members `name`, `module`, `file` and `line`. In a
-row they stand beside the costs, not in an object of their own.
+row they stand beside the costs, not in an object of their own. A
+function whose name is an address that no symbol was found for has a
+fifth, `address`: `"absolute"` for an address in memory, such as
+`0x1047c3f20`, and `"build_offset"` for an offset in a build, such as
+`+0x197be1 (build 3f2a9c1e)`. A function that its author named `0x42`
+has no such member.
 
 | Member | Holds |
 | --- | --- |

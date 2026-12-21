@@ -882,6 +882,66 @@ fn diff_total_cost_shows_a_function_that_has_no_own_cost() {
 }
 
 #[test]
+fn a_function_that_is_an_address_says_so_wherever_it_is_listed() {
+    // a caller named `0x42` by its author, an address that no symbol
+    // was found for, and an offset in a build.
+    let mut b = Builder::new("test");
+    let t = b.track(track("t", Kind::Aggregate, Unit::Samples)).unwrap();
+    let literal = b.symbol(SymbolRef::new("0x42").module("app")).unwrap();
+    let origin = |name, origin| SymbolRef {
+        origin,
+        ..SymbolRef::new(name).module("app")
+    };
+    let absolute = b
+        .symbol(origin("0x42", evp_model::SymbolOrigin::Absolute))
+        .unwrap();
+    let offset = b
+        .symbol(origin(
+            "+0x10 (build ab12)",
+            evp_model::SymbolOrigin::BuildOffset,
+        ))
+        .unwrap();
+    let path = b.path(&[literal, absolute, offset]).unwrap();
+    b.add(t, 1, path).unwrap();
+    let p = b.finish().unwrap();
+    let costs = Costs::of(&pick(&p, &Pick::default()).unwrap().selection);
+    let want = serde_json::json!([null, "absolute", "build_offset"]);
+    let addresses = |rows: &serde_json::Value| -> serde_json::Value {
+        let mut rows: Vec<_> = rows.as_array().unwrap().iter().collect();
+        // the literal name, then the address of that name, then the offset.
+        rows.sort_by_key(|row| {
+            (
+                row["name"].as_str().unwrap().starts_with('+'),
+                row.get("address").is_some(),
+            )
+        });
+        rows.iter()
+            .map(|row| row.get("address").cloned().unwrap_or_default())
+            .collect()
+    };
+    let listed =
+        serde_json::to_value(functions(&p, &costs, Sort::Name, false, RowLimit::NONE)).unwrap();
+    assert_eq!(addresses(&listed["rows"]), want);
+    let cut = evp_query::Cut {
+        min_weight: 0,
+        depth: 8,
+        limit: RowLimit::NONE,
+    };
+    let tree = serde_json::to_value(evp_query::tree(&p, &costs, cut)).unwrap();
+    assert_eq!(addresses(&tree["rows"]), want);
+    let callers = serde_json::to_value(evp_query::callers(&p, &costs, |_| true, cut)).unwrap();
+    assert!(
+        callers["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row.get("address") == Some(&"absolute".into()))
+    );
+    let stacks = serde_json::to_value(evp_query::stacks(&p, &costs, RowLimit::NONE, 8)).unwrap();
+    assert_eq!(addresses(&stacks["rows"][0]["frames"]), want);
+}
+
+#[test]
 fn diff_counts_address_groups_before_limits_and_keeps_literal_names_apart() {
     let mut b = Builder::new("test");
     let t = b.track(track("t", Kind::Aggregate, Unit::Samples)).unwrap();

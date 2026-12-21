@@ -8,7 +8,7 @@
 //! name.
 
 use evp_analysis::{Cost, Sort};
-use evp_model::{Kind, Unit};
+use evp_model::{Kind, SymbolOrigin, Unit};
 use serde::Serializer;
 use serde::ser::SerializeStruct;
 
@@ -61,6 +61,23 @@ pub(super) fn cost<S: Serializer>(cost: &Cost, to: S) -> Result<S::Ok, S::Error>
     members.serialize_field("own", &cost.own)?;
     members.serialize_field("total", &cost.total)?;
     members.end()
+}
+
+/// The member `address` is left out for a name that a recording
+/// gave: serde hands a reference to the field to both callbacks.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+pub(super) fn named(origin: &SymbolOrigin) -> bool {
+    *origin == SymbolOrigin::Named
+}
+
+/// What kind of address stands where a name would.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+pub(super) fn address<S: Serializer>(origin: &SymbolOrigin, to: S) -> Result<S::Ok, S::Error> {
+    match origin {
+        SymbolOrigin::Named => to.serialize_none(),
+        SymbolOrigin::Absolute => to.serialize_str("absolute"),
+        SymbolOrigin::BuildOffset => to.serialize_str("build_offset"),
+    }
 }
 
 #[cfg(test)]

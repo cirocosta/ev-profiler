@@ -998,6 +998,7 @@ mod tests {
                     module,
                     file,
                     line,
+                    origin: evp_model::SymbolOrigin::Named,
                 },
                 0,
             )
@@ -1024,6 +1025,7 @@ mod tests {
                 module: "ui",
                 file,
                 line,
+                origin: evp_model::SymbolOrigin::Named,
             },
             own: 1,
             total: 1,

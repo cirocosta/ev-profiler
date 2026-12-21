@@ -2,7 +2,7 @@
 
 use super::RowLimit;
 use evp_analysis::{Costs, Sort};
-use evp_model::{Profile, Symbol};
+use evp_model::{Profile, Symbol, SymbolOrigin};
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -15,6 +15,14 @@ pub struct Function<'a> {
     pub module: &'a str,
     pub file: &'a str,
     pub line: u32,
+    /// whether the name is an address that no symbol was found for.
+    /// A function that its author named `0x42` is `Named`.
+    #[serde(
+        rename = "address",
+        skip_serializing_if = "super::ser::named",
+        serialize_with = "super::ser::address"
+    )]
+    pub origin: SymbolOrigin,
 }
 
 impl<'a> From<&'a Symbol> for Function<'a> {
@@ -24,6 +32,7 @@ impl<'a> From<&'a Symbol> for Function<'a> {
             module: &symbol.module,
             file: &symbol.file,
             line: symbol.line,
+            origin: symbol.origin,
         }
     }
 }

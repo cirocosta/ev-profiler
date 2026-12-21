@@ -159,8 +159,8 @@ pub struct DiffRow<'a> {
     pub module: &'a str,
     #[serde(
         rename = "address",
-        skip_serializing_if = "named",
-        serialize_with = "address"
+        skip_serializing_if = "super::ser::named",
+        serialize_with = "super::ser::address"
     )]
     pub origin: SymbolOrigin,
     #[serde(serialize_with = "super::ser::cost")]
@@ -168,21 +168,6 @@ pub struct DiffRow<'a> {
     #[serde(serialize_with = "super::ser::cost")]
     pub after: Cost,
     pub status: Status,
-}
-
-// serde hands a reference to the field to both callbacks.
-#[allow(clippy::trivially_copy_pass_by_ref)]
-fn named(origin: &SymbolOrigin) -> bool {
-    *origin == SymbolOrigin::Named
-}
-
-#[allow(clippy::trivially_copy_pass_by_ref)]
-fn address<S: serde::Serializer>(origin: &SymbolOrigin, to: S) -> Result<S::Ok, S::Error> {
-    match origin {
-        SymbolOrigin::Named => to.serialize_none(),
-        SymbolOrigin::Absolute => to.serialize_str("absolute"),
-        SymbolOrigin::BuildOffset => to.serialize_str("build_offset"),
-    }
 }
 
 /// The build in the name of an offset, as the pprof reader writes it:
