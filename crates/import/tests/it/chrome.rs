@@ -239,6 +239,41 @@ fn trace_a_trace_with_nothing_to_show_says_what_it_held() {
 }
 
 #[test]
+fn trace_an_id_is_an_integer_however_it_is_written() {
+    // some writers put ids in quotes, and a number that went through a
+    // float has a fraction of zero.
+    let p = read(
+        r#"[{"name":"a","ph":"X","ts":0,"dur":10,"pid":"12","tid":"7"},
+            {"name":"b","ph":"X","ts":20,"dur":10,"pid":12.0,"tid":7.00},
+            {"name":"e","ph":"X","ts":80,"dur":10,"pid":1.2e1,"tid":7e0},
+            {"name":"c","ph":"X","ts":40,"dur":10,"pid":12,"tid":7},
+            {"name":"d","ph":"X","ts":60,"dur":10,"pid":"-1","tid":7}]"#,
+    )
+    .unwrap();
+    quiet(&p);
+    assert_eq!(
+        track_names(&p),
+        ["Thread 7 \u{b7} Process -1", "Thread 7 \u{b7} Process 12"]
+    );
+    assert_eq!(p.tracks()[1].samples().len(), 4);
+    // what is not an integer is still not an id, and neither is a
+    // float too large to be exact.
+    for id in [
+        r#""main""#,
+        r#""""#,
+        r#"" 7""#,
+        r#""7.0""#,
+        "7.5",
+        "1e300",
+        "9007199254740994.0",
+        "true",
+    ] {
+        let text = format!(r#"[{{"name":"a","ph":"X","ts":0,"dur":10,"pid":1,"tid":{id}}}]"#);
+        assert!(flaw(&text).contains("wrong type (1)"), "{id}");
+    }
+}
+
+#[test]
 fn trace_events_that_cannot_be_used_are_counted_and_left_out() {
     let p = read(ODD).unwrap();
     let [t] = p.tracks() else { panic!() };
@@ -346,8 +381,8 @@ fn trace_members_are_judged_only_where_a_phase_reads_them() {
     // ids are whole numbers of 64 bits with a sign.
     let p = read(
         r#"[{"ph":"I","ts":1,"pid":-9223372036854775808,"tid":9223372036854775807},
-            {"ph":"I","ts":1,"pid":9223372036854775808},{"ph":"I","ts":1,"tid":1.0},
-            {"ph":"I","ts":1,"tid":1e2}]"#,
+            {"ph":"I","ts":1,"pid":9223372036854775808},{"ph":"I","ts":1,"tid":1.5},
+            {"ph":"I","ts":1,"tid":1e20}]"#,
     )
     .unwrap();
     assert_eq!(
@@ -472,7 +507,7 @@ fn trace_metadata_names_threads_and_processes() {
         assert!(notes[0].contains("wrong type (1), the first at line 1, column 36"));
     }
     let (label, notes) =
-        labels(r#"{"ph":"M","name":"process_name","pid":"1","args":{"name":"x"}}"#);
+        labels(r#"{"ph":"M","name":"process_name","pid":"one","args":{"name":"x"}}"#);
     assert_eq!(label, unnamed.0);
     assert!(notes[0].contains("wrong type (1)"));
     // metadata alone makes no track.

@@ -71,11 +71,28 @@ fn number<'a>(json: &mut Json<'a>) -> Result<Field<&'a str>, Flaw> {
     member_of_kind(json, ValueKind::Number, |json| json.number().map(Some))
 }
 
-/// a process or thread id is a signed integer of 64 bits.
+/// a process or thread id is a signed integer of 64 bits. Some
+/// writers put it in quotes, and one that went through a float is
+/// written as a float: `"7"`, `7.0` and `7e0` are the id 7.
 fn integer(json: &mut Json<'_>) -> Result<Field<i64>, Flaw> {
+    if json.peek()? == ValueKind::String {
+        return Ok(json.string()?.parse().map_or(Field::Wrong, Field::Is));
+    }
     member_of_kind(json, ValueKind::Number, |json| {
-        Ok(json.number()?.parse().ok())
+        let number = json.number()?;
+        Ok(number.parse().ok().or_else(|| whole(number)))
     })
+}
+
+/// The integer that a float is, when it is one that a float holds
+/// exactly.
+fn whole(number: &str) -> Option<i64> {
+    const EXACT: f64 = 9_007_199_254_740_992.0;
+    let value: f64 = number.parse().ok()?;
+    let fits = value.fract() == 0.0 && (-EXACT..=EXACT).contains(&value);
+    // the check above is what makes the conversion exact.
+    #[allow(clippy::cast_possible_truncation)]
+    fits.then_some(value as i64)
 }
 
 /// the id of a CPU profile as its raw text, which

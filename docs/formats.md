@@ -261,6 +261,9 @@ Note: The profile covers 2.028 s.
   and tid: `main 1 · app 7`, kind intervals, unit time. Names come
   from the `M` events `thread_name` and `process_name`; without them
   the track is `Thread 0 · Process 0`. A missing pid or tid is 0.
+  An id is an integer, also when it is written in quotes or as a
+  float: `"7"`, `7.0` and `7e0` are 7. An event with any other id,
+  such as `"main"` or `7.5`, is skipped and counted in a note.
 - **Spans.** `X` events, and `B`/`E` pairs. An `E` closes the last
   open `B` of its thread, whatever name it carries. A span's function
   is the event's `name`, with `cat` as its module. The samples of the
