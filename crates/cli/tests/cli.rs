@@ -166,6 +166,72 @@ fn functions_added_up_by_module_and_by_file() {
 }
 
 #[test]
+fn two_recordings_compared_by_file() {
+    let diff = ["diff", "mutex.pprof", "block.pprof", "--by", "file"];
+    golden("diff-mutex-block-by-file.txt", &diff, b"");
+    let report = [
+        "report",
+        "mutex.pprof",
+        "block.pprof",
+        "--by",
+        "file",
+        "--cost",
+        "total",
+    ];
+    golden("report-mutex-block-by-file-total.md", &report, b"");
+}
+
+#[test]
+fn the_name_of_a_group_is_safe_to_print_and_is_not_taken_for_no_name() {
+    // modules named as a table cell, as code, as text that runs right
+    // to left, in quotes, and as the row of what has no module.
+    let frame = |function: &str, module: &str| format!("\t1000 {function} (/lib/{module})\n");
+    let sample = |frames: &[String]| format!("app 1 100.0: 1000 cpu-clock:\n{}\n", frames.concat());
+    let odd = frame("f", "a|b`c\u{202e}.so");
+    let quoted = frame("g", "\"q\".so");
+    let main = frame("main", "(unknown)");
+    let before = [
+        sample(&[odd.clone(), main.clone()]),
+        sample(&[quoted, main.clone()]),
+    ]
+    .concat();
+    let after = [sample(&[odd.clone(), main]).repeat(2), sample(&[odd])].concat();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let (b, a) = (dir.join("names-b.perf"), dir.join("names-a.perf"));
+    std::fs::write(&b, before).unwrap();
+    std::fs::write(&a, after).unwrap();
+    let (b, a) = (b.to_str().unwrap(), a.to_str().unwrap());
+    let by_module = ["--by", "module", "--cost", "total"];
+    for args in [
+        [&["top", b], &by_module[..2]].concat(),
+        [&["diff", b, a], &by_module[..]].concat(),
+    ] {
+        let ran = run(&args);
+        assert_eq!(ran.status, 0, "{}", ran.err);
+        // a name is quoted when it reads as the row of no name, or as
+        // a quoted name. each is the end of a row, or before a status.
+        for name in [r#"  "(unknown)""#, r#"  "\"q\".so""#, "  a|b`c\u{fffd}.so"] {
+            assert!(ran.out.contains(name), "{name}\n{}", ran.out);
+        }
+    }
+    let report = run(&[&["report", b, a], &by_module[..]].concat());
+    assert_eq!(report.status, 0, "{}", report.err);
+    for row in [
+        "| 1 | `\"q\".so` | 1 | - | -1 | -50.00pp | gone |",
+        "| 2 | `a\\|b\\x60c\\u{202e}.so` | 1 | 3 | +2 | +50.00pp |  |",
+        // in code: the name of a module, not the row of no module.
+        "| 3 | `(unknown)` | 2 | 2 | 0 | -33.33pp |  |",
+    ] {
+        assert!(report.out.contains(row), "{row}\n{}", report.out);
+    }
+    assert!(
+        report.out.contains("| # | Module | Before |"),
+        "{}",
+        report.out
+    );
+}
+
+#[test]
 fn the_heaviest_stacks() {
     let args = ["stacks", "cpu.pprof", "--limit", "3", "--depth", "5"];
     golden("stacks-cpu.txt", &args, b"");

@@ -366,7 +366,8 @@ pub fn diff_by<'a>(
         .costs
         .by_group(after.selection.profile(), &groups_a, names.len());
     // the size of each change, in the cost and the measure that were
-    // asked for. a function that did not change is not a row.
+    // asked for. a function or a group that did not change is not a
+    // row.
     let mut rows: Vec<(u128, DiffRow<'a>)> = Vec::new();
     let mut unknown = None;
     let mut raw_addresses = 0;

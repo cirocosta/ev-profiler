@@ -220,7 +220,9 @@ examples below leave out the head of the output, down to the selection.
 others. With `--by module` or `--by file` a row is the functions of one
 module or file together. Its total counts a stack once, however many of
 those functions are on it. Functions of no known module or file share
-the row `(unknown)`.
+the row `(unknown)`. A module or file whose own name is `(unknown)`, or
+starts with a quote, is printed in quotes, so it is not taken for that
+row.
 
 ```
 $ ev-profiler top cpu.pprof --by file --sort total --limit 2
@@ -313,13 +315,23 @@ a module whose name changed. It may be repeated, and an OLD that no
 function of the BEFORE selection is in fails.
 
 When most functions are stripped or move between runs, compare their
-modules instead. For example, two Linux recordings of the same workload
-may have different names for its generated code.
+modules or their files instead, with `--by module` or `--by file`. A row
+is then a group, as in `top --by`.
 
 ```
-ev-profiler diff before.perf after.perf --by module --track all --alias perf-32320.map=perf-32487.map
-ev-profiler report before.pprof after.pprof --by file --cost total
+$ ev-profiler diff mutex.pprof block.pprof --by file --limit 2
+...
+The selections differ in weight (38.34 ms, 148.16 ms): share shows the mix, change shows the cost.
+
+Change in own cost per file, by share (2 of 4 changed; 8 unchanged)
+    before     after     change     share  file
+  38.32 ms  38.25 ms  -69.23 us  -74.14pp  sync/mutex.go
+         -  88.11 ms  +88.11 ms  +59.47pp  runtime/chan.go  (new)
 ```
+
+Two Linux recordings of one workload may name its generated code
+differently: `--by module --alias perf-32320.map=perf-32487.map` reads
+the two names as one module.
 
 Use an alias only after identifying the corresponding module. It applies
 before grouping, so two old modules can become one. A stack contributes
