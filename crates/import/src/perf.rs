@@ -3,11 +3,12 @@
 //! its call chain, the leaf first.
 
 use crate::PERF_EXPORT;
-use crate::demangle::demangle;
+use crate::demangle::{candidate, demangle};
 use crate::error::{AtLine, Flaw};
 use crate::text::{count, file_name, lines};
 use evp_model::{
-    Builder, Kind, Limits, PathId, Profile, SymbolOrigin, SymbolRef, TrackId, TrackSpec, Unit,
+    BuildError, Builder, Kind, Limits, PathId, Profile, SymbolId, SymbolOrigin, SymbolRef, TrackId,
+    TrackSpec, Unit,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -18,6 +19,7 @@ pub(crate) const FORMAT: &str = "perf-script";
 /// have together. A longer line is not a header.
 const MAX_HEADER_TEXT: usize = 128 * 1024;
 const MAX_DEPTH: usize = 1024;
+const MAX_CACHED: usize = 4096;
 
 struct Header<'a> {
     comm: &'a str,
@@ -107,11 +109,117 @@ fn header(line: &str) -> Option<Header<'_>> {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Frame<'a> {
-    name: Cow<'a, str>,
-    origin: SymbolOrigin,
+    symbol: &'a str,
+    digits: &'a str,
     /// `None` for a frame that perf marks as inlined.
     image: Option<&'a str>,
+    source: Option<(&'a str, u32)>,
+}
+
+// input slices and ids only. if the table fills without a hit, avoid
+// probing it for every subsequent name in a high-cardinality trace.
+#[derive(Default)]
+struct RustSymbols<'a> {
+    ids: HashMap<SymbolRef<'a>, SymbolId>,
+    reused: bool,
+}
+
+impl<'a> Frame<'a> {
+    fn intern(
+        &self,
+        builder: &mut Builder,
+        image: &'a str,
+        rust: &mut RustSymbols<'a>,
+    ) -> Result<SymbolId, BuildError> {
+        // cache raw Rust names without keeping a second formatted copy.
+        // a PC can change its source or inherit a different caller image.
+        let (file, line) = self.source.unwrap_or_default();
+        let raw = SymbolRef::new(self.symbol).module(image).file(file, line);
+        let room = rust.ids.len() < MAX_CACHED;
+        let cacheable = (room || rust.reused) && candidate(self.symbol);
+        if cacheable && let Some(&id) = rust.ids.get(&raw) {
+            rust.reused = true;
+            return Ok(id);
+        }
+        let (name, origin) = self.name();
+        let id = builder.symbol(SymbolRef {
+            name: &name,
+            origin,
+            ..raw
+        })?;
+        if room && cacheable && matches!(name, Cow::Owned(_)) {
+            rust.ids.insert(raw, id);
+        }
+        Ok(id)
+    }
+
+    fn name(&self) -> (Cow<'a, str>, SymbolOrigin) {
+        match self.symbol {
+            "[unknown]" | "??" | "???" => {
+                (format!("0x{}", self.digits).into(), SymbolOrigin::Absolute)
+            }
+            symbol => (demangle(symbol), SymbolOrigin::Named),
+        }
+    }
+}
+
+/// `perf script -F +srcline` prints a separate indented line after
+/// each resolved PC. without debug info it prints perf's short name of
+/// the image and the address in brackets, which is no location: the
+/// short name is not always the name in the frame (`[kernel]` for
+/// `[kernel.kallsyms]`). neither form adds a frame to the stack.
+fn source(text: &str) -> Option<(&str, u32)> {
+    if text == "??:0" {
+        return Some(("", 0));
+    }
+    if let Some((file, line)) = text.rsplit_once(':')
+        && !file.is_empty()
+        && let Some(number) = count(line)
+    {
+        return Some((file, u32::try_from(number).ok()?));
+    }
+    let (name, address) = text.strip_suffix(']')?.rsplit_once('[')?;
+    (!name.is_empty() && hex(address)).then_some(("", 0))
+}
+
+/// one to sixteen hexadecimal digits.
+fn hex(digits: &str) -> bool {
+    (1..=16).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// `PC` without `0x`, and what follows it on the row.
+fn pc(line: &str) -> Option<(&str, &str)> {
+    let (pc, rest) = line.split_once(char::is_whitespace)?;
+    let digits = pc.strip_prefix("0x").unwrap_or(pc);
+    hex(digits).then_some((digits, rest))
+}
+
+/// a symbol without the offset `+0x..` at its end.
+fn without_offset(symbol: &str) -> &str {
+    match symbol.rsplit_once("+0x") {
+        Some((name, offset))
+            if !offset.is_empty() && offset.bytes().all(|b| b.is_ascii_hexdigit()) =>
+        {
+            name.trim_end()
+        }
+        _ => symbol,
+    }
+}
+
+/// A frame without an image: `PC SYMBOL`. With source lines, perf
+/// writes an inlined frame so, and `(inlined)` after the source line
+/// below it.
+fn bare(line: &str) -> Option<Frame<'_>> {
+    let (digits, rest) = pc(line)?;
+    let symbol = rest.trim();
+    (!symbol.is_empty()).then(|| Frame {
+        symbol: without_offset(symbol),
+        digits,
+        image: None,
+        source: None,
+    })
 }
 
 /// A frame: `PC SYMBOL (IMAGE)`. The image is in the last pair of
@@ -119,11 +227,7 @@ struct Frame<'a> {
 /// of the symbol is dropped, and a symbol that perf could not name is named
 /// by its address.
 fn frame(line: &str) -> Option<Frame<'_>> {
-    let (pc, rest) = line.split_once(char::is_whitespace)?;
-    let digits = pc.strip_prefix("0x").unwrap_or(pc);
-    if !(1..=16).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
+    let (digits, rest) = pc(line)?;
     let inner = rest.strip_suffix(')')?;
     let mut depth = 1usize;
     let open = inner.char_indices().rev().find_map(|(i, c)| {
@@ -136,26 +240,26 @@ fn frame(line: &str) -> Option<Frame<'_>> {
     })?;
     let image = inner[open + 1..].trim();
     let before = &inner[..open];
-    let mut symbol = before.trim();
+    let symbol = before.trim();
     if image.is_empty() || symbol.is_empty() || !before.ends_with(char::is_whitespace) {
         return None;
     }
-    if let Some((name, offset)) = symbol.rsplit_once("+0x")
-        && !offset.is_empty()
-        && offset.bytes().all(|b| b.is_ascii_hexdigit())
-    {
-        symbol = name.trim_end();
-    }
-    let (name, origin) = match symbol {
-        "[unknown]" | "??" | "???" => (format!("0x{digits}").into(), SymbolOrigin::Absolute),
-        _ => (demangle(symbol), SymbolOrigin::Named),
-    };
     Some(Frame {
-        name,
-        origin,
+        symbol: without_offset(symbol),
+        digits,
         // perf prints `(inlined)` where the image would be.
         image: (image != "inlined").then_some(image),
+        source: None,
     })
+}
+
+/// The frame on line `at`, and `at` again when the frame has no image:
+/// it then waits for the source line that says it is inlined.
+fn row(text: &str, at: usize) -> Result<(Frame<'_>, Option<usize>), Flaw> {
+    match frame(text) {
+        Some(frame) => Ok((frame, None)),
+        None => Ok((bare(text).ok_or_else(|| not_an_event(at))?, Some(at))),
+    }
 }
 
 /// the image without its directories. perf appends
@@ -187,19 +291,83 @@ fn not_an_event(line_number: usize) -> Flaw {
     .into()
 }
 
+/// Reads the call chain of the sample with header `head` on line
+/// `line_number` into `frames`: the frame on the header line, if there
+/// is one, and every line up to a blank line, a comment or a header.
+/// Says whether a frame has a source file.
+fn call_chain<'a>(
+    rows: &mut std::iter::Peekable<impl Iterator<Item = (usize, &'a str)>>,
+    head: &Header<'a>,
+    line_number: usize,
+    frames: &mut Vec<Frame<'a>>,
+) -> Result<bool, Flaw> {
+    let mut sources = false;
+    frames.clear();
+    // the line of a frame without an image, until the source line
+    // below it says that it is inlined.
+    let mut waiting = None;
+    if let Some(inline) = head.inline {
+        let (frame, waits) = row(inline, line_number)?;
+        frames.push(frame);
+        waiting = waits;
+    }
+    while let Some(&(at, raw)) = rows.peek() {
+        let next = raw.trim();
+        if next.is_empty() || next.starts_with('#') || (stamped(next) && header(next).is_some()) {
+            break;
+        }
+        // a source line is indented by two spaces and follows its
+        // frame. a frame ends with its image in parentheses, and
+        // the source line of a frame without one with `(inlined)`.
+        let site = match waiting {
+            Some(_) => next.strip_suffix(" (inlined)").map(str::trim_end),
+            None => Some(next).filter(|next| !next.ends_with(')')),
+        };
+        if raw.starts_with("  ")
+            && let Some(last) = frames.last_mut()
+            && last.source.is_none()
+            && let Some(site) = site.and_then(source)
+        {
+            last.source = Some(site);
+            sources |= !site.0.is_empty();
+            waiting = None;
+            rows.next();
+            continue;
+        }
+        if let Some(at) = waiting {
+            return Err(not_an_event(at));
+        }
+        if frames.len() == MAX_DEPTH {
+            return Err(format!("the call chain is deeper than {MAX_DEPTH} on line {at}").into());
+        }
+        let (frame, waits) = row(next, at)?;
+        frames.push(frame);
+        waiting = waits;
+        rows.next();
+    }
+    match waiting {
+        Some(at) => Err(not_an_event(at)),
+        None => Ok(sources),
+    }
+}
+
 pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     let mut builder = Builder::with_limits(FORMAT, limits);
     // a track is one command, id, idle CPU and event, compared as
     // written: `52` and `51/52` are two tracks.
     let mut tracks = HashMap::<(&str, &str, Option<u64>, &str), TrackId>::new();
     let mut frames = Vec::new();
+    let mut rust = RustSymbols::default();
+    // like folded stacks, reuse a common caller prefix. store the raw
+    // frames so even Rust formatting is skipped on a hit. a changed
+    // caller invalidates its whole suffix, including inherited images.
+    let mut chain = Vec::new();
     let mut periods = false;
     let mut samples = 0u64;
-    // indentation carries no meaning.
-    let mut rows = lines(text)
-        .map(|(line_number, line)| (line_number, line.trim()))
-        .peekable();
+    let mut sources = false;
+    let mut rows = lines(text).peekable();
     while let Some((line_number, line)) = rows.next() {
+        let line = line.trim();
         // blank lines and comments are passed over between samples.
         // inside a sample they end its call chain.
         if line.is_empty() || line.starts_with('#') {
@@ -207,25 +375,7 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
         }
         let head = header(line).ok_or_else(|| not_an_event(line_number))?;
         periods |= head.period;
-        // the call chain is the frame on the header line, if there is
-        // one, and every line up to a blank line, a comment or a header.
-        frames.clear();
-        if let Some(inline) = head.inline {
-            frames.push(frame(inline).ok_or_else(|| not_an_event(line_number))?);
-        }
-        while let Some(&(at, next)) = rows.peek() {
-            if next.is_empty() || next.starts_with('#') || (stamped(next) && header(next).is_some())
-            {
-                break;
-            }
-            if frames.len() == MAX_DEPTH {
-                return Err(
-                    format!("the call chain is deeper than {MAX_DEPTH} on line {at}").into(),
-                );
-            }
-            frames.push(frame(next).ok_or_else(|| not_an_event(at))?);
-            rows.next();
-        }
+        sources |= call_chain(&mut rows, &head, line_number, &mut frames)?;
         // a sample has at least one frame.
         if frames.is_empty() {
             return Err(not_an_event(line_number));
@@ -234,15 +384,20 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
         // to the image of the frame it was inlined into, its caller.
         let mut path = PathId::ROOT;
         let mut image = "";
-        for frame in frames.iter().rev() {
+        for (depth, &frame) in frames.iter().rev().enumerate() {
             image = frame.image.map_or(image, module);
-            let symbol = builder
-                .symbol(SymbolRef {
-                    origin: frame.origin,
-                    ..SymbolRef::new(&frame.name).module(image)
-                })
+            if let Some(&(previous, known)) = chain.get(depth)
+                && previous == frame
+            {
+                path = known;
+                continue;
+            }
+            chain.truncate(depth);
+            let symbol = frame
+                .intern(&mut builder, image, &mut rust)
                 .at(line_number)?;
             path = builder.push(path, symbol).at(line_number)?;
+            chain.push((frame, path));
         }
         // the idle threads share tid 0, one per CPU.
         let idle = head.cpu.filter(|_| head.tid == 0);
@@ -267,6 +422,9 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     }
     if samples == 0 {
         return Err(format!("no perf samples. Export with: {PERF_EXPORT}").into());
+    }
+    if sources {
+        builder.note("Perf source lines identify sampled instructions and call sites. One function can appear on several lines.");
     }
     if periods {
         builder.note("Each perf observation counts once. Event periods are ignored.");
@@ -356,8 +514,34 @@ mod tests {
     }
 
     #[test]
+    fn rust_names_survive_a_full_cache_and_keep_their_locations() {
+        let mut builder = Builder::with_limits(FORMAT, Limits::default());
+        let mut rust = RustSymbols::default();
+        let mut frame = frame("1 _RNvCs1234_3foo3bar (app)").unwrap();
+        let first = frame.intern(&mut builder, "app", &mut rust).unwrap();
+        assert_eq!(rust.ids.len(), 1);
+        assert!(!rust.reused);
+        for line in 1..=u32::try_from(MAX_CACHED).unwrap() {
+            frame.source = Some(("a.rs", line));
+            assert_ne!(first, frame.intern(&mut builder, "app", &mut rust).unwrap());
+        }
+        assert_eq!(rust.ids.len(), MAX_CACHED);
+        frame.source = None;
+        assert_eq!(first, frame.intern(&mut builder, "app", &mut rust).unwrap());
+        assert_ne!(first, frame.intern(&mut builder, "lib", &mut rust).unwrap());
+        assert!(!rust.reused);
+
+        let mut warm = RustSymbols::default();
+        for _ in 0..2 {
+            assert_eq!(first, frame.intern(&mut builder, "app", &mut warm).unwrap());
+        }
+        assert!(warm.reused);
+        assert_ne!(first, frame.intern(&mut builder, "lib", &mut warm).unwrap());
+    }
+
+    #[test]
     fn frames_split_into_pc_symbol_and_image() {
-        let parts = |line| frame(line).map(|f| (f.name.into_owned(), f.image));
+        let parts = |line| frame(line).map(|f| (f.name().0.into_owned(), f.image));
         let named = |name: &str, image| Some((name.to_owned(), Some(image)));
         assert_eq!(
             parts("7ff1 worker::operator+(int)+0xfe (/bin/Test App (deleted))"),

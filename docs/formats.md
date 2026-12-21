@@ -226,6 +226,24 @@ Note: The profile covers 2.028 s.
 - **Fields.** A sample needs `comm`, `tid`, `time`, `event` and, for
   each frame, `ip`, `sym` and `dso`. `pid`, `cpu` and `period` are
   optional. Blank lines and `#` lines are skipped.
+- **Source lines.** To locate costs inside a function, export with
+  `perf script -F +srcline`. Perf prints an indented `file:line` after
+  the frame. The leaf identifies a sampled instruction and callers
+  identify call sites, so a function has a row for each of its lines
+  that was observed, in every command, and no row has its whole cost.
+  This is the one reader where the line is not where the function
+  starts: perf prints source lines only when the export asks for them.
+  Use `top --by file` to combine rows by file. With source lines perf
+  writes an inlined frame without an image and `(inlined)` after its
+  source line. `--no-inline` in the export keeps inlined code in the
+  function that it was inlined into. Perf can print only
+  basenames, so unrelated files such as `mod.rs` can share a row.
+  Add `--full-source-path` to the export command to keep paths when
+  available. Check for private paths before sharing a recording.
+  Omit `srcline` for function totals. A zero line number means the
+  line is unknown. Both `??:0` and a name followed by a hexadecimal
+  address in brackets (`[kernel][ffffffff81234567]`, what perf prints
+  without debug information) give no source location.
 - **Refused.** Any other line fails the whole file, with its line
   number and the export command: tracepoint output, a sample without
   frames, a frame without symbol and image.

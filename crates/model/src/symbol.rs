@@ -32,7 +32,7 @@ pub struct Symbol {
     pub name: Box<str>,
     /// the binary image, library, script or event category.
     pub module: Box<str>,
-    /// where the function is defined.
+    /// where the function is defined, or the PC location for perf source lines.
     pub file: Box<str>,
     pub line: u32,
     pub origin: SymbolOrigin,

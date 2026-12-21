@@ -516,6 +516,176 @@ fn perf_an_inlined_frame_belongs_to_its_callers_image() {
 }
 
 #[test]
+fn perf_source_lines_belong_to_the_preceding_pc() {
+    let text = "\
+task 7 1.5: cycles:
+  123 paint+0x1
+  /tree with spaces/a.rs:42 (inlined)
+  abc caller+0x2 (/bin/app)
+  caller.rs:0
+task 7 2.5: cycles: 456 paint+0x3 (/bin/app)
+  /tree with spaces/a.rs:47
+  7ffe [unknown] ([vdso])
+  [vdso][abc]
+";
+    let p = read("capture", text).unwrap();
+    let [t] = p.tracks() else { panic!() };
+    assert_eq!(
+        rows(&p, t),
+        [
+            (0, vec!["caller", "paint"], 1),
+            (1_000_000_000, vec!["0x7ffe", "paint"], 1),
+        ]
+    );
+    let places = p
+        .symbols()
+        .iter()
+        .map(|s| (&*s.module, &*s.file, s.line))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        places,
+        [
+            ("app", "caller.rs", 0),
+            ("app", "/tree with spaces/a.rs", 42),
+            ("[vdso]", "", 0),
+            ("app", "/tree with spaces/a.rs", 47),
+        ]
+    );
+    assert!(p.notes().iter().any(|s| s.contains("sampled")));
+}
+
+#[test]
+fn perf_an_inlined_frame_with_a_source_line_has_no_image_on_its_row() {
+    // with a source line, perf writes the row of an inlined frame
+    // without an image, and `(inlined)` after the source line.
+    let text = "\
+task 7 1.0: cycles:
+\t             123 leaf
+  /src/a.rs:42 (inlined)
+\t             124 mid::f(int)
+  /src/m.rs:3 (inlined)
+\t             abc caller+0x2 (/bin/app)
+  /src/b.rs:7
+";
+    let p = read("capture", text).unwrap();
+    let [t] = p.tracks() else { panic!() };
+    assert_eq!(rows(&p, t), [(0, vec!["caller", "mid::f(int)", "leaf"], 1)]);
+    let places = p
+        .symbols()
+        .iter()
+        .map(|s| (&*s.name, &*s.module, &*s.file, s.line))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        places,
+        [
+            ("caller", "app", "/src/b.rs", 7),
+            ("mid::f(int)", "app", "/src/m.rs", 3),
+            ("leaf", "app", "/src/a.rs", 42),
+        ]
+    );
+    // a row without an image that no such source line follows is not
+    // a frame.
+    for (text, line) in [
+        (
+            "task 7 1.0: cycles:\n 123 leaf\n abc caller (/bin/app)\n",
+            2,
+        ),
+        (
+            "task 7 1.0: cycles:\n 123 leaf\n  /src/a.rs:42\n abc caller (/bin/app)\n",
+            2,
+        ),
+        (
+            "task 7 1.0: cycles:\n abc caller (/bin/app)\n 123 leaf\n",
+            3,
+        ),
+    ] {
+        let message = flaw(read("capture", text));
+        assert!(message.contains(&format!("on line {line}.")), "{message}");
+    }
+}
+
+#[test]
+fn perf_a_source_line_without_debug_info_is_an_image_and_an_address() {
+    // the name before the address is perf's short name of the image,
+    // which is not always the name in the frame.
+    let text = "\
+task 7 1.0: cycles: ffffffff81234567 do_syscall_64+0x10 ([kernel.kallsyms])
+  [kernel][ffffffff81234567]
+  1 f (/bin/app (deleted))
+  app (deleted)[abc]
+";
+    let p = read("capture", text).unwrap();
+    let places = p
+        .symbols()
+        .iter()
+        .map(|s| (&*s.name, &*s.module, &*s.file, s.line))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        places,
+        [
+            ("f", "app", "", 0),
+            ("do_syscall_64", "[kernel.kallsyms]", "", 0)
+        ]
+    );
+}
+
+#[test]
+fn perf_unresolved_source_locations_do_not_create_a_file() {
+    let text = "\
+task 7 1.0: cycles: 1 paint (app)
+  ??:0
+  2 caller (app)
+  /src/paint.rs:0
+task 7 2.0: cycles: 1 paint (app)
+  app[1]
+  2 caller (app)
+  /src/paint.rs:0
+";
+    let p = read("capture", text).unwrap();
+    let [t] = p.tracks() else { panic!() };
+    assert_eq!(t.samples()[0].path, t.samples()[1].path);
+    let places = p
+        .symbols()
+        .iter()
+        .map(|s| (&*s.name, &*s.file, s.line))
+        .collect::<Vec<_>>();
+    assert_eq!(places, [("caller", "/src/paint.rs", 0), ("paint", "", 0)]);
+}
+
+#[test]
+fn perf_shared_callers_keep_their_path_until_a_frame_changes() {
+    let text = "\
+task 7 1.0: cycles: 1 _RNvCs1234_3foo3bar
+  a.rs:7 (inlined)
+  2 outer (one)
+task 7 2.0: cycles: 2 outer (one)
+task 7 3.0: cycles: 1 _RNvCs1234_3foo3bar
+  a.rs:7 (inlined)
+  2 outer (one)
+task 7 4.0: cycles: 1 _RNvCs1234_3foo3bar
+  a.rs:8 (inlined)
+  2 outer (one)
+task 7 5.0: cycles: 1 _RNvCs1234_3foo3bar
+  a.rs:8 (inlined)
+  2 outer (two)
+";
+    let p = read("capture", text).unwrap();
+    let samples = p.tracks()[0].samples();
+    assert_eq!(samples.len(), 5);
+    assert_eq!(samples[0].path, samples[2].path);
+    assert_eq!(names(&p, samples[1].path), ["outer"]);
+    for (i, module, line) in [(0, "one", 7), (3, "one", 8), (4, "two", 8)] {
+        let path = p.frames(samples[i].path);
+        assert_eq!(path.len(), 2);
+        let leaf = p.symbol(path[1]);
+        assert_eq!(
+            (&*leaf.name, &*leaf.module, leaf.line),
+            ("foo::bar", module, line)
+        );
+    }
+}
+
+#[test]
 fn perf_idle_threads_split_by_cpu_and_equal_times_keep_order() {
     let text = "\
 swapper 0 [000] 0.000: cpu-clock: 1 wait ([kernel.kallsyms])
@@ -550,6 +720,11 @@ fn perf_structural_failures_name_the_line_and_the_export() {
         ("task 1 18446744074.1: cycles:\n1 a (lib)", 1),
         ("task 1 0.0000000001: cycles:\n1 a (lib)", 1),
         ("task 1 2.0: cycles:\ninvalid stack row", 2),
+        ("task 1 2.0: cycles:\n  f.rs:1", 2),
+        ("task 1 2.0: cycles: 1 a (lib)\n  f.rs:1\n  g.rs:2", 3),
+        ("task 1 2.0: cycles: 1 a (lib)\n  bad:4294967296", 2),
+        ("task 1 2.0: cycles: 1 a (lib)\n  [abc]", 2),
+        ("task 1 2.0: cycles: 1 a (lib)\n  lib[zz]", 2),
         ("task 1 2.0: cycles:\n11 foo ()", 2),
         ("task 1 2.0: cycles:\n1 a (lib)\n\n2 b (lib)", 4),
         ("task 1 2.0: cycles:\n1 a (lib)\ntask 1 3.0: cycles:", 3),
