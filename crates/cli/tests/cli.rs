@@ -957,6 +957,276 @@ fn a_clocked_recording_from_standard_input() {
 }
 
 #[test]
+fn record_needs_a_directory_and_one_target() {
+    for args in [
+        &["record"][..],
+        &["record", "dir"],
+        &["record", "dir", "program"],
+        &["record", "dir", "--"],
+        &["record", "--", "program"],
+        &["record", "dir", "--", ""],
+        &["record", "dir", "other", "--", "program"],
+        &["record", "dir", "--attach", "7", "--", "program"],
+        &["record", "dir", "--attach", "0"],
+        &["record", "dir", "--attach", "program"],
+        &["record", "dir", "--time-limit", "0", "--", "program"],
+        &["record", "dir", "--time-limit", "soon", "--", "program"],
+        &["record", "dir", "--time-limit"],
+        &["record", "dir", "--json", "--", "program"],
+    ] {
+        let ran = run(args);
+        assert_eq!(ran.status, 2, "{args:?}");
+        assert!(ran.err.ends_with("Try: ev-profiler help\n"), "{}", ran.err);
+    }
+    assert_eq!(
+        run(&["record", "dir", "--json", "--", "program"]).err,
+        "ev-profiler: record does not take --json. expected record DIR [--time-limit TIME] \
+         -- PROGRAM [ARG...] or record DIR [--time-limit TIME] --attach PID\n\
+         Try: ev-profiler help\n"
+    );
+    assert_eq!(run(&["record", "--help"]).out, run(&["help"]).out);
+}
+
+#[test]
+fn the_directory_of_a_recording_is_read_as_the_export_in_it() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("recorded");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("perf.data")).unwrap();
+    std::fs::write(dir.join("samples.perf"), PERF).unwrap();
+    let path = dir.to_str().unwrap();
+    let from_dir = run(&["top", path, "--track", "all"]);
+    assert_eq!((from_dir.status, from_dir.err.as_str()), (0, ""));
+    // the same answer as for the export itself, under the name given.
+    let from_file = run_with(&["top", "-", "--track", "all"], PERF.as_bytes());
+    assert_eq!(
+        from_dir.out.replacen(path, "stdin", 1),
+        from_file.out,
+        "{}",
+        from_dir.out
+    );
+    assert!(from_dir.out.starts_with(&format!("{path}: perf-script, ")));
+    // it has no runs, as a file has none.
+    let ran = run(&["top", path, "--run", "1"]);
+    assert_eq!(ran.status, 1);
+    assert_eq!(
+        ran.err,
+        format!("ev-profiler: {path}: run 1 was asked for, but only a .trace bundle has runs\n")
+    );
+    // and two of them compare.
+    let ran = run(&["diff", path, path, "--track", "all"]);
+    assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+}
+
+/// A stage for `record`: a script in the place of the system's
+/// recorder, which the binary finds as it finds the real one, and
+/// what the recorder's capture and export are called.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+struct Recorder {
+    dir: PathBuf,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl Recorder {
+    #[cfg(target_os = "macos")]
+    const FILES: (&str, &str) = ("recording.trace", "samples.xml");
+    #[cfg(target_os = "linux")]
+    const FILES: (&str, &str) = ("perf.data", "samples.perf");
+
+    /// `xctrace` in a developer directory, which `xcrun` is asked for.
+    /// It records by making a bundle and running the program, and it
+    /// exports a time profile that Xcode wrote, without signposts.
+    #[cfg(target_os = "macos")]
+    const TOOL: (&str, &str) = (
+        "usr/bin/xctrace",
+        r#"#!/bin/sh
+if [ "$1" = record ]; then
+    [ "$MODE" = refused ] && { echo 'not allowed' >&2; exit 21; }
+    while [ "$1" != --output ]; do shift; done
+    mkdir "$2"
+    while [ "$1" != -- ]; do shift; done
+    shift
+    "$@"
+    [ "$MODE" = stopped ] && exit 54
+    exit 0
+fi
+case "$*" in
+    *os-signpost*) echo 'error: the query did not match anything' >&2; exit 10 ;;
+esac
+[ "$MODE" = damaged ] && { echo 'the document is damaged' >&2; exit 3; }
+[ "$MODE" = empty ] && { echo '<trace-query-result></trace-query-result>'; exit 0; }
+gunzip -c "$FIXTURES/instruments/workload.time-profile.xml.gz"
+"#,
+    );
+
+    /// `perf` on the search path. It records by writing a capture and
+    /// running the program, and it exports two samples.
+    #[cfg(target_os = "linux")]
+    const TOOL: (&str, &str) = (
+        "perf",
+        r#"#!/bin/sh
+if [ "$1" = record ]; then
+    [ "$MODE" = refused ] && { echo 'not allowed' >&2; exit 21; }
+    while [ "$1" != -o ]; do shift; done
+    printf raw > "$2"
+    while [ "$1" != -- ]; do shift; done
+    shift
+    "$@"
+    [ "$MODE" = stopped ] && exit 54
+    exit 0
+fi
+[ "$MODE" = damaged ] && { echo 'the document is damaged' >&2; exit 3; }
+[ "$MODE" = empty ] && exit 0
+printf 'one 1/2 [000] 1.0: cpu-clock:u:\n  1 a (/bin/app)\n\ntwo 1/3 [001] 2.0: cpu-clock:u:\n  2 b (/bin/app)\n'
+"#,
+    );
+
+    fn new() -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("recorder");
+        let _ = std::fs::remove_dir_all(&dir);
+        let script = |name: &str, text: &str| {
+            let path = dir.join("tools").join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        script(Self::TOOL.0, Self::TOOL.1);
+        // the system's `xcrun` runs the one of the developer directory.
+        script(
+            "usr/bin/xcrun",
+            "#!/bin/sh\n[ \"$1\" = --find ] && echo \"$DEVELOPER_DIR/usr/bin/$2\"\n",
+        );
+        Self { dir }
+    }
+
+    /// `ev-profiler record NAME ARGS` in the stage, with the stand-in
+    /// behaving as `mode` says.
+    fn record(&self, name: &str, mode: &str, args: &[&str]) -> std::process::Output {
+        let tools = self.dir.join("tools");
+        let path = format!("{}:/usr/bin:/bin", tools.display());
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../import/tests/fixtures");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ev-profiler"));
+        command
+            .current_dir(&self.dir)
+            .env("MODE", mode)
+            .env("FIXTURES", fixtures)
+            .args(["record", name])
+            .args(args)
+            .stdin(Stdio::null());
+        if cfg!(target_os = "macos") {
+            command.env("DEVELOPER_DIR", tools);
+        } else {
+            command.env("PATH", path);
+        }
+        command.output().unwrap()
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn record_keeps_the_capture_and_the_export_and_says_what_it_recorded() {
+    let stage = Recorder::new();
+    let (raw, export) = Recorder::FILES;
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+    let launch = [
+        "--",
+        "/bin/sh",
+        "-c",
+        "echo \"$0 $1\"; exit 3",
+        "a b",
+        "$HOME",
+    ];
+
+    // standard output is the program's, and its arguments are its own.
+    let ran = stage.record("first", "", &launch);
+    let err = text(ran.stderr);
+    assert_eq!(ran.status.code(), Some(0), "{err}");
+    assert_eq!(text(ran.stdout), "a b $HOME\n");
+    let dir = stage.dir.join("first");
+    // as the directory was given.
+    let place = "first";
+    let samples = err
+        .strip_prefix("ev-profiler: ")
+        .and_then(|rest| {
+            rest.strip_suffix(&format!(
+                " samples on all tracks in {place} (the capture is {place}/{raw})\n"
+            ))
+        })
+        .unwrap_or_else(|| panic!("{err}"));
+    assert!(samples.parse::<u32>().unwrap() > 1, "{err}");
+    assert!(dir.join(raw).exists() && dir.join(export).is_file());
+    // the directory is then a recording to read.
+    let read = run(&["top", dir.to_str().unwrap(), "--track", "all"]);
+    assert_eq!((read.status, read.err.as_str()), (0, ""));
+    assert!(
+        read.out.contains(&format!("{samples} samples")),
+        "{}",
+        read.out
+    );
+
+    // a recorder that was stopped, or whose program failed, recorded.
+    let ran = stage.record("stopped", "stopped", &launch);
+    let err = text(ran.stderr);
+    assert_eq!(ran.status.code(), Some(0), "{err}");
+    assert!(
+        err.starts_with(
+            "ev-profiler: the recorder ended with exit status: 54. \
+             What it recorded until then is kept.\nev-profiler: "
+        ),
+        "{err}"
+    );
+    assert!(stage.dir.join("stopped").join(export).is_file());
+
+    // a directory that exists is left as it is.
+    let ran = stage.record("first", "", &launch);
+    assert_eq!(ran.status.code(), Some(1));
+    assert_eq!(ran.stdout, b"");
+    let err = text(ran.stderr);
+    assert!(
+        err.starts_with(&format!(
+            "ev-profiler: {place}: cannot make a new directory for the recording ("
+        )) && !err.contains("capture"),
+        "{err}"
+    );
+
+    // nothing was captured: nothing stays, and the command can be
+    // given again.
+    for (mode, args, reason) in [
+        ("refused", &launch[..], "left no capture (exit status: 21)"),
+        (
+            "",
+            &["--", "/nonexistent/program"][..],
+            "the program to record was not found",
+        ),
+    ] {
+        let ran = stage.record("none", mode, args);
+        let err = text(ran.stderr);
+        assert_eq!(ran.status.code(), Some(1), "{err}");
+        assert!(err.contains(reason), "{err}");
+        assert!(!stage.dir.join("none").exists());
+    }
+
+    // the export fails or holds nothing: the capture stays, without
+    // an export that would read as a recording.
+    for (mode, reason) in [
+        ("damaged", "the document is damaged"),
+        // each recorder has its own words for an export without samples.
+        ("empty", ""),
+    ] {
+        let ran = stage.record(mode, mode, &launch);
+        let err = text(ran.stderr);
+        assert_eq!(ran.status.code(), Some(1), "{err}");
+        let dir = stage.dir.join(mode);
+        assert!(
+            err.contains(reason)
+                && err.ends_with(&format!(". The capture stays in {mode}/{raw}\n")),
+            "{err}"
+        );
+        assert!(dir.join(raw).exists() && !dir.join(export).exists());
+    }
+}
+
+#[test]
 fn help_version_and_formats() {
     // the whole text is pinned: a rename in the code once reached it.
     golden("help.txt", &["--help"], b"");

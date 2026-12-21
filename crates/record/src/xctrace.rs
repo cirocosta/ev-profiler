@@ -311,6 +311,93 @@ pub fn export_run(
     })
 }
 
+/// the bundle that a recording is written to.
+pub const RAW: &str = "recording.trace";
+
+#[cfg(unix)]
+impl Xctrace {
+    /// Record the target of `request` with the Time Profiler into a
+    /// new directory and export the run. The bundle stays in the
+    /// directory whatever happens after it was written.
+    ///
+    /// A launched program has the caller's working directory,
+    /// environment and standard input. Both of its output streams
+    /// arrive on the caller's standard output: that is how the tool
+    /// passes them on.
+    pub fn record(
+        &self,
+        request: &crate::record::Request<'_>,
+    ) -> Result<crate::record::Recorded, crate::record::RecordError> {
+        use crate::record::{self, RecordError, Recorded, Target};
+        // the tool takes a program that is not there for the name of
+        // an application, fails, and leaves a bundle that holds nothing.
+        let target = match request.target {
+            Target::Launch { program, args } => {
+                let program = record::find(program, std::env::var_os("PATH").as_deref())
+                    .and_then(|program| std::path::absolute(program).ok())
+                    .ok_or(RecordError::NoProgram)?;
+                Ok((program, args))
+            }
+            Target::Attach(pid) => Err(pid),
+        };
+        let dir = record::directory(request.dir)?;
+        let raw = dir.join(RAW);
+        let mut command = Command::new(&self.tool);
+        // without `--quiet` the tool writes lines of its own between
+        // those of the program.
+        command
+            .args(["record", "--quiet", "--template", "Time Profiler"])
+            .arg("--output")
+            .arg(&raw);
+        // the tool stops itself at a limit and saves what it has.
+        if let Some(limit) = request.time_limit {
+            let limit = format!("{}ms", limit.as_millis().max(1));
+            command.args(["--time-limit", &limit]);
+        }
+        match target {
+            Ok((program, args)) => command
+                .args(["--target-stdin", "-", "--target-stdout", "-"])
+                .args(["--launch", "--"])
+                .arg(program)
+                .args(args),
+            Err(pid) => command.args(["--attach", &pid.to_string()]),
+        };
+        if let Some(dir) = &self.developer_dir {
+            command.env("DEVELOPER_DIR", dir);
+        }
+        let status = record::run("xctrace record", &mut command, None)
+            .inspect_err(|_| record::abandon(&dir))?;
+        // the tool ends with a status of its own when its target fails,
+        // when it is interrupted and at a time limit: the bundle that
+        // it saved is the recording.
+        if !raw.is_dir() {
+            record::abandon(&dir);
+            return Err(RecordError::NoCapture {
+                tool: "xctrace record",
+                status,
+            });
+        }
+        let exported = export_run(&raw, None, self).map_err(RecordError::Bundle)?;
+        if !exported.time_profile {
+            return Err(RecordError::Empty);
+        }
+        let warnings = match &exported.signposts {
+            Signposts::Failed(error) => {
+                vec![format!(
+                    "the signposts of the run were not read: xctrace export {error}"
+                )]
+            }
+            Signposts::Read | Signposts::Absent => Vec::new(),
+        };
+        Ok(Recorded {
+            raw,
+            status,
+            export: exported.xml,
+            warnings,
+        })
+    }
+}
+
 /// [`export_run`] with the tool that [`Xctrace::locate`] finds.
 pub fn export(bundle: &Path, run: Option<u32>) -> Result<Exported, ExportError> {
     // before anything is looked for.

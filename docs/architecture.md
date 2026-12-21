@@ -13,7 +13,7 @@ flowchart TD
     chart["evp-chart<br/>flame graph, axis"]
     query["evp-query<br/>the answers, as values"]
     import["evp-import<br/>every decoder, detection, gzip"]
-    record["evp-record<br/>xctrace as a subprocess"]
+    record["evp-record<br/>xctrace and perf as subprocesses"]
     cli["evp-cli<br/>the ev-profiler binary"]
 
     analysis --> model
@@ -32,8 +32,8 @@ flowchart TD
 | `evp-chart` | `crates/chart` | Flame graph layout and drawing lists, the axis. What a viewer draws from. | model, analysis |
 | `evp-query` | `crates/query` | `pick` and the answers of the commands as values that serialize, comparison, the JSON schema. | model, analysis, `serde` |
 | `evp-import` | `crates/import` | One module for each decoder, the readers under them (JSON, XML, protobuf), detection, gzip, the size limit, `open` and `decode`. | model, `flate2`, `rustc-demangle` |
-| `evp-record` | `crates/record` | The system recorders as bounded subprocesses. Decodes nothing. | nothing |
-| `evp-cli` | `crates/cli` | Arguments, files, the text and Markdown forms, exit status. The binary is `ev-profiler`. | model, analysis, query, import, record, `serde`, `serde_json` |
+| `evp-record` | `crates/record` | The system recorders as subprocesses: `xctrace` and `perf` record and export, with the export bounded. Decodes nothing. | nothing |
+| `evp-cli` | `crates/cli` | Arguments, files, the text and Markdown forms, exit status. The binary is `ev-profiler`. | model, analysis, query, import, record, `serde`, `serde_json`, `signal-hook` (to outlive the Ctrl-C that stops a recorder) |
 
 Every package is `evp-ROLE` and its directory is the role. The binary
 keeps the project's name.

@@ -6,6 +6,7 @@ use evp_import::Format;
 use evp_query::{Anchor, AskedRange, DiffCost, DiffSort, GroupBy, RowLimit, Tracks};
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -318,9 +319,28 @@ impl Args {
     }
 }
 
+/// What `record` records.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RecordTarget {
+    /// a program to start, with its arguments as they were given.
+    Launch {
+        program: OsString,
+        args: Vec<OsString>,
+    },
+    /// a process that runs already.
+    Attach(u32),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Parsed {
     Run(Box<Args>),
+    Record {
+        /// the directory to make for the recording.
+        dir: PathBuf,
+        target: RecordTarget,
+        /// when to stop, if the target has not ended by then.
+        time_limit: Option<Duration>,
+    },
     /// `-h` or `--help` stood somewhere among the arguments.
     Help,
     Version,
@@ -338,6 +358,8 @@ pub const HELP: &str = "\
 ev-profiler: read, query and compare profiles
 
 Usage: ev-profiler [COMMAND] [OPTIONS] FILE...
+       ev-profiler record DIR [--time-limit TIME] -- PROGRAM [ARG...]
+       ev-profiler record DIR [--time-limit TIME] --attach PID
 
 Commands:
   summary FILE        the recording, the selection and the hottest functions
@@ -351,10 +373,13 @@ Commands:
   report FILE         a Markdown document about one recording,
   report BEFORE AFTER   or about what changed between two
   folded FILE         the selection as folded stacks
+  record DIR          record a program into the new directory DIR, with
+                      xctrace on macOS and perf on Linux. DIR is then a FILE
   formats             the names of the input formats
   help                this text
 
-A FILE of - is standard input. Gzip is read as is.
+A FILE of - is standard input. Gzip is read as is. A FILE may be the
+directory of a recording or an Instruments .trace bundle.
 
 Reading:
   --format NAME          read the files as this format instead of detecting it
@@ -385,7 +410,8 @@ Output:
                          spans 40; stacks, report 10)
   --sort KEY             top: own, total, name (own).
                          diff, report of two files: share, weight (share)
-  --cost KEY             diff, report of two files: own or total cost (own)
+  --cost KEY             diff, report of two files: compare the own cost of
+                         each row, or its total with what it calls (own)
   --by KEY               top, diff, report of two files: group by function,
                          module or file (function)
   --min PERCENT          tree, callers: leave out rows below this share (1)
@@ -396,13 +422,20 @@ Comparing:
   --before-track LIST    tracks of BEFORE, where they differ from --track
   --before-run N         the run of BEFORE, where it differs from --run
   --before-range A..B    range of BEFORE, where it differs from --range
-  --alias OLD=NEW        read module OLD of BEFORE as NEW. repeatable.
-                         unavailable with --by file
+  --alias OLD=NEW        read module OLD of BEFORE as NEW; may be repeated;
+                         not with --by file
+
+Recording:
+  --time-limit TIME      record: stop after this long, as 5s or 250ms, and
+                         keep what was recorded
+  --attach PID           record: a process that runs already, until it ends,
+                         the time limit or Ctrl-C
 
   -h, --help             this text
   --version              the version
 
-An option is --name VALUE or --name=VALUE. After -- every argument is a file.
+An option is --name VALUE or --name=VALUE. After -- every argument is a file,
+and for record the program and its arguments.
 
 Exit status: 0 an answer was printed. 1 a recording could not be read or a
 selection could not be made. 2 the command line was not understood.
@@ -715,6 +748,77 @@ fn help_or_version(args: &[OsString]) -> Option<Parsed> {
         })
 }
 
+const RECORD: &str = "expected record DIR [--time-limit TIME] -- PROGRAM [ARG...] \
+     or record DIR [--time-limit TIME] --attach PID";
+
+/// Read what follows `record`: the directory, the options of the
+/// recording and, after `--`, the program and its arguments. Nothing
+/// after the separator is an option of this tool.
+fn parse_record(args: &[OsString]) -> Result<Parsed, UsageError> {
+    let (ours, command) = match args.iter().position(|arg| arg == "--") {
+        Some(at) => (&args[..at], Some(&args[at + 1..])),
+        None => (args, None),
+    };
+    let (mut dir, mut attach, mut time_limit) = (None, None, None);
+    let mut ours = ours.iter();
+    while let Some(arg) = ours.next() {
+        let Some(option) = arg.to_str().and_then(|text| text.strip_prefix("--")) else {
+            // the one argument that is not an option is the directory.
+            if arg.is_empty() || arg.as_encoded_bytes().starts_with(b"-") || dir.is_some() {
+                return usage(RECORD);
+            }
+            dir = Some(PathBuf::from(arg));
+            continue;
+        };
+        let (name, value) = match option.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (option, None),
+        };
+        if !matches!(name, "time-limit" | "attach") {
+            return usage(format!("record does not take --{name}. {RECORD}"));
+        }
+        let value = match value {
+            Some(value) => value,
+            None => ours
+                .next()
+                .and_then(|value| value.to_str())
+                .ok_or_else(|| UsageError(format!("--{name} needs a value")))?,
+        };
+        if name == "attach" {
+            let pid = value.parse::<u32>().ok().filter(|&pid| pid > 0);
+            attach = Some(pid.ok_or_else(|| {
+                UsageError(format!("--attach takes the id of a process, not {value}"))
+            })?);
+        } else {
+            let limit = parse_time(value).filter(|&ns| ns > 0);
+            time_limit = Some(Duration::from_nanos(limit.ok_or_else(|| {
+                UsageError(format!(
+                    "--time-limit takes a time above zero, such as 5s or 250ms, not {value}"
+                ))
+            })?));
+        }
+    }
+    let target = match (attach, command) {
+        (Some(pid), None) => RecordTarget::Attach(pid),
+        (None, Some([program, args @ ..])) if !program.is_empty() => RecordTarget::Launch {
+            program: program.clone(),
+            args: args.to_vec(),
+        },
+        (Some(_), Some(_)) => {
+            return usage("record takes --attach PID or -- PROGRAM, not both");
+        }
+        _ => return usage(RECORD),
+    };
+    match dir {
+        Some(dir) => Ok(Parsed::Record {
+            dir,
+            target,
+            time_limit,
+        }),
+        None => usage(RECORD),
+    }
+}
+
 /// Read `COMMAND [OPTIONS] [FILE...]`, with the options before,
 /// between or after the files. `args` are the arguments after the
 /// program name.
@@ -722,6 +826,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, UsageEr
     let args: Vec<OsString> = args.into_iter().collect();
     if let Some(parsed) = help_or_version(&args) {
         return Ok(parsed);
+    }
+    if args.first().is_some_and(|s| s == "record") {
+        return parse_record(&args[1..]);
     }
     // a first argument that is no command name is the file of
     // `summary`.

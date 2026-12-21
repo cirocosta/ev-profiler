@@ -19,5 +19,10 @@ evp-record = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
+# to outlive the Ctrl-C that stops a recorder: the standard library
+# cannot keep a signal from ending the process.
+[target.'cfg(unix)'.dependencies]
+signal-hook = { workspace = true }
+
 [lints]
 workspace = true

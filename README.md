@@ -31,6 +31,7 @@ flowchart LR
 
 | Question | Command |
 | --- | --- |
+| How do I record a program? | [`record DIR -- PROGRAM [ARG...]`](docs/cli.md#recording-a-program), then DIR is a FILE |
 | What was recorded, and what is hot? | `ev-profiler FILE` |
 | Which functions cost the most? | `top FILE`, with `--by module`, `--by file`, `--sort total` |
 | Where does the time go, from `main` down? | `tree FILE` |
@@ -180,8 +181,8 @@ usage error.
 
 | | |
 | --- | --- |
-| Done | The headless core: model, nine formats, selections, spans, comparison, text, JSON and Markdown. `.trace` bundles open directly. |
-| Next | `record`, a front end over `xctrace` and `perf`. A frame recording any ev-ui application can emit. |
+| Done | The headless core: model, nine formats, selections, spans, comparison, text, JSON and Markdown. `.trace` bundles open directly. `record` runs `xctrace` on macOS and `perf` on Linux: a program or a running process, with a time limit. |
+| Next | A frame recording any ev-ui application can emit. |
 | Then | A viewer on [ev-ui]: flame graph and timeline, with every pan, zoom and hover frame inside 8.3 ms as a hard gate. |
 
 Reference: [commands](docs/cli.md), [JSON](docs/json.md),

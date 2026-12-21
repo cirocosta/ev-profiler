@@ -41,7 +41,7 @@ being made.
 
 | Question | Decision |
 | --- | --- |
-| Recording | The system's recorders do it: `xctrace` on macOS, `perf` on Linux. There is no sampler or symbolicator here. |
+| Recording | The system's recorders do it: `xctrace` on macOS, `perf` on Linux. `record` starts one, stops it, and keeps its capture and an export. There is no sampler or symbolicator here. |
 | Formats | Nine, found from the content ([formats.md](formats.md)). All go into one model ([model.md](model.md)). |
 | Machine form | JSON, schema 1: members are added, never renamed or removed ([json.md](json.md)). |
 | Platforms | macOS in full. Linux for everything that does not need Xcode. |
@@ -80,8 +80,6 @@ What the tests are made of:
 
 ## Planned
 
-- **Recorders.** `record` as a front end over `xctrace` and `perf`:
-  launch or attach, a duration, and failures that keep what was saved.
 - **Frame recording.** A format any ev-ui application can emit that says
   where each frame's time went and whether it reached the display.
 - **A viewer** on [ev-ui]: flame graph and timeline as components that

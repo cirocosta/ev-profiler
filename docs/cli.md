@@ -9,6 +9,7 @@ and shortens, JSON is exact.
 
 ```
 ev-profiler [COMMAND] [OPTIONS] FILE...
+ev-profiler record DIR [--time-limit TIME] (-- PROGRAM [ARG...] | --attach PID)
 ```
 
 | Command | Files | Answers |
@@ -22,6 +23,7 @@ ev-profiler [COMMAND] [OPTIONS] FILE...
 | `diff` | 2 | what changed from BEFORE to AFTER |
 | `report` | 1 or 2 | the same as Markdown: one recording, or what changed between two |
 | `folded` | 1 | the selection as folded stacks, for other tools |
+| `record` | 0 | nothing: it [records a program](#recording-a-program) into a new directory, which is then a FILE |
 | `formats` | 0 | the names of the input formats |
 | `help` | 0 | the usage text |
 
@@ -38,6 +40,79 @@ stand before `--`. The files of the examples are under
 `crates/import/tests/fixtures/`, and `...` marks lines cut from an
 output.
 
+## Recording a program
+
+```
+ev-profiler record DIR [--time-limit TIME] -- PROGRAM [ARG...]
+ev-profiler record DIR [--time-limit TIME] --attach PID
+```
+
+`record` runs the system's recorder, `xctrace` of Xcode on macOS and
+`perf` on Linux, and keeps what it wrote in the new directory DIR. DIR
+is then a recording that every other command reads:
+
+```
+ev-profiler record before -- ./app input.txt
+ev-profiler top before
+ev-profiler record after -- ./app input.txt
+ev-profiler diff before after
+```
+
+| | macOS | Linux |
+| --- | --- | --- |
+| recorder | `xctrace record --template 'Time Profiler'` | `perf record -e cpu-clock:u -F 199 --call-graph dwarf,32768` |
+| the capture in DIR | `recording.trace` | `perf.data` |
+| the export in DIR, which is what is read | `samples.xml` | `samples.perf` |
+| needs | Xcode | `perf`, and an account that may sample its own processes |
+
+**The target.** After `--` come the program and its arguments, which
+reach it as they were given: no shell reads them. The program is a path,
+or a name that is looked up in `PATH`. It runs in the working directory
+and with the environment of `ev-profiler`. `--attach PID` records a
+process that runs already and leaves it running.
+
+**The streams.** Standard output is the program's. `ev-profiler` writes
+only to standard error, and last the number of samples and where they
+are. On macOS `xctrace` passes on both output streams of the program
+together, so what the program writes to standard error arrives on
+standard output.
+
+**When it stops.** A recording ends when the program ends, at
+`--time-limit TIME` (written as a bound of `--range` is: `5s`, `250ms`),
+or at Ctrl-C. In each case what was recorded until then is exported and
+kept, and the exit status is 0: it says that a recording was made, not
+how the program ended. A program that fails is still recorded, and a
+line says how the recorder ended. At the time limit a program that the
+recorder started is stopped. A second Ctrl-C ends `ev-profiler` at once,
+and the capture, if the recorder got to write it, stays without an
+export.
+
+**When it fails.** The exit status is 1, and what is left depends on
+how far the recording got:
+
+- DIR exists: nothing is started. A recording never goes into a
+  directory that holds something.
+- The program is not found, the recorder cannot be started, or it ends
+  without a capture (no permission to sample, no such process): DIR is
+  removed, so the same command can be given again.
+- The export fails, takes more than 120 seconds, is larger than 256 MiB,
+  cannot be read or holds no sample: the capture stays in DIR and the
+  message names it. Open it with Instruments or `perf report`, or
+  [export it by hand](formats.md). DIR is then not a recording to read.
+
+**What to know.** DIR is made for its owner alone: a capture holds
+function names, paths and arguments, and on Linux copies of stack
+memory. Check it before sharing. A capture has no size limit: on Linux
+it grows by about 6 MiB for each busy CPU each second. `xctrace` takes
+a few seconds to start and to save, around the time that is recorded.
+On Linux the export leaves inlined frames in their callers and Rust
+names to the reader, and a stack can stop early where unwinding fails;
+keep symbols in release builds. What `perf script` says beside its
+output, such as lost events, is shown as `ev-profiler: warning:` lines:
+a quiet export does not show that every event was captured. The number
+of samples that `record` prints counts every thread, and a command that
+reads selects one track unless `--track all` is given.
+
 ## Reading a recording
 
 FILE is a path, or `-` for standard input (one file per command at
@@ -48,8 +123,11 @@ format instead. `ev-profiler formats` prints the names: `pprof`,
 file or a pipe. A recording larger than 256 MiB, compressed or expanded,
 is refused. [formats.md](formats.md) says what each format gives.
 
-A FILE that is a directory is an Instruments `.trace` bundle, and its
-name must end in `.trace`. `ev-profiler` does not open the bundle: it
+A FILE that is a directory which `record` made is read as the export in
+it, `samples.perf` or `samples.xml`, on any system. It has no runs.
+
+Any other FILE that is a directory is an Instruments `.trace` bundle, and
+its name must end in `.trace`. `ev-profiler` does not open the bundle: it
 runs `xctrace export` for the time profile and the signposts of one run,
 so a bundle needs macOS with Xcode. A bundle of several runs needs
 `--run N`, counted from 1; without it the command fails and lists the
@@ -437,7 +515,7 @@ and of BEFORE, and the notes of both.
 
 ## Exit status and errors
 
-Status 0 means the answer is on standard output. Status 1 means that a
+For queries, status 0 means the answer is on standard output. Status 1 means that a
 recording cannot be read, a selection cannot be made, two selections do
 not compare, or the answer could not be written (a full disk; a reader
 that went away, such as `head`, is not a failure). Status 2 means that

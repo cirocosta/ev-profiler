@@ -5,7 +5,7 @@ mod args;
 mod markdown;
 mod text;
 
-use args::{Args, Command, Parsed, UsageError};
+use args::{Args, Command, Parsed, RecordTarget, UsageError};
 use evp_analysis::{Costs, Sort};
 use evp_import::{Format, MAX_BYTES, Options};
 use evp_model::Profile;
@@ -17,8 +17,9 @@ use evp_query::{
 use evp_record::xctrace::{self, Signposts};
 use serde::Serialize;
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 /// what went wrong, as the one line that is printed. the
 /// message may quote the recording, so it is made safe where it is
@@ -34,14 +35,30 @@ fn at(path: &Path, error: impl std::fmt::Display) -> Failure {
     Failure(format!("{path}: {error}"))
 }
 
-/// Read one recording: standard input for `-`, an Instruments `.trace`
-/// bundle for a directory, and else a file. `run` is the run of a
-/// bundle, and a mistake for anything else.
+/// The export in a directory that `record` made, when `dir` is one.
+fn export_of(dir: &Path) -> Option<PathBuf> {
+    [evp_record::PERF_EXPORT, evp_record::XCTRACE_EXPORT]
+        .iter()
+        .map(|name| dir.join(name))
+        .find(|export| export.is_file())
+}
+
+/// Whether a path is read through Xcode: a directory that is not one
+/// that `record` made.
+fn is_bundle(path: &Path) -> bool {
+    path.is_dir() && export_of(path).is_none()
+}
+
+/// Read one recording: standard input for `-`, the export in it for a
+/// directory that `record` made, an Instruments `.trace` bundle for
+/// another directory, and else a file. `run` is the run of a bundle,
+/// and a mistake for anything else.
 fn load(path: &Path, format: Option<Format>, run: Option<u32>) -> Result<Profile, Failure> {
     let options = Options {
         format,
         ..Options::default()
     };
+    let export = if path.is_dir() { export_of(path) } else { None };
     if path.as_os_str() == "-" {
         let mut bytes = Vec::new();
         // one byte past the limit, so that too much is seen as too much.
@@ -51,7 +68,7 @@ fn load(path: &Path, format: Option<Format>, run: Option<u32>) -> Result<Profile
             .read_to_end(&mut bytes)
             .map_err(|error| at(path, error))?;
         evp_import::decode("", &bytes, &options)
-    } else if path.is_dir() {
+    } else if path.is_dir() && export.is_none() {
         // what xcode exports has one format, and a name for another
         // would be passed over without a word.
         if let Some(format) = format.filter(|&format| format != Format::Instruments) {
@@ -84,7 +101,7 @@ fn load(path: &Path, format: Option<Format>, run: Option<u32>) -> Result<Profile
             format!("run {run} was asked for, but only a .trace bundle has runs"),
         ));
     } else {
-        evp_import::open(path, &options)
+        evp_import::open(export.as_deref().unwrap_or(path), &options)
     }
     .map_err(|error| at(path, error))
 }
@@ -386,10 +403,12 @@ fn load_all(args: &Args) -> Result<Vec<Loaded>, Failure> {
     let two = args.files.len() == 2;
     // `--run` is for the files that are bundles. with no bundle
     // among them the last file is asked, and says that it has no runs.
-    let any_bundle = args.files.iter().any(|path| path.is_dir());
+    let any_bundle = args.files.iter().any(|path| is_bundle(path));
     for (i, path) in args.files.iter().enumerate() {
         let last = i + 1 == args.files.len();
-        let run = args.run.filter(|_| path.is_dir() || (last && !any_bundle));
+        let run = args
+            .run
+            .filter(|_| is_bundle(path) || (last && !any_bundle));
         // the first of two files is the one before.
         let run = if two && i == 0 {
             args.before_run.or(run)
@@ -500,6 +519,135 @@ fn compare(args: &Args, before: &Loaded, after: &Loaded) -> Result<String, Failu
     Ok(out)
 }
 
+/// The system's recorder, what its export is read as, and the names
+/// of its capture and of its export in the directory of a recording.
+#[cfg(target_os = "macos")]
+fn recorder(
+    request: &evp_record::record::Request<'_>,
+) -> Result<evp_record::record::Recorded, Failure> {
+    let xctrace = xctrace::Xctrace::locate().map_err(|error| at(request.dir, error))?;
+    xctrace
+        .record(request)
+        .map_err(|error| failed(request.dir, &error))
+}
+#[cfg(target_os = "macos")]
+const RECORDER: (Format, &str, &str) = (
+    Format::Instruments,
+    xctrace::RAW,
+    evp_record::XCTRACE_EXPORT,
+);
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn recorder(
+    request: &evp_record::record::Request<'_>,
+) -> Result<evp_record::record::Recorded, Failure> {
+    let perf = evp_record::perf::Perf::default();
+    perf.record(request)
+        .map_err(|error| failed(request.dir, &error))
+}
+#[cfg(all(unix, not(target_os = "macos")))]
+const RECORDER: (Format, &str, &str) = (
+    Format::PerfScript,
+    evp_record::perf::RAW,
+    evp_record::PERF_EXPORT,
+);
+
+/// A failure of the recorder. Before there is a capture, the
+/// directory is not this recording's to speak of.
+#[cfg(unix)]
+fn failed(dir: &Path, error: &evp_record::record::RecordError) -> Failure {
+    use evp_record::record::RecordError::{Bundle, Empty, Script};
+    if matches!(error, Script(_) | Bundle(_) | Empty) {
+        lost(dir, error)
+    } else {
+        at(dir, error)
+    }
+}
+
+/// A failure after the capture was written, with where the capture is.
+#[cfg(unix)]
+fn lost(dir: &Path, error: &dyn std::fmt::Display) -> Failure {
+    let raw = dir.join(RECORDER.1).display().to_string();
+    at(dir, format!("{error}. The capture stays in {raw}"))
+}
+
+/// Record a program into the new directory `dir` and say on standard
+/// error what was recorded. Standard output is the program's.
+#[cfg(unix)]
+fn record(
+    dir: &Path,
+    target: &RecordTarget,
+    time_limit: Option<Duration>,
+) -> Result<Vec<u8>, Failure> {
+    use evp_record::record::{Request, Target};
+    use signal_hook::consts::SIGINT;
+    use signal_hook::flag;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    // Ctrl-C reaches the recorder too, which stops and writes what it
+    // has. this process has to outlive that to export it, so the first
+    // interrupt only sets a flag. a second one ends this process as it
+    // would any other.
+    let interrupted = Arc::new(AtomicBool::new(false));
+    flag::register_conditional_default(SIGINT, Arc::clone(&interrupted))
+        .and_then(|_| flag::register(SIGINT, interrupted))
+        .map_err(|error| Failure(format!("cannot wait for an interrupt ({error})")))?;
+
+    let request = Request {
+        dir,
+        target: match target {
+            RecordTarget::Launch { program, args } => Target::Launch { program, args },
+            RecordTarget::Attach(pid) => Target::Attach(*pid),
+        },
+        time_limit,
+    };
+    let (format, _, export) = RECORDER;
+    let recorded = recorder(&request)?;
+    for warning in &recorded.warnings {
+        eprintln!("ev-profiler: warning: {}", text::sanitize(warning));
+    }
+    // an export that does not read, or that holds nothing, is not kept
+    // as one: the capture is what there is.
+    let profile = evp_import::decode_as(format, &recorded.export, evp_import::Limits::default())
+        .map_err(|error| lost(dir, &error))?;
+    let samples: usize = profile
+        .tracks()
+        .iter()
+        .map(|track| track.samples().len())
+        .sum();
+    if samples == 0 {
+        return Err(lost(dir, &evp_record::record::RecordError::Empty));
+    }
+    let export = dir.join(export);
+    std::fs::File::create_new(&export)
+        .and_then(|mut file| file.write_all(&recorded.export))
+        .map_err(|error| lost(dir, &format!("cannot write the export ({error})")))?;
+    // the recorder ends as its target does, and with a status of its
+    // own when it is stopped. neither is a failure to record.
+    if !recorded.status.success() {
+        eprintln!(
+            "ev-profiler: the recorder ended with {}. What it recorded until then is kept.",
+            recorded.status
+        );
+    }
+    // every thread is a track, and a command that reads picks one.
+    eprintln!(
+        "ev-profiler: {} on all tracks in {} (the capture is {})",
+        text::count(samples, "sample"),
+        text::sanitize(&dir.to_string_lossy()),
+        text::sanitize(&dir.join(RECORDER.1).to_string_lossy()),
+    );
+    Ok(Vec::new())
+}
+
+#[cfg(not(unix))]
+fn record(_: &Path, _: &RecordTarget, _: Option<Duration>) -> Result<Vec<u8>, Failure> {
+    Err(Failure(
+        "record needs xctrace on macOS or perf on Linux".to_owned(),
+    ))
+}
+
 fn main() -> ExitCode {
     let parsed = match args::parse(std::env::args_os().skip(1)) {
         Ok(parsed) => parsed,
@@ -512,6 +660,11 @@ fn main() -> ExitCode {
         Parsed::Help => Ok(args::HELP.as_bytes().to_vec()),
         Parsed::Version => Ok(format!("ev-profiler {}\n", env!("CARGO_PKG_VERSION")).into_bytes()),
         Parsed::Run(args) => run(&args),
+        Parsed::Record {
+            dir,
+            target,
+            time_limit,
+        } => record(&dir, &target, time_limit),
     };
     match out {
         Ok(bytes) => {
