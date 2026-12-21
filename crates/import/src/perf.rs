@@ -160,9 +160,14 @@ fn frame(line: &str) -> Option<Frame<'_>> {
 
 /// the image without its directories. perf appends
 /// ` (deleted)` when the file was unlinked; it is still the same module.
+/// `[unknown]` is what perf writes for an address in no mapped file:
+/// that is no module, not a module of that name.
 fn module(image: &str) -> &str {
     let name = file_name(image);
-    name.strip_suffix(" (deleted)").unwrap_or(name)
+    match name.strip_suffix(" (deleted)").unwrap_or(name) {
+        "[unknown]" => "",
+        name => name,
+    }
 }
 
 /// The first line that is not blank and not a comment is a sample header.

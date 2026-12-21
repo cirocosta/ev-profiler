@@ -221,7 +221,8 @@ Note: The profile covers 2.028 s.
 - **Names.** The symbol without `+0xOFFSET`. For `[unknown]`, `??` and
   `???` the name is the PC, marked as absolute in function comparisons.
   The module is the image name with any trailing ` (deleted)` removed.
-  A frame marked `(inlined)` takes the module of its caller.
+  The image `[unknown]` is no module. A frame marked `(inlined)` takes
+  the module of its caller.
 - **Fields.** A sample needs `comm`, `tid`, `time`, `event` and, for
   each frame, `ip`, `sym` and `dso`. `pid`, `cpu` and `period` are
   optional. Blank lines and `#` lines are skipped.

@@ -463,6 +463,25 @@ fn perf_marks_each_unknown_spelling_after_stripping_an_offset() {
 }
 
 #[test]
+fn perf_an_image_that_perf_does_not_know_is_no_module() {
+    // perf writes `([unknown])` for an address in no mapped file. it
+    // is not a module of that name: a frame in it is in no module.
+    let text =
+        "task 1 1.0: cycles:\n 42 [unknown] ([unknown])\n 7 f ([unknown])\n 1 main (/bin/app)\n";
+    let p = forced(Format::PerfScript, text).unwrap();
+    let modules: Vec<_> = p
+        .symbols()
+        .iter()
+        .map(|symbol| (&*symbol.name, &*symbol.module))
+        .collect();
+    assert_eq!(modules, [("main", "app"), ("f", ""), ("0x42", "")]);
+    // an inlined frame takes what its caller has, which is nothing.
+    let text = "task 1 1.0: cycles:\n 42 g (inlined)\n 7 f ([unknown])\n";
+    let p = forced(Format::PerfScript, text).unwrap();
+    assert!(p.symbols().iter().all(|symbol| symbol.module.is_empty()));
+}
+
+#[test]
 fn sample_needs_a_nonempty_address_to_replace_an_unknown_name() {
     for suffix in ["", " []", " [  ]"] {
         let text = format!("Call graph:\n    1 Thread_7\n    + 1 ??? (in app){suffix}\n");
