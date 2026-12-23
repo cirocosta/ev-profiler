@@ -1,0 +1,83 @@
+<synthetic-scratch>/trace-final-candidate: instruments, 5.08 s recorded, 1 track, 73 functions
+
+     #  kind    unit  samples  weight  name
+  >  1  points  time     5052  5.05 s  Main Thread (0xe71fab) (bench_prefix, pid: <synthetic>)
+
+Selection: track 1, all of it: 5052 samples, 5.05 s
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (73 of 73)
+        own    own%      total   total%  function
+     1.26 s  25.00%     1.26 s   25.00%  evp_import::perf::pc  bench_prefix
+     1.04 s  20.61%     4.95 s   97.96%  evp_import::perf::read  bench_prefix
+  483.00 ms   9.56%  483.00 ms    9.56%  core::slice::memchr::memchr_aligned  bench_prefix
+  397.00 ms   7.86%  398.00 ms    7.88%  <core::str::pattern::StrSearcher>::new  bench_prefix
+  380.00 ms   7.52%  380.00 ms    7.52%  <str>::trim_matches::<<char>::is_whitespace>  bench_prefix
+  342.00 ms   6.77%  342.00 ms    6.77%  _platform_memcmp  libsystem_platform.dylib
+  339.00 ms   6.71%     2.46 s   48.69%  evp_import::perf::row  bench_prefix
+  190.00 ms   3.76%  598.00 ms   11.84%  evp_import::perf::without_offset  bench_prefix
+  121.00 ms   2.40%  121.00 ms    2.40%  <core::str::iter::SplitInternal<[char; 2]>>::next_back  bench_prefix
+  109.00 ms   2.16%  613.00 ms   12.13%  <core::str::iter::Lines as core::iter::traits::iterator::Iterator>::next  bench_prefix
+  108.00 ms   2.14%  175.00 ms    3.46%  <evp_import::perf::Frame as core::cmp::PartialEq>::eq  bench_prefix
+   63.00 ms   1.25%   63.00 ms    1.25%  <core::str::iter::Split<core::str::IsWhitespace> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::traits::iterator::Iterator::find::check<&str, &mut core::str::IsNotEmpty>::{closure#0}, core::ops::control_flow::ControlFlow<&str>>  bench_prefix
+   54.00 ms   1.07%   54.00 ms    1.07%  DYLD-STUB$$memcmp  bench_prefix
+   50.00 ms   0.99%   50.00 ms    0.99%  core::str::converts::from_utf8  bench_prefix
+   38.00 ms   0.75%   38.00 ms    0.75%  <str>::trim_end_matches::<<char>::is_whitespace>  bench_prefix
+   26.00 ms   0.51%  118.00 ms    2.34%  evp_import::perf::header  bench_prefix
+   21.00 ms   0.42%   21.00 ms    0.42%  <core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write  bench_prefix
+    7.00 ms   0.14%    7.00 ms    0.14%  evp_import::text::count  bench_prefix
+    3.00 ms   0.06%   24.00 ms    0.48%  <std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&(&str, &str, core::option::Option<u64>, &str)>  bench_prefix
+    3.00 ms   0.06%    3.00 ms    0.06%  core::slice::memchr::memrchr_aligned  bench_prefix
+    2.00 ms   0.04%    5.00 ms    0.10%  <evp_model::builder::Builder>::sample  bench_prefix
+    2.00 ms   0.04%    2.00 ms    0.04%  mach_absolute_time  libsystem_kernel.dylib
+    1.00 ms   0.02%    6.00 ms    0.12%  <evp_model::builder::Builder>::point  bench_prefix
+    1.00 ms   0.02%    2.00 ms    0.04%  <hashbrown::raw::RawTable<(u64, evp_model::path::PathId)>>::reserve_rehash::<hashbrown::map::make_hasher<u64, evp_model::path::PathId, evp_model::hash::Seeded>::{closure#0}>  bench_prefix
+    1.00 ms   0.02%    1.00 ms    0.02%  mach_o::BindOpcodes::forEachBind(void (CString, int, bool, unsigned char, unsigned long long, bool, int, CString, bool, long long, bool, bool&) block_pointer) const  dyld
+    1.00 ms   0.02%    1.00 ms    0.02%  mach_msg2_trap  libsystem_kernel.dylib
+    1.00 ms   0.02%    1.00 ms    0.02%  read  libsystem_kernel.dylib
+    1.00 ms   0.02%    1.00 ms    0.02%  core::ptr::drop_glue::<evp_model::error::BuildError>  bench_prefix
+    1.00 ms   0.02%    1.00 ms    0.02%  <deduplicated_symbol>  libsystem_malloc.dylib
+    1.00 ms   0.02%    1.00 ms    0.02%  _malloc_zone_malloc  libsystem_malloc.dylib
+    1.00 ms   0.02%    1.00 ms    0.02%  _platform_memmove  libsystem_platform.dylib
+    1.00 ms   0.02%    1.00 ms    0.02%  _xzm_free_main  libsystem_malloc.dylib
+       0 ns   0.00%     5.05 s  100.00%  start  dyld
+       0 ns   0.00%     5.05 s   99.96%  bench_prefix::main  bench_prefix bench_prefix.rs
+       0 ns   0.00%     5.05 s   99.96%  call_once<fn(), ()>  bench_prefix function.rs
+       0 ns   0.00%     5.05 s   99.96%  std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>  bench_prefix backtrace.rs
+       0 ns   0.00%     5.05 s   99.96%  std::rt::lang_start::<()>::{closure#0}  bench_prefix rt.rs
+       0 ns   0.00%     5.05 s   99.96%  std::rt::lang_start_internal  bench_prefix
+       0 ns   0.00%     5.05 s   99.96%  main  bench_prefix
+       0 ns   0.00%     5.05 s   99.94%  evp_import::decode_as  bench_prefix
+       0 ns   0.00%    3.00 ms    0.06%  <evp_model::symbol::Interner>::insert  bench_prefix
+       0 ns   0.00%    3.00 ms    0.06%  <evp_model::builder::Builder>::symbol_in  bench_prefix
+       0 ns   0.00%    3.00 ms    0.06%  xzm_malloc_zone_malloc_type_realloc  libsystem_malloc.dylib
+       0 ns   0.00%    3.00 ms    0.06%  _malloc_zone_realloc  libsystem_malloc.dylib
+       0 ns   0.00%    3.00 ms    0.06%  _realloc  libsystem_malloc.dylib
+       0 ns   0.00%    3.00 ms    0.06%  <alloc::raw_vec::RawVecInner>::finish_grow  bench_prefix
+       0 ns   0.00%    2.00 ms    0.04%  dyld4::prepare(dyld4::APIs&, mach_o::UnsafeHeader const*)  dyld
+       0 ns   0.00%    2.00 ms    0.04%  dyld4::start(dyld4::KernelArgs*, void*, void*, unsigned long long)::$_1::operator()() const  dyld
+       0 ns   0.00%    2.00 ms    0.04%  _xzm_free  libsystem_malloc.dylib
+       0 ns   0.00%    2.00 ms    0.04%  <alloc::raw_vec::RawVec<evp_model::track::Sample>>::grow_one  bench_prefix
+       0 ns   0.00%    1.00 ms    0.02%  mach_o::BindOpcodes::forEachBindTarget(void (mach_o::Fixup::BindTarget const&, bool&) block_pointer) const  dyld
+       0 ns   0.00%    1.00 ms    0.02%  mach_o::Image::forEachBindTarget(void (mach_o::Fixup::BindTarget const&, bool&) block_pointer, void (mach_o::Fixup::BindTarget const&, bool&) block_pointer) const  dyld
+       0 ns   0.00%    1.00 ms    0.02%  dyld4::Loader::forEachBindTarget(Diagnostics&, dyld4::RuntimeState&, void (unsigned int, unsigned int, dyld4::Loader::ResolvedSymbol const&) block_pointer, bool, void (dyld4::Loader::ResolvedSymbol const&, bool&) block_pointer, void (dyld4::Loader::ResolvedSymbol const&, bool&) block_pointer) const  dyld
+       0 ns   0.00%    1.00 ms    0.02%  dyld4::JustInTimeLoader::applyFixups(Diagnostics&, dyld4::RuntimeState&, dyld4::DyldCacheDataConstLazyScopedWriter&, bool, lsl::Vector<std::__1::pair<dyld4::Loader const*, char const*>>*) const  dyld
+       0 ns   0.00%    1.00 ms    0.02%  host_info  libsystem_kernel.dylib
+       0 ns   0.00%    1.00 ms    0.02%  __pthread_init  libsystem_pthread.dylib
+       0 ns   0.00%    1.00 ms    0.02%  libSystem_initializer  libSystem.B.dylib
+       0 ns   0.00%    1.00 ms    0.02%  invocation function for block in dyld4::Loader::findAndRunAllInitializers(dyld4::RuntimeState&) const::$_0::operator()() const  dyld
+       0 ns   0.00%    1.00 ms    0.02%  invocation function for block in mach_o::Image::forEachInitializer(void (unsigned int) block_pointer) const  dyld
+       0 ns   0.00%    1.00 ms    0.02%  mach_o::Header::SegmentInfo mach_o::Header::parse_segment_command<true>(mach_o::Header::LoadCommandInfo const&, unsigned short, void (mach_o::Header::SegmentInfo const&, mach_o::Header::SectionInfo const&) block_pointer, mach_o::Error*) const  dyld
+       0 ns   0.00%    1.00 ms    0.02%  invocation function for block in mach_o::Header::forEachSection(void (mach_o::Header::SectionInfo const&, bool&) block_pointer) const  dyld
+       0 ns   0.00%    1.00 ms    0.02%  mach_o::Header::forEachLoadCommand(void (mach_o::Header::LoadCommandInfo const&, bool&) block_pointer, mach_o::Error*) const  dyld
+       0 ns   0.00%    1.00 ms    0.02%  mach_o::Header::forEachSection(void (mach_o::Header::SectionInfo const&, bool&) block_pointer) const  dyld
+       0 ns   0.00%    1.00 ms    0.02%  mach_o::Image::forEachInitializer(void (unsigned int) block_pointer) const  dyld
+       0 ns   0.00%    1.00 ms    0.02%  dyld4::Loader::findAndRunAllInitializers(dyld4::RuntimeState&) const  dyld
+       0 ns   0.00%    1.00 ms    0.02%  dyld4::PrebuiltLoader::runInitializers(dyld4::RuntimeState&) const  dyld
+       0 ns   0.00%    1.00 ms    0.02%  dyld4::APIs::runAllInitializersForMain()  dyld
+       0 ns   0.00%    1.00 ms    0.02%  std::fs::read::inner  bench_prefix
+       0 ns   0.00%    1.00 ms    0.02%  read<alloc::string::String>  bench_prefix fs.rs
+       0 ns   0.00%    1.00 ms    0.02%  <hashbrown::map::HashMap<u64, evp_model::path::PathId, evp_model::hash::Seeded>>::insert  bench_prefix
+       0 ns   0.00%    1.00 ms    0.02%  <evp_model::builder::Builder>::push  bench_prefix
+       0 ns   0.00%    1.00 ms    0.02%  <alloc::raw_vec::RawVec<evp_import::instruments::OpenElement>>::grow_one  bench_prefix
+       0 ns   0.00%    1.00 ms    0.02%  <hashbrown::map::HashMap<u64, u32, evp_model::hash::Seeded>>::insert  bench_prefix

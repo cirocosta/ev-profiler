@@ -1,0 +1,107 @@
+<synthetic-scratch>/trace-final-base: instruments, 7.28 s recorded, 1 track, 97 functions
+
+     #  kind    unit  samples  weight  name
+  >  1  points  time     7229  7.23 s  Main Thread (0xe71b37) (bench_prefix, pid: <synthetic>)
+
+Selection: track 1, all of it: 7229 samples, 7.23 s
+Time is the statistical weight of samples, not a measured duration.
+
+Functions by own cost (97 of 97)
+        own    own%      total  total%  function
+     1.36 s  18.74%     7.10 s  98.23%  evp_import::perf::read  bench_prefix
+     1.25 s  17.32%     1.25 s  17.32%  <core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write  bench_prefix
+     1.23 s  17.03%     1.23 s  17.03%  evp_import::perf::pc  bench_prefix
+  503.00 ms   6.96%  503.00 ms   6.96%  <str>::trim_matches::<<char>::is_whitespace>  bench_prefix
+  503.00 ms   6.96%  503.00 ms   6.96%  core::slice::memchr::memchr_aligned  bench_prefix
+  420.00 ms   5.81%  420.00 ms   5.81%  _platform_memcmp  libsystem_platform.dylib
+  375.00 ms   5.19%  428.00 ms   5.92%  <core::str::pattern::StrSearcher>::new  bench_prefix
+  359.00 ms   4.97%     2.44 s  33.75%  evp_import::perf::row  bench_prefix
+  201.00 ms   2.78%     1.82 s  25.23%  <evp_model::symbol::Interner>::find  bench_prefix
+  187.00 ms   2.59%  585.00 ms   8.09%  evp_import::perf::without_offset  bench_prefix
+  147.00 ms   2.03%  147.00 ms   2.03%  <core::str::iter::SplitInternal<[char; 2]>>::next_back  bench_prefix
+  126.00 ms   1.74%     1.36 s  18.81%  <std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<(&evp_model::symbol::SymbolRef, core::option::Option<u32>)>  bench_prefix
+  115.00 ms   1.59%  703.00 ms   9.72%  <core::str::iter::Lines as core::iter::traits::iterator::Iterator>::next  bench_prefix
+   83.00 ms   1.15%   84.00 ms   1.16%  <evp_model::builder::Builder>::push  bench_prefix
+   78.00 ms   1.08%   78.00 ms   1.08%  evp_import::demangle::demangle  bench_prefix
+   58.00 ms   0.80%   58.00 ms   0.80%  core::str::converts::from_utf8  bench_prefix
+   57.00 ms   0.79%   57.00 ms   0.79%  DYLD-STUB$$memcmp  bench_prefix
+   53.00 ms   0.73%   53.00 ms   0.73%  <core::str::iter::Split<core::str::IsWhitespace> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::traits::iterator::Iterator::find::check<&str, &mut core::str::IsNotEmpty>::{closure#0}, core::ops::control_flow::ControlFlow<&str>>  bench_prefix
+   33.00 ms   0.46%  109.00 ms   1.51%  evp_import::perf::header  bench_prefix
+   32.00 ms   0.44%     1.98 s  27.43%  <evp_model::builder::Builder>::symbol_in  bench_prefix
+   29.00 ms   0.40%   29.00 ms   0.40%  <str>::trim_end_matches::<<char>::is_whitespace>  bench_prefix
+   10.00 ms   0.14%   10.00 ms   0.14%  evp_import::text::count  bench_prefix
+    3.00 ms   0.04%   21.00 ms   0.29%  <std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&(&str, &str, core::option::Option<u64>, &str)>  bench_prefix
+    3.00 ms   0.04%    6.00 ms   0.08%  <evp_model::builder::Builder>::sample  bench_prefix
+    3.00 ms   0.04%    3.00 ms   0.04%  mach_absolute_time  libsystem_kernel.dylib
+    2.00 ms   0.03%    2.00 ms   0.03%  core::slice::memchr::memrchr_aligned  bench_prefix
+    1.00 ms   0.01%    4.00 ms   0.06%  <evp_model::builder::Builder>::point  bench_prefix
+    1.00 ms   0.01%    1.00 ms   0.01%  0x102b39a8d
+    1.00 ms   0.01%    1.00 ms   0.01%  DyldSharedCache::forEachRegion(void (void const*, unsigned long long, unsigned long long, unsigned int, unsigned int, unsigned long long, unsigned long long, bool&) block_pointer) const  dyld
+    1.00 ms   0.01%    1.00 ms   0.01%  <std::sys::sync::once_box::OnceBox<std::sys::pal::unix::sync::mutex::Mutex>>::initialize::<<std::sys::sync::mutex::pthread::Mutex>::get::{closure#0}>  bench_prefix
+    1.00 ms   0.01%    1.00 ms   0.01%  read  libsystem_kernel.dylib
+    1.00 ms   0.01%    1.00 ms   0.01%  <&str as core::fmt::Display>::fmt  bench_prefix
+    1.00 ms   0.01%    1.00 ms   0.01%  _xzm_xzone_find_and_malloc_from_freelist_chunk  libsystem_malloc.dylib
+    1.00 ms   0.01%    1.00 ms   0.01%  _free  libsystem_malloc.dylib
+    1.00 ms   0.01%    1.00 ms   0.01%  _platform_memset  libsystem_platform.dylib
+    1.00 ms   0.01%    1.00 ms   0.01%  core::ptr::drop_glue::<evp_model::error::BuildError>  bench_prefix
+    1.00 ms   0.01%    1.00 ms   0.01%  [no stack]
+       0 ns   0.00%     7.23 s  99.97%  start  dyld
+       0 ns   0.00%     7.23 s  99.96%  std::rt::lang_start_internal  bench_prefix
+       0 ns   0.00%     7.23 s  99.96%  main  bench_prefix
+       0 ns   0.00%     7.23 s  99.94%  bench_prefix::main  bench_prefix bench_prefix.rs
+       0 ns   0.00%     7.23 s  99.94%  call_once<fn(), ()>  bench_prefix function.rs
+       0 ns   0.00%     7.23 s  99.94%  std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>  bench_prefix backtrace.rs
+       0 ns   0.00%     7.23 s  99.94%  std::rt::lang_start::<()>::{closure#0}  bench_prefix rt.rs
+       0 ns   0.00%     7.22 s  99.90%  evp_import::decode_as  bench_prefix
+       0 ns   0.00%    3.00 ms   0.04%  xzm_malloc_zone_malloc_type_realloc  libsystem_malloc.dylib
+       0 ns   0.00%    3.00 ms   0.04%  _malloc_zone_realloc  libsystem_malloc.dylib
+       0 ns   0.00%    3.00 ms   0.04%  _realloc  libsystem_malloc.dylib
+       0 ns   0.00%    3.00 ms   0.04%  <alloc::raw_vec::RawVecInner>::finish_grow  bench_prefix
+       0 ns   0.00%    2.00 ms   0.03%  dealloc_nonnull  bench_prefix alloc.rs
+       0 ns   0.00%    2.00 ms   0.03%  deallocate_impl_runtime  bench_prefix alloc.rs
+       0 ns   0.00%    2.00 ms   0.03%  deallocate_impl  bench_prefix alloc.rs
+       0 ns   0.00%    2.00 ms   0.03%  deallocate  bench_prefix alloc.rs
+       0 ns   0.00%    2.00 ms   0.03%  drop<str, alloc::alloc::Global>  bench_prefix boxed.rs
+       0 ns   0.00%    2.00 ms   0.03%  drop_glue<alloc::boxed::Box<str, alloc::alloc::Global>>  bench_prefix mod.rs
+       0 ns   0.00%    2.00 ms   0.03%  core::ptr::drop_glue::<evp_model::profile::Profile>  bench_prefix mod.rs
+       0 ns   0.00%    2.00 ms   0.03%  drop<evp_model::profile::Profile>  bench_prefix mod.rs
+       0 ns   0.00%    2.00 ms   0.03%  <alloc::raw_vec::RawVec<evp_model::track::Sample>>::grow_one  bench_prefix
+       0 ns   0.00%    1.00 ms   0.01%  0x102b37f93
+       0 ns   0.00%    1.00 ms   0.01%  0x102b7bd0f
+       0 ns   0.00%    1.00 ms   0.01%  0x102b5fdd3
+       0 ns   0.00%    1.00 ms   0.01%  invocation function for block in dyld4::ProcessConfig::DyldCache::makeDataConstWritable(dyld4::ProcessConfig::Logging const&, dyld4::SyscallDelegate const&, bool) const  dyld
+       0 ns   0.00%    1.00 ms   0.01%  DyldSharedCache::forEachCache(void (DyldSharedCache const*, bool&) block_pointer) const  dyld
+       0 ns   0.00%    1.00 ms   0.01%  dyld4::ProcessConfig::DyldCache::makeDataConstWritable(dyld4::ProcessConfig::Logging const&, dyld4::SyscallDelegate const&, bool) const  dyld
+       0 ns   0.00%    1.00 ms   0.01%  invocation function for block in dyld4::Loader::adjustFunctionVariantsInDyldCache(dyld4::RuntimeState&)  dyld
+       0 ns   0.00%    1.00 ms   0.01%  DyldSharedCache::forEachFunctionVariantPatchLocation(void (void const*, mach_o::PointerMetaData, mach_o::FunctionVariants const&, mach_o::UnsafeHeader const*, int, bool&) block_pointer) const  dyld
+       0 ns   0.00%    1.00 ms   0.01%  dyld4::Loader::adjustFunctionVariantsInDyldCache(dyld4::RuntimeState&)  dyld
+       0 ns   0.00%    1.00 ms   0.01%  dyld4::prepare(dyld4::APIs&, mach_o::UnsafeHeader const*)  dyld
+       0 ns   0.00%    1.00 ms   0.01%  dyld4::start(dyld4::KernelArgs*, void*, void*, unsigned long long)::$_1::operator()() const  dyld
+       0 ns   0.00%    1.00 ms   0.01%  std::sys::pal::unix::stack_overflow::thread_info::set_current_info  bench_prefix
+       0 ns   0.00%    1.00 ms   0.01%  std::fs::read::inner  bench_prefix
+       0 ns   0.00%    1.00 ms   0.01%  read<alloc::string::String>  bench_prefix fs.rs
+       0 ns   0.00%    1.00 ms   0.01%  core::fmt::write  bench_prefix
+       0 ns   0.00%    1.00 ms   0.01%  alloc::fmt::format::format_inner  bench_prefix
+       0 ns   0.00%    1.00 ms   0.01%  _xzm_xzone_malloc_freelist_outlined  libsystem_malloc.dylib
+       0 ns   0.00%    1.00 ms   0.01%  <alloc::raw_vec::RawVec<evp_model::path::Node>>::grow_one  bench_prefix
+       0 ns   0.00%    1.00 ms   0.01%  drop_glue<evp_model::symbol::Symbol>  bench_prefix mod.rs
+       0 ns   0.00%    1.00 ms   0.01%  drop_glue<[evp_model::symbol::Symbol]>  bench_prefix mod.rs
+       0 ns   0.00%    1.00 ms   0.01%  drop_in_place<[evp_model::symbol::Symbol]>  bench_prefix mod.rs
+       0 ns   0.00%    1.00 ms   0.01%  drop_in_place<[evp_model::symbol::Symbol]>  bench_prefix mut_ptr.rs
+       0 ns   0.00%    1.00 ms   0.01%  drop<evp_model::symbol::Symbol, alloc::alloc::Global>  bench_prefix mod.rs
+       0 ns   0.00%    1.00 ms   0.01%  core::ptr::drop_glue::<alloc::vec::Vec<evp_model::symbol::Symbol>>  bench_prefix mod.rs
+       0 ns   0.00%    1.00 ms   0.01%  _xzm_free_main  libsystem_malloc.dylib
+       0 ns   0.00%    1.00 ms   0.01%  drop_glue<evp_model::track::Track>  bench_prefix mod.rs
+       0 ns   0.00%    1.00 ms   0.01%  drop_glue<[evp_model::track::Track]>  bench_prefix mod.rs
+       0 ns   0.00%    1.00 ms   0.01%  drop_in_place<[evp_model::track::Track]>  bench_prefix mod.rs
+       0 ns   0.00%    1.00 ms   0.01%  drop_in_place<[evp_model::track::Track]>  bench_prefix mut_ptr.rs
+       0 ns   0.00%    1.00 ms   0.01%  drop<evp_model::track::Track, alloc::alloc::Global>  bench_prefix mod.rs
+       0 ns   0.00%    1.00 ms   0.01%  core::ptr::drop_glue::<alloc::vec::Vec<evp_model::track::Track>>  bench_prefix mod.rs
+       0 ns   0.00%    1.00 ms   0.01%  <hashbrown::raw::RawTable<(u64, evp_model::path::PathId)>>::reserve_rehash::<hashbrown::map::make_hasher<u64, evp_model::path::PathId, evp_model::hash::Seeded>::{closure#0}>  bench_prefix
+       0 ns   0.00%    1.00 ms   0.01%  <hashbrown::map::HashMap<u64, u32, evp_model::hash::Seeded>>::insert  bench_prefix
+       0 ns   0.00%    1.00 ms   0.01%  <evp_model::symbol::Interner>::insert  bench_prefix
+       0 ns   0.00%    1.00 ms   0.01%  mach_vm_reclaim_try_cancel  libsystem_kernel.dylib
+       0 ns   0.00%    1.00 ms   0.01%  _xzm_reclaim_mark_used_locked  libsystem_malloc.dylib
+       0 ns   0.00%    1.00 ms   0.01%  _xzm_segment_group_span_mark_smaller  libsystem_malloc.dylib
+       0 ns   0.00%    1.00 ms   0.01%  xzm_segment_group_try_realloc_large_chunk  libsystem_malloc.dylib
+       0 ns   0.00%    1.00 ms   0.01%  _xzm_xzone_free_freelist  libsystem_malloc.dylib
