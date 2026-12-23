@@ -636,31 +636,52 @@ fn min(millionths: u32) -> String {
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
+/// A printed row whose subtree is still open.
+struct Open {
+    depth: usize,
+    weight: u64,
+    indent: usize,
+    omitted: Omitted,
+}
+
 /// Print rows in depth-first order, each followed, once its subtree is
-/// done, by the line that says what was left out under it.
+/// done, by the line that says what was left out under it. A level
+/// indents by two spaces, but a row with all the weight of the row above
+/// it, which has no other row under it, stays at its indent behind a `>`:
+/// a chain of single calls would push what it leads to out of sight.
 fn nested<R>(
     table: &mut Table,
     rows: &[R],
     top: Omitted,
     shift: usize,
-    row: impl Fn(&R) -> (usize, Omitted, Vec<String>),
+    row: impl Fn(&R) -> (usize, u64, Omitted, Vec<String>),
     left: impl Fn(usize, Omitted) -> Option<Vec<String>>,
 ) {
-    // rows whose subtree is still open, with what they left out.
-    let mut open: Vec<(usize, Omitted)> = Vec::new();
-    let close = |table: &mut Table, open: &mut Vec<(usize, Omitted)>, down_to: usize| {
-        while open.last().is_some_and(|&(depth, _)| depth >= down_to) {
-            let (depth, omitted) = open.pop().expect("checked");
-            if let Some(cells) = left(depth + 1 + shift, omitted) {
+    let mut open: Vec<Open> = Vec::new();
+    let close = |table: &mut Table, open: &mut Vec<Open>, down_to: usize| {
+        while let Some(done) = open.pop_if(|row| row.depth >= down_to) {
+            if let Some(cells) = left(done.indent + 1, done.omitted) {
                 table.row(cells);
             }
         }
     };
     for item in rows {
-        let (depth, omitted, cells) = row(item);
+        let (depth, weight, omitted, mut cells) = row(item);
         close(table, &mut open, depth);
+        let (indent, mark) = match open.last() {
+            Some(caller) if caller.weight == weight => (caller.indent, "> "),
+            Some(caller) => (caller.indent + 1, ""),
+            None => (shift, ""),
+        };
+        let name = cells.last_mut().expect("a row names its function");
+        name.insert_str(0, &format!("{}{mark}", "  ".repeat(indent)));
         table.row(cells);
-        open.push((depth, omitted));
+        open.push(Open {
+            depth,
+            weight,
+            indent,
+            omitted,
+        });
     }
     close(table, &mut open, 0);
     if let Some(cells) = left(shift, top) {
@@ -668,8 +689,7 @@ fn nested<R>(
     }
 }
 
-/// The call tree, depth first and the heaviest child first. Each level
-/// indents the function by two spaces.
+/// The call tree, depth first and the heaviest child first.
 pub fn tree(out: &mut String, tree: &Tree<'_>, selected: &SelectionSummary<'_>, millionths: u32) {
     if selected.weight == 0 {
         out.push_str("\nThe selection holds no samples.\n");
@@ -700,9 +720,9 @@ pub fn tree(out: &mut String, tree: &Tree<'_>, selected: &SelectionSummary<'_>, 
                 weight(unit, row.total),
                 share(row.total, selected.weight),
                 or_dash(unit, row.own),
-                format!("{}{}", "  ".repeat(row.depth + 1), function(&row.function)),
+                function(&row.function),
             ];
-            (row.depth, row.omitted, cells)
+            (row.depth, row.total, row.omitted, cells)
         },
         |depth, left| omitted(unit, depth, left, tree.min_weight, 3),
     );
@@ -741,9 +761,9 @@ pub fn callers(
             let cells = vec![
                 weight(unit, row.weight),
                 share(row.weight, selected.weight),
-                format!("{}{}", "  ".repeat(row.depth), function(&row.function)),
+                function(&row.function),
             ];
-            (row.depth, row.omitted, cells)
+            (row.depth, row.weight, row.omitted, cells)
         },
         |depth, left| omitted(unit, depth, left, list.min_weight, 2),
     );

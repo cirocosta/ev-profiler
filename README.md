@@ -57,8 +57,8 @@ Call tree (60 of 91 paths, down to 1% of the selection)
       total   total%        own  function
      1.75 s  100.00%          -  (all)
      1.71 s   97.71%          -    runtime.main  workload proc.go:153
-     1.71 s   97.71%          -      main.main  workload main.go:80
-     1.01 s   57.71%   30.00 ms        main.hash  workload main.go:26
+     1.71 s   97.71%          -    > main.main  workload main.go:80
+     1.01 s   57.71%   30.00 ms      main.hash  workload main.go:26
 ```
 
 Every answer starts with what was read and what was selected, so no

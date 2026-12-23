@@ -14,4 +14,4 @@ Call tree (5 of 5 paths, down to 0% of the selection)
       2   50.00%    2      render  app
       1   25.00%    1      parse  app
       1   25.00%    -    start  libc.so.6
-      1   25.00%    1      work  app
+      1   25.00%    1    > work  app

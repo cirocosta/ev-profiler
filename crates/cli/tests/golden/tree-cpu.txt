@@ -10,16 +10,16 @@ Call tree (12 of 91 paths, down to 5% of the selection)
       total   total%        own  function
      1.75 s  100.00%          -  (all)
      1.71 s   97.71%          -    runtime.main  workload proc.go:153
-     1.71 s   97.71%          -      main.main  workload main.go:80
-     1.01 s   57.71%   30.00 ms        main.hash  workload main.go:26
-  980.00 ms   56.00%          -          crypto/sha256.Sum256  workload sha256.go:53
-  770.00 ms   44.00%   50.00 ms            crypto/internal/fips140/sha256.(*Digest).Sum  workload sha256.go:200
-  660.00 ms   37.71%   90.00 ms              crypto/internal/fips140/sha256.(*Digest).checkSum  workload sha256.go:211
-  560.00 ms   32.00%   90.00 ms                crypto/internal/fips140/sha256.(*Digest).Write  workload sha256.go:172
-  460.00 ms   26.29%   40.00 ms                  crypto/internal/fips140/sha256.block  workload sha256block_arm64.go:23
-  410.00 ms   23.43%  410.00 ms                    crypto/internal/fips140/sha256.blockSHA2  workload sha256block_arm64.s:15
-  140.00 ms    8.00%  120.00 ms            crypto/internal/fips140/sha256.(*Digest).Write  workload sha256.go:172
-  600.00 ms   34.29%   10.00 ms        main.order  workload main.go:35
-  590.00 ms   33.71%          -          sort.Ints  workload sort.go:170
-                                           (1 more, 590.00 ms)
-                                       (1 more, 100.00 ms)
+     1.71 s   97.71%          -    > main.main  workload main.go:80
+     1.01 s   57.71%   30.00 ms      main.hash  workload main.go:26
+  980.00 ms   56.00%          -        crypto/sha256.Sum256  workload sha256.go:53
+  770.00 ms   44.00%   50.00 ms          crypto/internal/fips140/sha256.(*Digest).Sum  workload sha256.go:200
+  660.00 ms   37.71%   90.00 ms            crypto/internal/fips140/sha256.(*Digest).checkSum  workload sha256.go:211
+  560.00 ms   32.00%   90.00 ms              crypto/internal/fips140/sha256.(*Digest).Write  workload sha256.go:172
+  460.00 ms   26.29%   40.00 ms                crypto/internal/fips140/sha256.block  workload sha256block_arm64.go:23
+  410.00 ms   23.43%  410.00 ms                  crypto/internal/fips140/sha256.blockSHA2  workload sha256block_arm64.s:15
+  140.00 ms    8.00%  120.00 ms          crypto/internal/fips140/sha256.(*Digest).Write  workload sha256.go:172
+  600.00 ms   34.29%   10.00 ms      main.order  workload main.go:35
+  590.00 ms   33.71%          -        sort.Ints  workload sort.go:170
+                                         (1 more, 590.00 ms)
+                                     (1 more, 100.00 ms)

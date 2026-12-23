@@ -333,7 +333,10 @@ Files by total cost (2 of 23)
 path is a row when its total is at least `--min` of the selection, it is
 within `--depth` levels and `--limit` is not reached. `(N more, WEIGHT)`
 stands for the children left out under a row. It is printed when their
-sum reaches `--min`; the JSON form always has it.
+sum reaches `--min`; the JSON form always has it. A row behind `>` has
+all of the cost of the row above it, which has no other row: it stays at
+that row's indent, so a long chain of single calls does not push what it
+leads to off the screen.
 
 ```
 $ ev-profiler tree cpu.pprof --min 30 --depth 2
@@ -341,22 +344,22 @@ Call tree (2 of 91 paths, down to 30% of the selection)
    total   total%  own  function
   1.75 s  100.00%    -  (all)
   1.71 s   97.71%    -    runtime.main  workload proc.go:153
-  1.71 s   97.71%    -      main.main  workload main.go:80
-                              (3 more, 1.71 s)
+  1.71 s   97.71%    -    > main.main  workload main.go:80
+                            (3 more, 1.71 s)
 ```
 
 **`callers`** starts at each function with a cost of its own and prints
 the chains of callers under it, the nearest caller first. A row's cost
 is the own cost of the starting function that was observed under that
-chain. `--min`, `--depth` and `--limit` cut it as they cut `tree`.
+chain. `--min`, `--depth`, `--limit` and `>` mean what they do in `tree`.
 
 ```
 $ ev-profiler callers cpu.pprof --function blockSHA2 --depth 2
 Callers (bottom-up, down to 1% of the selection)
         own    own%  function
   410.00 ms  23.43%  crypto/internal/fips140/sha256.blockSHA2  workload sha256block_arm64.s:15
-  410.00 ms  23.43%    crypto/internal/fips140/sha256.block  workload sha256block_arm64.go:23
-                         (1 more, 410.00 ms)
+  410.00 ms  23.43%  > crypto/internal/fips140/sha256.block  workload sha256block_arm64.go:23
+                       (1 more, 410.00 ms)
 ```
 
 **`stacks`** prints the call paths with the largest own cost: the leaf
