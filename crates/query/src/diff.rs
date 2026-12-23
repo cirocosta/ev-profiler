@@ -392,8 +392,17 @@ pub fn diff_by<'a>(
             },
         ));
     }
-    rows.sort_unstable_by_key(|&(size, row)| (Reverse(size), row.name, row.module, row.origin));
     let changed = rows.len();
+    let order =
+        |&(size, row): &(u128, DiffRow<'a>)| (Reverse(size), row.name, row.module, row.origin);
+    if limit.rows() <= changed / 2 {
+        // Sort only the displayed prefix when it is small enough to
+        // save work. For near-full answers, just use the original sort.
+        // Counts and diagnostics still describe the complete comparison.
+        rows.select_nth_unstable_by_key(limit.rows(), order);
+        rows.truncate(limit.rows());
+    }
+    rows.sort_unstable_by_key(order);
     let other_builds = other_builds(&names, &costs_b, &costs_a);
     Ok(Diff {
         by,

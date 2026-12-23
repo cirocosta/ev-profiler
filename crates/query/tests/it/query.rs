@@ -610,6 +610,126 @@ fn side<'a>(picked: &'a Picked<'a>, costs: &'a Costs) -> Side<'a> {
     }
 }
 
+fn diff_recording(after: bool) -> Profile {
+    use evp_model::SymbolOrigin;
+
+    let mut b = Builder::new("comparison");
+    let t = b
+        .track(track("all", Kind::Aggregate, Unit::Samples))
+        .unwrap();
+    for i in (0..192).rev() {
+        let name = format!("f{:03}", i % 96);
+        let module = format!("m{:03}", i / 2);
+        let file = format!("f{:03}.rs", i / 3);
+        let module = if i % 4 == 0 {
+            if after { "app" } else { "old" }
+        } else if i % 4 == 1 {
+            if after { "app" } else { "other" }
+        } else {
+            &module
+        };
+        let symbol = b
+            .symbol(SymbolRef::new(&name).module(module).file(&file, 1))
+            .unwrap();
+        let caller = b.symbol(SymbolRef::new("caller")).unwrap();
+        let path = b.path(&[caller, symbol]).unwrap();
+        // Equal ranks, and share cross-products much larger than u64.
+        let weight = (1_u64 << 40) * (1 + u64::try_from(i % 7).unwrap());
+        let weight = if after && i % 3 != 0 {
+            weight + (1_u64 << 40)
+        } else {
+            weight
+        };
+        b.add(t, weight, path).unwrap();
+    }
+    for (name, module, origin) in [
+        ("0x1", "app", SymbolOrigin::Absolute),
+        ("0x1", "app", SymbolOrigin::Named),
+        (
+            if after {
+                "+0x10 (build bbb)"
+            } else {
+                "+0x10 (build aaa)"
+            },
+            "lib",
+            SymbolOrigin::BuildOffset,
+        ),
+        ("missing", "", SymbolOrigin::Named),
+        (
+            if after { "new" } else { "gone" },
+            "app",
+            SymbolOrigin::Named,
+        ),
+    ] {
+        let symbol = b
+            .symbol(SymbolRef {
+                origin,
+                ..SymbolRef::new(name).module(module)
+            })
+            .unwrap();
+        let path = b.path(&[symbol]).unwrap();
+        b.add(t, 1, path).unwrap();
+    }
+    b.finish().unwrap()
+}
+
+#[test]
+fn limited_diff_is_the_exact_prefix_of_the_full_answer() {
+    use evp_query::{GroupBy, diff_by};
+
+    let (before, after) = (diff_recording(false), diff_recording(true));
+    let (pb, pa) = (
+        pick(&before, &Pick::default()).unwrap(),
+        pick(&after, &Pick::default()).unwrap(),
+    );
+    let (cb, ca) = (Costs::of(&pb.selection), Costs::of(&pa.selection));
+    let aliases = [("old".into(), "app".into()), ("other".into(), "app".into())];
+    for by in [None, Some(GroupBy::File), Some(GroupBy::Module)] {
+        let aliases = if by == Some(GroupBy::File) {
+            &[][..]
+        } else {
+            &aliases[..]
+        };
+        for sort in [DiffSort::Share, DiffSort::Weight] {
+            for cost in [DiffCost::Own, DiffCost::Total] {
+                let compare = |limit| {
+                    diff_by(
+                        side(&pb, &cb),
+                        side(&pa, &ca),
+                        aliases,
+                        sort,
+                        cost,
+                        RowLimit::new(limit),
+                        by,
+                    )
+                    .unwrap()
+                };
+                let full = compare(0);
+                let count = full.rows.len();
+                assert!(count > 20);
+                if by.is_none() {
+                    assert_eq!(full.raw_addresses.unwrap().get(), 1);
+                    assert_eq!(full.other_builds.unwrap().get(), 2);
+                } else {
+                    assert!(full.unknown.is_some());
+                }
+                let full = serde_json::to_value(full).unwrap();
+                for limit in [1, 10, 20, count / 2, count - 1, count, count + 1, 0] {
+                    let mut expected = full.clone();
+                    if limit > 0 {
+                        expected["rows"].as_array_mut().unwrap().truncate(limit);
+                    }
+                    assert_eq!(
+                        serde_json::to_value(compare(limit)).unwrap(),
+                        expected,
+                        "{by:?} {sort:?} {cost:?} {limit}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_module_total_counts_a_stack_once_after_aliases_merge_frames() {
     use evp_query::{GroupBy, diff_by};
