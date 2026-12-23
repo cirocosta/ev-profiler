@@ -1,4 +1,4 @@
-//! A fast hash for integer keys, seeded per table. Interning looks up
+//! A fast hash for ids and names, seeded per table. Interning looks up
 //! one key per frame of every sample, so the default hasher's cost shows.
 //! The seed keeps a crafted file from choosing its collisions.
 
@@ -40,11 +40,20 @@ pub(crate) struct Fold {
 
 impl Hasher for Fold {
     fn write(&mut self, bytes: &[u8]) {
-        for chunk in bytes.chunks(8) {
-            let mut word = [0; 8];
-            word[..chunk.len()].copy_from_slice(chunk);
-            self.write_u64(u64::from_le_bytes(word));
+        let (words, rest) = bytes.as_chunks();
+        for word in words {
+            self.write_u64(u64::from_le_bytes(*word));
         }
+        // the last word is at most seven bytes and, above them, how
+        // many: the zeros that fill it are not in the name.
+        let tail = rest
+            .iter()
+            .rfold(rest.len() as u64, |tail, &byte| tail << 8 | u64::from(byte));
+        self.write_u64(tail);
+    }
+
+    fn write_u8(&mut self, n: u8) {
+        self.write_u64(n.into());
     }
 
     fn write_u64(&mut self, n: u64) {
@@ -56,5 +65,21 @@ impl Hasher for Fold {
     fn finish(&self) -> u64 {
         let product = u128::from(self.value ^ self.add) * u128::from(self.mul);
         (product as u64) ^ ((product >> 64) as u64)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_that_differ_in_the_zeros_at_their_end_differ() {
+        let seeded = Seeded::new();
+        let mut hashes: Vec<u64> = (0..=24)
+            .map(|zeros| seeded.hash_one(format!("name{}", "\0".repeat(zeros))))
+            .collect();
+        hashes.sort_unstable();
+        hashes.dedup();
+        assert_eq!(hashes.len(), 25);
     }
 }

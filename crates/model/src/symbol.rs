@@ -2,7 +2,7 @@
 
 use crate::hash::Seeded;
 use std::collections::HashMap;
-use std::hash::{BuildHasher, RandomState};
+use std::hash::BuildHasher;
 
 #[derive(Clone, Copy, Debug, Hash, Eq, PartialEq, Ord, PartialOrd)]
 pub struct SymbolId(pub(crate) u32);
@@ -94,7 +94,7 @@ pub(crate) struct Interner {
     discriminators: Vec<Option<u32>>,
     heads: HashMap<u64, u32, Seeded>,
     next: Vec<u32>,
-    random: RandomState,
+    names: Seeded,
 }
 
 impl Interner {
@@ -104,7 +104,7 @@ impl Interner {
             discriminators: Vec::new(),
             heads: HashMap::with_hasher(Seeded::new()),
             next: Vec::new(),
-            random: RandomState::new(),
+            names: Seeded::new(),
         }
     }
 
@@ -118,7 +118,7 @@ impl Interner {
         symbol: &SymbolRef<'_>,
         discriminator: Option<u32>,
     ) -> Result<SymbolId, u64> {
-        let hash = self.random.hash_one((symbol, discriminator));
+        let hash = self.names.hash_one((symbol, discriminator));
         let mut at = self.heads.get(&hash).copied().unwrap_or(END);
         while at != END {
             let i = at as usize;
