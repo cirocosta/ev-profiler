@@ -1,11 +1,10 @@
 //! The export of a bundle, with a script in the place of `xctrace`.
 //! The real tool needs Xcode and a recording, which a test run has not.
-#![cfg(target_os = "macos")]
 
+use crate::executable;
 use evp_record::run::{Bounds, RunError};
 use evp_record::xctrace::{ExportError, Exported, Signposts, Xctrace, export_run};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -37,8 +36,7 @@ impl Stage {
     fn script(&self, name: &str, script: &str) -> PathBuf {
         let path = self.dir.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        executable(&path, script);
         path
     }
 

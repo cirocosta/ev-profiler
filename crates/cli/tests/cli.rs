@@ -1100,7 +1100,14 @@ printf 'one 1/2 [000] 1.0: cpu-clock:u:\n  1 a (/bin/app)\n\ntwo 1/3 [001] 2.0: 
         let script = |name: &str, text: &str| {
             let path = dir.join("tools").join(name);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, text).unwrap();
+            // written by another process: were it open for writing in
+            // this one, a process that another test starts just then
+            // would have it open too, and it could not be run.
+            let written = Command::new("/bin/sh")
+                .args(["-c", r#"printf %s "$2" > "$1""#, "sh"])
+                .args([path.as_os_str(), text.as_ref()])
+                .status();
+            assert!(written.unwrap().success());
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         };
         script(Self::TOOL.0, Self::TOOL.1);

@@ -2,8 +2,8 @@
 //! The real tools need a kernel that allows sampling, or Xcode, which
 //! a test run has not. What a script cannot show is how the real tools
 //! behave: only what they are asked and what is made of their answers.
-#![cfg(unix)]
 
+use crate::executable;
 use evp_record::perf::Perf;
 use evp_record::record::{RecordError, Recorded, Request, Target};
 use evp_record::run::{Bounds, RunError};
@@ -13,6 +13,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
 /// Nobody asks these recordings to stop.
@@ -37,8 +38,7 @@ impl Stage {
     fn tool(&self, script: &str) -> PathBuf {
         let path = self.dir.join("tool");
         let stage = self.dir.display();
-        fs::write(&path, format!("#!/bin/sh\nstage='{stage}'\n{script}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        executable(&path, &format!("stage='{stage}'\n{script}"));
         path
     }
 
@@ -311,6 +311,26 @@ if [ "$1" = record ]; then
 fi
 "#;
 
+/// What `record` returns, with `stop` set once the recorder above has
+/// started. A recording that ends without starting it ends the wait.
+fn stop_when_started<T>(stage: &Stage, stop: &AtomicBool, record: impl FnOnce() -> T) -> T {
+    let started = stage.dir.join("started");
+    let (recording, ended) = channel::<()>();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            while ended.recv_timeout(Duration::from_millis(5)) == Err(RecvTimeoutError::Timeout) {
+                if started.exists() {
+                    stop.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+        });
+        // dropped when `record` returns, and when it panics.
+        let _recording = recording;
+        record()
+    })
+}
+
 #[test]
 fn a_recording_that_is_told_to_stop_interrupts_its_recorder_once() {
     let stage = Stage::new("stop");
@@ -325,15 +345,7 @@ fn a_recording_that_is_told_to_stop_interrupts_its_recorder_once() {
         ..launch(&out, "/bin/sh", &[])
     };
     let started = Instant::now();
-    let recorded = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            while !stage.dir.join("started").exists() {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            stop.store(true, Ordering::Relaxed);
-        });
-        perf.record(&request).unwrap()
-    });
+    let recorded = stop_when_started(&stage, &stop, || perf.record(&request)).unwrap();
     assert!(started.elapsed() < Duration::from_secs(20));
     assert_eq!(recorded.status.code(), Some(130));
     assert_eq!(sample(&recorded), SAMPLE);
@@ -355,15 +367,7 @@ fn a_recording_that_is_told_to_stop_interrupts_its_recorder_once() {
         stop: &stop,
         ..launch(&out, "/bin/sh", &[])
     };
-    let recorded = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            while !stage.dir.join("started").exists() {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            stop.store(true, Ordering::Relaxed);
-        });
-        xctrace.record(&request).unwrap()
-    });
+    let recorded = stop_when_started(&stage, &stop, || xctrace.record(&request)).unwrap();
     assert_eq!(recorded.status.code(), Some(130));
     assert!(out.join("recording.trace").is_dir());
     assert_eq!(
@@ -492,10 +496,13 @@ fn xctrace_is_asked_to_launch_the_program_on_the_callers_streams() {
     assert!(recorded.export.starts_with(b"<trace-query-result>"));
     assert_eq!(recorded.warnings, [] as [String; 0]);
     let raw = recorded.raw.display().to_string();
+    let asked = stage.asked("record");
     // the program is a path, because the tool takes a name for that
-    // of an application.
+    // of an application. which directory has it is up to the system.
+    let shell = &asked[asked.len() - 3];
+    assert!(shell.starts_with('/') && shell.ends_with("/sh"), "{shell}");
     assert_eq!(
-        stage.asked("record"),
+        asked,
         [
             "record",
             "--quiet",
@@ -511,7 +518,7 @@ fn xctrace_is_asked_to_launch_the_program_on_the_callers_streams() {
             "-",
             "--launch",
             "--",
-            "/bin/sh",
+            shell,
             "one",
             "two words"
         ]
