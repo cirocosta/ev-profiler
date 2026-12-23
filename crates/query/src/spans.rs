@@ -26,32 +26,37 @@ pub struct SpanNames<'a> {
     pub total: usize,
 }
 
+fn span_name<'a>(summary: &NameSummary<'a>) -> SpanName<'a> {
+    SpanName {
+        name: summary.name,
+        tracks: summary.tracks.iter().map(|id| id.number()).collect(),
+        occurrences: summary.occurrences,
+        time_ns: summary.ticks,
+        shortest_ns: summary.shortest,
+        longest_ns: summary.longest,
+    }
+}
+
 /// the names of the spans of the recording, the one with the
 /// most time first.
 pub fn span_names(profile: &Profile, limit: RowLimit) -> SpanNames<'_> {
     let mut summaries = evp_analysis::spans::names(profile);
     let total = summaries.len();
-    // Names are unique here; rank the selected prefix before converting
-    // its tracks into display numbers.
-    let order = |a: &NameSummary<'_>, b: &NameSummary<'_>| {
-        (Reverse(a.ticks), a.name).cmp(&(Reverse(b.ticks), b.name))
+    let mut names: Vec<_> = if limit.rows() < total {
+        // Names are unique here; only the displayed prefix needs
+        // converting into rows, then sorting.
+        summaries.select_nth_unstable_by(limit.rows(), |a, b| {
+            (Reverse(a.ticks), a.name).cmp(&(Reverse(b.ticks), b.name))
+        });
+        summaries[..limit.rows()].iter().map(span_name).collect()
+    } else {
+        // Keep the full listing's original row-conversion and sort path.
+        summaries
+            .into_iter()
+            .map(|summary| span_name(&summary))
+            .collect()
     };
-    if limit.rows() < total {
-        summaries.select_nth_unstable_by(limit.rows(), order);
-        summaries.truncate(limit.rows());
-    }
-    summaries.sort_unstable_by(order);
-    let names = summaries
-        .iter()
-        .map(|summary| SpanName {
-            name: summary.name,
-            tracks: summary.tracks.iter().map(|id| id.number()).collect(),
-            occurrences: summary.occurrences,
-            time_ns: summary.ticks,
-            shortest_ns: summary.shortest,
-            longest_ns: summary.longest,
-        })
-        .collect();
+    names.sort_by(|a, b| (Reverse(a.time_ns), a.name).cmp(&(Reverse(b.time_ns), b.name)));
     SpanNames { names, total }
 }
 
