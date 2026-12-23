@@ -109,13 +109,22 @@ fn header(line: &str) -> Option<Header<'_>> {
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq)]
 struct Frame<'a> {
     symbol: &'a str,
     digits: &'a str,
     /// `None` for a frame that perf marks as inlined.
     image: Option<&'a str>,
     source: Option<(&'a str, u32)>,
+}
+
+impl PartialEq for Frame<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.symbol == other.symbol
+            && (self.digits == other.digits || !self.uses_address())
+            && self.image == other.image
+            && self.source == other.source
+    }
 }
 
 // input slices and ids only. if the table fills without a hit, avoid
@@ -155,12 +164,15 @@ impl<'a> Frame<'a> {
         Ok(id)
     }
 
+    fn uses_address(&self) -> bool {
+        matches!(self.symbol, "[unknown]" | "??" | "???")
+    }
+
     fn name(&self) -> (Cow<'a, str>, SymbolOrigin) {
-        match self.symbol {
-            "[unknown]" | "??" | "???" => {
-                (format!("0x{}", self.digits).into(), SymbolOrigin::Absolute)
-            }
-            symbol => (demangle(symbol), SymbolOrigin::Named),
+        if self.uses_address() {
+            (format!("0x{}", self.digits).into(), SymbolOrigin::Absolute)
+        } else {
+            (demangle(self.symbol), SymbolOrigin::Named)
         }
     }
 }
@@ -359,7 +371,8 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     let mut frames = Vec::new();
     let mut rust = RustSymbols::default();
     // like folded stacks, reuse a common caller prefix. store the raw
-    // frames so even Rust formatting is skipped on a hit. a changed
+    // frames so even Rust formatting is skipped on a hit. Named symbols
+    // ignore a different PC, but source and image changes still miss. A changed
     // caller invalidates its whole suffix, including inherited images.
     let mut chain = Vec::new();
     let mut periods = false;
@@ -537,6 +550,36 @@ mod tests {
         }
         assert!(warm.reused);
         assert_ne!(first, frame.intern(&mut builder, "lib", &mut warm).unwrap());
+    }
+
+    #[test]
+    fn named_frames_reuse_the_prefix_across_instruction_addresses() {
+        let caller = frame("1 outer+0x1 (app)").unwrap();
+        assert!(caller == frame("2 outer+0x2 (app)").unwrap());
+        assert!(caller != frame("2 outer+0x2 (other)").unwrap());
+        assert!(caller != frame("2 different (app)").unwrap());
+
+        let mut inline = bare("1 _RNvCs1234_3foo3bar+0x1").unwrap();
+        let mut later = bare("2 _RNvCs1234_3foo3bar+0x2").unwrap();
+        inline.source = Some(("src.rs", 7));
+        later.source = inline.source;
+        assert!(inline == later);
+        later.source = Some(("src.rs", 8));
+        assert!(inline != later);
+        later.source = Some(("other.rs", 7));
+        assert!(inline != later);
+        later.source = None;
+        assert!(inline != later);
+
+        for unknown in ["[unknown]", "??", "???"] {
+            let first = format!("1 {unknown}+0x1 (app)");
+            let second = format!("2 {unknown}+0x2 (app)");
+            let first = frame(&first).unwrap();
+            let second = frame(&second).unwrap();
+            assert!(first != second);
+            assert_eq!(first.name().0, "0x1");
+            assert_eq!(second.name().0, "0x2");
+        }
     }
 
     #[test]

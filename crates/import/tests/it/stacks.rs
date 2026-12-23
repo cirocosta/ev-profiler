@@ -659,9 +659,9 @@ task 7 1.0: cycles: 1 _RNvCs1234_3foo3bar
   a.rs:7 (inlined)
   2 outer (one)
 task 7 2.0: cycles: 2 outer (one)
-task 7 3.0: cycles: 1 _RNvCs1234_3foo3bar
+task 7 3.0: cycles: 9 _RNvCs1234_3foo3bar+0x8
   a.rs:7 (inlined)
-  2 outer (one)
+  8 outer+0x6 (one)
 task 7 4.0: cycles: 1 _RNvCs1234_3foo3bar
   a.rs:8 (inlined)
   2 outer (one)
