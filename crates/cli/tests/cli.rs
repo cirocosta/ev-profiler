@@ -1185,7 +1185,10 @@ fn record_told_to_stop_by_a_signal_of_its_own_stops_the_recorder_and_exports() {
         let err = String::from_utf8(ran.stderr).unwrap();
         assert_eq!(ran.status.code(), Some(0), "{signal}: {err}");
         assert!(
-            err.starts_with("ev-profiler: the recorder ended with exit status: 54. "),
+            err.starts_with(
+                "ev-profiler: the program failed or was stopped \
+                 (the recorder ended with exit status: 54). "
+            ),
             "{err}"
         );
         let dir = stage.dir.join("out");
@@ -1246,8 +1249,9 @@ fn record_keeps_the_capture_and_the_export_and_says_what_it_recorded() {
     assert_eq!(ran.status.code(), Some(0), "{err}");
     assert!(
         err.starts_with(
-            "ev-profiler: the recorder ended with exit status: 54. \
-             What it recorded until then is kept.\nev-profiler: "
+            "ev-profiler: the program failed or was stopped \
+             (the recorder ended with exit status: 54). \
+             What was recorded until then is kept.\nev-profiler: "
         ),
         "{err}"
     );

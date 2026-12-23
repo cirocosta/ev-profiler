@@ -668,7 +668,8 @@ fn record(
     // own when it is stopped. neither is a failure to record.
     if !recorded.status.success() {
         eprintln!(
-            "ev-profiler: the recorder ended with {}. What it recorded until then is kept.",
+            "ev-profiler: the program failed or was stopped (the recorder ended with {}). \
+             What was recorded until then is kept.",
             recorded.status
         );
     }

@@ -86,8 +86,9 @@ a program its input as a file that it opens, or a `--time-limit`.
 `--time-limit TIME` (written as a bound of `--range` is: `5s`, `250ms`),
 or at Ctrl-C. In each case what was recorded until then is exported and
 kept, and the exit status is 0: it says that a recording was made, not
-how the program ended. A program that fails is still recorded, and a
-line says how the recorder ended. At the time limit a program that the
+how the program ended. A program that fails, or that the limit stops, is
+still recorded, and a line says so with the recorder's own status:
+`xctrace` gives the same one for both. At the time limit a program that the
 recorder started is stopped.
 
 An interrupt or a termination signal that is sent to `ev-profiler`
