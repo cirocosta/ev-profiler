@@ -708,9 +708,9 @@ fn perf_a_line_that_comes_again_reads_as_it_does_alone() {
         &(0..chains.len()).map(sample).collect::<String>(),
     )
     .unwrap();
-    for i in 0..chains.len() {
+    for (i, chain) in chains.iter().enumerate() {
         let alone = read("capture", &sample(i)).unwrap();
-        assert_eq!(places(&together, i), places(&alone, 0), "{}", chains[i]);
+        assert_eq!(places(&together, i), places(&alone, 0), "{chain}");
     }
     // a frame that waits for its source line does not lose it to a
     // known line that follows.
