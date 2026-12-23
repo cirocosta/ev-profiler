@@ -160,8 +160,10 @@ impl Costs {
     fn build(&mut self, selection: &Selection<'_>, stopped: &impl Fn() -> bool) -> bool {
         let profile = selection.profile();
         let n = profile.path_count();
-        self.forget(profile);
         let mut pace = Pace::default();
+        if !self.forget(profile, &mut pace, stopped) {
+            return false;
+        }
         // each sample gives its own path what it weighs inside each
         // window, added up over the windows.
         for track in selection.tracks() {
@@ -298,28 +300,29 @@ impl Costs {
     }
 
     /// Clear what the last rebuild wrote: one path at a time while
-    /// that is less work than all of them at once.
-    fn forget(&mut self, profile: &Profile) {
+    /// that is less work than all of them at once. `false` when it
+    /// stopped.
+    fn forget(&mut self, profile: &Profile, pace: &mut Pace, stopped: &impl Fn() -> bool) -> bool {
         let n = profile.path_count();
         if self.paths.len() == n && self.touched.len() < n / 8 {
             for &path in self.touched.iter().chain([&PathId::ROOT]) {
                 self.paths[path.index()] = Cost::default();
                 self.kids[path.index()] = (0, 0);
             }
-        } else {
-            self.paths.clear();
-            self.paths.resize(n, Cost::default());
-            self.kids.clear();
-            self.kids.resize(n, (0, 0));
+        } else if !blank(&mut self.paths, n, Cost::default(), pace, stopped)
+            || !blank(&mut self.kids, n, (0, 0), pace, stopped)
+        {
+            return false;
         }
         if self.symbols.len() == profile.symbols().len() {
             for function in &self.functions {
                 self.symbols[function.index()] = Function::default();
             }
         } else {
-            self.symbols.clear();
-            self.symbols
-                .resize(profile.symbols().len(), Function::default());
+            let (len, none) = (profile.symbols().len(), Function::default());
+            if !blank(&mut self.symbols, len, none, pace, stopped) {
+                return false;
+            }
         }
         self.touched.clear();
         self.functions.clear();
@@ -329,6 +332,7 @@ impl Costs {
         self.marks = 0;
         self.depth = 0;
         self.unfiltered = Unfiltered::default();
+        true
     }
 
     /// The children of every path with a cost, and the functions, in
@@ -349,8 +353,10 @@ impl Costs {
                 next += std::mem::take(count);
             }
         }
-        self.children.clear();
-        self.children.resize(next as usize, PathId::ROOT);
+        let len = next as usize;
+        if !blank(&mut self.children, len, PathId::ROOT, pace, stopped) {
+            return false;
+        }
         for some in self.touched.rchunks(STRIDE) {
             if pace.due(some.len()) && stopped() {
                 return false;
@@ -572,6 +578,28 @@ impl Costs {
         }
         costs
     }
+}
+
+/// Make `items` `len` times `item`. `false` when it stopped. Memory that
+/// is written for the first time is slow: at the limits this is 12 ms
+/// of the first rebuild.
+fn blank<T: Copy>(
+    items: &mut Vec<T>,
+    len: usize,
+    item: T,
+    pace: &mut Pace,
+    stopped: &impl Fn() -> bool,
+) -> bool {
+    items.clear();
+    items.reserve(len);
+    while items.len() < len {
+        let some = STRIDE.min(len - items.len());
+        if pace.due(some) && stopped() {
+            return false;
+        }
+        items.resize(items.len() + some, item);
+    }
+    true
 }
 
 fn sort_prefix<T, K: Ord>(items: &mut Vec<T>, limit: usize, key: impl Fn(&T) -> K) {
