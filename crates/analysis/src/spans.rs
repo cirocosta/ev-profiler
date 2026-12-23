@@ -154,26 +154,30 @@ impl Choice {
             numbered && long && labelled
         });
         if let Some(count) = self.slowest {
-            // The numbered occurrences from `occurrences` are strictly
-            // increasing, so the ranking key is a total order. Select just
-            // the slowest prefix and restore its chronological order.
-            let rank = |occurrence: &Occurrence| (Reverse(occurrence.ticks()), occurrence.number);
-            if all.windows(2).all(|pair| pair[0].number < pair[1].number) {
-                if count < all.len() {
-                    if count != 0 {
-                        all.select_nth_unstable_by_key(count, rank);
-                    }
-                    all.truncate(count);
-                    all.sort_unstable_by_key(|occurrence| occurrence.number);
-                }
-            } else {
-                // Public callers may supply repeated or unordered numbers.
-                // Keep the stable tie ordering of the original two sorts.
-                all.sort_by_key(rank);
-                all.truncate(count);
-                all.sort_by_key(|occurrence| occurrence.number);
-            }
+            keep_slowest(&mut all, count);
         }
         all
+    }
+}
+
+fn keep_slowest(all: &mut Vec<Occurrence>, count: usize) {
+    // The numbered occurrences from `occurrences` are strictly
+    // increasing, so the ranking key is a total order. Select just
+    // the slowest prefix and restore its chronological order.
+    let rank = |occurrence: &Occurrence| (Reverse(occurrence.ticks()), occurrence.number);
+    if all.windows(2).all(|pair| pair[0].number < pair[1].number) {
+        if count < all.len() {
+            if count != 0 {
+                all.select_nth_unstable_by_key(count, rank);
+            }
+            all.truncate(count);
+            all.sort_unstable_by_key(|occurrence| occurrence.number);
+        }
+    } else {
+        // Public callers may supply repeated or unordered numbers.
+        // Keep the stable tie ordering of the original two sorts.
+        all.sort_by_key(rank);
+        all.truncate(count);
+        all.sort_by_key(|occurrence| occurrence.number);
     }
 }
