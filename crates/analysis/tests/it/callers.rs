@@ -217,3 +217,88 @@ fn a_wide_level_groups_by_symbol_and_orders_by_weight() {
         (root, WIDTH as u64, false)
     );
 }
+
+#[test]
+fn matching_roots_keep_their_complete_caller_tree() {
+    fn visit(
+        p: &Profile,
+        c: &Costs,
+        tree: &mut Callers,
+        rows: &[Caller],
+        out: &mut Vec<(SymbolId, u64, usize, PathId, PathId, bool)>,
+    ) {
+        for row in rows {
+            out.push((
+                row.symbol,
+                row.weight,
+                row.depth,
+                row.path,
+                row.leaf,
+                row.expandable,
+            ));
+            let next = tree.expand(p, c, row);
+            visit(p, c, tree, &next, out);
+        }
+    }
+    let (p, _, _) = mixed();
+    for range in [None, Some(0..2), Some(2..4), Some(4..6)] {
+        let c = costs(&p, range);
+        for names in ["", "F", "G", "FG", "A"] {
+            let starts = |s: &evp_model::Symbol| names.contains(s.name.as_ref());
+            let (mut full, mut roots) = Callers::new(&p, &c);
+            roots.retain(|row| starts(p.symbol(row.symbol)));
+            let mut expected = Vec::new();
+            visit(&p, &c, &mut full, &roots, &mut expected);
+
+            let visits = std::cell::Cell::new(0);
+            let (mut selected, roots) = Callers::matching(&p, &c, |s| {
+                visits.set(visits.get() + 1);
+                starts(s)
+            });
+            assert_eq!(visits.get(), c.hot().len());
+            let mut actual = Vec::new();
+            visit(&p, &c, &mut selected, &roots, &mut actual);
+            assert_eq!(actual, expected, "{names}");
+            // Re-expanding after traversing the entire tree restores every site.
+            actual.clear();
+            visit(&p, &c, &mut selected, &roots, &mut actual);
+            assert_eq!(actual, expected, "{names}, reopened");
+        }
+    }
+}
+
+#[test]
+fn matching_many_roots_uses_symbol_identity_not_leaf_order() {
+    let mut builder = Builder::new("many");
+    let track = builder
+        .track(TrackSpec::new("track", Kind::Aggregate, Unit::Count))
+        .unwrap();
+    let caller = builder.symbol(sym("outside")).unwrap();
+    let above = builder.path(&[caller]).unwrap();
+    for i in (0..32).rev() {
+        let module = format!("module-{i}");
+        let name = if i % 4 == 0 { "other" } else { "wanted" };
+        let leaf = builder.symbol(sym(name).module(&module)).unwrap();
+        let path = builder.push(above, leaf).unwrap();
+        builder.add(track, 1, path).unwrap();
+    }
+    let profile = builder.finish().unwrap();
+    let costs = costs(&profile, None);
+    let (mut callers, rows) = Callers::matching(&profile, &costs, |s| s.name.as_ref() == "wanted");
+    let (_, all) = Callers::new(&profile, &costs);
+    let expected: Vec<_> = all
+        .iter()
+        .filter(|row| profile.symbol(row.symbol).name.as_ref() == "wanted")
+        .map(|row| row.symbol)
+        .collect();
+    assert_eq!(rows.len(), 24);
+    assert_eq!(
+        rows.iter().map(|row| row.symbol).collect::<Vec<_>>(),
+        expected
+    );
+    for row in rows {
+        let next = callers.expand(&profile, &costs, &row);
+        assert_eq!(next.len(), 1);
+        assert_eq!((next[0].symbol, next[0].weight), (caller, 1));
+    }
+}

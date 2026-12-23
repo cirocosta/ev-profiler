@@ -134,8 +134,7 @@ pub fn callers<'a>(
         omitted: Omitted::default(),
         rows: Vec::new(),
     };
-    let (mut callers, mut roots) = Callers::new(profile, costs);
-    roots.retain(|row| starts(profile.symbol(row.symbol)));
+    let (mut callers, roots) = Callers::matching(profile, costs, starts);
     // each entry: sibling rows, the row they sit under, the next one.
     let mut walk = vec![(roots, None::<usize>, 0)];
     while let Some(&mut (ref siblings, parent, ref mut next)) = walk.last_mut() {

@@ -3,7 +3,7 @@
 //! and expanding it sorts only that run, so sibling rows stay as they are.
 
 use crate::Costs;
-use evp_model::{PathId, Profile, SymbolId};
+use evp_model::{PathId, Profile, Symbol, SymbolId};
 use std::cmp::Reverse;
 use std::ops::Range;
 
@@ -40,9 +40,56 @@ pub struct Callers {
 impl Callers {
     /// one row per function with a cost of its own.
     pub fn new(profile: &Profile, costs: &Costs) -> (Self, Vec<Caller>) {
-        let mut callers = Self {
-            sites: costs
+        Self::from_leaves(profile, costs, costs.leaves())
+    }
+
+    /// Start only at matching hot functions. Their callers may be any function.
+    pub fn matching(
+        profile: &Profile,
+        costs: &Costs,
+        starts: impl Fn(&Symbol) -> bool,
+    ) -> (Self, Vec<Caller>) {
+        let hot = costs.hot();
+        let Some(first_rejected) = hot.iter().position(|&id| !starts(profile.symbol(id))) else {
+            return Self::new(profile, costs);
+        };
+        // Evaluate the predicate once per hot symbol, not once per leaf site.
+        let mut selected = hot[..first_rejected].to_vec();
+        selected.extend(
+            hot[first_rejected + 1..]
+                .iter()
+                .copied()
+                .filter(|&id| starts(profile.symbol(id))),
+        );
+        if selected.is_empty() {
+            return (Self { sites: Vec::new() }, Vec::new());
+        }
+        // A few matches need no table as large as the original recording.
+        // For a broad selection, use one indexed lookup per leaf.
+        if selected.len() <= 16 {
+            let leaves = costs
                 .leaves()
+                .filter(|&leaf| selected.contains(&profile.leaf(leaf).expect("not the root")));
+            Self::from_leaves(profile, costs, leaves)
+        } else {
+            let mut mask = vec![false; profile.symbols().len()];
+            for id in selected {
+                mask[id.index()] = true;
+            }
+            let leaves = costs
+                .leaves()
+                .filter(|&leaf| mask[profile.leaf(leaf).expect("not the root").index()]);
+            Self::from_leaves(profile, costs, leaves)
+        }
+    }
+
+    fn from_leaves(
+        profile: &Profile,
+        costs: &Costs,
+        leaves: impl Iterator<Item = PathId>,
+    ) -> (Self, Vec<Caller>) {
+        let mut callers = Self {
+            sites: leaves
                 .map(|leaf| Site {
                     leaf,
                     at: leaf,
