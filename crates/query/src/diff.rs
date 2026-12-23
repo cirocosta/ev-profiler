@@ -393,16 +393,6 @@ pub fn diff_by<'a>(
         ));
     }
     let changed = rows.len();
-    let order =
-        |&(size, row): &(u128, DiffRow<'a>)| (Reverse(size), row.name, row.module, row.origin);
-    if limit.rows() <= changed / 2 {
-        // Sort only the displayed prefix when it is small enough to
-        // save work. For near-full answers, just use the original sort.
-        // Counts and diagnostics still describe the complete comparison.
-        rows.select_nth_unstable_by_key(limit.rows(), order);
-        rows.truncate(limit.rows());
-    }
-    rows.sort_unstable_by_key(order);
     let other_builds = other_builds(&names, &costs_b, &costs_a);
     Ok(Diff {
         by,
@@ -414,10 +404,23 @@ pub fn diff_by<'a>(
         unknown,
         raw_addresses: std::num::NonZeroUsize::new(raw_addresses),
         other_builds: std::num::NonZeroUsize::new(other_builds),
-        rows: rows
-            .into_iter()
-            .take(limit.rows())
-            .map(|(_, row)| row)
-            .collect(),
+        rows: rank_rows(rows, limit),
     })
+}
+
+fn rank_rows<'a>(mut rows: Vec<(u128, DiffRow<'a>)>, limit: RowLimit) -> Vec<DiffRow<'a>> {
+    let order =
+        |&(size, row): &(u128, DiffRow<'a>)| (Reverse(size), row.name, row.module, row.origin);
+    if limit.rows() <= rows.len() / 2 {
+        // Sort only the displayed prefix when it is small enough to
+        // save work. For near-full answers, just use the original sort.
+        // Counts and diagnostics still describe the complete comparison.
+        rows.select_nth_unstable_by_key(limit.rows(), order);
+        rows.truncate(limit.rows());
+    }
+    rows.sort_unstable_by_key(order);
+    rows.into_iter()
+        .take(limit.rows())
+        .map(|(_, row)| row)
+        .collect()
 }
