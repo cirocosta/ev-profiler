@@ -630,10 +630,10 @@ impl Reader {
     }
 }
 
-pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
+pub(crate) fn read(json: Json<'_>, limits: Limits) -> Result<Profile, Flaw> {
     // a caller can ask for this decoder by name, so it
     // finds its members itself and checks the document to its end.
-    let mut json = Json::new(text, "speedscope file");
+    let mut json = json.named("speedscope file");
     let (mut shared, mut profiles, mut active) = (None, None, None);
     json.object()?;
     while let Some(key) = json.key()? {

@@ -97,7 +97,7 @@ fn whole(number: &str) -> Option<i64> {
 
 /// the id of a CPU profile as its raw text, which
 /// is what tells two profiles apart.
-fn raw_id<'a>(json: &mut Json<'a>, text: &'a str) -> Result<Field<&'a str>, Flaw> {
+fn raw_id<'a>(json: &mut Json<'a>) -> Result<Field<&'a str>, Flaw> {
     let kind = json.peek()?;
     let start = json.offset();
     let fits = if kind == ValueKind::Number {
@@ -106,7 +106,7 @@ fn raw_id<'a>(json: &mut Json<'a>, text: &'a str) -> Result<Field<&'a str>, Flaw
         json.skip()?;
         kind == ValueKind::String
     };
-    let raw = &text[start..json.offset()];
+    let raw = json.since(start);
     Ok(match kind {
         ValueKind::Null => Field::Absent,
         _ if fits && raw.len() <= MAX_ID_BYTES => Field::Is(raw),
@@ -185,8 +185,7 @@ fn or_zero(field: &Field<i64>) -> Result<i64, Skip> {
 }
 
 impl<'a> Event<'a> {
-    /// `text` is the document that `json` reads.
-    fn read(json: &mut Json<'a>, text: &'a str) -> Result<Self, Flaw> {
+    fn read(json: &mut Json<'a>) -> Result<Self, Flaw> {
         let mut event = Self::default();
         json.object()?;
         // a member that comes twice is replaced.
@@ -206,7 +205,7 @@ impl<'a> Event<'a> {
                 "cat" => event.cat = string(json)?,
                 "ts" => event.ts = number(json)?,
                 "dur" => event.dur = number(json)?,
-                "id" => event.id = raw_id(json, text)?,
+                "id" => event.id = raw_id(json)?,
                 "args" => event.args = json.nullable_raw()?,
                 _ => json.skip()?,
             }
@@ -382,7 +381,6 @@ fn track_spec<'s>(
 type Names<'a> = HashMap<(i64, Option<i64>), Cow<'a, str>>;
 
 struct Trace<'a> {
-    text: &'a str,
     builder: Builder,
     /// the events that are kept.
     event_budget: Budget,
@@ -411,9 +409,8 @@ struct Trace<'a> {
 }
 
 impl<'a> Trace<'a> {
-    fn new(text: &'a str, limits: Limits, max_events: u32) -> Self {
+    fn new(limits: Limits, max_events: u32) -> Self {
         Self {
-            text,
             builder: Builder::with_limits(FORMAT, limits),
             event_budget: Budget::new(max_events as usize, "trace events to keep"),
             lane_budget: Budget::new(MAX_LANES, "threads and CPU profiles"),
@@ -464,7 +461,7 @@ impl<'a> Trace<'a> {
         let kind = json.peek()?;
         let at = json.offset();
         let outcome = if kind == ValueKind::Object {
-            let event = Event::read(json, self.text)?;
+            let event = Event::read(json)?;
             self.apply(&event)
         } else {
             // an element that is not an object is left out like an
@@ -799,7 +796,7 @@ impl<'a> Trace<'a> {
             cpu.add_chunk(&mut self.builder, args)?;
         }
         // a string id is shown as the text it stands for.
-        let id = match Json::new(profile.id, EVENTS).string() {
+        let id = match Json::new(profile.id).string() {
             Ok(id) => id,
             Err(_) => profile.id.into(),
         };
@@ -953,15 +950,15 @@ fn pair(lane: &mut Lane, open: &mut Vec<Edge>, zero: &mut Vec<(u64, SymbolId)>) 
     unpaired + open.len() as u64
 }
 
-pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
-    decode(text, limits, MAX_EVENTS)
+pub(crate) fn read(json: Json<'_>, limits: Limits) -> Result<Profile, Flaw> {
+    decode(json, limits, MAX_EVENTS)
 }
 
-fn decode(text: &str, limits: Limits, max_events: u32) -> Result<Profile, Flaw> {
-    let mut json = Json::new(text, EVENTS);
+fn decode(json: Json<'_>, limits: Limits, max_events: u32) -> Result<Profile, Flaw> {
+    let mut json = json.named(EVENTS);
     // the document is the array of events itself.
     if json.peek()? == ValueKind::Array {
-        let mut trace = Trace::new(text, limits, max_events);
+        let mut trace = Trace::new(limits, max_events);
         trace.events(&mut json, false)?;
         // after the array only whitespace may follow. a cut array has
         // no end to check.
@@ -989,7 +986,7 @@ fn decode(text: &str, limits: Limits, max_events: u32) -> Result<Profile, Flaw> 
         // be read the document is still checked, and a later
         // `traceEvents` replaces this one and its error.
         let start = json.clone();
-        let mut trace = Trace::new(text, limits, max_events);
+        let mut trace = Trace::new(limits, max_events);
         found = Some(match trace.events(&mut json, true) {
             Ok(()) => trace.finish(&json),
             Err(flaw) => {
@@ -1025,9 +1022,12 @@ mod tests {
                {"ph":"P","name":"CpuProfile","ts":1,"args":{}}"#,
         ];
         for kept in fits {
-            assert!(decode(&doc(kept), Limits::default(), 3).is_ok(), "{kept}");
+            assert!(
+                decode(Json::new(&doc(kept)), Limits::default(), 3).is_ok(),
+                "{kept}"
+            );
             let more = format!(r#"{kept},{{"ph":"R","ts":1}}"#);
-            match decode(&doc(&more), Limits::default(), 3) {
+            match decode(Json::new(&doc(&more)), Limits::default(), 3) {
                 Err(Flaw::Malformed(what)) => assert_eq!(what, "more than 3 trace events to keep"),
                 other => panic!("{other:?}"),
             }

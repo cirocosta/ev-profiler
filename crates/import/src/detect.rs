@@ -80,11 +80,17 @@ pub(crate) fn detect(name: &str, bytes: &[u8]) -> Result<Format, ImportError> {
     }
 }
 
+/// Whether [`detect`] read to the end of `bytes` to tell its format, so
+/// that they are known to be JSON: it does for an object.
+pub(crate) fn checked(bytes: &[u8]) -> bool {
+    bytes.trim_ascii_start().starts_with(b"{")
+}
+
 /// Which JSON format a document is, from the members of its outer
 /// object. An array is a list of trace events. An object is checked for
 /// syntax to its end, also inside the members that no decoder reads.
 fn json(text: &str) -> Result<Format, Flaw> {
-    let mut json = Json::new(text, "profile JSON");
+    let mut json = Json::new(text).named("profile JSON");
     if json.peek()? == ValueKind::Array {
         return Ok(Format::ChromeTrace);
     }

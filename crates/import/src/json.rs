@@ -22,6 +22,267 @@ pub(crate) enum ValueKind {
     Null,
 }
 
+/// Where the whitespace at `at` ends.
+#[inline]
+fn blank(bytes: &[u8], mut at: usize) -> usize {
+    while let Some(b' ' | b'\t' | b'\n' | b'\r') = bytes.get(at) {
+        at += 1;
+    }
+    at
+}
+
+// what follows is the syntax. each gives where a part ends that begins
+// at `at`, or the place that is wrong. a place is all there is to say
+// of an error until it is told, so walking a document moves two words.
+
+/// The digits from `at` on, which may be none.
+#[inline]
+fn digits(bytes: &[u8], mut at: usize) -> usize {
+    while bytes.get(at).is_some_and(u8::is_ascii_digit) {
+        at += 1;
+    }
+    at
+}
+
+#[inline]
+fn number(bytes: &[u8], at: usize) -> Result<usize, usize> {
+    // at least one digit.
+    let some = |at| match digits(bytes, at) {
+        end if end == at => Err(at),
+        end => Ok(end),
+    };
+    let start = at + usize::from(bytes.get(at) == Some(&b'-'));
+    let mut at = match bytes.get(start) {
+        Some(b'0') => start + 1,
+        _ => some(start)?,
+    };
+    if bytes.get(at) == Some(&b'.') {
+        at = some(at + 1)?;
+    }
+    if let Some(b'e' | b'E') = bytes.get(at) {
+        let sign = matches!(bytes.get(at + 1), Some(b'+' | b'-'));
+        at = some(at + 1 + usize::from(sign))?;
+    }
+    // `01` and `1x` are not numbers.
+    match bytes.get(at) {
+        Some(byte) if byte.is_ascii_alphanumeric() => Err(at),
+        _ => Ok(at),
+    }
+}
+
+/// One byte eight times.
+const fn eight(byte: u8) -> u64 {
+    u64::from_ne_bytes([byte; 8])
+}
+
+/// The high bit of each byte of `word` that is below `bound`, which is
+/// at most 128. A borrow can mark a byte wrongly, but only above one
+/// that is marked rightly, and the lowest is the one that is asked for.
+#[inline]
+fn below(word: u64, bound: u8) -> u64 {
+    word.wrapping_sub(eight(bound)) & !word & eight(0x80)
+}
+
+/// The first place from `at` on where a byte is wanted, or the end.
+/// `wanted` marks the high bits of such bytes in eight of them.
+#[inline]
+fn seek(bytes: &[u8], mut at: usize, wanted: impl Fn(u64) -> u64) -> usize {
+    while let Some(next) = bytes.get(at..).and_then(<[u8]>::first_chunk) {
+        let found = wanted(u64::from_le_bytes(*next));
+        if found != 0 {
+            return at + found.trailing_zeros() as usize / 8;
+        }
+        at += 8;
+    }
+    // the last few, with a byte after them that no test wants.
+    while at < bytes.len() && wanted(eight(b' ') - u64::from(b' ') + u64::from(bytes[at])) == 0 {
+        at += 1;
+    }
+    at
+}
+
+/// Where the text at `at` has a quote, a backslash or a control
+/// character, or ends.
+#[inline]
+fn plain_text(bytes: &[u8], at: usize) -> usize {
+    seek(bytes, at, |word| {
+        below(word ^ eight(b'"'), 1) | below(word ^ eight(b'\\'), 1) | below(word, 0x20)
+    })
+}
+
+/// [`value`] for a value that is known to be JSON: only the end is
+/// looked for, and what is between the brackets is not read.
+fn known_value(bytes: &[u8], at: usize) -> usize {
+    let mut at = blank(bytes, at);
+    let mut depth = 0u32;
+    loop {
+        match bytes.get(at) {
+            Some(b'"') => {
+                at += 1;
+                loop {
+                    at = seek(bytes, at, |word| {
+                        below(word ^ eight(b'"'), 1) | below(word ^ eight(b'\\'), 1)
+                    });
+                    if bytes.get(at) != Some(&b'\\') {
+                        break;
+                    }
+                    at += 2;
+                }
+            }
+            Some(b'{' | b'[') => depth += 1,
+            Some(b'}' | b']') => depth -= 1,
+            // a number or a word ends before what is not of one.
+            _ => {
+                while bytes
+                    .get(at)
+                    .is_some_and(|byte| !matches!(byte, b',' | b']' | b'}' | 0..=b' '))
+                {
+                    at += 1;
+                }
+                return at;
+            }
+        }
+        at += 1;
+        if depth == 0 {
+            return at;
+        }
+        // outside of strings the four brackets are the only bytes that
+        // these bits make 0x7f.
+        at = seek(bytes, at, |word| {
+            below(word ^ eight(b'"'), 1) | below((word | eight(0x26)) ^ eight(0x7f), 1)
+        });
+    }
+}
+
+/// The closing quote of the string whose text begins at `at`.
+#[inline]
+fn text(bytes: &[u8], mut at: usize) -> Result<usize, usize> {
+    loop {
+        at = plain_text(bytes, at);
+        match bytes.get(at) {
+            Some(b'"') => return Ok(at),
+            Some(b'\\') => at = escape(bytes, at + 1)?.1,
+            // control characters must be escaped.
+            _ => return Err(at),
+        }
+    }
+}
+
+/// The character an escape stands for and where the text goes on.
+/// `at` is the byte after the backslash.
+fn escape(bytes: &[u8], at: usize) -> Result<(char, usize), usize> {
+    let hex = |at: usize| -> Option<u32> {
+        bytes.get(at..at + 4)?.iter().try_fold(0, |value, &b| {
+            Some(value << 4 | char::from(b).to_digit(16)?)
+        })
+    };
+    let c = match bytes.get(at) {
+        Some(b'"') => '"',
+        Some(b'\\') => '\\',
+        Some(b'/') => '/',
+        Some(b'b') => '\u{8}',
+        Some(b'f') => '\u{c}',
+        Some(b'n') => '\n',
+        Some(b'r') => '\r',
+        Some(b't') => '\t',
+        Some(b'u') => {
+            let unit = hex(at + 1).ok_or(at)?;
+            // a pair of surrogates is one character. half a
+            // pair has no character and becomes U+FFFD.
+            if let 0xD800..0xDC00 = unit
+                && bytes.get(at + 5..at + 7) == Some(b"\\u")
+                && let Some(low @ 0xDC00..0xE000) = hex(at + 7)
+            {
+                let scalar = 0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00);
+                return Ok((char::from_u32(scalar).unwrap_or('\u{FFFD}'), at + 11));
+            }
+            return Ok((char::from_u32(unit).unwrap_or('\u{FFFD}'), at + 5));
+        }
+        _ => return Err(at),
+    };
+    Ok((c, at + 1))
+}
+
+#[inline]
+fn word(bytes: &[u8], at: usize, word: &str) -> Result<usize, usize> {
+    let end = at + word.len();
+    match bytes.get(at..end) {
+        Some(found) if found == word.as_bytes() => Ok(end),
+        _ => Err(at),
+    }
+}
+
+/// The name of a member and the colon after it.
+#[inline]
+fn name(bytes: &[u8], at: usize) -> Result<usize, usize> {
+    let at = blank(bytes, at);
+    if bytes.get(at) != Some(&b'"') {
+        return Err(at);
+    }
+    let at = blank(bytes, text(bytes, at + 1)? + 1);
+    match bytes.get(at) {
+        Some(b':') => Ok(at + 1),
+        _ => Err(at),
+    }
+}
+
+/// One value of any kind, which may nest `room` deep. Nested values are
+/// walked in a loop, not by recursion.
+fn value(bytes: &[u8], mut at: usize, room: u32) -> Result<usize, usize> {
+    // one bit per open level, the innermost the lowest: set for an
+    // object.
+    let mut objects = 0u128;
+    let mut depth = 0;
+    loop {
+        at = blank(bytes, at);
+        match bytes.get(at) {
+            Some(b'"') => at = text(bytes, at + 1)? + 1,
+            Some(b'-' | b'0'..=b'9') => at = number(bytes, at)?,
+            Some(&open @ (b'{' | b'[')) if depth < room => {
+                let inside = blank(bytes, at + 1);
+                // the closing brackets come two after the opening ones.
+                if bytes.get(inside) == Some(&(open + 2)) {
+                    at = inside + 1;
+                } else {
+                    let object = open == b'{';
+                    objects = objects << 1 | u128::from(object);
+                    depth += 1;
+                    at = if object { name(bytes, inside)? } else { inside };
+                    continue;
+                }
+            }
+            Some(b't') => at = word(bytes, at, "true")?,
+            Some(b'f') => at = word(bytes, at, "false")?,
+            Some(b'n') => at = word(bytes, at, "null")?,
+            _ => return Err(at),
+        }
+        // close what ends with this value, up to a comma.
+        while depth > 0 {
+            at = blank(bytes, at);
+            let object = objects & 1 == 1;
+            match bytes.get(at) {
+                Some(b',') if object => {
+                    at = name(bytes, at + 1)?;
+                    break;
+                }
+                Some(b',') => {
+                    at += 1;
+                    break;
+                }
+                Some(b'}') if object => {}
+                Some(b']') if !object => {}
+                _ => return Err(at),
+            }
+            at += 1;
+            objects >>= 1;
+            depth -= 1;
+        }
+        if depth == 0 {
+            return Ok(at);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Json<'a> {
     doc: &'a str,
@@ -31,17 +292,27 @@ pub(crate) struct Json<'a> {
     depth: u32,
     /// nothing was read yet in the innermost open array or object.
     first: bool,
+    /// what is read was walked before, and is JSON.
+    known: bool,
 }
 
 impl<'a> Json<'a> {
-    pub fn new(doc: &'a str, what: &'static str) -> Self {
+    pub fn new(doc: &'a str) -> Self {
         Self {
             doc,
             at: 0,
-            what,
+            what: "JSON",
             depth: 0,
             first: false,
+            known: false,
         }
+    }
+
+    /// The reader of a document that is JSON to its end, as another
+    /// reader found.
+    pub fn known(mut self) -> Self {
+        self.known = true;
+        self
     }
 
     /// Name the part that is read from here on.
@@ -61,6 +332,11 @@ impl<'a> Json<'a> {
         self.at
     }
 
+    /// The document from byte `start` to the next unread one.
+    pub fn since(&self, start: usize) -> &'a str {
+        &self.doc[start..self.at]
+    }
+
     /// the position of a byte offset, counted in the whole
     /// document.
     pub fn position(&self, at: usize) -> Position {
@@ -69,6 +345,7 @@ impl<'a> Json<'a> {
 
     /// a message that holds a position and nothing of the
     /// document.
+    #[cold]
     pub fn invalid_at(&self, at: usize) -> Flaw {
         format!("invalid {} at {}", self.what, self.position(at)).into()
     }
@@ -77,17 +354,26 @@ impl<'a> Json<'a> {
         self.invalid_at(self.at)
     }
 
+    #[inline]
     fn byte(&self) -> Option<u8> {
         self.doc.as_bytes().get(self.at).copied()
     }
 
+    #[inline]
     fn space(&mut self) {
-        while let Some(b' ' | b'\t' | b'\n' | b'\r') = self.byte() {
-            self.at += 1;
-        }
+        self.at = blank(self.doc.as_bytes(), self.at);
+    }
+
+    /// Go on after a value, or fail at the place that is wrong.
+    #[inline]
+    fn pass(&mut self, end: Result<usize, usize>) -> Result<(), Flaw> {
+        self.at = end.map_err(|at| self.invalid_at(at))?;
+        self.first = false;
+        Ok(())
     }
 
     /// What kind of value comes next. Nothing is consumed but whitespace.
+    #[inline]
     pub fn peek(&mut self) -> Result<ValueKind, Flaw> {
         self.space();
         match self.byte() {
@@ -116,13 +402,8 @@ impl<'a> Json<'a> {
         }
     }
 
-    fn literal(&mut self, word: &str) -> Result<(), Flaw> {
-        if !self.doc[self.at..].starts_with(word) {
-            return Err(self.invalid());
-        }
-        self.at += word.len();
-        self.first = false;
-        Ok(())
+    fn literal(&mut self, literal: &str) -> Result<(), Flaw> {
+        self.pass(word(self.doc.as_bytes(), self.at, literal))
     }
 
     /// Consume a `null` if that is what comes next.
@@ -163,46 +444,12 @@ impl<'a> Json<'a> {
     /// The text of a number, checked against the JSON grammar and not
     /// converted. Conversion is decimal arithmetic on this text, so a
     /// value never passes through floating point.
+    #[inline]
     pub fn number(&mut self) -> Result<&'a str, Flaw> {
         self.space();
-        let bytes = self.doc.as_bytes();
-        let digits = |mut i: usize| {
-            while bytes.get(i).is_some_and(u8::is_ascii_digit) {
-                i += 1;
-            }
-            i
-        };
         let start = self.at;
-        let mut i = start + usize::from(self.byte() == Some(b'-'));
-        let whole = match bytes.get(i) {
-            Some(b'0') => i + 1,
-            Some(b'1'..=b'9') => digits(i),
-            _ => return Err(self.invalid_at(i)),
-        };
-        i = whole;
-        if bytes.get(i) == Some(&b'.') {
-            let end = digits(i + 1);
-            if end == i + 1 {
-                return Err(self.invalid_at(end));
-            }
-            i = end;
-        }
-        if let Some(b'e' | b'E') = bytes.get(i) {
-            i += 1;
-            i += usize::from(matches!(bytes.get(i), Some(b'+' | b'-')));
-            let end = digits(i);
-            if end == i {
-                return Err(self.invalid_at(end));
-            }
-            i = end;
-        }
-        // `01` and `1x` are not numbers.
-        if bytes.get(i).is_some_and(u8::is_ascii_alphanumeric) {
-            return Err(self.invalid_at(i));
-        }
-        self.at = i;
-        self.first = false;
-        Ok(&self.doc[start..i])
+        self.pass(number(self.doc.as_bytes(), start))?;
+        Ok(self.since(start))
     }
 
     /// A number written as an integer: no fraction and no exponent, even
@@ -215,98 +462,67 @@ impl<'a> Json<'a> {
     }
 
     /// An integer that is not negative. `-0` is refused too.
+    #[inline]
     pub fn unsigned(&mut self) -> Result<u64, Flaw> {
         self.space();
         let start = self.at;
+        // the few digits of an index or a count, and what ends them.
+        // anything else is read as a number first.
+        let bytes = self.doc.as_bytes();
+        let (mut at, mut value) = (start, 0);
+        while let Some(digit @ b'0'..=b'9') = bytes.get(at)
+            && at < start + 19
+        {
+            value = value * 10 + u64::from(digit - b'0');
+            at += 1;
+        }
+        if let Some(b',' | b']' | b'}') = bytes.get(at)
+            && (bytes[start] != b'0' && at > start || at == start + 1)
+        {
+            self.pass(Ok(at))?;
+            return Ok(value);
+        }
         let text = self.number()?;
         text.parse().map_err(|_| self.invalid_at(start))
     }
 
     /// A string, with its escapes resolved.
+    #[inline]
     pub fn string(&mut self) -> Result<Cow<'a, str>, Flaw> {
-        self.text(true)
-    }
-
-    /// One string. When `keep` is false it is only checked, and a string
-    /// with escapes comes back empty.
-    fn text(&mut self, keep: bool) -> Result<Cow<'a, str>, Flaw> {
         self.space();
         if self.byte() != Some(b'"') {
             return Err(self.invalid());
         }
-        let bytes = self.doc.as_bytes();
         let start = self.at + 1;
-        let mut i = start;
-        let mut run = start;
-        let mut owned: Option<String> = None;
-        loop {
-            match bytes.get(i) {
-                Some(b'"') => break,
-                Some(b'\\') => {
-                    let out = owned.get_or_insert_default();
-                    if keep {
-                        out.push_str(&self.doc[run..i]);
-                    }
-                    let (c, next) = self.escape(i + 1)?;
-                    if keep {
-                        out.push(c);
-                    }
-                    i = next;
-                    run = next;
-                }
-                // control characters must be escaped.
-                Some(0..0x20) | None => return Err(self.invalid_at(i)),
-                Some(_) => i += 1,
-            }
+        let end = plain_text(self.doc.as_bytes(), start);
+        if self.doc.as_bytes().get(end) == Some(&b'"') {
+            self.pass(Ok(end + 1))?;
+            return Ok(Cow::Borrowed(&self.doc[start..end]));
         }
-        self.at = i + 1;
-        self.first = false;
-        Ok(match owned {
-            Some(mut out) => {
-                if keep {
-                    out.push_str(&self.doc[run..i]);
-                }
-                Cow::Owned(out)
-            }
-            None => Cow::Borrowed(&self.doc[start..i]),
-        })
+        self.unescaped(start).map(Cow::Owned)
     }
 
-    /// The character an escape stands for and where the text goes on.
-    /// `at` is the byte after the backslash.
-    fn escape(&self, at: usize) -> Result<(char, usize), Flaw> {
+    /// The string whose text begins at `at`, without its escapes.
+    fn unescaped(&mut self, mut at: usize) -> Result<String, Flaw> {
         let bytes = self.doc.as_bytes();
-        let hex = |at: usize| -> Option<u32> {
-            let digits = self.doc.as_bytes().get(at..at + 4)?;
-            digits.iter().try_fold(0, |value, &b| {
-                Some(value << 4 | char::from(b).to_digit(16)?)
-            })
-        };
-        let c = match bytes.get(at) {
-            Some(b'"') => '"',
-            Some(b'\\') => '\\',
-            Some(b'/') => '/',
-            Some(b'b') => '\u{8}',
-            Some(b'f') => '\u{c}',
-            Some(b'n') => '\n',
-            Some(b'r') => '\r',
-            Some(b't') => '\t',
-            Some(b'u') => {
-                let unit = hex(at + 1).ok_or_else(|| self.invalid_at(at))?;
-                // a pair of surrogates is one character. half a
-                // pair has no character and becomes U+FFFD.
-                if let 0xD800..0xDC00 = unit
-                    && bytes.get(at + 5..at + 7) == Some(b"\\u")
-                    && let Some(low @ 0xDC00..0xE000) = hex(at + 7)
-                {
-                    let scalar = 0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00);
-                    return Ok((char::from_u32(scalar).unwrap_or('\u{FFFD}'), at + 11));
+        let mut out = String::new();
+        loop {
+            let end = plain_text(bytes, at);
+            out.push_str(&self.doc[at..end]);
+            match bytes.get(end) {
+                Some(b'"') => {
+                    self.pass(Ok(end + 1))?;
+                    return Ok(out);
                 }
-                return Ok((char::from_u32(unit).unwrap_or('\u{FFFD}'), at + 5));
+                Some(b'\\') => {
+                    let (c, next) = escape(bytes, end + 1).map_err(|at| self.invalid_at(at))?;
+                    out.push(c);
+                    at = next;
+                }
+                // control characters must be escaped.
+                _ => return Err(self.invalid_at(end)),
             }
-            _ => return Err(self.invalid_at(at)),
-        };
-        Ok((c, at + 1))
+        }
     }
 
     fn open(&mut self, brace: u8) -> Result<(), Flaw> {
@@ -322,6 +538,7 @@ impl<'a> Json<'a> {
 
     /// Whether another item follows in the array or object that is open.
     /// Consumes the comma before it, or the closing bracket.
+    #[inline]
     fn next(&mut self, close: u8) -> Result<bool, Flaw> {
         self.space();
         match self.byte() {
@@ -347,15 +564,12 @@ impl<'a> Json<'a> {
 
     /// The name of the next member, whose value must then be read or
     /// skipped. `None` when the object is closed.
+    #[inline]
     pub fn key(&mut self) -> Result<Option<Cow<'a, str>>, Flaw> {
-        self.member(true)
-    }
-
-    fn member(&mut self, keep: bool) -> Result<Option<Cow<'a, str>>, Flaw> {
         if !self.next(b'}')? {
             return Ok(None);
         }
-        let key = self.text(keep)?;
+        let key = self.string()?;
         self.space();
         if self.byte() != Some(b':') {
             return Err(self.invalid());
@@ -371,51 +585,20 @@ impl<'a> Json<'a> {
 
     /// Whether another element follows, which must then be read or
     /// skipped. False when the array is closed.
+    #[inline]
     pub fn element(&mut self) -> Result<bool, Flaw> {
         self.next(b']')
     }
 
-    /// Pass over one value of any kind, checking its syntax.
-    /// Nested values are walked in a loop, not by recursion.
+    /// Pass over one value of any kind. Its syntax is checked unless it
+    /// is known.
     pub fn skip(&mut self) -> Result<(), Flaw> {
-        let floor = self.depth;
-        // one bit per open level: set for an object.
-        let mut objects = 0u128;
-        loop {
-            match self.peek()? {
-                ValueKind::Object => {
-                    self.object()?;
-                    objects |= 1 << (self.depth - 1);
-                }
-                ValueKind::Array => {
-                    self.array()?;
-                    objects &= !(1 << (self.depth - 1));
-                }
-                ValueKind::String => {
-                    self.text(false)?;
-                }
-                ValueKind::Number => {
-                    self.number()?;
-                }
-                ValueKind::Bool => {
-                    self.boolean()?;
-                }
-                ValueKind::Null => self.literal("null")?,
-            }
-            loop {
-                if self.depth == floor {
-                    return Ok(());
-                }
-                let more = if objects >> (self.depth - 1) & 1 == 1 {
-                    self.member(false)?.is_some()
-                } else {
-                    self.element()?
-                };
-                if more {
-                    break;
-                }
-            }
-        }
+        let bytes = self.doc.as_bytes();
+        self.pass(if self.known {
+            Ok(known_value(bytes, self.at))
+        } else {
+            value(bytes, self.at, MAX_DEPTH - self.depth)
+        })
     }
 
     /// Set one value aside: pass over it and give a reader that stands
@@ -425,6 +608,7 @@ impl<'a> Json<'a> {
         let mut value = self.clone();
         value.first = false;
         self.skip()?;
+        value.known = true;
         Ok(value)
     }
 }
@@ -503,25 +687,61 @@ impl<'a> Decimal<'a> {
     }
 }
 
-/// A number that is digits and nothing else, and short enough for 64
-/// bits. Most times of a trace are written so, and such a number needs
-/// neither its parts taken apart nor its digits walked twice.
-fn plain(text: &str) -> Option<u64> {
-    if text.is_empty() || text.len() > 18 {
-        return None;
-    }
-    text.bytes().try_fold(0u64, |value, byte| {
-        let digit = byte.wrapping_sub(b'0');
-        (digit <= 9).then(|| value * 10 + u64::from(digit))
-    })
+/// A number without an exponent and of at most 18 digits, as nearly all
+/// are: its digits as one integer, and how many follow the point. Its
+/// arithmetic is that of integers, and no digit is walked twice.
+#[derive(Clone, Copy)]
+struct Short {
+    negative: bool,
+    digits: u64,
+    after: u32,
 }
 
-/// A whole value times ten to `power`.
-fn widen(value: u64, power: u32) -> Option<u128> {
-    if value == 0 {
-        return Some(0);
+impl Short {
+    /// `None` also for what is no number: [`Decimal`] tells.
+    #[inline]
+    fn new(text: &str) -> Option<Self> {
+        let bytes = text.as_bytes();
+        let (negative, bytes) = match bytes {
+            [b'-', rest @ ..] => (true, rest),
+            _ => (false, bytes),
+        };
+        // 18 digits and a point.
+        if bytes.len() > 19 || !bytes.first()?.is_ascii_digit() {
+            return None;
+        }
+        let (mut digits, mut point) = (0u64, None);
+        for (i, &byte) in bytes.iter().enumerate() {
+            match byte {
+                b'0'..=b'9' => digits = digits * 10 + u64::from(byte - b'0'),
+                b'.' if point.is_none() => point = Some(i),
+                _ => return None,
+            }
+        }
+        let after = point.map_or(0, |point| bytes.len() - 1 - point);
+        (bytes.len() - usize::from(point.is_some()) <= 18).then_some(Self {
+            negative,
+            digits,
+            after: u32::try_from(after).ok()?,
+        })
     }
-    u128::from(value).checked_mul(10u128.checked_pow(power)?)
+
+    /// The value times ten to `power`: whole, and what is left in units
+    /// of the last digit, with how many of them make a whole one.
+    #[inline]
+    fn shift(self, power: u32) -> Option<(u128, u64, u64)> {
+        if let Some(down) = self.after.checked_sub(power) {
+            // at most 18 digits follow the point.
+            let unit = 10u64.pow(down);
+            return Some((u128::from(self.digits / unit), self.digits % unit, unit));
+        }
+        let up = power - self.after;
+        let whole = match self.digits {
+            0 => 0,
+            digits => u128::from(digits).checked_mul(10u128.checked_pow(up)?)?,
+        };
+        Some((whole, 0, 1))
+    }
 }
 
 /// the value times ten to `power`, rounded half up on the
@@ -554,11 +774,12 @@ pub(crate) struct Wide {
 /// with a fraction, and zero from a value too small to keep. The work
 /// follows the length of the text, never the size of the exponent.
 pub(crate) fn scaled_wide(text: &str, power: u32) -> Option<Wide> {
-    if let Some(value) = plain(text) {
+    if let Some(short) = Short::new(text) {
+        let (whole, rest, unit) = short.shift(power)?;
         return Some(Wide {
-            negative: false,
-            magnitude: widen(value, power)?,
-            exact: true,
+            negative: short.negative,
+            magnitude: whole + u128::from(rest >= unit.div_ceil(2)),
+            exact: rest == 0,
         });
     }
     let decimal = Decimal::new(text)?;
@@ -578,9 +799,17 @@ pub(crate) fn scaled_wide(text: &str, power: u32) -> Option<Wide> {
 /// `power`, rounded half up once. The sum is exact: the digits below the
 /// units place are added column by column and never rounded apart.
 pub(crate) fn scaled_sum(a: &str, b: &str, power: u32) -> Option<u64> {
-    if let (Some(a), Some(b)) = (plain(a), plain(b)) {
-        // both are below ten to the 18th: the sum fits.
-        return u64::try_from(widen(a + b, power)?).ok();
+    if let (Some(a), Some(b)) = (Short::new(a), Short::new(b)) {
+        if a.negative || b.negative {
+            return None;
+        }
+        let (whole_a, rest_a, unit_a) = a.shift(power)?;
+        let (whole_b, rest_b, unit_b) = b.shift(power)?;
+        // the smaller of two powers of ten divides the larger.
+        let unit = unit_a.max(unit_b);
+        let rest = rest_a * (unit / unit_a) + rest_b * (unit / unit_b);
+        let up = (rest + unit / 2) / unit;
+        return u64::try_from(whole_a.checked_add(whole_b)?.checked_add(up.into())?).ok();
     }
     let (a, b) = (Decimal::new(a)?, Decimal::new(b)?);
     if a.negative || b.negative {
@@ -613,6 +842,15 @@ pub(crate) fn scaled_sum(a: &str, b: &str, power: u32) -> Option<u64> {
 /// rounded to a whole unit. Gives the sign, the whole part and the
 /// fraction, which is below ten to `digits`.
 pub(crate) fn split(text: &str, power: u32, digits: u32) -> Option<(bool, u64, u64)> {
+    if let Some(short) = Short::new(text)
+        && let Some(room) = digits.checked_sub(short.after.saturating_sub(power))
+        && room <= 18
+    {
+        // every digit is kept.
+        let (whole, rest, _) = short.shift(power)?;
+        let fraction = rest.checked_mul(10u64.pow(room))?;
+        return Some((short.negative, u64::try_from(whole).ok()?, fraction));
+    }
     let wide = scaled_wide(text, power.checked_add(digits)?)?;
     let unit = 10u128.checked_pow(digits)?;
     let whole = u64::try_from(wide.magnitude / unit).ok()?;
@@ -665,10 +903,15 @@ mod tests {
         }
     }
 
-    /// Read a whole document by skipping it.
+    /// Read a whole document by skipping it. One that is JSON is then
+    /// passed over in the same way without being checked.
     fn check(doc: &str) -> Result<(), String> {
-        let mut json = Json::new(doc, "test");
-        json.skip().and_then(|()| json.end()).map_err(message)
+        let mut json = Json::new(doc).named("test");
+        json.skip().map_err(message)?;
+        let mut known = Json::new(doc).known();
+        known.skip().map_err(message)?;
+        assert_eq!(known.offset(), json.offset(), "{doc}");
+        json.end().map_err(message)
     }
 
     #[test]
@@ -688,6 +931,10 @@ mod tests {
             "[1,[2,{\"a\":[]}],\"x\"]",
             "{\"a\":{\"b\":[null,true]},\"a\":1}",
             "\t[\r\n1 , 2 ]\n",
+            // brackets and quotes in strings, at every distance from
+            // the eight bytes that are looked at together.
+            r#"["]","}]","a\"]","ab\\","abc\\\"]{","abcd[","]abcdefg","\u005d]"]"#,
+            r#" {"}":{"\"}":["{"]},"long enough to fill words]":[-1.5e3 ,null]} "#,
         ] {
             assert_eq!(check(good), Ok(()), "{good}");
         }
@@ -740,7 +987,7 @@ mod tests {
         );
         assert_eq!(check("{"), Err("invalid test at line 1, column 2".into()));
         // a value set aside keeps its place in the document.
-        let mut json = Json::new("{\"a\":\n[1, true]}", "outer");
+        let mut json = Json::new("{\"a\":\n[1, true]}").named("outer");
         json.object().unwrap();
         assert_eq!(json.key().unwrap().as_deref(), Some("a"));
         let mut inner = json.raw().unwrap().named("inner");
@@ -758,7 +1005,7 @@ mod tests {
 
     #[test]
     fn strings_are_unescaped_and_borrowed_when_plain() {
-        let read = |doc: &'static str| Json::new(doc, "test").string().unwrap();
+        let read = |doc: &'static str| Json::new(doc).named("test").string().unwrap();
         assert!(matches!(read("\"λ plain\""), Cow::Borrowed("λ plain")));
         assert_eq!(
             read(r#""a\"b\\c\/d\b\f\n\r\t""#),
@@ -778,7 +1025,7 @@ mod tests {
     fn members_are_walked_in_any_order_and_unknown_ones_skipped() {
         let doc =
             r#"{"skip":{"deep":[1,{"x":"}"}]},"n":7,"also":"]","list":[true,false],"none":null}"#;
-        let mut json = Json::new(doc, "test");
+        let mut json = Json::new(doc).named("test");
         let (mut n, mut list, mut none) = (0, Vec::new(), false);
         json.object().unwrap();
         while let Some(key) = json.key().unwrap() {
@@ -801,7 +1048,7 @@ mod tests {
 
     #[test]
     fn a_null_is_absent_and_another_value_is_read_or_set_aside() {
-        let mut json = Json::new("[null, \"a\", null, [7]]", "test");
+        let mut json = Json::new("[null, \"a\", null, [7]]").named("test");
         json.array().unwrap();
         assert!(json.element().unwrap());
         assert_eq!(json.nullable(Json::string).unwrap(), None);
@@ -817,7 +1064,7 @@ mod tests {
         assert!(aside.element().unwrap());
         assert_eq!(aside.unsigned().unwrap(), 7);
         // the value is still held to its kind.
-        assert!(Json::new("7", "test").nullable(Json::string).is_err());
+        assert!(Json::new("7").named("test").nullable(Json::string).is_err());
     }
 
     #[test]
@@ -841,8 +1088,8 @@ mod tests {
 
     #[test]
     fn integers_are_written_as_integers() {
-        let integer = |doc: &'static str| Json::new(doc, "test").integer().ok();
-        let unsigned = |doc: &'static str| Json::new(doc, "test").unsigned().ok();
+        let integer = |doc: &'static str| Json::new(doc).named("test").integer().ok();
+        let unsigned = |doc: &'static str| Json::new(doc).named("test").unsigned().ok();
         assert_eq!(integer("-9223372036854775808"), Some(i64::MIN));
         assert_eq!(integer("9223372036854775808"), None);
         assert_eq!(unsigned("18446744073709551615"), Some(u64::MAX));
@@ -934,6 +1181,58 @@ mod tests {
         for text in ["1.2346", "0.0005", "5e-1", "12355e-2"] {
             let (_, whole, _) = split(text, 3, 0).unwrap();
             assert_eq!(Some(whole), scaled(text, 3).map(|(_, value)| value));
+        }
+    }
+
+    #[test]
+    fn short_numbers_convert_as_long_ones_do() {
+        // with an exponent a number takes the general way.
+        let long = |text: &str| format!("{text}e0");
+        let texts = [
+            "0",
+            "-0",
+            "7",
+            "-7",
+            "0.0",
+            "0.5",
+            "-0.5",
+            "0.49",
+            "0.4999",
+            "0.05",
+            "9.5",
+            "9.9995",
+            "1.25",
+            "0012.50",
+            "1.2346",
+            "0.000499",
+            "123456.789012",
+            "1700000000123456.01",
+            "999999999999999999",
+            "99999999.9999999999",
+            "0.99999999999999999",
+            "0.00000000000000005",
+            "1234567890123456789",
+            "1.234567890123456789",
+        ];
+        for a in texts {
+            for power in [0, 1, 3, 6, 9, 15, 20, 27, 40] {
+                assert_eq!(
+                    scaled_wide(a, power),
+                    scaled_wide(&long(a), power),
+                    "{a} {power}"
+                );
+                for b in texts {
+                    let sum = scaled_sum(&long(a), &long(b), power);
+                    assert_eq!(scaled_sum(a, b, power), sum, "{a} + {b} {power}");
+                }
+                for digits in [0, 3, 9] {
+                    let parts = split(&long(a), power, digits);
+                    assert_eq!(split(a, power, digits), parts, "{a} {power} +{digits}");
+                }
+            }
+        }
+        for bad in ["", "-", ".", ".5", "1.2.3", "--1", "1a", "+1"] {
+            assert_eq!(scaled_wide(bad, 0), None, "{bad}");
         }
     }
 

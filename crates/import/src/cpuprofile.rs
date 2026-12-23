@@ -599,15 +599,15 @@ impl CpuProfile {
     }
 }
 
-pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
-    decode(text, limits, MAX_NODES)
+pub(crate) fn read(json: Json<'_>, limits: Limits) -> Result<Profile, Flaw> {
+    decode(json, limits, MAX_NODES)
 }
 
-fn decode(text: &str, limits: Limits, max_nodes: usize) -> Result<Profile, Flaw> {
+fn decode(json: Json<'_>, limits: Limits, max_nodes: usize) -> Result<Profile, Flaw> {
     // the decoder finds its members itself, since a caller may name the
     // format, and reads the document to its end: only whitespace may
     // follow the object.
-    let mut json = Json::new(text, PROFILE);
+    let mut json = json.named(PROFILE);
     let mut members = Members::default();
     json.object()?;
     while let Some(key) = json.key()? {
@@ -657,8 +657,8 @@ mod tests {
                 .collect();
             format!(r#"{{"nodes":[{}],"samples":[1]}}"#, nodes.join(","))
         };
-        assert!(decode(&doc(3), Limits::default(), 3).is_ok());
-        match decode(&doc(4), Limits::default(), 3) {
+        assert!(decode(Json::new(&doc(3)), Limits::default(), 3).is_ok());
+        match decode(Json::new(&doc(4)), Limits::default(), 3) {
             Err(Flaw::Malformed(what)) => assert_eq!(what, "more than 3 CPU profile nodes"),
             other => panic!("{other:?}"),
         }

@@ -29,6 +29,7 @@ pub use evp_model::Limits;
 pub use source::MAX_BYTES;
 
 use evp_model::Profile;
+use json::Json;
 use std::path::Path;
 
 /// The formats that can be read.
@@ -133,31 +134,45 @@ fn payload(name: &str, bytes: &[u8], options: &Options) -> Result<Profile, Impor
         return Err(ImportError::Compressed("gzip twice"));
     }
     let bytes = detect::strip_bom(bytes);
-    let format = match options.format {
-        Some(format) => format,
-        None => detect::detect(name, bytes)?,
+    let (format, checked) = match options.format {
+        Some(format) => (format, false),
+        None => (detect::detect(name, bytes)?, detect::checked(bytes)),
     };
-    decode_as(format, bytes, options.limits)
+    read(format, bytes, checked, options.limits)
 }
 
 /// Read bytes that are known to be in `format`. The bytes are the
 /// content itself: not compressed, and without a byte order mark.
 pub fn decode_as(format: Format, bytes: &[u8], limits: Limits) -> Result<Profile, ImportError> {
+    read(format, bytes, false, limits)
+}
+
+/// `checked` says that JSON was read to its end before and is JSON.
+fn read(
+    format: Format,
+    bytes: &[u8],
+    checked: bool,
+    limits: Limits,
+) -> Result<Profile, ImportError> {
     // every format but pprof is text.
     let text = || {
         std::str::from_utf8(bytes).map_err(|_| ImportError::NotText {
             format: Some(format.name()),
         })
     };
+    let json = || {
+        let json = Json::new(text()?);
+        Ok::<_, ImportError>(if checked { json.known() } else { json })
+    };
     match format {
         Format::Pprof => pprof::read(bytes, limits),
         Format::Folded => folded::read(text()?, limits),
         Format::Sample => sample::read(text()?, limits),
         Format::PerfScript => perf::read(text()?, limits),
-        Format::ChromeTrace => chrome::read(text()?, limits),
-        Format::CpuProfile => cpuprofile::read(text()?, limits),
-        Format::Firefox => firefox::read(text()?, limits),
-        Format::Speedscope => speedscope::read(text()?, limits),
+        Format::ChromeTrace => chrome::read(json()?, limits),
+        Format::CpuProfile => cpuprofile::read(json()?, limits),
+        Format::Firefox => firefox::read(json()?, limits),
+        Format::Speedscope => speedscope::read(json()?, limits),
         Format::Instruments => instruments::read(text()?, limits),
     }
     .map_err(|flaw| flaw.in_format(format.name()))

@@ -225,8 +225,8 @@ struct Document<'a> {
 }
 
 impl<'a> Document<'a> {
-    fn find(text: &'a str) -> Result<Self, Flaw> {
-        let mut json = Json::new(text, "Firefox profile");
+    fn find(json: Json<'a>) -> Result<Self, Flaw> {
+        let mut json = json.named("Firefox profile");
         let (mut meta, mut threads, mut shared, mut libs, mut counters) =
             (None, None, None, None, None);
         json.object()?;
@@ -1638,8 +1638,8 @@ impl Decoder {
     }
 }
 
-pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
-    let document = Document::find(text)?;
+pub(crate) fn read(json: Json<'_>, limits: Limits) -> Result<Profile, Flaw> {
+    let document = Document::find(json)?;
     // the builder counts ticks from zero up, and a file may
     // hold times below its own zero. such a file is read once to find
     // its earliest time and once more from there.
@@ -1659,9 +1659,7 @@ mod tests {
     use super::*;
 
     fn time(text: &str) -> Option<i64> {
-        read_fine(&mut Json::new(text, "test"))
-            .and_then(fine_to_nanos)
-            .ok()
+        read_fine(&mut Json::new(text)).and_then(fine_to_nanos).ok()
     }
 
     #[test]
@@ -1715,7 +1713,7 @@ mod tests {
             assert_eq!(time(text), expected, "{text}");
         }
         // sums are made before rounding: 0.4 ns three times is 1.2 ns.
-        let step = read_fine(&mut Json::new("4e-7", "test")).unwrap();
+        let step = read_fine(&mut Json::new("4e-7")).unwrap();
         let sums = [step, 2 * step, 3 * step].map(|sum| fine_to_nanos(sum).ok());
         assert_eq!(sums, [Some(0), Some(1), Some(1)]);
     }

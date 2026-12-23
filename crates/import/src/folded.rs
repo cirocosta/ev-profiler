@@ -23,12 +23,10 @@ pub(crate) fn looks_like(text: &str) -> bool {
 /// the object that such a line starts like.
 pub(crate) fn starts_with_a_stack(text: &str) -> bool {
     let line = text.lines().next().unwrap_or_default().trim_end();
-    line.rsplit_once(char::is_whitespace)
-        .is_some_and(|(stack, weight)| {
-            stack.contains(';')
-                && !weight.is_empty()
-                && weight.bytes().all(|byte| byte.is_ascii_digit())
-        })
+    // from the end, and no further than the weight: the first line of
+    // a document can be all of it.
+    let stack = line.trim_end_matches(|c: char| c.is_ascii_digit());
+    stack.len() < line.len() && stack.ends_with(char::is_whitespace) && stack.contains(';')
 }
 
 pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
