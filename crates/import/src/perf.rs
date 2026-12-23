@@ -118,6 +118,8 @@ struct Frame<'a> {
     source: Option<(&'a str, u32)>,
 }
 
+/// Equal frames with the same caller are the same symbol. The address
+/// counts only where it is the name: a function calls from many places.
 impl PartialEq for Frame<'_> {
     fn eq(&self, other: &Self) -> bool {
         self.symbol == other.symbol
@@ -286,6 +288,43 @@ fn module(image: &str) -> &str {
     }
 }
 
+/// Frames that were read before, by their whole line. A capture says
+/// the same few thousand lines over and over, and comparing a line is
+/// a fraction of taking it apart. A line has one place, and the last
+/// one that asked for it has it.
+struct Seen<'a>(Vec<Option<(&'a str, Frame<'a>)>>);
+
+impl<'a> Seen<'a> {
+    const BITS: u32 = 12;
+
+    fn new() -> Self {
+        Self(vec![None; 1 << Self::BITS])
+    }
+
+    /// The place of a line, from its length and two words of it: the
+    /// end of the address is in one and the symbol in the other. What
+    /// is inlined at one address differs in the symbol alone.
+    fn place(line: &str) -> Option<usize> {
+        let word = |at| {
+            let bytes = line.as_bytes().get(at..)?.first_chunk()?;
+            Some(u64::from_le_bytes(*bytes))
+        };
+        let mixed = word(4)? ^ word(line.len() / 2)?.rotate_left(29) ^ line.len() as u64;
+        usize::try_from(mixed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - Self::BITS)).ok()
+    }
+
+    fn get(&self, line: &str) -> Option<Frame<'a>> {
+        let (known, frame) = self.0[Self::place(line)?]?;
+        (known == line).then_some(frame)
+    }
+
+    fn insert(&mut self, line: &'a str, frame: Frame<'a>) {
+        if let Some(place) = Self::place(line) {
+            self.0[place] = Some((line, frame));
+        }
+    }
+}
+
 /// The first line that is not blank and not a comment is a sample header.
 pub(crate) fn looks_like(text: &str) -> bool {
     text.lines()
@@ -312,6 +351,7 @@ fn call_chain<'a>(
     head: &Header<'a>,
     line_number: usize,
     frames: &mut Vec<Frame<'a>>,
+    seen: &mut Seen<'a>,
 ) -> Result<bool, Flaw> {
     let mut sources = false;
     frames.clear();
@@ -325,6 +365,16 @@ fn call_chain<'a>(
     }
     while let Some(&(at, raw)) = rows.peek() {
         let next = raw.trim();
+        // a line that was a frame with an image is no header and no
+        // source line, unless a frame waits for one.
+        if waiting.is_none()
+            && frames.len() < MAX_DEPTH
+            && let Some(frame) = seen.get(next)
+        {
+            frames.push(frame);
+            rows.next();
+            continue;
+        }
         if next.is_empty() || next.starts_with('#') || (stamped(next) && header(next).is_some()) {
             break;
         }
@@ -353,6 +403,9 @@ fn call_chain<'a>(
             return Err(format!("the call chain is deeper than {MAX_DEPTH} on line {at}").into());
         }
         let (frame, waits) = row(next, at)?;
+        if waits.is_none() {
+            seen.insert(next, frame);
+        }
         frames.push(frame);
         waiting = waits;
         rows.next();
@@ -369,10 +422,10 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     // written: `52` and `51/52` are two tracks.
     let mut tracks = HashMap::<(&str, &str, Option<u64>, &str), TrackId>::new();
     let mut frames = Vec::new();
+    let mut seen = Seen::new();
     let mut rust = RustSymbols::default();
     // like folded stacks, reuse a common caller prefix. store the raw
-    // frames so even Rust formatting is skipped on a hit. Named symbols
-    // ignore a different PC, but source and image changes still miss. A changed
+    // frames so even Rust formatting is skipped on a hit. a changed
     // caller invalidates its whole suffix, including inherited images.
     let mut chain = Vec::new();
     let mut periods = false;
@@ -388,7 +441,7 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
         }
         let head = header(line).ok_or_else(|| not_an_event(line_number))?;
         periods |= head.period;
-        sources |= call_chain(&mut rows, &head, line_number, &mut frames)?;
+        sources |= call_chain(&mut rows, &head, line_number, &mut frames, &mut seen)?;
         // a sample has at least one frame.
         if frames.is_empty() {
             return Err(not_an_event(line_number));

@@ -3,7 +3,7 @@
 #![allow(clippy::many_single_char_names)]
 
 use evp_import::{Format, ImportError, Limits, Options, decode, decode_as};
-use evp_model::{BuildError, Kind, Limit, PathId, Profile, Track, Unit};
+use evp_model::{BuildError, Kind, Limit, PathId, Profile, Symbol, Track, Unit};
 
 fn read(name: &str, text: &str) -> Result<Profile, ImportError> {
     decode(name, text.as_bytes(), &Options::default())
@@ -683,6 +683,43 @@ task 7 5.0: cycles: 1 _RNvCs1234_3foo3bar
             ("foo::bar", module, line)
         );
     }
+}
+
+#[test]
+fn perf_a_line_that_comes_again_reads_as_it_does_alone() {
+    let leaf = "  7f0000001040 inner::function+0x40 (/usr/lib/libone.so)\n";
+    let caller = "  7f0000002080 outer::function+0x80 (/usr/lib/libone.so)\n";
+    let inlined = "  7f0000001040 inlined::function\n  c.rs:3 (inlined)\n";
+    let chains = [
+        format!("{leaf}{caller}"),
+        format!("{leaf}  a.rs:7\n{caller}  b.rs:1\n"),
+        format!("{leaf}  a.rs:8\n{caller}"),
+        format!("{inlined}{leaf}{caller}"),
+        format!("{caller}{leaf}"),
+        format!("{leaf}{}", caller.replace("one", "two")),
+    ];
+    let sample = |i: usize| format!("task 7 {i}.0: cycles:\n{}\n", chains[i]);
+    let places = |p: &Profile, sample: usize| -> Vec<Symbol> {
+        let frames = p.frames(p.tracks()[0].samples()[sample].path);
+        frames.iter().map(|&f| p.symbol(f).clone()).collect()
+    };
+    let together = read(
+        "capture",
+        &(0..chains.len()).map(sample).collect::<String>(),
+    )
+    .unwrap();
+    for i in 0..chains.len() {
+        let alone = read("capture", &sample(i)).unwrap();
+        assert_eq!(places(&together, i), places(&alone, 0), "{}", chains[i]);
+    }
+    // a frame that waits for its source line does not lose it to a
+    // known line that follows.
+    let text = format!(
+        "{}task 7 9.0: cycles:\n  1 waits\n{leaf}  c.rs:3 (inlined)\n",
+        sample(0)
+    );
+    let message = flaw(read("capture", &text));
+    assert!(message.contains("on line 6."), "{message}");
 }
 
 #[test]
