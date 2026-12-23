@@ -305,18 +305,30 @@ impl Costs {
     fn forget(&mut self, profile: &Profile, pace: &mut Pace, stopped: &impl Fn() -> bool) -> bool {
         let n = profile.path_count();
         if self.paths.len() == n && self.touched.len() < n / 8 {
-            for &path in self.touched.iter().chain([&PathId::ROOT]) {
-                self.paths[path.index()] = Cost::default();
-                self.kids[path.index()] = (0, 0);
+            for some in self.touched.chunks(STRIDE) {
+                if pace.due(some.len()) && stopped() {
+                    return false;
+                }
+                for &path in some {
+                    self.paths[path.index()] = Cost::default();
+                    self.kids[path.index()] = (0, 0);
+                }
             }
+            self.paths[PathId::ROOT.index()] = Cost::default();
+            self.kids[PathId::ROOT.index()] = (0, 0);
         } else if !blank(&mut self.paths, n, Cost::default(), pace, stopped)
             || !blank(&mut self.kids, n, (0, 0), pace, stopped)
         {
             return false;
         }
         if self.symbols.len() == profile.symbols().len() {
-            for function in &self.functions {
-                self.symbols[function.index()] = Function::default();
+            for some in self.functions.chunks(STRIDE) {
+                if pace.due(some.len()) && stopped() {
+                    return false;
+                }
+                for function in some {
+                    self.symbols[function.index()] = Function::default();
+                }
             }
         } else {
             let (len, none) = (profile.symbols().len(), Function::default());
@@ -608,4 +620,43 @@ fn sort_prefix<T, K: Ord>(items: &mut Vec<T>, limit: usize, key: impl Fn(&T) -> 
         items.truncate(limit);
     }
     items.sort_unstable_by_key(key);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use evp_model::{Builder, SymbolRef, TrackSpec, Unit};
+    use std::cell::Cell;
+
+    #[test]
+    fn warm_sparse_clear_can_stop_in_both_path_and_function_passes() {
+        let mut builder = Builder::new("sparse");
+        let track = builder
+            .track(TrackSpec::new("samples", Kind::Points, Unit::Time))
+            .unwrap();
+        // A single stride of selected leaves and some more; enough
+        // unused paths to choose the sparse clearing path next time.
+        for i in 0..40_000 {
+            let symbol = builder.symbol(SymbolRef::new(&format!("f{i}"))).unwrap();
+            let path = builder.push(PathId::ROOT, symbol).unwrap();
+            if i < STRIDE + 100 {
+                builder.point(track, i as u64, 1, path).unwrap();
+            }
+        }
+        let profile = builder.finish().unwrap();
+        let selection = Selection::new(&profile, &[track], None).unwrap();
+        // The first question is in the path pass, and the second in
+        // the function pass; neither warm pass should skip the question.
+        for stop_on in [1, 2] {
+            let mut costs = Costs::of(&selection);
+            assert!(costs.touched.len() < profile.path_count() / 8);
+            assert!(costs.touched.len() > STRIDE && costs.functions.len() > STRIDE);
+            let polls = Cell::new(0);
+            assert!(!costs.forget(&profile, &mut Pace::default(), &|| {
+                polls.set(polls.get() + 1);
+                polls.get() == stop_on
+            }));
+            assert_eq!(polls.get(), stop_on);
+        }
+    }
 }
