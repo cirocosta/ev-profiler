@@ -38,6 +38,9 @@ pub fn span_names(profile: &Profile, limit: RowLimit) -> SpanNames<'_> {
             (Reverse(a.ticks), a.name).cmp(&(Reverse(b.ticks), b.name))
         });
         summaries.truncate(limit.rows());
+        // The conversion can reuse this buffer; do not retain storage
+        // for all names in a short answer.
+        summaries.shrink_to_fit();
     }
     let mut names: Vec<SpanName<'_>> = summaries
         .into_iter()
