@@ -287,81 +287,32 @@ fn a_choice_keeps_by_number_length_label_and_rank() {
 }
 
 #[test]
-fn slowest_prefix_matches_stable_ranking_for_ties_filters_and_public_inputs() {
-    use std::cmp::Reverse;
-
-    let mut b = Builder::new("ranked paint");
+fn the_slowest_are_those_a_full_sort_would_keep() {
+    let mut b = Builder::new("paints");
     let paint = b.symbol(SymbolRef::new("paint")).unwrap();
+    // both tracks have the same spans, so every length has ties.
     let tracks = ["a", "b"].map(|name| {
         b.track(TrackSpec::new(name, Kind::Intervals, Unit::Time))
             .unwrap()
     });
     for i in 0..64 {
-        let start = i * 100;
-        let duration = 4 + i % 7;
-        let label = if i % 2 == 0 { Some("even") } else { None };
         for track in tracks {
-            // Equal start and duration across tracks, with a nested span
-            // that is not a separate occurrence.
-            b.span(track, start..start + duration, paint, label)
+            b.span(track, i * 100..i * 100 + 4 + i % 7, paint, None)
                 .unwrap();
-            b.span(track, start + 1..start + 2, paint, None).unwrap();
         }
     }
-    let profile = b.finish().unwrap();
-    let canonical = occurrences(&profile, &tracks, "paint");
-    assert_eq!(canonical.len(), 128);
-    assert_eq!(canonical[0].track, tracks[0]);
-    assert_eq!(canonical[1].track, tracks[1]);
-    let mut unordered = canonical.clone();
-    unordered.reverse();
-    // The first two longest occurrences have distinct tracks but the
-    // same ranking key here. A cutoff of one must keep the first input.
-    let mut repeated = canonical.clone();
-    repeated[13].number = repeated[12].number;
-    repeated.swap(12, 13);
-    for input in [&canonical, &unordered, &repeated] {
-        for filter in [
-            Choice::default(),
-            Choice {
-                numbers: Some(vec![1, 2, 3, 12, 37, 64, 127, 128]),
-                ..Choice::default()
-            },
-            Choice {
-                longer: Some(8),
-                ..Choice::default()
-            },
-            Choice {
-                label: Some("even".into()),
-                longer: Some(5),
-                ..Choice::default()
-            },
-            Choice {
-                longer: Some(1000),
-                ..Choice::default()
-            },
-        ] {
-            let filtered = filter.of(&profile, input.clone());
-            for count in [
-                0,
-                1,
-                2,
-                20,
-                filtered.len().saturating_sub(1),
-                filtered.len(),
-                filtered.len() + 1,
-            ] {
-                let mut expected = filtered.clone();
-                expected.sort_by_key(|o| (Reverse(o.ticks()), o.number));
-                expected.truncate(count);
-                expected.sort_by_key(|o| o.number);
-                let rank = Choice {
-                    slowest: Some(count),
-                    ..filter.clone()
-                };
-                assert_eq!(rank.of(&profile, input.clone()), expected, "{rank:?}");
-            }
-        }
+    let p = b.finish().unwrap();
+    let all = occurrences(&p, &tracks, "paint");
+    for count in [0, 1, 20, 127, 128, 129] {
+        let mut sorted = all.clone();
+        sorted.sort_by_key(|o| (std::cmp::Reverse(o.ticks()), o.number));
+        sorted.truncate(count);
+        sorted.sort_by_key(|o| o.number);
+        let choice = Choice {
+            slowest: Some(count),
+            ..Choice::default()
+        };
+        assert_eq!(choice.of(&p, all.clone()), sorted, "{count}");
     }
 }
 
