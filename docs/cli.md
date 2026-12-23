@@ -304,7 +304,7 @@ treatment, and `report` writes these characters as escapes. Only
 | `--limit N` | all that read, but `folded` | at most N rows; `0` is no limit | 20; `tree`, `callers` 60; `spans` 40; `stacks`, `report` 10 |
 | `--sort KEY` | `top` | `own`, `total` or `name` | `own` |
 | `--by KEY` | `top`, `diff`, two-file `report` | add up by `function`, `module` or `file` | `function` |
-| `--min PERCENT` | `tree`, `callers` | leave out rows below this share of the selection; 0 to 100, at most 4 decimals | `1` |
+| `--min PERCENT` | `tree`, `callers` | leave out rows below this share of the selection; 0 to 100, at most 4 decimals, with or without a `%` | `1` |
 | `--depth N` | `tree`, `callers`, `stacks` | at most N levels, from 1 | 64; `callers` 8; `stacks` 12 |
 | `--function TEXT` | `callers` | start at functions whose name contains TEXT | all with own cost |
 

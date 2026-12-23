@@ -616,7 +616,8 @@ impl Args {
             Opt::Limit => self.limit = Some(parse_count(name, &value, 0)?),
             Opt::Depth => self.depth = Some(parse_count(name, &value, 1)?),
             Opt::Min => {
-                let millionths = parse_decimal(&value, 4).filter(|&m| m <= 1_000_000);
+                let number = value.strip_suffix('%').unwrap_or(&value);
+                let millionths = parse_decimal(number, 4).filter(|&m| m <= 1_000_000);
                 let millionths = millionths.and_then(|m| u32::try_from(m).ok());
                 self.min = Some(millionths.ok_or_else(|| {
                     UsageError(format!(
@@ -1177,6 +1178,8 @@ mod tests {
             "tree x --min 1.00001",
             "tree x --min -1",
             "tree x --min one",
+            "tree x --min %",
+            "tree x --min 1%%",
             "diff a b --alias =y",
             "diff a b --alias x",
             "diff a b --alias x=y --alias x=z",
@@ -1186,9 +1189,10 @@ mod tests {
         assert_eq!(
             (
                 run("tree x --min 100").unwrap().min,
-                run("tree x --min 0").unwrap().min
+                run("tree x --min 0").unwrap().min,
+                run("tree x --min 2.5%").unwrap().min
             ),
-            (Some(1_000_000), Some(0))
+            (Some(1_000_000), Some(0), Some(25_000))
         );
     }
 
