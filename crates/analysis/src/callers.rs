@@ -64,9 +64,9 @@ impl Callers {
         if selected.is_empty() {
             return (Self { sites: Vec::new() }, Vec::new());
         }
-        // A few matches need no table as large as the original recording.
-        // For a broad selection, use one indexed lookup per leaf.
-        if selected.len() <= 16 {
+        // A few matches or a small selected tree need no table as large as
+        // the original recording. Otherwise use one indexed lookup per leaf.
+        if selected.len() <= 16 || costs.path_count() <= 128 {
             let leaves = costs
                 .leaves()
                 .filter(|&leaf| selected.contains(&profile.leaf(leaf).expect("not the root")));

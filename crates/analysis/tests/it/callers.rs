@@ -275,7 +275,7 @@ fn matching_many_roots_uses_symbol_identity_not_leaf_order() {
         .unwrap();
     let caller = builder.symbol(sym("outside")).unwrap();
     let above = builder.path(&[caller]).unwrap();
-    for i in (0..32).rev() {
+    for i in (0..192).rev() {
         let module = format!("module-{i}");
         let name = if i % 4 == 0 { "other" } else { "wanted" };
         let leaf = builder.symbol(sym(name).module(&module)).unwrap();
@@ -291,7 +291,7 @@ fn matching_many_roots_uses_symbol_identity_not_leaf_order() {
         .filter(|row| profile.symbol(row.symbol).name.as_ref() == "wanted")
         .map(|row| row.symbol)
         .collect();
-    assert_eq!(rows.len(), 24);
+    assert_eq!(rows.len(), 144);
     assert_eq!(
         rows.iter().map(|row| row.symbol).collect::<Vec<_>>(),
         expected
