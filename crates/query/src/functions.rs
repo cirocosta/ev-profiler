@@ -147,19 +147,30 @@ pub fn groups<'a>(
 ) -> Groups<'a> {
     let mut names: Vec<&str> = Vec::new();
     let mut numbers: HashMap<&str, u32> = HashMap::new();
-    let group_of: Vec<u32> = profile
-        .symbols()
-        .iter()
-        .map(|symbol| {
-            *numbers.entry(by.key(symbol)).or_insert_with(|| {
-                names.push(by.key(symbol));
-                u32::try_from(names.len() - 1).expect("the symbol limit fits u32")
-            })
+    let active = costs.functions();
+    let mut group_for = |symbol: &'a Symbol| {
+        let name = by.key(symbol);
+        *numbers.entry(name).or_insert_with(|| {
+            names.push(name);
+            u32::try_from(names.len() - 1).expect("the symbol limit fits u32")
         })
-        .collect();
+    };
+    // The cost tree visits only functions with a cost. On a narrow
+    // selection, avoid interning every name; on a broad one, the ordered
+    // symbol scan has better memory locality than the cost-ordered IDs.
+    let group_of = if active.len() >= profile.symbols().len().div_ceil(2) {
+        profile.symbols().iter().map(&mut group_for).collect()
+    } else {
+        let slots = active.iter().map(|id| id.index() + 1).max().unwrap_or(0);
+        let mut group_of = vec![0u32; slots];
+        for &id in active {
+            group_of[id.index()] = group_for(profile.symbol(id));
+        }
+        group_of
+    };
     let grouped = costs.by_group(profile, &group_of, names.len());
     let mut functions = vec![0usize; names.len()];
-    for function in costs.functions() {
+    for function in active {
         functions[group_of[function.index()] as usize] += 1;
     }
     let mut rows: Vec<_> = (0..names.len())

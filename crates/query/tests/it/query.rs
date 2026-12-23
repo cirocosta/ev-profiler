@@ -529,6 +529,92 @@ fn functions_add_up_by_module_and_a_stack_counts_once() {
 }
 
 #[test]
+fn grouped_costs_ignore_names_outside_a_narrow_selection() {
+    use evp_query::{GroupBy, groups};
+
+    let mut builder = Builder::new("narrow groups");
+    let track = builder
+        .track(TrackSpec::new("clock", Kind::Points, Unit::Time))
+        .unwrap();
+    for n in 0..256_u64 {
+        let name = format!("unused-{n}");
+        let id = builder
+            .symbol(SymbolRef::new(&name).module(&name).file(&name, 1))
+            .unwrap();
+        let path = builder.path(&[id]).unwrap();
+        builder.point(track, n * 100, 1, path).unwrap();
+    }
+    let root = builder
+        .symbol(SymbolRef::new("root").module("app").file("app.rs", 1))
+        .unwrap();
+    let leaf = builder
+        .symbol(SymbolRef::new("leaf").module("app").file("app.rs", 2))
+        .unwrap();
+    let lib = builder
+        .symbol(SymbolRef::new("lib").module("lib").file("lib.rs", 1))
+        .unwrap();
+    let recursive = builder.path(&[root, lib, root, leaf]).unwrap();
+    let lib_only = builder.path(&[lib]).unwrap();
+    builder.point(track, 30_000, 7, recursive).unwrap();
+    builder.point(track, 30_100, 3, lib_only).unwrap();
+    // The highest symbol and its path are also outside the chosen range.
+    let after = builder
+        .symbol(SymbolRef::new("after").module("after").file("after.rs", 1))
+        .unwrap();
+    let path = builder.path(&[after]).unwrap();
+    builder.point(track, 40_000, 1, path).unwrap();
+    let profile = builder.finish().unwrap();
+
+    let select = |start, end| {
+        pick(
+            &profile,
+            &Pick {
+                range: Some(AskedRange {
+                    start: Some(start),
+                    end: Some(end),
+                }),
+                ..Pick::default()
+            },
+        )
+        .unwrap()
+        .selection
+    };
+    let costs = Costs::of(&select(30_000, 31_000));
+    assert_eq!(costs.functions().len(), 3);
+    for (by, app, lib) in [
+        (GroupBy::Module, "app", "lib"),
+        (GroupBy::File, "app.rs", "lib.rs"),
+    ] {
+        let rows = |sort, limit| {
+            let out = groups(&profile, &costs, by, sort, limit);
+            let rows = out
+                .rows
+                .iter()
+                .map(|r| (r.name, r.functions, r.own, r.total))
+                .collect::<Vec<_>>();
+            (out.count, rows)
+        };
+        assert_eq!(
+            rows(Sort::Own, RowLimit::new(0)),
+            (2, vec![(app, 2, 7, 7), (lib, 1, 3, 10)])
+        );
+        assert_eq!(
+            rows(Sort::Total, RowLimit::new(1)),
+            (2, vec![(lib, 1, 3, 10)])
+        );
+        assert_eq!(
+            rows(Sort::Name, RowLimit::new(0)),
+            (2, vec![(app, 2, 7, 7), (lib, 1, 3, 10)])
+        );
+
+        let empty = Costs::of(&select(32_000, 33_000));
+        let out = groups(&profile, &empty, by, Sort::Total, RowLimit::new(1));
+        assert_eq!(out.count, 0);
+        assert_eq!(out.rows, []);
+    }
+}
+
+#[test]
 fn the_heaviest_stacks_from_the_leaf_outward() {
     let p = work();
     let costs = Costs::of(&pick(&p, &Pick::default()).unwrap().selection);
