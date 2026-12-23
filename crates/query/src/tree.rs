@@ -121,7 +121,8 @@ pub struct CallerRow<'a> {
 }
 
 /// functions with a cost of their own and, under each, the
-/// chains of callers. `starts` says which functions may start a chain.
+/// chains of callers. `starts` says which functions may start a chain,
+/// and is evaluated once per hot symbol in an unspecified order.
 pub fn callers<'a>(
     profile: &'a Profile,
     costs: &Costs,

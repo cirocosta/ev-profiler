@@ -44,6 +44,7 @@ impl Callers {
     }
 
     /// Start only at matching hot functions. Their callers may be any function.
+    /// The predicate is evaluated once per hot symbol in an unspecified order.
     pub fn matching(
         profile: &Profile,
         costs: &Costs,
