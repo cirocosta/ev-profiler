@@ -137,8 +137,8 @@ impl Choice {
         *self == Self::default()
     }
 
-    /// the occurrences that the choice keeps, in order of
-    /// start.
+    /// the occurrences that the choice keeps. `all` is in order of
+    /// number, as [`occurrences`] returns it, and so is the answer.
     pub fn of(&self, profile: &Profile, mut all: Vec<Occurrence>) -> Vec<Occurrence> {
         all.retain(|occurrence| {
             let numbered = self
@@ -153,31 +153,17 @@ impl Choice {
             });
             numbered && long && labelled
         });
-        if let Some(count) = self.slowest {
-            keep_slowest(&mut all, count);
-        }
-        all
-    }
-}
-
-fn keep_slowest(all: &mut Vec<Occurrence>, count: usize) {
-    // The numbered occurrences from `occurrences` are strictly
-    // increasing, so the ranking key is a total order. Select just
-    // the slowest prefix and restore its chronological order.
-    let rank = |occurrence: &Occurrence| (Reverse(occurrence.ticks()), occurrence.number);
-    if all.windows(2).all(|pair| pair[0].number < pair[1].number) {
-        if count < all.len() {
-            if count != 0 {
-                all.select_nth_unstable_by_key(count, rank);
-            }
+        if let Some(count) = self.slowest
+            && count < all.len()
+        {
+            // the longest, and the earlier of two equals. the rest needs no
+            // order, so this does not sort all of them.
+            all.select_nth_unstable_by_key(count, |occurrence| {
+                (Reverse(occurrence.ticks()), occurrence.number)
+            });
             all.truncate(count);
             all.sort_unstable_by_key(|occurrence| occurrence.number);
         }
-    } else {
-        // Public callers may supply repeated or unordered numbers.
-        // Keep the stable tie ordering of the original two sorts.
-        all.sort_by_key(rank);
-        all.truncate(count);
-        all.sort_by_key(|occurrence| occurrence.number);
+        all
     }
 }
