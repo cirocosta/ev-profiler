@@ -269,36 +269,39 @@ fn matching_roots_keep_their_complete_caller_tree() {
 
 #[test]
 fn matching_many_roots_uses_symbol_identity_not_leaf_order() {
-    let mut builder = Builder::new("many");
-    let track = builder
-        .track(TrackSpec::new("track", Kind::Aggregate, Unit::Count))
-        .unwrap();
-    let caller = builder.symbol(sym("outside")).unwrap();
-    let above = builder.path(&[caller]).unwrap();
-    for i in (0..192).rev() {
-        let module = format!("module-{i}");
-        let name = if i % 4 == 0 { "other" } else { "wanted" };
-        let leaf = builder.symbol(sym(name).module(&module)).unwrap();
-        let path = builder.push(above, leaf).unwrap();
-        builder.add(track, 1, path).unwrap();
-    }
-    let profile = builder.finish().unwrap();
-    let costs = costs(&profile, None);
-    let (mut callers, rows) = Callers::matching(&profile, &costs, |s| s.name.as_ref() == "wanted");
-    let (_, all) = Callers::new(&profile, &costs);
-    let expected: Vec<_> = all
-        .iter()
-        .filter(|row| profile.symbol(row.symbol).name.as_ref() == "wanted")
-        .map(|row| row.symbol)
-        .collect();
-    assert_eq!(rows.len(), 144);
-    assert_eq!(
-        rows.iter().map(|row| row.symbol).collect::<Vec<_>>(),
-        expected
-    );
-    for row in rows {
-        let next = callers.expand(&profile, &costs, &row);
-        assert_eq!(next.len(), 1);
-        assert_eq!((next[0].symbol, next[0].weight), (caller, 1));
+    for width in [32, 192] {
+        let mut builder = Builder::new("many");
+        let track = builder
+            .track(TrackSpec::new("track", Kind::Aggregate, Unit::Count))
+            .unwrap();
+        let caller = builder.symbol(sym("outside")).unwrap();
+        let above = builder.path(&[caller]).unwrap();
+        for i in (0..width).rev() {
+            let module = format!("module-{i}");
+            let name = if i % 4 == 0 { "other" } else { "wanted" };
+            let leaf = builder.symbol(sym(name).module(&module)).unwrap();
+            let path = builder.push(above, leaf).unwrap();
+            builder.add(track, 1, path).unwrap();
+        }
+        let profile = builder.finish().unwrap();
+        let costs = costs(&profile, None);
+        let (mut callers, rows) =
+            Callers::matching(&profile, &costs, |s| s.name.as_ref() == "wanted");
+        let (_, all) = Callers::new(&profile, &costs);
+        let expected: Vec<_> = all
+            .iter()
+            .filter(|row| profile.symbol(row.symbol).name.as_ref() == "wanted")
+            .map(|row| row.symbol)
+            .collect();
+        assert_eq!(rows.len(), width * 3 / 4);
+        assert_eq!(
+            rows.iter().map(|row| row.symbol).collect::<Vec<_>>(),
+            expected
+        );
+        for row in rows {
+            let next = callers.expand(&profile, &costs, &row);
+            assert_eq!(next.len(), 1);
+            assert_eq!((next[0].symbol, next[0].weight), (caller, 1));
+        }
     }
 }
