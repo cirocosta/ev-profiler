@@ -614,6 +614,58 @@ fn the_names_of_the_spans() {
 }
 
 #[test]
+fn limited_span_names_match_the_full_rank_with_ties() {
+    let count = 256usize;
+    let mut builder = Builder::new("span name ranking");
+    let first = builder
+        .track(TrackSpec::new("first", Kind::Intervals, Unit::Time))
+        .unwrap();
+    let second = builder
+        .track(TrackSpec::new("second", Kind::Intervals, Unit::Time))
+        .unwrap();
+    // Reverse lexical insertion and many equal costs, including ties
+    // at the row limit. Some names occur on both tracks.
+    let mut expected = Vec::new();
+    for index in (0..count).rev() {
+        let name = format!("span-{index:03}");
+        let symbol = builder.symbol(SymbolRef::new(&name)).unwrap();
+        let start = u64::try_from(count - index).unwrap() * 32;
+        let ticks = u64::try_from(index % 8 + 1).unwrap();
+        builder
+            .span(first, start..start + ticks, symbol, None)
+            .unwrap();
+        let mut tracks = vec![1];
+        if index % 3 == 0 {
+            builder
+                .span(second, start..start + ticks, symbol, None)
+                .unwrap();
+            tracks.push(2);
+        }
+        let occurrences = tracks.len();
+        let time = ticks * u64::try_from(occurrences).unwrap();
+        expected.push((name, tracks, occurrences, time, ticks));
+    }
+    expected.sort_by(|a, b| b.3.cmp(&a.3).then_with(|| a.0.cmp(&b.0)));
+    let profile = builder.finish().unwrap();
+    for limit in [1, 3, 40, 255, 256, 257, 0] {
+        let result = span_names(&profile, RowLimit::new(limit));
+        let kept = if limit == 0 { count } else { limit.min(count) };
+        assert_eq!(result.total, count);
+        assert_eq!(result.names.len(), kept);
+        for (row, (name, tracks, occurrences, time, ticks)) in
+            result.names.iter().zip(&expected[..kept])
+        {
+            assert_eq!(row.name, name);
+            assert_eq!(&row.tracks, tracks);
+            assert_eq!(row.occurrences, *occurrences);
+            assert_eq!(row.time_ns, *time);
+            assert_eq!(row.shortest_ns, *ticks);
+            assert_eq!(row.longest_ns, *ticks);
+        }
+    }
+}
+
+#[test]
 fn the_occurrences_and_what_each_holds() {
     let p = frames();
     let asked = during("frame", Tracks::Default, Choice::default());
