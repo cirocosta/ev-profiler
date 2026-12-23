@@ -129,7 +129,9 @@ impl Callers {
             }
             site.symbol = profile.leaf(site.at);
         }
-        sites.sort_unstable_by_key(|site| (site.symbol, site.leaf));
+        // Group membership is the symbol, not the order of its leaf sites.
+        // The representative below explicitly breaks weight ties by leaf.
+        sites.sort_unstable_by_key(|site| site.symbol);
         let mut rows = Vec::new();
         let mut first = range.start;
         for group in sites.chunk_by(|a, b| a.symbol == b.symbol) {

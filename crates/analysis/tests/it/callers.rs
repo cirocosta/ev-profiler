@@ -305,3 +305,42 @@ fn matching_many_roots_uses_symbol_identity_not_leaf_order() {
         }
     }
 }
+
+#[test]
+fn equal_weight_sites_keep_the_lowest_leaf_as_representative() {
+    let mut builder = Builder::new("ties");
+    let track = builder
+        .track(TrackSpec::new("track", Kind::Aggregate, Unit::Count))
+        .unwrap();
+    let work = builder.symbol(sym("work")).unwrap();
+    let root = builder.symbol(sym("entry")).unwrap();
+    let mut sites = Vec::new();
+    for i in (0..128).rev() {
+        let name = format!("parent-{i}");
+        let parent = builder.symbol(sym(&name)).unwrap();
+        let site = builder.path(&[root, parent, work]).unwrap();
+        builder.add(track, 1, site).unwrap();
+        sites.push(site);
+    }
+    let other = builder.symbol(sym("other")).unwrap();
+    let path = builder.path(&[other]).unwrap();
+    builder.add(track, 1, path).unwrap();
+    let profile = builder.finish().unwrap();
+    let costs = costs(&profile, None);
+    for (mut tree, roots) in [
+        Callers::new(&profile, &costs),
+        Callers::matching(&profile, &costs, |s| s.name.as_ref() == "work"),
+    ] {
+        let work = &roots[0];
+        assert_eq!(work.weight, 128);
+        assert_eq!((work.path, work.leaf), (sites[0], sites[0]));
+        let level = tree.expand(&profile, &costs, work);
+        assert_eq!(level.len(), sites.len());
+        for (row, site) in level.iter().zip(&sites).rev() {
+            assert_eq!(row.leaf, *site);
+            let parents = tree.expand(&profile, &costs, row);
+            assert_eq!((parents[0].symbol, parents[0].leaf), (root, *site));
+        }
+        assert_eq!(tree.expand(&profile, &costs, work), level);
+    }
+}
