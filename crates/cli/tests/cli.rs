@@ -1203,6 +1203,19 @@ fn record_told_to_stop_by_a_signal_of_its_own_stops_the_recorder_and_exports() {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
+fn record_names_the_time_limit_that_may_have_ended_it() {
+    let stage = Recorder::new("limited");
+    let args = ["--time-limit", "9s", "--", "/bin/sh", "-c", "exit 3"];
+    let ran = stage.record("limited", "stopped", &args);
+    let err = String::from_utf8(ran.stderr).unwrap();
+    assert!(
+        err.starts_with("ev-profiler: the time limit was reached, or the program failed"),
+        "{err}"
+    );
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
 fn record_keeps_the_capture_and_the_export_and_says_what_it_recorded() {
     let stage = Recorder::new("recorder");
     let (raw, export) = Recorder::FILES;

@@ -667,9 +667,11 @@ fn record(
     // the recorder ends as its target does, and with a status of its
     // own when it is stopped. neither is a failure to record.
     if !recorded.status.success() {
+        // the status is the same for a time limit and for a failure.
+        let limit = time_limit.map_or("", |_| "the time limit was reached, or ");
         eprintln!(
-            "ev-profiler: the program failed or was stopped (the recorder ended with {}). \
-             What was recorded until then is kept.",
+            "ev-profiler: {limit}the program failed or was stopped \
+             (the recorder ended with {}). What was recorded until then is kept.",
             recorded.status
         );
     }
