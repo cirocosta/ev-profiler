@@ -16,9 +16,6 @@ use std::time::{Duration, Instant};
 /// message. A tool gives its reason last, after whatever it logged.
 const MAX_COMPLAINT: usize = 64 * 1024;
 
-/// How many characters of that reason are told.
-const MAX_REASON: usize = 400;
-
 /// How often the exit of a tool is asked for once its output ended.
 const EXIT_POLL: Duration = Duration::from_millis(2);
 
@@ -112,16 +109,25 @@ fn read(mut from: impl Read, max: u64) -> io::Result<Output> {
     Ok(Output { bytes, truncated })
 }
 
-/// The last line of `text` that is not blank, cut to a length that a
-/// message can carry.
-fn last_line(text: &[u8]) -> String {
+/// The last lines of what a tool wrote to standard error that are not
+/// blank: at most `count`, each cut to a length that a message can
+/// carry.
+pub(crate) fn last_lines(text: &[u8], count: usize) -> Vec<String> {
+    const MAX_LINE: usize = 400;
     let text = String::from_utf8_lossy(text);
-    let line = text.lines().rev().find(|line| !line.trim().is_empty());
-    let line = line.unwrap_or_default().trim();
-    match line.char_indices().nth(MAX_REASON) {
-        Some((cut, _)) => format!("{}...", &line[..cut]),
-        None => line.to_owned(),
-    }
+    let mut lines: Vec<String> = text
+        .lines()
+        .rev()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(count)
+        .map(|line| match line.char_indices().nth(MAX_LINE) {
+            Some((cut, _)) => format!("{}...", &line[..cut]),
+            None => line.to_owned(),
+        })
+        .collect();
+    lines.reverse();
+    lines
 }
 
 /// Read `stream` to its end and give the last [`MAX_COMPLAINT`] bytes.
@@ -215,7 +221,7 @@ pub(crate) fn run(
     let text = diagnostics().unwrap_or_default();
     Err(RunError::Failed {
         status,
-        complaint: last_line(&text),
+        complaint: last_lines(&text, 1).concat(),
     })
 }
 
@@ -230,6 +236,19 @@ mod tests {
     }
 
     const LONG: Duration = Duration::from_secs(30);
+
+    #[test]
+    fn the_last_lines_of_a_tool_are_few_and_short() {
+        let text = format!(
+            "one\n\n two \nthree\nfour\nfive\nsix\n{}\n\n",
+            "x".repeat(500)
+        );
+        let lines = last_lines(text.as_bytes(), 5);
+        assert_eq!(lines.len(), 5);
+        assert_eq!(&lines[..4], ["three", "four", "five", "six"]);
+        assert_eq!(lines[4], format!("{}...", "x".repeat(400)));
+        assert_eq!(last_lines(b" \n\n", 5), [] as [String; 0]);
+    }
 
     #[test]
     fn bundle_output_is_captured_and_input_is_closed() {

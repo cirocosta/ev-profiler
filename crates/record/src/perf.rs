@@ -6,7 +6,7 @@
 //! time limit of the request.
 
 use crate::record::{self, RecordError, Recorded, Request, Target};
-use crate::run::{Bounds, run};
+use crate::run::{Bounds, last_lines, run};
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
@@ -103,7 +103,7 @@ impl Perf {
             return Err(RecordError::Empty);
         }
         let warnings = match output.stderr {
-            Some(said) => record::last_lines(&said),
+            Some(said) => last_lines(&said, 5),
             None => vec!["what perf script said beside its output was not read".to_owned()],
         };
         Ok(Recorded {

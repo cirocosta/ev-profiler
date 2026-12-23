@@ -221,28 +221,6 @@ pub(crate) fn run(
     child.wait().map_err(waited)
 }
 
-/// The last lines of what a tool wrote to standard error, to show
-/// beside a result: at most `MAX_LINES`, each cut to a length that a
-/// terminal line can carry.
-pub(crate) fn last_lines(text: &[u8]) -> Vec<String> {
-    const MAX_LINES: usize = 5;
-    const MAX_LINE: usize = 400;
-    let text = String::from_utf8_lossy(text);
-    let mut lines: Vec<String> = text
-        .lines()
-        .rev()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .take(MAX_LINES)
-        .map(|line| match line.char_indices().nth(MAX_LINE) {
-            Some((cut, _)) => format!("{}...", &line[..cut]),
-            None => line.to_owned(),
-        })
-        .collect();
-    lines.reverse();
-    lines
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,19 +259,6 @@ mod tests {
         );
         assert_eq!(find(first.join("tool").as_os_str(), None), None);
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn the_last_lines_of_a_tool_are_few_and_short() {
-        let text = format!(
-            "one\n\n two \nthree\nfour\nfive\nsix\n{}\n\n",
-            "x".repeat(500)
-        );
-        let lines = last_lines(text.as_bytes());
-        assert_eq!(lines.len(), 5);
-        assert_eq!(&lines[..4], ["three", "four", "five", "six"]);
-        assert_eq!(lines[4], format!("{}...", "x".repeat(400)));
-        assert_eq!(last_lines(b" \n\n"), [] as [String; 0]);
     }
 
     #[test]

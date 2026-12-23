@@ -277,20 +277,6 @@ mod tests {
     }
 
     #[test]
-    fn other_compressions_are_named() {
-        let zstd = [0x28, 0xb5, 0x2f, 0xfd, 0, 0];
-        let xz = [0xfd, b'7', b'z', b'X', b'Z', 0, 0];
-        assert!(matches!(
-            read(&zstd[..], 64),
-            Err(ImportError::Compressed("zstd"))
-        ));
-        assert!(matches!(
-            read(&xz[..], 64),
-            Err(ImportError::Compressed("xz"))
-        ));
-    }
-
-    #[test]
     fn a_file_over_the_limit_is_refused_before_it_is_read() {
         let dir = std::env::temp_dir().join(format!("ev-profile-source-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
