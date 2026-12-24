@@ -2,7 +2,7 @@
 
 use super::RowLimit;
 use evp_analysis::{Cost, Costs, Sort};
-use evp_model::{Profile, Symbol, SymbolId, SymbolOrigin};
+use evp_model::{FrameId, FrameSite, Profile, Symbol, SymbolId, SymbolOrigin};
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -23,6 +23,16 @@ pub struct Function<'a> {
         serialize_with = "super::ser::address"
     )]
     pub origin: SymbolOrigin,
+}
+
+impl<'a> Function<'a> {
+    pub(crate) fn at_site(profile: &'a Profile, frame: FrameId) -> Self {
+        let site = profile.site(frame);
+        let mut function = Self::from(profile.symbol(site.symbol));
+        function.file = site.file;
+        function.line = site.line;
+        function
+    }
 }
 
 impl<'a> From<&'a Symbol> for Function<'a> {
@@ -139,6 +149,33 @@ pub fn groups<'a>(
     sort: Sort,
     limit: RowLimit,
 ) -> Groups<'a> {
+    if profile.has_sampled_sites() {
+        match by {
+            GroupBy::File => {
+                return groups_by_site(
+                    profile,
+                    costs,
+                    by,
+                    sort,
+                    limit,
+                    |s| s.file,
+                    |name| (name, None),
+                );
+            }
+            GroupBy::Line => {
+                return groups_by_site(
+                    profile,
+                    costs,
+                    by,
+                    sort,
+                    limit,
+                    |s| (s.file, if s.file.is_empty() { 0 } else { s.line }),
+                    |(name, line)| (name, Some(line)),
+                );
+            }
+            GroupBy::Module => {}
+        }
+    }
     match by {
         GroupBy::Module => groups_by_key(
             profile,
@@ -221,6 +258,98 @@ fn groups_by_key<'a, K: Copy + std::hash::Hash + Eq>(
             group_costs(profile, costs, names.len(), |id| group_of[&id] as usize)
         }
     };
+    ranked_groups(by, sort, limit, &names, &grouped, &functions, label)
+}
+
+/// A lookup for the active physical sites of a selection. The file and
+/// line of a sampled frame are attributes of its site, not its function.
+pub(crate) enum SiteIndex {
+    Dense(Vec<u32>),
+    Sparse(HashMap<FrameId, u32>),
+}
+
+impl SiteIndex {
+    pub(crate) fn cost(&self, profile: &Profile, costs: &Costs, groups: usize) -> Vec<Cost> {
+        match self {
+            Self::Dense(ids) => costs.by_path_group(groups, |path| {
+                ids[profile.frame_site(path).expect("not root").index()] as usize
+            }),
+            Self::Sparse(ids) => costs.by_path_group(groups, |path| {
+                ids[&profile.frame_site(path).expect("not root")] as usize
+            }),
+        }
+    }
+}
+
+pub(crate) fn site_index<'a>(
+    profile: &'a Profile,
+    costs: &Costs,
+    mut group_for: impl FnMut(FrameSite<'a>) -> u32,
+) -> SiteIndex {
+    // Active paths can vastly outnumber sites. Group each site once.
+    // When the selection is narrow, avoid clearing the recording's entire table.
+    if costs.path_count() >= profile.site_count().div_ceil(2) {
+        let mut ids = vec![u32::MAX; profile.site_count()];
+        for path in costs.active_paths() {
+            let frame = profile.frame_site(path).expect("not root");
+            let slot = &mut ids[frame.index()];
+            if *slot == u32::MAX {
+                *slot = group_for(profile.site(frame));
+            }
+        }
+        SiteIndex::Dense(ids)
+    } else {
+        let mut ids = HashMap::new();
+        for path in costs.active_paths() {
+            let frame = profile.frame_site(path).expect("not root");
+            ids.entry(frame)
+                .or_insert_with(|| group_for(profile.site(frame)));
+        }
+        SiteIndex::Sparse(ids)
+    }
+}
+
+fn groups_by_site<'a, K: Copy + std::hash::Hash + Eq>(
+    profile: &'a Profile,
+    costs: &Costs,
+    by: GroupBy,
+    sort: Sort,
+    limit: RowLimit,
+    key: impl Fn(FrameSite<'a>) -> K,
+    label: impl Fn(K) -> (&'a str, Option<u32>),
+) -> Groups<'a> {
+    let mut names = Vec::new();
+    let mut numbers = HashMap::new();
+    let mut memberships = Vec::new();
+    let index = site_index(profile, costs, |site| {
+        let name = key(site);
+        let group = *numbers.entry(name).or_insert_with(|| {
+            names.push(name);
+            u32::try_from(names.len() - 1).expect("the site limit fits u32")
+        });
+        memberships.push((group, site.symbol));
+        group
+    });
+    let grouped = index.cost(profile, costs, names.len());
+    // A logical function may have many sites in the same group.
+    memberships.sort_unstable();
+    memberships.dedup();
+    let mut functions = vec![0usize; names.len()];
+    for (group, _) in memberships {
+        functions[group as usize] += 1;
+    }
+    ranked_groups(by, sort, limit, &names, &grouped, &functions, label)
+}
+
+fn ranked_groups<'a, K: Copy>(
+    by: GroupBy,
+    sort: Sort,
+    limit: RowLimit,
+    names: &[K],
+    grouped: &[Cost],
+    functions: &[usize],
+    label: impl Fn(K) -> (&'a str, Option<u32>),
+) -> Groups<'a> {
     let count = grouped.iter().filter(|cost| cost.total != 0).count();
     let take = limit.rows().min(count);
     let present = || (0..names.len()).filter(|&group| grouped[group].total != 0);

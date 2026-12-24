@@ -43,7 +43,7 @@ being made.
 | --- | --- |
 | Recording | The system's recorders do it: `xctrace` on macOS, `perf` on Linux. `record` starts one, stops it, and keeps its capture and an export. There is no sampler or symbolicator here. |
 | Formats | Nine, found from the content ([formats.md](formats.md)). All go into one model ([model.md](model.md)). |
-| Machine form | JSON, schema 1: members are added, never renamed or removed ([json.md](json.md)). |
+| Machine form | JSON, schema 2: members are added, never renamed or removed ([json.md](json.md)). |
 | Platforms | macOS in full. Linux for everything that does not need Xcode. |
 | Dependencies | `serde` and `serde_json` for output, `flate2` for gzip, `rustc-demangle` for names. Nothing else. |
 | Layout | Library crates and one thin binary ([architecture.md](architecture.md)). |

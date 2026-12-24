@@ -53,7 +53,7 @@ fn golden(name: &str, args: &[&str], stdin: &[u8]) {
     );
     if ran.out.starts_with('{') {
         let value: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
-        assert_eq!(value["schema"], 1, "{args:?}");
+        assert_eq!(value["schema"], 2, "{args:?}");
     }
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/golden")
@@ -70,9 +70,8 @@ fn golden(name: &str, args: &[&str], stdin: &[u8]) {
     );
 }
 
-/// Recursive call sites on a line must not double count the sample. Line
-/// groups are an additive answer; existing function and file answers stay
-/// site-based until the separate function-identity change.
+/// Recursive call sites on a line must not double count the sample.
+/// Physical sites retain attribution while function answers use logical IDs.
 #[test]
 fn perf_lines_group_recursive_sites_and_unknown_locations() {
     let mut input = String::new();
@@ -102,7 +101,7 @@ fn perf_lines_group_recursive_sites_and_unknown_locations() {
         serde_json::from_str(&ran.out).unwrap()
     };
     let result = query(&["top", "-", "--json", "--by", "line", "--limit", "0"]);
-    assert_eq!(result["schema"], 1);
+    assert_eq!(result["schema"], 2);
     assert_eq!(result["groups"]["by"], "line");
     let rows = result["groups"]["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 7);
@@ -146,7 +145,126 @@ fn perf_lines_group_recursive_sites_and_unknown_locations() {
     let rows = files["groups"]["rows"].as_array().unwrap();
     assert!(rows.iter().all(|row| row.get("line").is_none()));
     let input = query(&["top", "-", "--json"]);
-    assert_eq!(input["recording"]["functions"], 8); // source sites, not logical functions
+    assert_eq!(input["recording"]["functions"], 3); // logical functions, not source sites
+}
+
+#[test]
+fn perf_location_changes_do_not_split_function_answers() {
+    let mut plain = String::new();
+    let mut located = String::new();
+    for tick in 1..=10 {
+        let (work_line, driver_line) = if (5..=7).contains(&tick) {
+            (11, 9)
+        } else {
+            (10, 7)
+        };
+        let header = format!("task 7 {tick}.0: cycles:\n");
+        plain.push_str(&header);
+        located.push_str(&header);
+        let mut frames = vec![("work", "work.rs", work_line)];
+        if tick >= 8 {
+            frames.extend([("work", "expansion.rs", 23), ("work", "expansion.rs", 22)]);
+        }
+        frames.push(("driver", "driver.rs", driver_line));
+        for (index, (name, file, line)) in frames.into_iter().enumerate() {
+            let frame = format!("  {index:x} {name}+0x1 (/bin/app)\n");
+            plain.push_str(&frame);
+            located.push_str(&frame);
+            writeln!(located, "    {file}:{line}").unwrap();
+        }
+    }
+    let query = |args: &[&str], input: &str| -> serde_json::Value {
+        let ran = run_with(args, input.as_bytes());
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""), "{args:?}");
+        serde_json::from_str(&ran.out).unwrap()
+    };
+    for (command, key) in [
+        ("top", "functions"),
+        ("summary", "functions"),
+        ("tree", "tree"),
+        ("callers", "callers"),
+    ] {
+        let args = [command, "-", "--json"];
+        let expected = query(&args, &plain);
+        let actual = query(&args, &located);
+        assert_eq!(actual["recording"]["functions"], 2);
+        assert_eq!(actual[key], expected[key], "{command}");
+    }
+    for (command, key) in [("tree", "tree"), ("callers", "callers")] {
+        for limit in ["1", "2", "0"] {
+            let args = [command, "-", "--json", "--limit", limit, "--depth", "2"];
+            assert_eq!(
+                query(&args, &located)[key],
+                query(&args, &plain)[key],
+                "{command} {limit}"
+            );
+        }
+    }
+    let files = query(&["top", "-", "--json", "--by", "file"], &located);
+    let rows = files["groups"]["rows"].as_array().unwrap();
+    for (name, own, total) in [
+        ("work.rs", 10, 10),
+        ("driver.rs", 0, 10),
+        ("expansion.rs", 0, 3),
+    ] {
+        let row = rows.iter().find(|r| r["name"] == name).unwrap();
+        assert_eq!(row["own"], own);
+        assert_eq!(row["total"], total);
+        assert_eq!(row["functions"], 1);
+    }
+    let stacks = query(&["stacks", "-", "--json"], &located);
+    assert_eq!(stacks["stacks"]["count"], 3);
+    assert_eq!(stacks["stacks"]["rows"][0]["frames"][0]["line"], 10);
+    assert_eq!(stacks["stacks"]["rows"][0]["frames"][1]["line"], 7);
+
+    let before = std::env::temp_dir().join(format!("ev-source-before-{}.perf", std::process::id()));
+    let after = std::env::temp_dir().join(format!("ev-source-after-{}.perf", std::process::id()));
+    std::fs::write(&before, &located).unwrap();
+    std::fs::write(&after, located.replace("expansion.rs", "other.rs")).unwrap();
+    let args = [
+        "diff",
+        before.to_str().unwrap(),
+        after.to_str().unwrap(),
+        "--json",
+        "--cost",
+        "total",
+    ];
+    let logical = run(&args);
+    let files = run(&[&args[..], &["--by", "file"]].concat());
+    std::fs::remove_file(&before).unwrap();
+    std::fs::remove_file(&after).unwrap();
+    assert_eq!((logical.status, files.status), (0, 0));
+    let logical: serde_json::Value = serde_json::from_str(&logical.out).unwrap();
+    assert_eq!(logical["diff"]["changed"], 0);
+    let files: serde_json::Value = serde_json::from_str(&files.out).unwrap();
+    assert_eq!(files["diff"]["changed"], 2);
+    let rows = files["diff"]["rows"].as_array().unwrap();
+    for (name, before, after) in [("expansion.rs", 3, 0), ("other.rs", 0, 3)] {
+        let row = rows.iter().find(|r| r["name"] == name).unwrap();
+        assert_eq!(row["before"]["total"], before);
+        assert_eq!(row["after"]["total"], after);
+    }
+}
+
+#[test]
+fn logical_tree_ties_keep_first_stored_path_across_track_cuts() {
+    let input = "task 7 1.0: cycles:\n  1 A (/bin/app)\n    a.rs:1\ntask 8 2.0: cycles:\n  2 B (/bin/app)\ntask 8 3.0: cycles:\n  1 A (/bin/app)\n    a.rs:2\n";
+    let plain = input
+        .lines()
+        .filter(|line| !line.starts_with("    "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for recording in [input, &plain] {
+        let ran = run_with(
+            &["tree", "-", "--track", "2", "--limit", "1", "--json"],
+            recording.as_bytes(),
+        );
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        let value: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+        assert_eq!(value["tree"]["rows"][0]["name"], "A");
+        assert_eq!(value["tree"]["count"], 2);
+        assert_eq!(value["tree"]["omitted"]["weight"], 1);
+    }
 }
 
 #[test]
@@ -189,7 +307,7 @@ fn other_readers_group_definition_lines_without_changing_schema() {
     let result = run(&["top", "cpu.pprof", "--by", "line", "--json", "--limit", "0"]);
     assert_eq!((result.status, result.err.as_str()), (0, ""));
     let value: serde_json::Value = serde_json::from_str(&result.out).unwrap();
-    assert_eq!(value["schema"], 1);
+    assert_eq!(value["schema"], 2);
     assert_eq!(value["groups"]["by"], "line");
     let rows = value["groups"]["rows"].as_array().unwrap();
     assert!(rows.iter().any(

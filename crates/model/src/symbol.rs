@@ -32,7 +32,7 @@ pub struct Symbol {
     pub name: Box<str>,
     /// the binary image, library, script or event category.
     pub module: Box<str>,
-    /// where the function is defined, or the PC location for perf source lines.
+    /// where the function is defined, when known.
     pub file: Box<str>,
     pub line: u32,
     pub origin: SymbolOrigin,
@@ -110,6 +110,10 @@ impl Interner {
 
     pub fn len(&self) -> usize {
         self.symbols.len()
+    }
+
+    pub fn finish(self) -> Vec<Symbol> {
+        self.symbols
     }
 
     /// The id of an equal symbol, or the hash to insert it under.

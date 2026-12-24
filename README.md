@@ -145,7 +145,7 @@ bytes, counts) and raw names. `top cpu.pprof --limit 1 --json`, abridged:
 
 ```json
 {
-  "schema": 1,
+  "schema": 2,
   "command": "top",
   "recording": { "path": "cpu.pprof", "format": "pprof", "functions": 47, "tracks": [] },
   "selection": { "tracks": [2], "kind": "aggregate", "unit": "time", "samples": 108 },

@@ -48,10 +48,12 @@ pub fn stacks<'a>(
             .into_iter()
             .map(|path| StackRow {
                 own: costs.path(path).own,
-                frames: profile
-                    .callers(path)
+                frames: std::iter::successors(Some(path), |&path| Some(profile.parent(path)))
+                    .take_while(|&path| path != evp_model::PathId::ROOT)
                     .take(depth)
-                    .map(|symbol| profile.symbol(symbol).into())
+                    .map(|path| {
+                        Function::at_site(profile, profile.frame_site(path).expect("not root"))
+                    })
                     .collect(),
                 omitted: usize::from(profile.depth(path)).saturating_sub(depth),
             })

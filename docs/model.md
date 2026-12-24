@@ -27,8 +27,9 @@ flowchart LR
 | Recording | One file once it is read: tracks, functions, call paths, one clock, notes. Nothing in it changes afterwards. |
 | Track | One series of measurements: a thread, a lane of events, or one value type of a profile. It has a name, a kind, a unit and optionally an event, which says what was counted when the unit does not (`cycles:u`, `alloc_space`). Tracks are numbered from 1 in the order of the recording. |
 | Sample | One measurement on a track: a position, a weight above zero (an unsigned 64-bit integer in the unit of the track), and a call path of at least one function. |
-| Call path | The functions on a stack, outermost caller first. A path is its parent path plus one function, so a prefix that many stacks share is stored once. Recursion is kept: `a;a` and `a` are two paths. |
-| Function | `name`, `module` (binary, library, script or event category), and the `file` and `line` of its definition, or of the instruction for [perf with source lines](formats.md#perf-script). Empty or 0 means the recording did not say. Two functions are the same one when all four are equal and their names have the same origin (literal or synthesized address). The Instruments reader also keeps apart two that come from two source files with the same path. `diff` matches functions by name, module and name origin. Span names and mark labels are stored with the functions, and the `N functions` of the first output line counts them all, with or without a cost in the selection. |
+| Call path | The physical frames on a stack, outermost caller first. A path is its parent path plus one frame site, so a shared prefix is stored once. A logical call path ignores sampled locations and keeps the sequence of functions; recursion stays at its original depth. |
+| Frame site | A logical function and, when recorded, the observed source file and line of the instruction or call site. Sampled locations are not part of function identity. |
+| Function | `name`, `module` (binary, library, script or event category), and the `file` and `line` of its definition when known. [Perf with source lines](formats.md#perf-script) instead retains sampled locations on frame sites, leaving the function's definition location unknown. Empty or 0 means the recording did not say. Two functions are the same one when all four are equal and their names have the same origin (literal or synthesized address). The Instruments reader also keeps apart two that come from two source files with the same path. `diff` matches functions by name, module and name origin. Span names and mark labels are stored with the functions, and the `N functions` of the first output line counts them all, with or without a cost in the selection. |
 | Span | One time a named thing was open on an `intervals` track: a frame, a phase, a signpost interval. It has a name, a start, an end, and optionally a label: text the recording gives this one span, such as `serial=60`. |
 | Mark | A named instant on a track that has a clock. It has no weight. |
 | Thread | The `pid`, `tid` and process name of a track, where the format states them. Two tracks are of one thread when both state a `tid`, the `tid`s are equal and the `pid`s are equal. |
@@ -150,12 +151,13 @@ below the whole never prints as `100.00%` but as `99.99%`.
 | `--sort own` (default) | own cost, largest first | total, largest first; then stored first |
 | `--sort total` | total cost, largest first | own, largest first; then stored first |
 | `--sort name` | name, ascending by bytes | module, file, line; then stored first |
-| children in `tree` | total, largest first | stored first |
+| children in `tree` | total, largest first | first stored logical path, independent of which source sites are selected |
 
 With `top --by module`, `--by file` or `--by line`, the own cost of a group is the
-sum over its functions, and its total counts a stack once, however many
-functions of the group are on it. `functions` is how many of them have
-a cost. Functions without the grouping module or file form the group
+sum over its frames, and its total counts a stack once, however many
+frames of the group are on it. `functions` counts distinct logical
+functions with cost in that group; a function may contribute to
+several source groups. Functions without the grouping module or file form the group
 `(unknown)`; for line groups an unknown file also implies an unknown
 line, since a number alone cannot locate source code.
 Groups go in the same orders, with their name (and numeric line for

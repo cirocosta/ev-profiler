@@ -281,9 +281,10 @@ as `-`. In `tree` and `diff` a cost of zero prints as `-`.
 
 A function prints its name, then two spaces and the module and source
 when known (`workload main.go:80`). The source shows the file name and
-the line when it is known: the line where the function starts, or for
-[perf with source lines](formats.md#perf-script) the line of the
-instruction. In the function tables of `summary`, `top` and
+the line when it is known: the line where the function starts, or in physical stack listings
+for [perf with source lines](formats.md#perf-script), the line of the
+observed instruction or call site. Function summaries, trees and callers
+combine those sites and do not claim a definition location. In the function tables of `summary`, `top` and
 `report`, rows with the same name, module, file name and line show just
 enough parent directories to tell them apart. Only visible rows count.
 Trees, callers and stacks keep the file name alone. JSON retains full paths.
