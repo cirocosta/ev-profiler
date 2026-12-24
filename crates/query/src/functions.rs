@@ -164,7 +164,7 @@ pub fn groups<'a>(
             by,
             sort,
             limit,
-            |s| (&*s.file, s.line),
+            |s| (&*s.file, if s.file.is_empty() { 0 } else { s.line }),
             |(name, line)| (name, Some(line)),
         ),
     }
@@ -189,35 +189,37 @@ fn groups_by_key<'a, K: Copy + std::hash::Hash + Eq>(
             u32::try_from(names.len() - 1).expect("the symbol limit fits u32")
         })
     };
-    // Use dense indexing over just the active ID range when compact, or
-    // sparse indexing for a selection spread across a much larger recording.
-    let (start, end) = active
-        .iter()
-        .map(|id| id.index())
-        .fold((usize::MAX, 0), |(start, end), id| {
-            (start.min(id), end.max(id + 1))
-        });
-    let start = start.min(end);
-    let span = end - start;
     let (grouped, functions) = if active.len() >= profile.symbols().len().div_ceil(2) {
         let group_of: Vec<_> = profile.symbols().iter().map(&mut group_for).collect();
         group_costs(profile, costs, names.len(), |id| {
             group_of[id.index()] as usize
         })
-    } else if span <= active.len().saturating_mul(8) {
-        let mut group_of = vec![0u32; span];
-        for &id in active {
-            group_of[id.index() - start] = group_for(profile.symbol(id));
-        }
-        group_costs(profile, costs, names.len(), |id| {
-            group_of[id.index() - start] as usize
-        })
     } else {
-        let group_of: HashMap<_, _> = active
+        // Use dense indexing over just the active ID range when compact, or
+        // sparse indexing for a selection spread across a much larger recording.
+        let (start, end) = active
             .iter()
-            .map(|&id| (id, group_for(profile.symbol(id))))
-            .collect();
-        group_costs(profile, costs, names.len(), |id| group_of[&id] as usize)
+            .map(|id| id.index())
+            .fold((usize::MAX, 0), |(start, end), id| {
+                (start.min(id), end.max(id + 1))
+            });
+        let start = start.min(end);
+        let span = end - start;
+        if span <= active.len().saturating_mul(8) {
+            let mut group_of = vec![0u32; span];
+            for &id in active {
+                group_of[id.index() - start] = group_for(profile.symbol(id));
+            }
+            group_costs(profile, costs, names.len(), |id| {
+                group_of[id.index() - start] as usize
+            })
+        } else {
+            let group_of: HashMap<_, _> = active
+                .iter()
+                .map(|&id| (id, group_for(profile.symbol(id))))
+                .collect();
+            group_costs(profile, costs, names.len(), |id| group_of[&id] as usize)
+        }
     };
     let count = grouped.iter().filter(|cost| cost.total != 0).count();
     let take = limit.rows().min(count);

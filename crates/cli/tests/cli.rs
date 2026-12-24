@@ -200,6 +200,49 @@ fn other_readers_group_definition_lines_without_changing_schema() {
 }
 
 #[test]
+fn line_groups_deduplicate_cost_not_distinct_functions_and_order_numbers() {
+    let input = b"task 7 1.0: cycles:\n  1 work (/bin/a)\n    shared.rs:2\n  2 work (/bin/b)\n    shared.rs:2\ntask 7 2.0: cycles:\n  1 work (/bin/a)\n    shared.rs:10\n";
+    for sort in ["own", "total", "name"] {
+        for limit in ["0", "1"] {
+            let ran = run_with(
+                &[
+                    "top", "-", "--json", "--by", "line", "--sort", sort, "--limit", limit,
+                ],
+                input,
+            );
+            assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+            let value: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+            assert_eq!(value["groups"]["count"], 2);
+            let rows = value["groups"]["rows"].as_array().unwrap();
+            assert_eq!(rows[0]["line"], 2);
+            assert_eq!(rows[0]["functions"], 2);
+            assert_eq!(rows[0]["own"], 1);
+            assert_eq!(rows[0]["total"], 1);
+            if limit == "0" {
+                assert_eq!(rows[1]["line"], 10);
+            } else {
+                assert_eq!(rows.len(), 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn line_numbers_without_a_file_are_one_unknown_group() {
+    let input = br#"{"$schema":"https://www.speedscope.app/file-format-schema.json","shared":{"frames":[{"name":"a","line":7},{"name":"b","line":12},{"name":"c"}]},"profiles":[{"type":"sampled","name":"thread","unit":"none","startValue":0,"endValue":3,"samples":[[0],[1],[2]],"weights":[1,1,1]}]}"#;
+    let ran = run_with(&["top", "-", "--json", "--by", "line"], input);
+    assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+    let value: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+    let rows = value["groups"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["name"], "");
+    assert_eq!(rows[0]["line"], 0);
+    assert_eq!(rows[0]["functions"], 3);
+    assert_eq!(rows[0]["own"], 3);
+    assert_eq!(rows[0]["total"], 3);
+}
+
+#[test]
 fn line_group_comparisons_are_explicitly_rejected() {
     for command in ["diff", "report"] {
         let ran = run(&[command, "before", "after", "--by", "line"]);
