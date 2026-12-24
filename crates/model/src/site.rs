@@ -92,10 +92,22 @@ impl SiteBuilder {
     }
 }
 
+/// An interned observed source file. Definition paths need not have one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SourceFileId(pub(crate) u32);
+
+impl SourceFileId {
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
 /// The logical symbol and effective source location of a physical frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameSite<'a> {
     pub symbol: SymbolId,
+    /// Present for an observed file from the sampled-site table.
+    pub source_file: Option<SourceFileId>,
     pub file: &'a str,
     pub line: u32,
 }

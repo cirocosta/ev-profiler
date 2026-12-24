@@ -667,3 +667,81 @@ fn sampled_frame_identity_is_distinct_from_logical_symbol() {
     assert!(p.frame(left).unwrap().outermost);
     assert!(!p.frame(recurse).unwrap().outermost);
 }
+
+#[test]
+fn sampled_sites_preserve_definition_locations() {
+    let mut b = Builder::new("mixed");
+    let f = b.symbol(sym("f").file("f.rs", 7)).unwrap();
+    let g = b.symbol(sym("g").file("g.rs", 3)).unwrap();
+    let f_path = b.push(PathId::ROOT, f).unwrap();
+    let observed = b.push_site(PathId::ROOT, g, "sample.rs", 9).unwrap();
+    let unobserved = b.push(PathId::ROOT, g).unwrap();
+    let t = b.track(track("t", Kind::Aggregate, Unit::Count)).unwrap();
+    for path in [f_path, observed, unobserved] {
+        b.add(t, 1, path).unwrap();
+    }
+    let p = b.finish().unwrap();
+    assert_eq!(p.frame_location(f_path), Some(("f.rs", 7)));
+    assert_eq!(p.frame_location(observed), Some(("sample.rs", 9)));
+    assert_eq!(p.frame_location(unobserved), Some(("g.rs", 3)));
+}
+
+#[test]
+fn a_rejected_first_site_does_not_enable_the_table() {
+    let mut b = Builder::with_limits(
+        "limited",
+        Limits {
+            symbols: 1,
+            ..Limits::default()
+        },
+    );
+    let f = b.symbol(sym("f").file("f.rs", 7)).unwrap();
+    let path = b.push(PathId::ROOT, f).unwrap();
+    assert_eq!(b.frame_id(f, "sample.rs", 9), limit(Limit::Symbols, 1));
+    let t = b.track(track("t", Kind::Aggregate, Unit::Count)).unwrap();
+    b.add(t, 1, path).unwrap();
+    let p = b.finish().unwrap();
+    assert!(!p.has_sampled_sites());
+    assert_eq!(p.frame_location(path), Some(("f.rs", 7)));
+}
+
+#[test]
+fn rejected_site_paths_do_not_consume_frame_or_text_budgets() {
+    let mut b = Builder::with_limits(
+        "limited",
+        Limits {
+            symbols: 2,
+            depth: 1,
+            text_bytes: 6,
+            ..Limits::default()
+        },
+    );
+    let f = b.symbol(sym("f")).unwrap();
+    let path = b.push(PathId::ROOT, f).unwrap();
+    assert_eq!(b.push_site(path, f, "a.rs", 1), limit(Limit::Depth, 1));
+    let observed = b.push_site(PathId::ROOT, f, "b.rs", 2).unwrap();
+    let t = b.track(track("t", Kind::Aggregate, Unit::Count)).unwrap();
+    b.add(t, 1, observed).unwrap();
+    let p = b.finish().unwrap();
+    assert_eq!(p.frame_location(observed), Some(("b.rs", 2)));
+}
+
+#[test]
+fn a_full_path_table_reuses_paths_without_charging_new_sites() {
+    let mut b = Builder::with_limits(
+        "limited",
+        Limits {
+            symbols: 2,
+            paths: 1,
+            ..Limits::default()
+        },
+    );
+    let f = b.symbol(sym("f")).unwrap();
+    let path = b.push(PathId::ROOT, f).unwrap();
+    assert_eq!(
+        b.push_site(PathId::ROOT, f, "a.rs", 1),
+        limit(Limit::Paths, 1)
+    );
+    assert_eq!(b.push_site(PathId::ROOT, f, "", 0).unwrap(), path);
+    b.frame_id(f, "b.rs", 2).unwrap();
+}

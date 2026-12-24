@@ -2,7 +2,7 @@
 
 use crate::path::{Frame, LogicalPathId, Node};
 use crate::site::Sites;
-use crate::{FrameId, FrameSite, LabelId, PathId, Symbol, SymbolId, Track, TrackId};
+use crate::{FrameId, FrameSite, LabelId, PathId, SourceFileId, Symbol, SymbolId, Track, TrackId};
 use std::ops::Range;
 
 #[derive(Debug)]
@@ -141,31 +141,43 @@ impl Profile {
         (path != PathId::ROOT).then(|| self.nodes[path.index()].frame)
     }
 
-    /// Effective source location and logical symbol of a physical frame.
+    /// Observed source location if present, otherwise the function's
+    /// definition location when known, and its logical symbol.
     pub fn site(&self, frame: FrameId) -> FrameSite<'_> {
-        if let Some(sites) = &self.sites {
+        let id = if let Some(sites) = &self.sites {
             let site = sites.frames[frame.index()];
-            FrameSite {
-                symbol: site.symbol,
-                file: &sites.files[site.file as usize],
-                line: site.line,
+            if site.file != 0 {
+                return FrameSite {
+                    symbol: site.symbol,
+                    source_file: Some(SourceFileId(site.file)),
+                    file: &sites.files[site.file as usize],
+                    line: site.line,
+                };
             }
+            site.symbol
         } else {
-            let id = SymbolId(frame.0);
-            let symbol = self.symbol(id);
-            FrameSite {
-                symbol: id,
-                file: &symbol.file,
-                line: symbol.line,
-            }
+            SymbolId(frame.0)
+        };
+        let symbol = self.symbol(id);
+        FrameSite {
+            symbol: id,
+            source_file: None,
+            file: &symbol.file,
+            line: symbol.line,
         }
     }
 
-    /// Observed source location, or the definition when there is no
-    /// sampled-site table. The root has no location.
+    /// Observed source location, otherwise the definition if known.
+    /// The root has no location.
     pub fn frame_location(&self, path: PathId) -> Option<(&str, u32)> {
         let site = self.site(self.frame_site(path)?);
         Some((site.file, site.line))
+    }
+
+    /// Number of slots in the interned source-file table (including its
+    /// unknown sentinel). Source-free profiles have no table.
+    pub fn source_file_count(&self) -> usize {
+        self.sites.as_ref().map_or(0, |sites| sites.files.len())
     }
 
     pub fn site_count(&self) -> usize {

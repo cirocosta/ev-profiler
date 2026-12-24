@@ -592,15 +592,35 @@ impl Costs {
     /// Cumulative grouping by physical path, for sampled frame locations.
     /// The lookup is called once for each non-root active path.
     pub fn by_path_group(&self, groups: usize, group_of: impl Fn(PathId) -> usize) -> Vec<Cost> {
+        self.fold_path_groups::<false>(groups, group_of)
+    }
+
+    /// Group IDs may be interned as paths are visited; the next new ID
+    /// must be the number of groups already encountered. This avoids a
+    /// separate discovery pass for source-site queries.
+    pub fn by_growing_path_group(&self, group_of: impl FnMut(PathId) -> usize) -> Vec<Cost> {
+        self.fold_path_groups::<true>(0, group_of)
+    }
+
+    fn fold_path_groups<const GROW: bool>(
+        &self,
+        groups: usize,
+        mut group_of: impl FnMut(PathId) -> usize,
+    ) -> Vec<Cost> {
         let mut costs = vec![Cost::default(); groups];
         let mut active = vec![0u32; groups];
-        // The root has no group. Retain each visited group on the stack
-        // so a sparse lookup is not repeated on exit.
-        let mut walk = vec![(PathId::ROOT, 0, groups)];
+        // The root has no group. Keep the group on the stack so a
+        // sparse lookup is not repeated on exit.
+        let root = usize::MAX;
+        let mut walk = vec![(PathId::ROOT, 0, root)];
         while let Some(&mut (path, ref mut next, group)) = walk.last_mut() {
             if let Some(&child) = self.children(path).get(*next) {
                 *next += 1;
                 let group = group_of(child);
+                if GROW && group == costs.len() {
+                    costs.push(Cost::default());
+                    active.push(0);
+                }
                 let cost = self.paths[child.index()];
                 if active[group] == 0 {
                     costs[group].total += cost.total;
@@ -610,7 +630,7 @@ impl Costs {
                 walk.push((child, 0, group));
             } else {
                 walk.pop();
-                if group != groups {
+                if group != root {
                     active[group] -= 1;
                 }
             }
