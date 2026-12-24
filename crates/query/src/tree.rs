@@ -166,25 +166,44 @@ fn below_minimum(
             .flat_map(|&p| costs.children(p).iter().copied())
     };
     let mut omitted = Omitted::default();
-    let mut alias = false;
+    // Singleton physical children already have their complete weight.
+    // Track only noncanonical children (at most the number of aliases),
+    // not every child of a wide, fully omitted sibling set.
+    let mut aliases = HashMap::<LogicalPathId, u64>::new();
     for path in children() {
         let weight = costs.path(path).total;
         if weight >= min {
             return None;
         }
         omitted.add(weight);
-        alias |= profile.logical_path(path).index() != path.index();
-    }
-    if alias {
-        let mut totals = HashMap::<LogicalPathId, u64>::new();
-        for path in children() {
-            let total = totals.entry(profile.logical_path(path)).or_default();
-            *total += costs.path(path).total;
+        let logical = profile.logical_path(path);
+        if logical.index() != path.index() {
+            let total = aliases.entry(logical).or_default();
+            if *total != 0 {
+                omitted.count -= 1;
+            }
+            *total += weight;
             if *total >= min {
                 return None;
             }
         }
-        omitted.count = totals.len();
+    }
+    if !aliases.is_empty() {
+        // An alias may appear before or after its canonical physical
+        // representative in the active children. Include that
+        // representative exactly once, only if it is selected here.
+        for path in children() {
+            let logical = profile.logical_path(path);
+            if logical.index() == path.index()
+                && let Some(total) = aliases.get_mut(&logical)
+            {
+                *total += costs.path(path).total;
+                omitted.count -= 1;
+                if *total >= min {
+                    return None;
+                }
+            }
+        }
     }
     Some(omitted)
 }

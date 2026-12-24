@@ -1686,3 +1686,73 @@ fn a_cut_logical_row_counts_omitted_children_once_across_sites() {
         }
     );
 }
+
+#[test]
+fn minimum_cut_deduplicates_noncanonical_children_without_an_active_representative() {
+    use evp_model::PathId;
+    let mut b = Builder::new("selected aliases");
+    b.sampled_sites();
+    let root = b.symbol(SymbolRef::new("root")).unwrap();
+    let f = b.symbol(SymbolRef::new("f")).unwrap();
+    let g = b.symbol(SymbolRef::new("g")).unwrap();
+    let other = b
+        .track(track("other", Kind::Aggregate, Unit::Count))
+        .unwrap();
+    let selected = b
+        .track(track("selected", Kind::Aggregate, Unit::Count))
+        .unwrap();
+    let first = b.push_site(PathId::ROOT, root, "r.rs", 1).unwrap();
+    let canonical = b.push(first, f).unwrap();
+    b.add(other, 1, canonical).unwrap();
+    for (line, weight) in [(2, 2), (3, 3)] {
+        let r = b.push_site(PathId::ROOT, root, "r.rs", line).unwrap();
+        let f_path = b.push(r, f).unwrap();
+        b.add(selected, weight, f_path).unwrap();
+        if line == 2 {
+            let singleton = b.push(r, g).unwrap();
+            b.add(selected, 1, singleton).unwrap();
+        }
+    }
+    let p = b.finish().unwrap();
+    let picked = pick(
+        &p,
+        &Pick {
+            tracks: Tracks::Numbers(vec![2]),
+            ..Pick::default()
+        },
+    )
+    .unwrap();
+    let c = Costs::of(&picked.selection);
+    let answer = |min_weight| {
+        tree(
+            &p,
+            &c,
+            Cut {
+                min_weight,
+                depth: 64,
+                limit: RowLimit::NONE,
+            },
+        )
+    };
+    let omitted = answer(6);
+    assert_eq!(omitted.count, 3);
+    assert_eq!(omitted.rows.len(), 1);
+    assert_eq!(
+        omitted.rows[0].omitted,
+        Omitted {
+            count: 2,
+            weight: 6
+        }
+    );
+    let shown = answer(5);
+    assert_eq!(shown.rows.len(), 2);
+    assert_eq!(shown.rows[1].function.name, "f");
+    assert_eq!(shown.rows[1].total, 5);
+    assert_eq!(
+        shown.rows[0].omitted,
+        Omitted {
+            count: 1,
+            weight: 1
+        }
+    );
+}
