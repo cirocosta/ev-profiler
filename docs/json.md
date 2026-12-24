@@ -13,10 +13,15 @@ is 1 or 2.
 
 ## What a consumer can rely on
 
-This is schema 1, and `schema` says so in every object.
+This is schema 2, and `schema` says so in every object. Schema 2
+separates observed perf frame sites from logical functions: function
+counts, function rows, tree paths, and caller chains no longer split
+at source lines. Physical stack rows retain their observed locations;
+file/line group function counts refer to distinct logical functions.
+The layout and meaning of other formats' answers are unchanged.
 
 - A member is not renamed or removed and does not change its meaning
-  under schema 1; such a change raises the number. Members may be added
+  under schema 2; such a change raises the number. Members may be added
   to any object without a change of `schema`, so ignore the members that
   you do not know.
 - Every number is an exact integer: nanoseconds for a time (members that
@@ -40,7 +45,7 @@ The file is in `crates/import/tests/fixtures/pprof/`.
 ```
 $ ev-profiler top mutex.pprof --limit 1 --json
 {
-  "schema": 1,
+  "schema": 2,
   "command": "top",
   "recording": {
     "path": "mutex.pprof",
@@ -110,7 +115,7 @@ $ ev-profiler top mutex.pprof --limit 1 --json
 
 ## The envelope
 
-Every object starts with `schema` (the integer 1) and `command` (the
+Every object starts with `schema` (the integer 2) and `command` (the
 name of the command, `summary` when none was named). What follows
 depends on the command:
 

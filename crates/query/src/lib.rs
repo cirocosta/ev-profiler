@@ -30,7 +30,7 @@ use std::num::NonZeroUsize;
 
 /// grows when a member is removed, renamed or changes
 /// meaning.
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
 
 /// how many rows an answer may list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

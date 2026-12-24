@@ -2,7 +2,7 @@
 //! JSON form. Those crates know nothing of serialization, so the
 //! members that hold their types name one of these.
 //!
-//! The names are part of schema 1 and are spelled out
+//! The names are part of schema 2 and are spelled out
 //! here: how a kind prints for a person may change, what a program
 //! reads may not, and a new variant does not compile until it has a
 //! name.

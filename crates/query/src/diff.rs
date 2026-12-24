@@ -285,6 +285,21 @@ pub fn diff<'a>(
     diff_by(before, after, aliases, sort, cost, limit, None)
 }
 
+enum DiffGroups {
+    Symbols(Vec<u32>),
+    Sites(super::functions::SiteIndex),
+}
+
+impl DiffGroups {
+    fn cost(&self, side: Side<'_>, groups: usize) -> Vec<Cost> {
+        let profile = side.selection.profile();
+        match self {
+            Self::Symbols(ids) => side.costs.by_group(profile, ids, groups),
+            Self::Sites(ids) => ids.cost(profile, side.costs, groups),
+        }
+    }
+}
+
 fn group_key<'a>(
     symbol: &'a evp_model::Symbol,
     by: Option<GroupBy>,
@@ -323,16 +338,24 @@ pub fn diff_by<'a>(
     let mut names = Vec::new();
     let mut group = |side: Side<'a>, rename: &mut dyn FnMut(&'a str) -> &'a str| {
         let profile = side.selection.profile();
+        let mut intern = |key| {
+            *keys.entry(key).or_insert_with(|| {
+                names.push(key);
+                u32::try_from(names.len() - 1).expect("fewer groups than the model limit")
+            })
+        };
+        if by == Some(GroupBy::File) && profile.has_sampled_sites() {
+            return DiffGroups::Sites(super::functions::site_index(profile, side.costs, |site| {
+                intern((site.file, "", SymbolOrigin::Named))
+            }));
+        }
         let mut group_of = vec![u32::MAX; profile.symbols().len()];
         for &id in side.costs.functions() {
             let symbol = profile.symbol(id);
             let key = group_key(symbol, by, rename);
-            group_of[id.index()] = *keys.entry(key).or_insert_with(|| {
-                names.push(key);
-                u32::try_from(names.len() - 1).expect("fewer functions than the symbol limit")
-            });
+            group_of[id.index()] = intern(key);
         }
-        group_of
+        DiffGroups::Symbols(group_of)
     };
     // an alias reads a module of the first side under another name,
     // for matching only. one that no function uses is a mistake.
@@ -351,12 +374,8 @@ pub fn diff_by<'a>(
         return Err(DiffError::NoModule(aliases[i].0.clone()));
     }
     let groups_a = group(after, &mut |module| module);
-    let costs_b = before
-        .costs
-        .by_group(before.selection.profile(), &groups_b, names.len());
-    let costs_a = after
-        .costs
-        .by_group(after.selection.profile(), &groups_a, names.len());
+    let costs_b = groups_b.cost(before, names.len());
+    let costs_a = groups_a.cost(after, names.len());
     // the size of each change, in the cost and the measure that were
     // asked for. a function or a group that did not change is not a
     // row.

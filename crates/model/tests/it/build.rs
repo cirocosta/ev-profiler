@@ -634,3 +634,36 @@ fn a_search_from_window_to_window_finds_what_a_search_of_the_track_finds() {
         assert!(track.marks_from(past, &(0..u64::MAX)).is_empty());
     }
 }
+
+#[test]
+fn sampled_frame_identity_is_distinct_from_logical_symbol() {
+    let mut b = Builder::new("experimental");
+    let work = b.symbol(sym("work").module("app")).unwrap();
+    let driver = b.symbol(sym("driver").module("app")).unwrap();
+    let before = b.frame_id(driver, "", 0).unwrap();
+    let plain = b.push_frame(PathId::ROOT, before).unwrap();
+
+    let a = b.frame_id(work, "work.rs", 10).unwrap();
+    let b_site = b.frame_id(work, "work.rs", 11).unwrap();
+    assert_ne!(a, b_site);
+    assert_eq!(a, b.frame_id(work, "work.rs", 10).unwrap());
+    assert_eq!(plain, b.push_frame(PathId::ROOT, before).unwrap());
+    let left = b.push_frame(plain, a).unwrap();
+    let right = b.push_frame(plain, b_site).unwrap();
+    let recurse = b.push_frame(left, b_site).unwrap();
+    assert_ne!(left, right);
+
+    let t = b.track(track("t", Kind::Aggregate, Unit::Count)).unwrap();
+    b.add(t, 1, recurse).unwrap();
+    b.add(t, 1, right).unwrap();
+    let p = b.finish().unwrap();
+    assert_eq!(p.symbols().len(), 2);
+    for path in [left, right, recurse] {
+        assert_eq!(p.leaf(path), Some(work));
+    }
+    assert_eq!(p.frame_location(left), Some(("work.rs", 10)));
+    assert_eq!(p.frame_location(right), Some(("work.rs", 11)));
+    assert_eq!(p.frame_location(plain), Some(("", 0)));
+    assert!(p.frame(left).unwrap().outermost);
+    assert!(!p.frame(recurse).unwrap().outermost);
+}

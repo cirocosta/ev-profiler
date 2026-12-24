@@ -50,7 +50,7 @@ ev-ui, and on nothing that reads a file or writes JSON.
    asked of it. What draws does not know what prints.
 2. **Only `evp-query` and `evp-cli` depend on `serde`.** The model, the
    analysis, the chart and every decoder build without a procedural
-   macro. The names that schema 1 gives to the model's enums are
+   macro. The names that schema 2 gives to the model's enums are
    written in `evp-query`, with a test that pins them.
 3. **A decoder does not use another decoder.** Inside `evp-import` a
    format's module uses the model and the shared modules (`json`,

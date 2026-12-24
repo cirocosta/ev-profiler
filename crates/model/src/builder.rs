@@ -3,7 +3,8 @@
 
 use crate::hash::Seeded;
 use crate::limits::{MAX_NOTE_BYTES, MAX_NOTES};
-use crate::path::{Node, mark_outermost};
+use crate::path::{Node, logical_paths, mark_outermost};
+use crate::site::{FrameId, Site, SiteBuilder};
 use crate::symbol::Interner;
 use crate::{
     BuildError, Kind, LabelId, Limit, Limits, Mark, PathId, Profile, Sample, Span, SymbolId,
@@ -65,6 +66,7 @@ pub struct Builder {
     text_left: usize,
     spans_left: usize,
     symbols: Interner,
+    sites: Option<SiteBuilder>,
     // each text once.
     labels: HashMap<Box<str>, LabelId>,
     nodes: Vec<Node>,
@@ -96,6 +98,7 @@ impl Builder {
             text_left: limits.text_bytes,
             spans_left: limits.spans,
             symbols: Interner::new(),
+            sites: None,
             labels: HashMap::new(),
             nodes: vec![Node::ROOT],
             paths: HashMap::with_hasher(Seeded::new()),
@@ -147,14 +150,98 @@ impl Builder {
         Ok(self.symbols.insert(hash, &symbol, discriminator))
     }
 
-    /// the path that extends `parent` by one frame.
+    /// Enable sampled frame locations. Existing frame IDs keep their identity.
+    /// Importers call this before interning the first symbol with a source site.
+    pub fn sampled_sites(&mut self) {
+        if self.sites.is_none() {
+            self.sites = Some(SiteBuilder::new(self.symbols.len()));
+        }
+    }
+
+    /// The path that extends `parent` by a logical symbol with no sampled location.
     pub fn push(&mut self, parent: PathId, symbol: SymbolId) -> Result<PathId, BuildError> {
-        let key = u64::from(parent.0) << 32 | u64::from(symbol.0);
+        if self.sites.is_some() {
+            return self.push_site(parent, symbol, "", 0);
+        }
+        self.push_frame(parent, FrameId(symbol.0))
+    }
+
+    /// Retain a sampled source location beside a logical symbol.
+    pub fn push_site(
+        &mut self,
+        parent: PathId,
+        symbol: SymbolId,
+        file: &str,
+        line: u32,
+    ) -> Result<PathId, BuildError> {
+        let frame = self.frame_id(symbol, file, line)?;
+        self.push_frame(parent, frame)
+    }
+
+    /// Intern a physical frame for use in one or more call paths.
+    pub fn frame_id(
+        &mut self,
+        symbol: SymbolId,
+        file: &str,
+        line: u32,
+    ) -> Result<FrameId, BuildError> {
+        let Some(logical) = self.symbols.symbols.get(symbol.index()) else {
+            return Err(BuildError::Unknown("symbol"));
+        };
+        if file.is_empty() && self.sites.is_none() {
+            return Ok(FrameId(symbol.0));
+        }
+        if logical
+            .name
+            .len()
+            .saturating_add(logical.module.len())
+            .saturating_add(file.len())
+            > self.limits.label_bytes
+        {
+            return Err(over(Limit::LabelBytes, self.limits.label_bytes));
+        }
+        self.sampled_sites();
+        let file_id = if let Some(id) = self.sites.as_ref().expect("enabled").file(file) {
+            id
+        } else {
+            if self.sites.as_ref().expect("enabled").len() >= self.limits.symbols {
+                return Err(over(Limit::Symbols, self.limits.symbols));
+            }
+            self.spend_text(file.len())?;
+            self.sites.as_mut().expect("enabled").add_file(file)
+        };
+        let site = Site {
+            symbol,
+            file: file_id,
+            line: if file_id == 0 { 0 } else { line },
+        };
+        let sites = self.sites.as_mut().expect("enabled");
+        if let Some(id) = sites.get(site) {
+            return Ok(id);
+        }
+        if sites.len() >= self.limits.symbols {
+            return Err(over(Limit::Symbols, self.limits.symbols));
+        }
+        Ok(sites.intern(site))
+    }
+
+    /// The path extending `parent` by an interned physical frame.
+    pub fn push_frame(&mut self, parent: PathId, frame: FrameId) -> Result<PathId, BuildError> {
+        let key = u64::from(parent.0) << 32 | u64::from(frame.0);
         if let Some(&id) = self.paths.get(&key) {
             return Ok(id);
         }
-        if symbol.index() >= self.symbols.len() {
-            return Err(BuildError::Unknown("symbol"));
+        if frame.index()
+            >= self
+                .sites
+                .as_ref()
+                .map_or(self.symbols.len(), SiteBuilder::len)
+        {
+            return Err(BuildError::Unknown(if self.sites.is_some() {
+                "frame"
+            } else {
+                "symbol"
+            }));
         }
         let Some(above) = self.nodes.get(parent.index()) else {
             return Err(BuildError::Unknown("call path"));
@@ -168,9 +255,8 @@ impl Builder {
         let id = PathId(u32::try_from(self.nodes.len()).expect("the path limit fits u32"));
         self.nodes.push(Node {
             parent,
-            symbol,
+            frame,
             depth: above.depth + 1,
-            // found for all nodes at once when the recording is done.
             outermost: false,
         });
         self.paths.insert(key, id);
@@ -496,10 +582,15 @@ impl Builder {
             clock,
             preferred,
             symbols,
+            sites,
             labels,
+            paths,
             mut nodes,
             ..
         } = self;
+        // Import-only interning tables must not coexist with the logical path projection.
+        drop(paths);
+        let symbols = symbols.finish();
         // each label at the place its id says.
         let mut texts = vec![Box::<str>::default(); labels.len()];
         for (text, id) in labels {
@@ -532,7 +623,16 @@ impl Builder {
             .chain(declared)
             .max()
             .unwrap_or_default();
-        mark_outermost(&mut nodes, symbols.symbols.len());
+        let sites = sites.map(SiteBuilder::finish);
+        let logical = if let Some(table) = &sites {
+            mark_outermost(&mut nodes, symbols.len(), |id| {
+                table.frames[id.index()].symbol
+            });
+            logical_paths(&nodes, table, symbols.len())
+        } else {
+            mark_outermost(&mut nodes, symbols.len(), |id| SymbolId(id.0));
+            None
+        };
         Ok(Profile {
             format,
             tracks,
@@ -540,7 +640,9 @@ impl Builder {
             preferred,
             origin: i128::from(origin),
             duration,
-            symbols: symbols.symbols,
+            symbols,
+            sites,
+            logical,
             labels: texts,
             nodes,
         })
