@@ -2,7 +2,7 @@
 
 use super::{Function, REPLACEMENT, RowLimit, unsafe_to_print};
 use evp_analysis::Costs;
-use evp_model::Profile;
+use evp_model::{PathId, Profile};
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::io;
@@ -62,9 +62,29 @@ pub fn stacks<'a>(
 /// the selection as folded stacks, one line per call path
 /// with an own cost, in path order.
 pub fn folded(profile: &Profile, costs: &Costs, out: &mut impl io::Write) -> io::Result<()> {
+    // A tiny selection has a sorted export much cheaper than walking the
+    // entire profile. The cost-bearing count also bounds temporary storage.
+    let path_count = profile.path_count();
+    if costs.paths_complete() && costs.path_count() < path_count / 128 {
+        let mut leaves: Vec<_> = costs
+            .leaves()
+            .filter(|path| path.index() < path_count)
+            .collect();
+        leaves.sort_unstable();
+        return folded_paths(profile, costs, leaves, out);
+    }
+    folded_paths(profile, costs, profile.path_ids(), out)
+}
+
+fn folded_paths(
+    profile: &Profile,
+    costs: &Costs,
+    paths: impl IntoIterator<Item = PathId>,
+    out: &mut impl io::Write,
+) -> io::Result<()> {
     let mut frames = Vec::new();
     let mut line = String::new();
-    for path in profile.path_ids() {
+    for path in paths {
         let own = costs.path(path).own;
         if own == 0 {
             continue;
@@ -76,20 +96,84 @@ pub fn folded(profile: &Profile, costs: &Costs, out: &mut impl io::Write) -> io:
             if i != 0 {
                 line.push(';');
             }
-            // a frame must not split the line where the format does,
-            // and must not reach a terminal with what would redraw it.
-            for (word_index, word) in profile.symbol(symbol).name.split_whitespace().enumerate() {
-                if word_index != 0 {
-                    line.push(' ');
-                }
-                line.extend(word.chars().map(|c| match c {
-                    ';' => ':',
-                    c if unsafe_to_print(c) => REPLACEMENT,
-                    c => c,
-                }));
-            }
+            append_name(&mut line, &profile.symbol(symbol).name);
         }
         writeln!(out, "{line} {own}")?;
     }
     Ok(())
+}
+
+/// A frame must not split the line or reach a terminal with controls.
+/// Names made entirely of printable, non-separator ASCII need no decoding.
+fn append_name(line: &mut String, name: &str) {
+    // The first non-inert byte is a UTF-8 boundary: all prior bytes are ASCII.
+    let prefix = name
+        .bytes()
+        .position(|b| b <= b' ' || b >= 0x7f || b == b';')
+        .unwrap_or(name.len());
+    line.push_str(&name[..prefix]);
+    let suffix = &name[prefix..];
+    // A leading separator in the suffix follows an already copied word.
+    // Otherwise its first word continues the prefix, with no space added.
+    let mut separated = prefix != 0 && suffix.starts_with(char::is_whitespace);
+    for word in suffix.split_whitespace() {
+        if separated {
+            line.push(' ');
+        }
+        separated = true;
+        line.extend(word.chars().map(|c| match c {
+            ';' => ':',
+            c if unsafe_to_print(c) => REPLACEMENT,
+            c => c,
+        }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folded_name_fast_path_preserves_all_ascii_and_unicode_fallback() {
+        let check = |name: &str| {
+            let expected = name
+                .split_whitespace()
+                .map(|word| {
+                    word.chars()
+                        .map(|c| match c {
+                            ';' => ':',
+                            c if unsafe_to_print(c) => REPLACEMENT,
+                            c => c,
+                        })
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            let mut line = String::from("prefix;");
+            append_name(&mut line, name);
+            assert_eq!(line, format!("prefix;{expected}"), "{name:?}");
+        };
+        for b in 0..=127 {
+            check(&format!("prefix{}suffix", char::from(b)));
+            check(&char::from(b).to_string());
+        }
+        for name in [
+            "",
+            "std::test::work",
+            "a  b",
+            "雪\u{202e}x",
+            "a\u{00a0}b",
+            "\u{1b}[31m",
+            "semi;colon",
+            "prefix  ",
+            "prefix 雪    suffix",
+            "prefix雪 suffix",
+            "prefix;  \u{202e} suffix",
+            "prefix\u{00a0}",
+            "  雪\u{00a0}x",
+            "prefix\u{7f}",
+        ] {
+            check(name);
+        }
+    }
 }
