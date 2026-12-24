@@ -574,6 +574,7 @@ pub fn groups(out: &mut String, list: &Groups<'_>, selected: &SelectionSummary<'
     let (plural, column) = match list.by {
         GroupBy::Module => ("Modules", "module"),
         GroupBy::File => ("Files", "file"),
+        GroupBy::Line => ("Source lines", "file:line"),
     };
     let order = match list.sort {
         Sort::Own => "own cost",
@@ -595,7 +596,12 @@ pub fn groups(out: &mut String, list: &Groups<'_>, selected: &SelectionSummary<'
             weight(selected.unit, row.total),
             share(row.total, selected.weight),
             row.functions.to_string(),
-            group_label(row.name),
+            match row.line {
+                Some(0) if row.name.is_empty() => group_label(row.name),
+                Some(0) => format!("{}:?", group_label(row.name)),
+                Some(line) => format!("{}:{line}", group_label(row.name)),
+                None => group_label(row.name),
+            },
         ]);
     }
     table.render(out);
@@ -838,6 +844,7 @@ pub fn grouping(by: Option<GroupBy>) -> &'static str {
         None => "",
         Some(GroupBy::Module) => " per module",
         Some(GroupBy::File) => " per file",
+        Some(GroupBy::Line) => " per line",
     }
 }
 
@@ -861,6 +868,7 @@ pub fn group_noun(by: GroupBy) -> &'static str {
     match by {
         GroupBy::Module => "module",
         GroupBy::File => "file",
+        GroupBy::Line => "line",
     }
 }
 

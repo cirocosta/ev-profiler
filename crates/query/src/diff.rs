@@ -61,6 +61,8 @@ pub enum DiffError {
     NoModule(String),
     /// file keys never use module names.
     FileAlias,
+    /// Source-line listing is not a comparison.
+    LineGrouping,
     /// a selection that holds nothing has no shares to order by.
     Empty(EmptySide),
 }
@@ -85,6 +87,7 @@ impl fmt::Display for DiffError {
                 "the selections count different events: {before} before, {after} after"
             ),
             Self::FileAlias => f.write_str("--alias cannot be used with --by file"),
+            Self::LineGrouping => f.write_str("--by line is available for top only"),
             Self::NoModule(module) => write!(f, "no function is in module {module}"),
             Self::Empty(side) => {
                 f.write_str(match side {
@@ -291,6 +294,7 @@ fn group_key<'a>(
         None => (&symbol.name, rename(&symbol.module), symbol.origin),
         Some(GroupBy::Module) => (rename(&symbol.module), "", SymbolOrigin::Named),
         Some(GroupBy::File) => (&symbol.file, "", SymbolOrigin::Named),
+        Some(GroupBy::Line) => unreachable!("line comparison is rejected before grouping"),
     }
 }
 
@@ -306,6 +310,9 @@ pub fn diff_by<'a>(
     limit: RowLimit,
     by: Option<GroupBy>,
 ) -> Result<Diff<'a>, DiffError> {
+    if by == Some(GroupBy::Line) {
+        return Err(DiffError::LineGrouping);
+    }
     if by == Some(GroupBy::File) && !aliases.is_empty() {
         return Err(DiffError::FileAlias);
     }

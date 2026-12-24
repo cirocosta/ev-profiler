@@ -152,11 +152,12 @@ below the whole never prints as `100.00%` but as `99.99%`.
 | `--sort name` | name, ascending by bytes | module, file, line; then stored first |
 | children in `tree` | total, largest first | stored first |
 
-With `top --by module` or `--by file`, the own cost of a group is the
+With `top --by module`, `--by file` or `--by line`, the own cost of a group is the
 sum over its functions, and its total counts a stack once, however many
 functions of the group are on it. `functions` is how many of them have
 a cost. Functions without a module or file form the group `(unknown)`.
-Groups go in the same orders, with their name as the last tie-break.
+Groups go in the same orders, with their name (and numeric line for
+line groups) as the last tie-break.
 
 ## Callers and stacks
 

@@ -6,6 +6,7 @@
 //! the diff, and remember that a member that is removed, renamed or
 //! changes meaning raises `schema`.
 
+use std::fmt::Write as _;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -67,6 +68,145 @@ fn golden(name: &str, args: &[&str], stdin: &[u8]) {
         "{args:?} differs from {}",
         path.display()
     );
+}
+
+/// Recursive call sites on a line must not double count the sample. Line
+/// groups are an additive answer; existing function and file answers stay
+/// site-based until the separate function-identity change.
+#[test]
+fn perf_lines_group_recursive_sites_and_unknown_locations() {
+    let mut input = String::new();
+    for tick in 1..=10 {
+        let (work_line, driver_line) = if (5..=7).contains(&tick) {
+            (11, 9)
+        } else {
+            (10, 7)
+        };
+        writeln!(input, "task 7 {tick}.0: cycles:").unwrap();
+        writeln!(input, "  1 work+0x1 (/bin/app)\n    work.rs:{work_line}").unwrap();
+        if tick >= 8 {
+            input.push_str("  2 work+0x2 (/bin/app)\n    expansion.rs:22\n  3 work+0x3 (/bin/app)\n    expansion.rs:22\n");
+        }
+        writeln!(
+            input,
+            "  4 driver+0x1 (/bin/app)\n    driver.rs:{driver_line}"
+        )
+        .unwrap();
+    }
+    input.push_str("task 7 11.0: cycles:\n  5 other (/bin/app)\n    work.rs:10\n");
+    input.push_str("task 7 12.0: cycles:\n  1 work (/bin/app)\n    work.rs:0\n");
+    input.push_str("task 7 13.0: cycles:\n  1 work (/bin/app)\n    ??:0\n");
+    let query = |args: &[&str]| -> serde_json::Value {
+        let ran = run_with(args, input.as_bytes());
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""), "{args:?}");
+        serde_json::from_str(&ran.out).unwrap()
+    };
+    let result = query(&["top", "-", "--json", "--by", "line", "--limit", "0"]);
+    assert_eq!(result["schema"], 1);
+    assert_eq!(result["groups"]["by"], "line");
+    let rows = result["groups"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 7);
+    for (name, line, functions, own, total) in [
+        ("work.rs", 10, 2, 8, 8),
+        ("work.rs", 11, 1, 3, 3),
+        ("driver.rs", 7, 1, 0, 7),
+        ("driver.rs", 9, 1, 0, 3),
+        ("expansion.rs", 22, 1, 0, 3),
+        ("work.rs", 0, 1, 1, 1),
+        ("", 0, 1, 1, 1),
+    ] {
+        let row = rows
+            .iter()
+            .find(|r| r["name"] == name && r["line"] == line)
+            .unwrap();
+        assert_eq!(row["functions"], functions);
+        assert_eq!(row["own"], own);
+        assert_eq!(row["total"], total);
+    }
+    let text = run_with(&["top", "-", "--by", "line"], input.as_bytes());
+    assert_eq!(text.status, 0);
+    assert!(text.out.contains("work.rs:?"));
+    assert!(text.out.contains("(unknown)"));
+
+    // A bounded answer is the prefix of the unrestricted answer for every order.
+    for sort in ["own", "total", "name"] {
+        let full = query(&[
+            "top", "-", "--json", "--by", "line", "--sort", sort, "--limit", "0",
+        ]);
+        for (limit, n) in [("2", 2), ("5", 5)] {
+            let short = query(&[
+                "top", "-", "--json", "--by", "line", "--sort", sort, "--limit", limit,
+            ]);
+            let rows = full["groups"]["rows"].as_array().unwrap();
+            assert_eq!(short["groups"]["rows"].as_array().unwrap(), &rows[..n]);
+            assert_eq!(short["groups"]["count"], 7);
+        }
+    }
+    let files = query(&["top", "-", "--json", "--by", "file"]);
+    let rows = files["groups"]["rows"].as_array().unwrap();
+    assert!(rows.iter().all(|row| row.get("line").is_none()));
+    let input = query(&["top", "-", "--json"]);
+    assert_eq!(input["recording"]["functions"], 8); // source sites, not logical functions
+}
+
+#[test]
+fn line_groups_only_read_selected_sites_even_at_high_ids() {
+    for scattered in [false, true] {
+        let mut input = String::new();
+        for index in 1..=128 {
+            writeln!(
+                input,
+                "old 7 {index}.0: cycles:\n  {index:x} f{index} (/bin/app)\n    old.rs:{index}"
+            )
+            .unwrap();
+            if scattered && index == 1 {
+                input.push_str("new 8 1.5: cycles:\n  2 parent (/bin/app)\n    new.rs:20\n");
+            }
+        }
+        input.push_str("new 8 129.0: cycles:\n  1 leaf (/bin/app)\n    new.rs:10\n  2 parent (/bin/app)\n    new.rs:20\n");
+        let ran = run_with(
+            &["top", "-", "--track", "2", "--by", "line", "--json"],
+            input.as_bytes(),
+        );
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        let value: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+        let rows = value["groups"]["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        for (line, own, total) in [
+            (10, 1, 1),
+            (20, u64::from(scattered), 1 + u64::from(scattered)),
+        ] {
+            let row = rows.iter().find(|row| row["line"] == line).unwrap();
+            assert_eq!(row["name"], "new.rs");
+            assert_eq!(row["own"], own);
+            assert_eq!(row["total"], total);
+        }
+    }
+}
+
+#[test]
+fn other_readers_group_definition_lines_without_changing_schema() {
+    let result = run(&["top", "cpu.pprof", "--by", "line", "--json", "--limit", "0"]);
+    assert_eq!((result.status, result.err.as_str()), (0, ""));
+    let value: serde_json::Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(value["schema"], 1);
+    assert_eq!(value["groups"]["by"], "line");
+    let rows = value["groups"]["rows"].as_array().unwrap();
+    assert!(rows.iter().any(
+        |row| row["name"].as_str().is_some_and(|name| !name.is_empty())
+            && row["line"].as_u64().is_some_and(|line| line != 0)
+    ));
+    assert!(rows.iter().all(|row| row["line"].is_u64()));
+}
+
+#[test]
+fn line_group_comparisons_are_explicitly_rejected() {
+    for command in ["diff", "report"] {
+        let ran = run(&[command, "before", "after", "--by", "line"]);
+        assert_eq!(ran.status, 2);
+        assert_eq!(ran.out, "");
+        assert!(ran.err.contains("--by line is available for top only"));
+    }
 }
 
 /// Two threads under one event, one under another, and a period column.

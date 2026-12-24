@@ -332,6 +332,7 @@ fn changes(out: &mut String, diff: &Diff<'_>, change: &Change) {
             None => ("Function | Module", "--- | ---"),
             Some(GroupBy::Module) => ("Module", "---"),
             Some(GroupBy::File) => ("File", "---"),
+            Some(GroupBy::Line) => ("Line", "---"),
         };
         let _ = write!(
             out,
