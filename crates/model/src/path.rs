@@ -127,6 +127,7 @@ pub(crate) fn logical_paths(
     {
         return None;
     }
+    drop(seen);
     // Lazy activation may seed identity frames that are never used.
     // Do not project millions of paths merely because an unused frame
     // and an observed site refer to the same function.

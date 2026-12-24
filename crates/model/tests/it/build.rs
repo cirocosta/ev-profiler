@@ -745,3 +745,18 @@ fn a_full_path_table_reuses_paths_without_charging_new_sites() {
     assert_eq!(b.push_site(PathId::ROOT, f, "", 0).unwrap(), path);
     b.frame_id(f, "b.rs", 2).unwrap();
 }
+
+#[test]
+fn an_unused_seeded_frame_does_not_require_logical_path_projection() {
+    let mut b = Builder::new("sampled");
+    let f = b.symbol(sym("f")).unwrap();
+    // Lazy activation reserves the previous identity frame even though
+    // no path ever uses it.
+    let observed = b.push_site(PathId::ROOT, f, "f.rs", 42).unwrap();
+    let t = b.track(track("t", Kind::Aggregate, Unit::Count)).unwrap();
+    b.add(t, 1, observed).unwrap();
+    let p = b.finish().unwrap();
+    assert_eq!(p.site_count(), 2);
+    assert!(!p.has_logical_aliases());
+    assert_eq!(p.logical_path(observed).index(), observed.index());
+}
