@@ -155,7 +155,9 @@ below the whole never prints as `100.00%` but as `99.99%`.
 With `top --by module`, `--by file` or `--by line`, the own cost of a group is the
 sum over its functions, and its total counts a stack once, however many
 functions of the group are on it. `functions` is how many of them have
-a cost. Functions without a module or file form the group `(unknown)`.
+a cost. Functions without the grouping module or file form the group
+`(unknown)`; for line groups an unknown file also implies an unknown
+line, since a number alone cannot locate source code.
 Groups go in the same orders, with their name (and numeric line for
 line groups) as the last tie-break.
 

@@ -320,8 +320,7 @@ module or file together. With `--by line`, each row groups by source
 file and line: observed instructions and call sites for perf with
 `srcline`, function definition lines for other readers when known.
 The total counts a stack once, however many frames in the group are on it.
-An unknown line in a known file is shown as `file:?`; a missing file and
-line share `(unknown)`. Functions of no known module or file share
+An unknown line in a known file is shown as `file:?`; frames with no known file share `(unknown)`, even if a line number was recorded. Functions of no known module or file share
 the row `(unknown)`. A module or file whose own name is `(unknown)`, or
 starts with a quote, is printed in quotes, so it is not taken for that
 row.
