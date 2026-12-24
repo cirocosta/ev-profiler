@@ -689,6 +689,157 @@ fn folded_output_reads_back_as_folded_stacks() {
     );
 }
 
+#[test]
+fn folded_sparse_selection_keeps_path_order_and_own_cost() {
+    use std::fmt::Write as _;
+
+    struct Broken;
+    impl std::io::Write for Broken {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut b = Builder::new("test");
+    let all = b
+        .track(track("all", Kind::Aggregate, Unit::Samples))
+        .unwrap();
+    let few = b
+        .track(track("few", Kind::Aggregate, Unit::Samples))
+        .unwrap();
+    let root = b.symbol(SymbolRef::new("root")).unwrap();
+    let parent = b.path(&[root]).unwrap();
+    b.add(few, 3, parent).unwrap();
+    let mut dense = String::new();
+    for i in 0..1024 {
+        let name = format!("leaf{i:03}");
+        let symbol = b.symbol(SymbolRef::new(&name)).unwrap();
+        let path = b.push(parent, symbol).unwrap();
+        b.add(all, 1, path).unwrap();
+        writeln!(dense, "root;{name} 1").unwrap();
+        if i == 5 {
+            b.add(few, 1, path).unwrap();
+        } else if i == 200 {
+            b.add(few, 99, path).unwrap();
+        }
+    }
+    let profile = b.finish().unwrap();
+    let export = |track| {
+        let costs = Costs::of(&evp_analysis::Selection::track(&profile, track));
+        let mut out = Vec::new();
+        folded(&profile, &costs, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    // Sparse order must be path ID order, not weight order; a path with
+    // its own cost is still emitted if a selected sample calls through it.
+    assert_eq!(export(few), "root 3\nroot;leaf005 1\nroot;leaf200 99\n");
+    assert_eq!(export(all), dense);
+
+    for track in [all, few] {
+        let costs = Costs::of(&evp_analysis::Selection::track(&profile, track));
+        assert_eq!(
+            folded(&profile, &costs, &mut Broken).unwrap_err().kind(),
+            std::io::ErrorKind::BrokenPipe
+        );
+    }
+
+    let mut out = Vec::new();
+    folded(&profile, &Costs::default(), &mut out).unwrap();
+    assert_eq!(out, [] as [u8; 0]);
+}
+
+#[test]
+fn folded_ignores_costs_beyond_the_profile() {
+    let mut b = Builder::new("test");
+    let t = b
+        .track(track("all", Kind::Aggregate, Unit::Samples))
+        .unwrap();
+    for i in 0..1024 {
+        let name = format!("path{i}");
+        let symbol = b.symbol(SymbolRef::new(&name)).unwrap();
+        let path = b.path(&[symbol]).unwrap();
+        b.add(t, 1, path).unwrap();
+    }
+    let profile = b.finish().unwrap();
+
+    let mut b = Builder::new("other");
+    let t = b
+        .track(track("all", Kind::Aggregate, Unit::Samples))
+        .unwrap();
+    for i in 0..1025 {
+        let name = format!("other{i}");
+        let symbol = b.symbol(SymbolRef::new(&name)).unwrap();
+        let path = b.path(&[symbol]).unwrap();
+        if i == 5 {
+            b.add(t, 7, path).unwrap();
+        } else if i == 1024 {
+            b.add(t, 1, path).unwrap();
+        }
+    }
+    let other = b.finish().unwrap();
+    let costs = Costs::of(&evp_analysis::Selection::track(&other, t));
+    let mut out = Vec::new();
+    folded(&profile, &costs, &mut out).unwrap();
+    // Shared IDs keep the names from the supplied profile, not the
+    // recording whose Costs we were given; extra IDs are ignored.
+    assert_eq!(out, b"path5 7\n");
+}
+
+#[test]
+fn folded_keeps_own_costs_if_a_rebuild_callback_panics() {
+    use std::cell::Cell;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let mut b = Builder::new("test");
+    let t = b
+        .track(track("all", Kind::Aggregate, Unit::Samples))
+        .unwrap();
+    let leaf = b.symbol(SymbolRef::new("leaf")).unwrap();
+    let leaf = b.path(&[leaf]).unwrap();
+    let retry = b
+        .track(track("retry", Kind::Aggregate, Unit::Samples))
+        .unwrap();
+    let next = b.symbol(SymbolRef::new("next")).unwrap();
+    let next = b.path(&[next]).unwrap();
+    b.add(retry, 1, next).unwrap();
+    for i in 0..1022 {
+        let sym = b.symbol(SymbolRef::new(&format!("other{i}"))).unwrap();
+        b.path(&[sym]).unwrap();
+    }
+    for _ in 0..8192 {
+        b.add(t, 1, leaf).unwrap();
+    }
+    let profile = b.finish().unwrap();
+    let selection = evp_analysis::Selection::track(&profile, t);
+    let mut costs = Costs::default();
+    let calls = Cell::new(0);
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        costs.rebuild_unless(&selection, || {
+            calls.set(calls.get() + 1);
+            assert_ne!(calls.get(), 2, "interrupt after accumulating one chunk");
+            false
+        })
+    }));
+    assert!(result.is_err());
+    assert_eq!(costs.path(leaf).own, 4096);
+    assert_eq!(costs.path_count(), 0);
+    let mut out = Vec::new();
+    folded(&profile, &costs, &mut out).unwrap();
+    assert_eq!(out, b"leaf 4096\n");
+
+    // A successful rebuild on the same object must not retain the
+    // incomplete own costs from the callback that unwound.
+    costs.rebuild(&evp_analysis::Selection::track(&profile, retry));
+    assert_eq!(costs.path(leaf).own, 0);
+    out.clear();
+    folded(&profile, &costs, &mut out).unwrap();
+    assert_eq!(out, b"next 1\n");
+}
+
 fn side<'a>(picked: &'a Picked<'a>, costs: &'a Costs) -> Side<'a> {
     Side {
         selection: &picked.selection,

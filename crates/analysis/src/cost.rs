@@ -19,6 +19,8 @@ pub struct Cost {
 #[derive(Debug, Default)]
 pub struct Costs {
     paths: Vec<Cost>,
+    // The child table may be incomplete if a rebuild callback unwound.
+    complete: bool,
     // the children of path i are children[kids[i].0..][..kids[i].1].
     kids: Vec<(u32, u32)>,
     children: Vec<PathId>,
@@ -130,10 +132,17 @@ impl Costs {
         selection: &Selection<'_>,
         stopped: impl Fn() -> bool,
     ) -> bool {
+        // A callback can unwind before touched paths have been recorded.
+        // Reusing those partial values would contaminate a later build.
+        if !self.complete {
+            self.abandon();
+        }
+        self.complete = false;
         let built = self.build(selection, &stopped);
         if !built {
             self.abandon();
         }
+        self.complete = built;
         built
     }
 
@@ -486,6 +495,13 @@ impl Costs {
             return &[];
         };
         &self.children[start as usize..][..count as usize]
+    }
+
+    /// Whether a rebuild finished, so the paths with cost can be used in
+    /// place of a full scan. A callback may have unwound after writing
+    /// partial own costs but before arranging the child table.
+    pub fn paths_complete(&self) -> bool {
+        self.complete
     }
 
     /// How many paths have a cost.
