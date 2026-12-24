@@ -153,7 +153,7 @@ bytes, counts) and raw names. `top cpu.pprof --limit 1 --json`, abridged:
 }
 ```
 
-Schema 1 only grows: members are added, never renamed or removed
+Schema 2 only grows: members are added, never renamed or removed
 ([docs/json.md](docs/json.md)). The exit status is 0 for an answer, 1
 when a recording cannot be read or a selection cannot be made, 2 for a
 usage error.
