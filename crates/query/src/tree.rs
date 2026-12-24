@@ -6,6 +6,7 @@ use evp_analysis::{Callers, Cost, Costs};
 use evp_model::{LogicalPathId, PathId, Profile, Symbol};
 use serde::Serialize;
 use std::cmp::Reverse;
+use std::collections::HashMap;
 
 /// How far a tree is printed.
 #[derive(Clone, Copy, Debug)]
@@ -150,6 +151,44 @@ fn omitted_children(profile: &Profile, costs: &Costs, parents: &[PathId]) -> Omi
     omitted
 }
 
+/// Return the omission summary if no logical child reaches the
+/// minimum. First check physical weights, then add aliases only when
+/// needed. In the common case of an eligible child no list is allocated.
+fn below_minimum(
+    profile: &Profile,
+    costs: &Costs,
+    parents: &[PathId],
+    min: u64,
+) -> Option<Omitted> {
+    let children = || {
+        parents
+            .iter()
+            .flat_map(|&p| costs.children(p).iter().copied())
+    };
+    let mut omitted = Omitted::default();
+    let mut alias = false;
+    for path in children() {
+        let weight = costs.path(path).total;
+        if weight >= min {
+            return None;
+        }
+        omitted.add(weight);
+        alias |= profile.logical_path(path).index() != path.index();
+    }
+    if alias {
+        let mut totals = HashMap::<LogicalPathId, u64>::new();
+        for path in children() {
+            let total = totals.entry(profile.logical_path(path)).or_default();
+            *total += costs.path(path).total;
+            if *total >= min {
+                return None;
+            }
+        }
+        omitted.count = totals.len();
+    }
+    Some(omitted)
+}
+
 #[derive(Clone, Copy)]
 struct LogicalChild {
     path: LogicalPathId,
@@ -216,6 +255,10 @@ fn logical_tree<'a>(profile: &'a Profile, costs: &Costs, cut: Cut) -> Tree<'a> {
         tree.omitted = omitted_children(profile, costs, &[PathId::ROOT]);
         return tree;
     }
+    if let Some(omitted) = below_minimum(profile, costs, &[PathId::ROOT], cut.min_weight) {
+        tree.omitted = omitted;
+        return tree;
+    }
     let roots = LogicalChildren::of(profile, costs, &[PathId::ROOT]);
     let mut walk = vec![(roots, None::<usize>, 0)];
     while !walk.is_empty() {
@@ -236,8 +279,12 @@ fn logical_tree<'a>(profile: &'a Profile, costs: &Costs, cut: Cut) -> Tree<'a> {
         let symbol = profile.logical_leaf(child.path).expect("not the root");
         let index = tree.rows.len();
         let mut omitted = Omitted::default();
+        let parents = &siblings.physical[child.start..child.end];
         let further = if depth + 1 >= cut.depth || cut.full(index + 1) {
-            omitted = omitted_children(profile, costs, &siblings.physical[child.start..child.end]);
+            omitted = omitted_children(profile, costs, parents);
+            None
+        } else if let Some(summary) = below_minimum(profile, costs, parents, cut.min_weight) {
+            omitted = summary;
             None
         } else {
             Some(siblings.expand(profile, costs, child))

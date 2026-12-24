@@ -127,6 +127,21 @@ pub(crate) fn logical_paths(
     {
         return None;
     }
+    // Lazy activation may seed identity frames that are never used.
+    // Do not project millions of paths merely because an unused frame
+    // and an observed site refer to the same function.
+    let mut used = vec![FrameId(u32::MAX); symbols];
+    if !nodes.iter().skip(1).any(|node| {
+        let symbol = sites.frames[node.frame.index()].symbol;
+        let first = &mut used[symbol.index()];
+        if *first == FrameId(u32::MAX) {
+            *first = node.frame;
+        }
+        *first != node.frame
+    }) {
+        return None;
+    }
+    drop(used);
     let mut paths = HashMap::<u64, LogicalPathId, Seeded>::with_hasher(Seeded::new());
     let mut ids = Vec::with_capacity(nodes.len());
     ids.push(LogicalPathId::ROOT);
