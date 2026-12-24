@@ -1695,3 +1695,113 @@ fn diff_an_alias_renames_a_module_of_the_first_side_only() {
     assert_eq!(rows, [("work", "old", 0, 10, Status::New)]);
     assert_eq!((out.changed, out.unchanged), (1, 1));
 }
+
+#[test]
+fn observed_and_definition_files_share_one_cumulative_group() {
+    use evp_model::PathId;
+    use evp_query::{GroupBy, groups, stacks};
+    let mut b = Builder::new("mixed locations");
+    let f = b.symbol(SymbolRef::new("f").file("same.rs", 7)).unwrap();
+    let g = b.symbol(SymbolRef::new("g").file("other.rs", 3)).unwrap();
+    let definition = b.push(PathId::ROOT, f).unwrap();
+    let observed = b.push_site(definition, g, "same.rs", 10).unwrap();
+    let f_site = b.push_site(PathId::ROOT, f, "same.rs", 8).unwrap();
+    let g_definition = b.push(PathId::ROOT, g).unwrap();
+    let t = b.track(track("all", Kind::Aggregate, Unit::Count)).unwrap();
+    for (path, weight) in [(observed, 4), (f_site, 2), (g_definition, 1)] {
+        b.add(t, weight, path).unwrap();
+    }
+    let p = b.finish().unwrap();
+    let costs = Costs::of(&pick(&p, &Pick::default()).unwrap().selection);
+    let files = groups(&p, &costs, GroupBy::File, Sort::Own, RowLimit::NONE);
+    assert_eq!(files.count, 2);
+    assert_eq!(
+        (
+            files.rows[0].name,
+            files.rows[0].own,
+            files.rows[0].total,
+            files.rows[0].functions
+        ),
+        ("same.rs", 6, 6, 2)
+    );
+    assert_eq!(
+        (
+            files.rows[1].name,
+            files.rows[1].own,
+            files.rows[1].total,
+            files.rows[1].functions
+        ),
+        ("other.rs", 1, 1, 1)
+    );
+    let lines = groups(&p, &costs, GroupBy::Line, Sort::Name, RowLimit::NONE);
+    let locations = lines
+        .rows
+        .iter()
+        .map(|row| (row.name, row.line, row.own, row.total))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        locations,
+        [
+            ("other.rs", Some(3), 1, 1),
+            ("same.rs", Some(7), 0, 4),
+            ("same.rs", Some(8), 2, 2),
+            ("same.rs", Some(10), 4, 4),
+        ]
+    );
+    let physical = stacks(&p, &costs, RowLimit::NONE, 8);
+    assert_eq!(
+        (
+            physical.rows[0].frames[0].file,
+            physical.rows[0].frames[0].line
+        ),
+        ("same.rs", 10)
+    );
+    assert_eq!(
+        (
+            physical.rows[0].frames[1].file,
+            physical.rows[0].frames[1].line
+        ),
+        ("same.rs", 7)
+    );
+}
+
+#[test]
+fn a_cut_logical_row_counts_omitted_children_once_across_sites() {
+    use evp_model::PathId;
+    let mut b = Builder::new("aliased root");
+    b.sampled_sites();
+    let root = b.symbol(SymbolRef::new("root")).unwrap();
+    let f = b.symbol(SymbolRef::new("f")).unwrap();
+    let g = b.symbol(SymbolRef::new("g")).unwrap();
+    let t = b.track(track("all", Kind::Aggregate, Unit::Count)).unwrap();
+    for (line, weight) in [(1, 1), (2, 2)] {
+        let r = b.push_site(PathId::ROOT, root, "root.rs", line).unwrap();
+        let left = b.push(r, f).unwrap();
+        let right = b.push(r, g).unwrap();
+        b.add(t, weight, left).unwrap();
+        b.add(t, weight + 2, right).unwrap();
+    }
+    let p = b.finish().unwrap();
+    let c = Costs::of(&pick(&p, &Pick::default()).unwrap().selection);
+    for (depth, limit) in [(1, RowLimit::NONE), (64, RowLimit::new(1))] {
+        let out = tree(
+            &p,
+            &c,
+            Cut {
+                min_weight: 1,
+                depth,
+                limit,
+            },
+        );
+        assert_eq!(out.count, 3);
+        assert_eq!(out.rows.len(), 1);
+        assert_eq!(out.rows[0].total, 10);
+        assert_eq!(
+            out.rows[0].omitted,
+            Omitted {
+                count: 2,
+                weight: 10
+            }
+        );
+    }
+}

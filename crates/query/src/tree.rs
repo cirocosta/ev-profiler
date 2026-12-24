@@ -64,7 +64,11 @@ pub struct TreeRow<'a> {
 
 /// the call tree in depth-first order, heaviest child first.
 pub fn tree<'a>(profile: &'a Profile, costs: &Costs, cut: Cut) -> Tree<'a> {
-    if profile.has_logical_aliases() {
+    if profile.has_logical_aliases()
+        && costs
+            .active_paths()
+            .any(|path| profile.logical_path(path).index() != path.index())
+    {
         return logical_tree(profile, costs, cut);
     }
     let mut tree = Tree {
@@ -104,21 +108,18 @@ pub fn tree<'a>(profile: &'a Profile, costs: &Costs, cut: Cut) -> Tree<'a> {
     tree
 }
 
-/// Count the logical paths in the selection without building the logical tree.
-/// A narrow selection sorts just its IDs; a broad one uses one bit per path.
-fn logical_count(profile: &Profile, costs: &Costs) -> usize {
-    if costs.path_count().saturating_mul(64) < profile.path_count() {
-        let mut paths: Vec<_> = costs
-            .active_paths()
-            .map(|path| profile.logical_path(path))
-            .collect();
-        paths.sort_unstable();
-        paths.dedup();
-        paths.len()
+/// Count distinct logical paths without building a projected cost tree.
+/// Narrow sets sort just their IDs; broad ones use one bit per physical path.
+fn distinct_logical(profile: &Profile, count: usize, paths: impl Iterator<Item = PathId>) -> usize {
+    if count.saturating_mul(64) < profile.path_count() {
+        let mut ids: Vec<_> = paths.map(|path| profile.logical_path(path)).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids.len()
     } else {
         let mut seen = vec![0u64; profile.path_count().div_ceil(64)];
         let mut count = 0;
-        for path in costs.active_paths() {
+        for path in paths {
             let id = profile.logical_path(path).index();
             let bit = 1u64 << (id % 64);
             let word = &mut seen[id / 64];
@@ -127,6 +128,26 @@ fn logical_count(profile: &Profile, costs: &Costs) -> usize {
         }
         count
     }
+}
+
+/// Immediate children of a logical row that cannot be displayed. No
+/// sibling sort or materialization is needed just to count omissions.
+fn omitted_children(profile: &Profile, costs: &Costs, parents: &[PathId]) -> Omitted {
+    let children = || {
+        parents
+            .iter()
+            .flat_map(|&p| costs.children(p).iter().copied())
+    };
+    let mut omitted = Omitted::default();
+    let mut alias = false;
+    for path in children() {
+        omitted.add(costs.path(path).total);
+        alias |= profile.logical_path(path).index() != path.index();
+    }
+    if alias {
+        omitted.count = distinct_logical(profile, omitted.count, children());
+    }
+    omitted
 }
 
 #[derive(Clone, Copy)]
@@ -147,7 +168,8 @@ impl LogicalChildren {
     /// physical children at this depth are disjoint stacks, so inclusive
     /// weights add. All source sites are retained for the next expansion.
     fn of(profile: &Profile, costs: &Costs, parents: &[PathId]) -> Self {
-        let mut physical = Vec::new();
+        let count = parents.iter().map(|&p| costs.children(p).len()).sum();
+        let mut physical = Vec::with_capacity(count);
         for &parent in parents {
             physical.extend_from_slice(costs.children(parent));
         }
@@ -184,12 +206,16 @@ fn logical_tree<'a>(profile: &'a Profile, costs: &Costs, cut: Cut) -> Tree<'a> {
     let mut tree = Tree {
         min_weight: cut.min_weight,
         depth: cut.depth,
-        count: logical_count(profile, costs),
+        count: distinct_logical(profile, costs.path_count(), costs.active_paths()),
         omitted: Omitted::default(),
         rows: Vec::new(),
     };
     // Only expand visible rows, plus their immediate children to account
     // for omissions. Do not materialize a full projected cost tree.
+    if cut.depth == 0 || cut.full(0) {
+        tree.omitted = omitted_children(profile, costs, &[PathId::ROOT]);
+        return tree;
+    }
     let roots = LogicalChildren::of(profile, costs, &[PathId::ROOT]);
     let mut walk = vec![(roots, None::<usize>, 0)];
     while !walk.is_empty() {
@@ -208,16 +234,22 @@ fn logical_tree<'a>(profile: &'a Profile, costs: &Costs, cut: Cut) -> Tree<'a> {
             continue;
         }
         let symbol = profile.logical_leaf(child.path).expect("not the root");
-        let further = siblings.expand(profile, costs, child);
         let index = tree.rows.len();
+        let mut omitted = Omitted::default();
+        let further = if depth + 1 >= cut.depth || cut.full(index + 1) {
+            omitted = omitted_children(profile, costs, &siblings.physical[child.start..child.end]);
+            None
+        } else {
+            Some(siblings.expand(profile, costs, child))
+        };
         tree.rows.push(TreeRow {
             function: profile.symbol(symbol).into(),
             depth,
             own: child.cost.own,
             total: child.cost.total,
-            omitted: Omitted::default(),
+            omitted,
         });
-        if !further.rows.is_empty() {
+        if let Some(further) = further.filter(|set| !set.rows.is_empty()) {
             walk.push((further, Some(index), 0));
         }
     }

@@ -319,7 +319,7 @@ examples below leave out the head of the output, down to the selection.
 others. With `--by module` or `--by file` a row is the functions of one
 module or file together. With `--by line`, each row groups by source
 file and line: observed instructions and call sites for perf with
-`srcline`, function definition lines for other readers when known.
+`srcline`, function definition lines when no observed location is available and a definition is known.
 The total counts a stack once, however many frames in the group are on it.
 An unknown line in a known file is shown as `file:?`; frames with no known file share `(unknown)`, even if a line number was recorded. Functions of no known module or file share
 the row `(unknown)`. A module or file whose own name is `(unknown)`, or

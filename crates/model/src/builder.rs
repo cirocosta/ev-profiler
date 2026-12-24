@@ -174,8 +174,32 @@ impl Builder {
         file: &str,
         line: u32,
     ) -> Result<PathId, BuildError> {
+        if symbol.index() >= self.symbols.len() {
+            return Err(BuildError::Unknown("symbol"));
+        }
+        if let Some(frame) = self.find_frame(symbol, file, line) {
+            return self.push_frame(parent, frame);
+        }
+        // A new site cannot extend an existing path. Check the path
+        // first so its refusal cannot consume frame or text budget.
+        self.new_path_depth(parent)?;
         let frame = self.frame_id(symbol, file, line)?;
         self.push_frame(parent, frame)
+    }
+
+    fn find_frame(&self, symbol: SymbolId, file: &str, line: u32) -> Option<FrameId> {
+        if let Some(sites) = &self.sites {
+            let file = sites.file(file)?;
+            sites.get(Site {
+                symbol,
+                file,
+                line: if file == 0 { 0 } else { line },
+            })
+        } else if file.is_empty() {
+            Some(FrameId(symbol.0))
+        } else {
+            None
+        }
     }
 
     /// Intern a physical frame for use in one or more call paths.
@@ -188,8 +212,8 @@ impl Builder {
         let Some(logical) = self.symbols.symbols.get(symbol.index()) else {
             return Err(BuildError::Unknown("symbol"));
         };
-        if file.is_empty() && self.sites.is_none() {
-            return Ok(FrameId(symbol.0));
+        if let Some(id) = self.find_frame(symbol, file, line) {
+            return Ok(id);
         }
         if logical
             .name
@@ -200,29 +224,44 @@ impl Builder {
         {
             return Err(over(Limit::LabelBytes, self.limits.label_bytes));
         }
-        self.sampled_sites();
-        let file_id = if let Some(id) = self.sites.as_ref().expect("enabled").file(file) {
-            id
-        } else {
-            if self.sites.as_ref().expect("enabled").len() >= self.limits.symbols {
-                return Err(over(Limit::Symbols, self.limits.symbols));
-            }
-            self.spend_text(file.len())?;
-            self.sites.as_mut().expect("enabled").add_file(file)
-        };
-        let site = Site {
-            symbol,
-            file: file_id,
-            line: if file_id == 0 { 0 } else { line },
-        };
-        let sites = self.sites.as_mut().expect("enabled");
-        if let Some(id) = sites.get(site) {
-            return Ok(id);
-        }
-        if sites.len() >= self.limits.symbols {
+        let count = self
+            .sites
+            .as_ref()
+            .map_or(self.symbols.len(), SiteBuilder::len);
+        if count >= self.limits.symbols {
             return Err(over(Limit::Symbols, self.limits.symbols));
         }
-        Ok(sites.intern(site))
+        let file_id = if file.is_empty() {
+            Some(0)
+        } else {
+            self.sites.as_ref().and_then(|sites| sites.file(file))
+        };
+        if file_id.is_none() {
+            self.spend_text(file.len())?;
+        }
+        // All limits passed. Enabling the table and interning the site
+        // now cannot be refused by the model.
+        self.sampled_sites();
+        let sites = self.sites.as_mut().expect("enabled");
+        let file = file_id.unwrap_or_else(|| sites.add_file(file));
+        Ok(sites.intern(Site {
+            symbol,
+            file,
+            line: if file == 0 { 0 } else { line },
+        }))
+    }
+
+    fn new_path_depth(&self, parent: PathId) -> Result<u16, BuildError> {
+        let Some(above) = self.nodes.get(parent.index()) else {
+            return Err(BuildError::Unknown("call path"));
+        };
+        if above.depth >= self.limits.depth {
+            return Err(over(Limit::Depth, self.limits.depth));
+        }
+        if self.paths.len() >= self.limits.paths {
+            return Err(over(Limit::Paths, self.limits.paths));
+        }
+        Ok(above.depth + 1)
     }
 
     /// The path extending `parent` by an interned physical frame.
@@ -243,20 +282,12 @@ impl Builder {
                 "symbol"
             }));
         }
-        let Some(above) = self.nodes.get(parent.index()) else {
-            return Err(BuildError::Unknown("call path"));
-        };
-        if above.depth >= self.limits.depth {
-            return Err(over(Limit::Depth, self.limits.depth));
-        }
-        if self.paths.len() >= self.limits.paths {
-            return Err(over(Limit::Paths, self.limits.paths));
-        }
+        let depth = self.new_path_depth(parent)?;
         let id = PathId(u32::try_from(self.nodes.len()).expect("the path limit fits u32"));
         self.nodes.push(Node {
             parent,
             frame,
-            depth: above.depth + 1,
+            depth,
             outermost: false,
         });
         self.paths.insert(key, id);

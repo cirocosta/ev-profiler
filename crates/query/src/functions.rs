@@ -269,6 +269,29 @@ pub(crate) enum SiteIndex {
 }
 
 impl SiteIndex {
+    fn new(profile: &Profile, costs: &Costs) -> Self {
+        // Active paths can vastly outnumber sites. When the selected set
+        // is narrow, avoid clearing the recording's entire site table.
+        if costs.path_count() >= profile.site_count().div_ceil(2) {
+            Self::Dense(vec![u32::MAX; profile.site_count()])
+        } else {
+            Self::Sparse(HashMap::with_capacity(costs.path_count()))
+        }
+    }
+
+    fn group(&mut self, frame: FrameId, register: impl FnOnce() -> u32) -> usize {
+        match self {
+            Self::Dense(ids) => {
+                let slot = &mut ids[frame.index()];
+                if *slot == u32::MAX {
+                    *slot = register();
+                }
+                *slot as usize
+            }
+            Self::Sparse(ids) => *ids.entry(frame).or_insert_with(register) as usize,
+        }
+    }
+
     pub(crate) fn cost(&self, profile: &Profile, costs: &Costs, groups: usize) -> Vec<Cost> {
         match self {
             Self::Dense(ids) => costs.by_path_group(groups, |path| {
@@ -286,27 +309,12 @@ pub(crate) fn site_index<'a>(
     costs: &Costs,
     mut group_for: impl FnMut(FrameSite<'a>) -> u32,
 ) -> SiteIndex {
-    // Active paths can vastly outnumber sites. Group each site once.
-    // When the selection is narrow, avoid clearing the recording's entire table.
-    if costs.path_count() >= profile.site_count().div_ceil(2) {
-        let mut ids = vec![u32::MAX; profile.site_count()];
-        for path in costs.active_paths() {
-            let frame = profile.frame_site(path).expect("not root");
-            let slot = &mut ids[frame.index()];
-            if *slot == u32::MAX {
-                *slot = group_for(profile.site(frame));
-            }
-        }
-        SiteIndex::Dense(ids)
-    } else {
-        let mut ids = HashMap::new();
-        for path in costs.active_paths() {
-            let frame = profile.frame_site(path).expect("not root");
-            ids.entry(frame)
-                .or_insert_with(|| group_for(profile.site(frame)));
-        }
-        SiteIndex::Sparse(ids)
+    let mut index = SiteIndex::new(profile, costs);
+    for path in costs.active_paths() {
+        let frame = profile.frame_site(path).expect("not root");
+        index.group(frame, || group_for(profile.site(frame)));
     }
+    index
 }
 
 fn groups_by_site<'a, K: Copy + std::hash::Hash + Eq>(
@@ -321,24 +329,76 @@ fn groups_by_site<'a, K: Copy + std::hash::Hash + Eq>(
     let mut names = Vec::new();
     let mut numbers = HashMap::new();
     let mut memberships = Vec::new();
-    let index = site_index(profile, costs, |site| {
-        let name = key(site);
-        let group = *numbers.entry(name).or_insert_with(|| {
-            names.push(name);
-            u32::try_from(names.len() - 1).expect("the site limit fits u32")
-        });
+    let broad = costs.path_count() >= profile.site_count().div_ceil(2);
+    // Observed file names are interned. A broad file query hashes each
+    // distinct observed file once; definition fallback still uses its
+    // full name, so identical paths from either source share a group.
+    let mut source_groups =
+        (broad && by == GroupBy::File).then(|| vec![u32::MAX; profile.source_file_count()]);
+    let mut register = |site: FrameSite<'a>| {
+        let mut intern = || {
+            let name = key(site);
+            *numbers.entry(name).or_insert_with(|| {
+                names.push(name);
+                u32::try_from(names.len() - 1).expect("the site limit fits u32")
+            })
+        };
+        let group = if let (Some(file), Some(groups)) = (site.source_file, &mut source_groups) {
+            let slot = &mut groups[file.index()];
+            if *slot == u32::MAX {
+                *slot = intern();
+            }
+            *slot
+        } else {
+            intern()
+        };
         memberships.push((group, site.symbol));
         group
-    });
-    let grouped = index.cost(profile, costs, names.len());
-    // A logical function may have many sites in the same group.
-    memberships.sort_unstable();
-    memberships.dedup();
-    let mut functions = vec![0usize; names.len()];
-    for (group, _) in memberships {
-        functions[group as usize] += 1;
-    }
+    };
+    // Dense discovery is a sequential scan; the sparse case registers
+    // sites while walking the cost tree to avoid scanning it twice.
+    let grouped = if broad {
+        let index = site_index(profile, costs, &mut register);
+        index.cost(profile, costs, names.len())
+    } else {
+        let mut index = SiteIndex::new(profile, costs);
+        costs.by_growing_path_group(|path| {
+            let frame = profile.frame_site(path).expect("not root");
+            index.group(frame, || register(profile.site(frame)))
+        })
+    };
+    let functions = membership_counts(names.len(), profile.symbols().len(), memberships);
     ranked_groups(by, sort, limit, &names, &grouped, &functions, label)
+}
+
+/// A logical function may have many sites in a group. A compact bit
+/// table is cheap when there are few groups; otherwise sort the observed
+/// pairs without allocating a product of group and function counts.
+fn membership_counts(
+    groups: usize,
+    symbols: usize,
+    mut memberships: Vec<(u32, SymbolId)>,
+) -> Vec<usize> {
+    let mut functions = vec![0usize; groups];
+    if let Some(bits) = groups.checked_mul(symbols)
+        && bits.div_ceil(64) <= memberships.len().div_ceil(2)
+    {
+        let mut seen = vec![0u64; bits.div_ceil(64)];
+        for (group, symbol) in memberships {
+            let id = group as usize * symbols + symbol.index();
+            let bit = 1u64 << (id % 64);
+            let word = &mut seen[id / 64];
+            functions[group as usize] += usize::from(*word & bit == 0);
+            *word |= bit;
+        }
+    } else {
+        memberships.sort_unstable();
+        memberships.dedup();
+        for (group, _) in memberships {
+            functions[group as usize] += 1;
+        }
+    }
+    functions
 }
 
 fn ranked_groups<'a, K: Copy>(
