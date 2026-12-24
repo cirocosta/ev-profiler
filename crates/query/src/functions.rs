@@ -275,7 +275,7 @@ impl SiteIndex {
         if costs.path_count() >= profile.site_count().div_ceil(2) {
             Self::Dense(vec![u32::MAX; profile.site_count()])
         } else {
-            Self::Sparse(HashMap::with_capacity(costs.path_count()))
+            Self::Sparse(HashMap::new())
         }
     }
 

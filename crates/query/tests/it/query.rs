@@ -1653,4 +1653,36 @@ fn a_cut_logical_row_counts_omitted_children_once_across_sites() {
             }
         );
     }
+    let cut = |min_weight| {
+        tree(
+            &p,
+            &c,
+            Cut {
+                min_weight,
+                depth: 64,
+                limit: RowLimit::NONE,
+            },
+        )
+    };
+    let omitted = cut(8);
+    assert_eq!(omitted.rows.len(), 1);
+    assert_eq!(
+        omitted.rows[0].omitted,
+        Omitted {
+            count: 2,
+            weight: 10
+        }
+    );
+    // Each physical g child is below five, but their logical total is seven.
+    let shown = cut(5);
+    assert_eq!(shown.rows.len(), 2);
+    assert_eq!(shown.rows[1].function.name, "g");
+    assert_eq!(shown.rows[1].total, 7);
+    assert_eq!(
+        shown.rows[0].omitted,
+        Omitted {
+            count: 1,
+            weight: 3
+        }
+    );
 }
