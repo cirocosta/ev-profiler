@@ -14,13 +14,15 @@ mod hash;
 mod limits;
 mod path;
 mod profile;
+mod site;
 mod symbol;
 mod track;
 
 pub use builder::{Builder, TrackSpec};
 pub use error::BuildError;
 pub use limits::{Limit, Limits};
-pub use path::{Frame, PathId};
+pub use path::{Frame, LogicalPathId, PathId};
 pub use profile::Profile;
+pub use site::{FrameId, FrameSite};
 pub use symbol::{Symbol, SymbolId, SymbolOrigin, SymbolRef};
 pub use track::{Kind, LabelId, Mark, Sample, Span, Thread, ThreadCpu, Track, TrackId, Unit};

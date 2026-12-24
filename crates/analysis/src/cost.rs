@@ -509,6 +509,11 @@ impl Costs {
         self.children.len()
     }
 
+    /// Every non-root physical path with a cost, in an unspecified order.
+    pub fn active_paths(&self) -> impl ExactSizeIterator<Item = PathId> + '_ {
+        self.children.iter().copied()
+    }
+
     /// The paths where cost was observed directly.
     pub fn leaves(&self) -> impl Iterator<Item = PathId> + '_ {
         self.children
@@ -595,6 +600,14 @@ impl Costs {
         groups: usize,
         group_of: impl Fn(SymbolId) -> usize,
     ) -> Vec<Cost> {
+        self.by_path_group(groups, |path| {
+            group_of(profile.leaf(path).expect("not the root"))
+        })
+    }
+
+    /// Cumulative grouping by physical path, for sampled frame locations.
+    /// The lookup is called once for each non-root active path.
+    pub fn by_path_group(&self, groups: usize, group_of: impl Fn(PathId) -> usize) -> Vec<Cost> {
         let mut costs = vec![Cost::default(); groups];
         let mut active = vec![0u32; groups];
         // The root has no group. Retain each visited group on the stack
@@ -603,8 +616,7 @@ impl Costs {
         while let Some(&mut (path, ref mut next, group)) = walk.last_mut() {
             if let Some(&child) = self.children(path).get(*next) {
                 *next += 1;
-                let symbol = profile.leaf(child).expect("not the root");
-                let group = group_of(symbol);
+                let group = group_of(child);
                 let cost = self.paths[child.index()];
                 if active[group] == 0 {
                     costs[group].total += cost.total;

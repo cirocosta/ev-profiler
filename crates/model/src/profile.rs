@@ -1,7 +1,8 @@
 //! A finished recording. Nothing in it changes after the builder is done.
 
-use crate::path::{Frame, Node};
-use crate::{LabelId, PathId, Symbol, SymbolId, Track, TrackId};
+use crate::path::{Frame, LogicalPathId, Node};
+use crate::site::Sites;
+use crate::{FrameId, FrameSite, LabelId, PathId, Symbol, SymbolId, Track, TrackId};
 use std::ops::Range;
 
 #[derive(Debug)]
@@ -13,6 +14,8 @@ pub struct Profile {
     pub(crate) origin: i128,
     pub(crate) duration: u64,
     pub(crate) symbols: Vec<Symbol>,
+    pub(crate) sites: Option<Sites>,
+    pub(crate) logical: Option<Vec<LogicalPathId>>,
     pub(crate) labels: Vec<Box<str>>,
     pub(crate) nodes: Vec<Node>,
 }
@@ -101,9 +104,9 @@ impl Profile {
     #[inline]
     pub fn frame(&self, path: PathId) -> Option<Frame> {
         let node = &self.nodes[path.index()];
-        (path != PathId::ROOT).then_some(Frame {
+        (path != PathId::ROOT).then(|| Frame {
             parent: node.parent,
-            symbol: node.symbol,
+            symbol: self.logical_symbol(node.frame),
             depth: node.depth,
             outermost: node.outermost,
         })
@@ -118,7 +121,73 @@ impl Profile {
     /// The last frame of a path. The root has none.
     #[inline]
     pub fn leaf(&self, path: PathId) -> Option<SymbolId> {
-        (path != PathId::ROOT).then(|| self.nodes[path.index()].symbol)
+        (path != PathId::ROOT).then(|| self.logical_symbol(self.nodes[path.index()].frame))
+    }
+
+    #[inline]
+    fn logical_symbol(&self, frame: FrameId) -> SymbolId {
+        self.sites.as_ref().map_or(SymbolId(frame.0), |sites| {
+            sites.frames[frame.index()].symbol
+        })
+    }
+
+    pub fn has_sampled_sites(&self) -> bool {
+        self.sites.is_some()
+    }
+
+    /// The physical frame at the end of a path.
+    #[inline]
+    pub fn frame_site(&self, path: PathId) -> Option<FrameId> {
+        (path != PathId::ROOT).then(|| self.nodes[path.index()].frame)
+    }
+
+    /// Effective source location and logical symbol of a physical frame.
+    pub fn site(&self, frame: FrameId) -> FrameSite<'_> {
+        if let Some(sites) = &self.sites {
+            let site = sites.frames[frame.index()];
+            FrameSite {
+                symbol: site.symbol,
+                file: &sites.files[site.file as usize],
+                line: site.line,
+            }
+        } else {
+            let id = SymbolId(frame.0);
+            let symbol = self.symbol(id);
+            FrameSite {
+                symbol: id,
+                file: &symbol.file,
+                line: symbol.line,
+            }
+        }
+    }
+
+    /// Observed source location, or the definition when there is no
+    /// sampled-site table. The root has no location.
+    pub fn frame_location(&self, path: PathId) -> Option<(&str, u32)> {
+        let site = self.site(self.frame_site(path)?);
+        Some((site.file, site.line))
+    }
+
+    pub fn site_count(&self) -> usize {
+        self.sites
+            .as_ref()
+            .map_or(self.symbols.len(), |sites| sites.frames.len())
+    }
+
+    /// Whether any physical paths share the same logical function sequence.
+    pub fn has_logical_aliases(&self) -> bool {
+        self.logical.is_some()
+    }
+
+    /// Stable identity of the function sequence, independent of selected sites.
+    pub fn logical_path(&self, path: PathId) -> LogicalPathId {
+        self.logical
+            .as_ref()
+            .map_or(LogicalPathId(path.0), |ids| ids[path.index()])
+    }
+
+    pub fn logical_leaf(&self, path: LogicalPathId) -> Option<SymbolId> {
+        self.leaf(PathId(path.0))
     }
 
     /// How many frames a path has.

@@ -7,8 +7,8 @@ use crate::demangle::{candidate, demangle};
 use crate::error::{AtLine, Flaw};
 use crate::text::{count, file_name, lines};
 use evp_model::{
-    BuildError, Builder, Kind, Limits, PathId, Profile, SymbolId, SymbolOrigin, SymbolRef, TrackId,
-    TrackSpec, Unit,
+    BuildError, Builder, FrameId, Kind, Limits, PathId, Profile, SymbolId, SymbolOrigin, SymbolRef,
+    TrackId, TrackSpec, Unit,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -137,6 +137,38 @@ struct RustSymbols<'a> {
     reused: bool,
 }
 
+/// Experimental source-site cache. A high-cardinality recording that
+/// rarely repeats exact locations stops probing once the bounded cache fills.
+struct SiteCache<'a> {
+    ids: HashMap<SymbolRef<'a>, FrameId>,
+    hits: usize,
+    enabled: bool,
+}
+impl<'a> SiteCache<'a> {
+    fn new() -> Self {
+        Self {
+            ids: HashMap::new(),
+            hits: 0,
+            enabled: true,
+        }
+    }
+    fn get(&mut self, key: &SymbolRef<'a>) -> Option<FrameId> {
+        let id = self.ids.get(key).copied();
+        if id.is_some() {
+            self.hits += 1;
+        }
+        id
+    }
+    fn put(&mut self, key: SymbolRef<'a>, id: FrameId) {
+        if self.ids.len() < MAX_CACHED {
+            self.ids.insert(key, id);
+        } else if self.hits < MAX_CACHED / 16 {
+            self.enabled = false;
+            self.ids = HashMap::new();
+        }
+    }
+}
+
 impl<'a> Frame<'a> {
     fn intern(
         &self,
@@ -145,9 +177,8 @@ impl<'a> Frame<'a> {
         rust: &mut RustSymbols<'a>,
     ) -> Result<SymbolId, BuildError> {
         // cache raw Rust names without keeping a second formatted copy.
-        // a PC can change its source or inherit a different caller image.
-        let (file, line) = self.source.unwrap_or_default();
-        let raw = SymbolRef::new(self.symbol).module(image).file(file, line);
+        // Logical identity excludes sampled instruction/call-site location.
+        let raw = SymbolRef::new(self.symbol).module(image);
         let room = rust.ids.len() < MAX_CACHED;
         let cacheable = (room || rust.reused) && candidate(self.symbol);
         if cacheable && let Some(&id) = rust.ids.get(&raw) {
@@ -424,6 +455,7 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     let mut frames = Vec::new();
     let mut seen = Seen::new();
     let mut rust = RustSymbols::default();
+    let mut site_cache = SiteCache::new();
     // like folded stacks, reuse a common caller prefix. store the raw
     // frames so even Rust formatting is skipped on a hit. a changed
     // caller invalidates its whole suffix, including inherited images.
@@ -459,10 +491,28 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
                 continue;
             }
             chain.truncate(depth);
-            let symbol = frame
-                .intern(&mut builder, image, &mut rust)
-                .at(line_number)?;
-            path = builder.push(path, symbol).at(line_number)?;
+            let (file, line) = frame.source.unwrap_or_default();
+            if !file.is_empty() {
+                builder.sampled_sites();
+            }
+            let key = (!file.is_empty() && site_cache.enabled && !frame.uses_address())
+                .then(|| SymbolRef::new(frame.symbol).module(image).file(file, line));
+            if let Some(id) = key.as_ref().and_then(|key| site_cache.get(key)) {
+                path = builder.push_frame(path, id).at(line_number)?;
+            } else {
+                let symbol = frame
+                    .intern(&mut builder, image, &mut rust)
+                    .at(line_number)?;
+                if file.is_empty() {
+                    path = builder.push(path, symbol).at(line_number)?;
+                } else {
+                    let id = builder.frame_id(symbol, file, line).at(line_number)?;
+                    if let Some(key) = key {
+                        site_cache.put(key, id);
+                    }
+                    path = builder.push_frame(path, id).at(line_number)?;
+                }
+            }
             chain.push((frame, path));
         }
         // the idle threads share tid 0, one per CPU.
@@ -490,7 +540,7 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
         return Err(format!("no perf samples. Export with: {PERF_EXPORT}").into());
     }
     if sources {
-        builder.note("Perf source lines identify sampled instructions and call sites. One function can appear on several lines.");
+        builder.note("Perf source lines identify sampled instructions and call sites, not function definitions.");
     }
     if periods {
         builder.note("Each perf observation counts once. Event periods are ignored.");
@@ -587,15 +637,26 @@ mod tests {
         let first = frame.intern(&mut builder, "app", &mut rust).unwrap();
         assert_eq!(rust.ids.len(), 1);
         assert!(!rust.reused);
-        for line in 1..=u32::try_from(MAX_CACHED).unwrap() {
+        builder.sampled_sites();
+        let first_site = builder.frame_id(first, "a.rs", 1).unwrap();
+        for line in 2..=u32::try_from(MAX_CACHED).unwrap() {
             frame.source = Some(("a.rs", line));
-            assert_ne!(first, frame.intern(&mut builder, "app", &mut rust).unwrap());
+            assert_eq!(first, frame.intern(&mut builder, "app", &mut rust).unwrap());
+            assert_ne!(first_site, builder.frame_id(first, "a.rs", line).unwrap());
+        }
+        // Source sites no longer consume the logical-name cache.
+        assert_eq!(rust.ids.len(), 1);
+        let modules: Vec<_> = (0..MAX_CACHED).map(|n| format!("lib{n}")).collect();
+        for module in &modules {
+            assert_ne!(
+                first,
+                frame.intern(&mut builder, module, &mut rust).unwrap()
+            );
         }
         assert_eq!(rust.ids.len(), MAX_CACHED);
         frame.source = None;
         assert_eq!(first, frame.intern(&mut builder, "app", &mut rust).unwrap());
         assert_ne!(first, frame.intern(&mut builder, "lib", &mut rust).unwrap());
-        assert!(!rust.reused);
 
         let mut warm = RustSymbols::default();
         for _ in 0..2 {

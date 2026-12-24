@@ -537,10 +537,13 @@ task 7 2.5: cycles: 456 paint+0x3 (/bin/app)
             (1_000_000_000, vec!["0x7ffe", "paint"], 1),
         ]
     );
+    assert_eq!(p.symbols().len(), 3);
     let places = p
-        .symbols()
-        .iter()
-        .map(|s| (&*s.module, &*s.file, s.line))
+        .path_ids()
+        .map(|id| {
+            let site = p.site(p.frame_site(id).unwrap());
+            (&*p.symbol(site.symbol).module, site.file, site.line)
+        })
         .collect::<Vec<_>>();
     assert_eq!(
         places,
@@ -551,6 +554,7 @@ task 7 2.5: cycles: 456 paint+0x3 (/bin/app)
             ("app", "/tree with spaces/a.rs", 47),
         ]
     );
+    assert_eq!(p.leaf(t.samples()[0].path), p.leaf(t.samples()[1].path));
     assert!(p.notes().iter().any(|s| s.contains("sampled")));
 }
 
@@ -571,9 +575,12 @@ task 7 1.0: cycles:
     let [t] = p.tracks() else { panic!() };
     assert_eq!(rows(&p, t), [(0, vec!["caller", "mid::f(int)", "leaf"], 1)]);
     let places = p
-        .symbols()
-        .iter()
-        .map(|s| (&*s.name, &*s.module, &*s.file, s.line))
+        .path_ids()
+        .map(|id| {
+            let site = p.site(p.frame_site(id).unwrap());
+            let symbol = p.symbol(site.symbol);
+            (&*symbol.name, &*symbol.module, site.file, site.line)
+        })
         .collect::<Vec<_>>();
     assert_eq!(
         places,
@@ -645,9 +652,11 @@ task 7 2.0: cycles: 1 paint (app)
     let [t] = p.tracks() else { panic!() };
     assert_eq!(t.samples()[0].path, t.samples()[1].path);
     let places = p
-        .symbols()
-        .iter()
-        .map(|s| (&*s.name, &*s.file, s.line))
+        .path_ids()
+        .map(|id| {
+            let site = p.site(p.frame_site(id).unwrap());
+            (&*p.symbol(site.symbol).name, site.file, site.line)
+        })
         .collect::<Vec<_>>();
     assert_eq!(places, [("caller", "/src/paint.rs", 0), ("paint", "", 0)]);
 }
@@ -679,7 +688,11 @@ task 7 5.0: cycles: 1 _RNvCs1234_3foo3bar
         assert_eq!(path.len(), 2);
         let leaf = p.symbol(path[1]);
         assert_eq!(
-            (&*leaf.name, &*leaf.module, leaf.line),
+            (
+                &*leaf.name,
+                &*leaf.module,
+                p.frame_location(samples[i].path).unwrap().1
+            ),
             ("foo::bar", module, line)
         );
     }
@@ -700,8 +713,17 @@ fn perf_a_line_that_comes_again_reads_as_it_does_alone() {
     ];
     let sample = |i: usize| format!("task 7 {i}.0: cycles:\n{}\n", chains[i]);
     let places = |p: &Profile, sample: usize| -> Vec<Symbol> {
-        let frames = p.frames(p.tracks()[0].samples()[sample].path);
-        frames.iter().map(|&f| p.symbol(f).clone()).collect()
+        let path = p.tracks()[0].samples()[sample].path;
+        std::iter::successors(Some(path), |&path| Some(p.parent(path)))
+            .take_while(|&path| path != PathId::ROOT)
+            .map(|path| {
+                let site = p.site(p.frame_site(path).unwrap());
+                let mut symbol = p.symbol(site.symbol).clone();
+                symbol.file = site.file.into();
+                symbol.line = site.line;
+                symbol
+            })
+            .collect()
     };
     let together = read(
         "capture",
