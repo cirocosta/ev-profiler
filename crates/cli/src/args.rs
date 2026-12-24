@@ -413,7 +413,7 @@ Output:
   --cost KEY             diff, report of two files: compare the own cost of
                          each row, or its total with what it calls (own)
   --by KEY               top, diff, report of two files: group by function,
-                         module or file (function)
+                         module or file (function); top also takes line
   --min PERCENT          tree, callers: leave out rows below this share (1)
   --depth N              tree, callers, stacks: at most N levels (64, 8, 12)
   --function TEXT        callers: start at functions whose name contains TEXT
@@ -638,7 +638,12 @@ impl Args {
                     "function" => None,
                     "module" => Some(GroupBy::Module),
                     "file" => Some(GroupBy::File),
-                    _ => return usage(format!("--by takes function, module or file: {value}")),
+                    "line" => Some(GroupBy::Line),
+                    _ => {
+                        return usage(format!(
+                            "--by takes function, module, file or line: {value}"
+                        ));
+                    }
                 };
             }
             Opt::Alias => {
@@ -688,6 +693,9 @@ impl Args {
                 (_, 0) => format!("{} needs a file", command.name()),
                 (_, _) => format!("{} takes one file", command.name()),
             });
+        }
+        if self.by == Some(GroupBy::Line) && command != Command::Top {
+            return usage(evp_query::DiffError::LineGrouping.to_string());
         }
         if self.by == Some(GroupBy::File) && !self.aliases.is_empty() {
             return usage(evp_query::DiffError::FileAlias.to_string());
@@ -1091,7 +1099,7 @@ mod tests {
             ("top x --before-run 2", "top does not take --before-run"),
             (
                 "top x --by crate",
-                "--by takes function, module or file: crate",
+                "--by takes function, module, file or line: crate",
             ),
             ("tree x --by module", "tree does not take --by"),
             (

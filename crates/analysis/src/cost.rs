@@ -583,25 +583,40 @@ impl Costs {
     /// the stack holds. With one function per group this is
     /// [`Costs::function`].
     pub fn by_group(&self, profile: &Profile, group_of: &[u32], groups: usize) -> Vec<Cost> {
+        self.by_group_with(profile, groups, |symbol| group_of[symbol.index()] as usize)
+    }
+
+    /// The same cumulative grouping with a lookup supplied by the caller.
+    /// Only symbols with a cost are looked up, and each result must be below
+    /// `groups`. This permits a sparse index for narrow selections.
+    pub fn by_group_with(
+        &self,
+        profile: &Profile,
+        groups: usize,
+        group_of: impl Fn(SymbolId) -> usize,
+    ) -> Vec<Cost> {
         let mut costs = vec![Cost::default(); groups];
         let mut active = vec![0u32; groups];
-        let mut walk = vec![(PathId::ROOT, 0)];
-        while let Some((path, next)) = walk.pop() {
-            let group = |path| {
-                let symbol: SymbolId = profile.leaf(path).expect("not the root");
-                group_of[symbol.index()] as usize
-            };
-            if let Some(&child) = self.children(path).get(next) {
-                walk.push((path, next + 1));
-                let (group, cost) = (group(child), self.paths[child.index()]);
+        // The root has no group. Retain each visited group on the stack
+        // so a sparse lookup is not repeated on exit.
+        let mut walk = vec![(PathId::ROOT, 0, groups)];
+        while let Some(&mut (path, ref mut next, group)) = walk.last_mut() {
+            if let Some(&child) = self.children(path).get(*next) {
+                *next += 1;
+                let symbol = profile.leaf(child).expect("not the root");
+                let group = group_of(symbol);
+                let cost = self.paths[child.index()];
                 if active[group] == 0 {
                     costs[group].total += cost.total;
                 }
                 costs[group].own += cost.own;
                 active[group] += 1;
-                walk.push((child, 0));
-            } else if path != PathId::ROOT {
-                active[group(path)] -= 1;
+                walk.push((child, 0, group));
+            } else {
+                walk.pop();
+                if group != groups {
+                    active[group] -= 1;
+                }
             }
         }
         costs

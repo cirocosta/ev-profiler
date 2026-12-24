@@ -117,7 +117,7 @@ depends on the command:
 | Command | Members |
 | --- | --- |
 | `summary`, `top` | `recording`, `selection`, `functions` |
-| `top --by module`, `top --by file` | `recording`, `selection`, `groups` |
+| `top --by module`, `top --by file`, `top --by line` | `recording`, `selection`, `groups` |
 | `tree`, `callers`, `stacks` | `recording`, `selection`, and `tree`, `callers` or `stacks` |
 | `spans` | `recording`, `spans`. No selection is made |
 | `spans --during NAME` | `recording`, `selection`, `occurrences` |
@@ -195,7 +195,7 @@ has no such member.
 | Member | Holds |
 | --- | --- |
 | `functions` | `sort` (`own`, `total` or `name`); `count`, the functions that qualify: those with a cost of their own in `summary`, those with any cost in `top`; `rows`, each a function with `own` and `total` |
-| `groups` | `by` (`module` or `file`); `sort`; `count`, the groups with a cost; `rows`, each `name` (empty when not known), `functions` (how many of its functions have a cost), `own`, `total` |
+| `groups` | `by` (`module`, `file` or `line`); `sort`; `count`, the groups with a cost; `rows`, each `name` (empty when not known), `functions` (how many of its functions have a cost), `own`, `total`; line groups also include `line` (0 if unknown) |
 | `tree` | `min_weight`, the weight that `--min` stands for; `depth`, the levels allowed; `count`, the paths with a cost; `omitted`; `rows`, each a function with `depth` (0 is an outermost caller), `own`, `total`, `omitted` |
 | `callers` | `min_weight`; `depth`; `omitted`; `rows`, each a function with `depth` (0 is a starting function, 1 its caller), `weight`, `omitted` |
 | `stacks` | `count`, the call paths with a cost of their own; `rows`, each `own`, `frames` (functions, the leaf first) and `omitted` |

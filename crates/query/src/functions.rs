@@ -1,8 +1,8 @@
 //! Functions by cost, one by one and added up by module or file.
 
 use super::RowLimit;
-use evp_analysis::{Costs, Sort};
-use evp_model::{Profile, Symbol, SymbolOrigin};
+use evp_analysis::{Cost, Costs, Sort};
+use evp_model::{Profile, Symbol, SymbolId, SymbolOrigin};
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -102,19 +102,11 @@ pub fn functions<'a>(
 pub enum GroupBy {
     Module,
     File,
-}
-
-impl GroupBy {
-    pub(crate) fn key(self, symbol: &Symbol) -> &str {
-        match self {
-            Self::Module => &symbol.module,
-            Self::File => &symbol.file,
-        }
-    }
+    Line,
 }
 
 /// What `top --by` answers in place of functions: one row per module
-/// or per file.
+/// per file, or per source line.
 #[derive(Clone, Debug, Serialize)]
 pub struct Groups<'a> {
     pub by: GroupBy,
@@ -129,15 +121,17 @@ pub struct Groups<'a> {
 pub struct GroupRow<'a> {
     /// empty for functions whose module or file is not known.
     pub name: &'a str,
+    /// Present for source-line groups, zero for an unknown line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
     /// how many of its functions have a cost.
     pub functions: usize,
     pub own: u64,
     pub total: u64,
 }
 
-/// the functions of a selection added up by module or by
-/// file. A group's total counts a stack once, however many of the
-/// group's functions are on it.
+/// The functions of a selection added up by module, file or source line.
+/// A group's total counts a stack once, however many of its functions are on it.
 pub fn groups<'a>(
     profile: &'a Profile,
     costs: &Costs,
@@ -145,54 +139,165 @@ pub fn groups<'a>(
     sort: Sort,
     limit: RowLimit,
 ) -> Groups<'a> {
-    let mut names: Vec<&str> = Vec::new();
-    let mut numbers: HashMap<&str, u32> = HashMap::new();
+    match by {
+        GroupBy::Module => groups_by_key(
+            profile,
+            costs,
+            by,
+            sort,
+            limit,
+            |s| &*s.module,
+            |name| (name, None),
+        ),
+        GroupBy::File => groups_by_key(
+            profile,
+            costs,
+            by,
+            sort,
+            limit,
+            |s| &*s.file,
+            |name| (name, None),
+        ),
+        GroupBy::Line => groups_by_key(
+            profile,
+            costs,
+            by,
+            sort,
+            limit,
+            |s| (&*s.file, s.line),
+            |(name, line)| (name, Some(line)),
+        ),
+    }
+}
+
+fn groups_by_key<'a, K: Copy + std::hash::Hash + Eq>(
+    profile: &'a Profile,
+    costs: &Costs,
+    by: GroupBy,
+    sort: Sort,
+    limit: RowLimit,
+    key: impl Fn(&'a Symbol) -> K,
+    label: impl Fn(K) -> (&'a str, Option<u32>),
+) -> Groups<'a> {
+    let mut names = Vec::new();
+    let mut numbers = HashMap::new();
     let active = costs.functions();
     let mut group_for = |symbol: &'a Symbol| {
-        let name = by.key(symbol);
+        let name = key(symbol);
         *numbers.entry(name).or_insert_with(|| {
             names.push(name);
             u32::try_from(names.len() - 1).expect("the symbol limit fits u32")
         })
     };
-    // The cost tree visits only functions with a cost. On a narrow
-    // selection, avoid interning every name; on a broad one, the ordered
-    // symbol scan has better memory locality than the cost-ordered IDs.
-    let group_of = if active.len() >= profile.symbols().len().div_ceil(2) {
-        profile.symbols().iter().map(&mut group_for).collect()
-    } else {
-        let slots = active.iter().map(|id| id.index() + 1).max().unwrap_or(0);
-        let mut group_of = vec![0u32; slots];
+    // Use dense indexing over just the active ID range when compact, or
+    // sparse indexing for a selection spread across a much larger recording.
+    let (start, end) = active
+        .iter()
+        .map(|id| id.index())
+        .fold((usize::MAX, 0), |(start, end), id| {
+            (start.min(id), end.max(id + 1))
+        });
+    let start = start.min(end);
+    let span = end - start;
+    let (grouped, functions) = if active.len() >= profile.symbols().len().div_ceil(2) {
+        let group_of: Vec<_> = profile.symbols().iter().map(&mut group_for).collect();
+        group_costs(profile, costs, names.len(), |id| {
+            group_of[id.index()] as usize
+        })
+    } else if span <= active.len().saturating_mul(8) {
+        let mut group_of = vec![0u32; span];
         for &id in active {
-            group_of[id.index()] = group_for(profile.symbol(id));
+            group_of[id.index() - start] = group_for(profile.symbol(id));
         }
-        group_of
+        group_costs(profile, costs, names.len(), |id| {
+            group_of[id.index() - start] as usize
+        })
+    } else {
+        let group_of: HashMap<_, _> = active
+            .iter()
+            .map(|&id| (id, group_for(profile.symbol(id))))
+            .collect();
+        group_costs(profile, costs, names.len(), |id| group_of[&id] as usize)
     };
-    let grouped = costs.by_group(profile, &group_of, names.len());
-    let mut functions = vec![0usize; names.len()];
-    for function in active {
-        functions[group_of[function.index()] as usize] += 1;
-    }
-    let mut rows: Vec<_> = (0..names.len())
-        .filter(|&group| grouped[group].total != 0)
-        .map(|group| GroupRow {
-            name: names[group],
+    let count = grouped.iter().filter(|cost| cost.total != 0).count();
+    let take = limit.rows().min(count);
+    let present = || (0..names.len()).filter(|&group| grouped[group].total != 0);
+    let group_label = |group: usize| label(names[group]);
+    let row = |group: usize| {
+        let (name, line) = group_label(group);
+        GroupRow {
+            name,
+            line,
             functions: functions[group],
             own: grouped[group].own,
             total: grouped[group].total,
-        })
-        .collect();
-    match sort {
-        Sort::Own => rows.sort_unstable_by_key(|r| (Reverse(r.own), Reverse(r.total), r.name)),
-        Sort::Total => rows.sort_unstable_by_key(|r| (Reverse(r.total), Reverse(r.own), r.name)),
-        Sort::Name => rows.sort_unstable_by_key(|r| r.name),
-    }
-    let count = rows.len();
-    rows.truncate(limit.rows());
+        }
+    };
+    let rows = if take > count / 2 {
+        // A full or near-full answer sorts concrete rows directly, avoiding
+        // indirection through the cost and name tables on every comparison.
+        let mut rows = Vec::with_capacity(count);
+        rows.extend(present().map(row));
+        match sort {
+            Sort::Own => rank(&mut rows, take, |r| {
+                (Reverse(r.own), Reverse(r.total), r.name, r.line)
+            }),
+            Sort::Total => rank(&mut rows, take, |r| {
+                (Reverse(r.total), Reverse(r.own), r.name, r.line)
+            }),
+            Sort::Name => rank(&mut rows, take, |r| (r.name, r.line)),
+        }
+        rows
+    } else {
+        // A short answer ranks compact indices and constructs only the rows
+        // that will be returned.
+        let mut ids = Vec::with_capacity(count);
+        ids.extend(present());
+        match sort {
+            Sort::Own => rank(&mut ids, take, |&group| {
+                (
+                    Reverse(grouped[group].own),
+                    Reverse(grouped[group].total),
+                    group_label(group),
+                )
+            }),
+            Sort::Total => rank(&mut ids, take, |&group| {
+                (
+                    Reverse(grouped[group].total),
+                    Reverse(grouped[group].own),
+                    group_label(group),
+                )
+            }),
+            Sort::Name => rank(&mut ids, take, |&group| group_label(group)),
+        }
+        ids.into_iter().map(row).collect()
+    };
     Groups {
         by,
         sort,
         count,
         rows,
     }
+}
+
+fn group_costs(
+    profile: &Profile,
+    costs: &Costs,
+    count: usize,
+    group_of: impl Fn(SymbolId) -> usize,
+) -> (Vec<Cost>, Vec<usize>) {
+    let grouped = costs.by_group_with(profile, count, &group_of);
+    let mut functions = vec![0usize; count];
+    for &id in costs.functions() {
+        functions[group_of(id)] += 1;
+    }
+    (grouped, functions)
+}
+
+fn rank<T, K: Ord>(rows: &mut Vec<T>, take: usize, key: impl Fn(&T) -> K) {
+    if take < rows.len() {
+        rows.select_nth_unstable_by_key(take, &key);
+        rows.truncate(take);
+    }
+    rows.sort_unstable_by_key(key);
 }

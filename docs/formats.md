@@ -237,10 +237,12 @@ Note: The profile covers 2.028 s.
   `perf script -F +srcline`. Perf prints an indented `file:line` after
   the frame. The leaf identifies a sampled instruction and callers
   identify call sites, so a function has a row for each of its lines
-  that was observed, in every command, and no row has its whole cost.
+  that was observed in function listings and call trees, rather than a
+  single row with its whole cost.
   This is the one reader where the line is not where the function
   starts: perf prints source lines only when the export asks for them.
-  Use `top --by file` to combine rows by file. With source lines perf
+  Use `top --by file` to combine rows by file, or `top --by line` to
+  combine rows by observed file and line. With source lines perf
   writes an inlined frame without an image and `(inlined)` after its
   source line. `--no-inline` in the export keeps inlined code in the
   function that it was inlined into. Perf can print only
