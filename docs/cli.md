@@ -122,6 +122,18 @@ whether the draw requested another frame and the necessary render ends
 are present. Old traces may lack these optional fields; mixed or
 incomplete, contradictory or reordered dispatch tables are omitted with a reader note.
 
+For an opt-in multi-window EV UI capture, the same command reports each
+explicitly selected window separately, including a selected window with
+no observed draws. It does not aggregate coincident serials or infer
+feedback from rendering. Observed earlier other-window work is measured
+as the intersection of its recorded build→render-end hull with the
+receiving draw's target→dispatch interval. This is an upper-bound on
+observed captured work, not a measurement of causality, actual CPU
+occupancy or physical display frame rate. Nested/unknown timing and
+missing or overflowing capture data prevent attribution. Incomplete
+window feedback is unknown, not zero. The [JSON reference](json.md)
+defines the separate optional report.
+
 
 ## Query and output options
 

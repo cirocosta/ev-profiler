@@ -1,0 +1,31 @@
+{"traceEvents":[
+{"ph":"M","pid":1,"tid":1,"name":"process_name","args":{"name":"ev-ui"}},
+{"ph":"M","pid":1,"tid":1,"name":"thread_name","args":{"name":"UI thread"}}
+,{"ph":"M","pid":1,"tid":1,"name":"ev_ui.multi_window","args":{"version":1,"clock":"shared_monotonic","origin_ns":40000000,"incomplete":false,"windows":[{"window_id":1,"draws":2,"overflow":0,"evicted":0,"incomplete":false},{"window_id":2,"draws":2,"overflow":0,"evicted":0,"incomplete":false}]}}
+
+,{"ph":"i","s":"t","pid":1,"tid":1,"name":"ev_ui.multi_capture","ts":0}
+,{"ph":"M","pid":1,"tid":2,"name":"thread_name","args":{"name":"Display window 1"}}
+,{"ph":"M","pid":1,"tid":3,"name":"thread_name","args":{"name":"Display window 2"}}
+,{"ph":"i","s":"t","pid":1,"tid":1,"name":"ev_ui.multi_frame","ts":0.000,"args":{"window_id":1,"frame_seq":1,"kind":"Clock","target_ns":0,"interval_ns":8000000,"serial":1,"presented_ns":6000000,"skipped":false,"dropped":false,"repeats":false,"cause":null,"next":null,"input_ns":0,"annotations":{},"build_begin_ns":1000000,"render_end_ns":4000000}}
+,{"ph":"X","pid":1,"tid":1,"name":"frame","ts":1000.000,"dur":3000.000,"args":{"window_id":1}}
+,{"ph":"X","pid":1,"tid":1,"name":"build","ts":1000.000,"dur":500.000,"args":{"window_id":1}}
+,{"ph":"X","pid":1,"tid":1,"name":"render","ts":2000.000,"dur":2000.000,"args":{"window_id":1,"draw_calls":0,"instances":0,"index_bytes":0,"index_list_reused":false,"slot_bytes":0,"atlas_bytes":0}}
+,{"ph":"i","s":"t","pid":1,"tid":1,"name":"ev_ui.multi_frame","ts":5000.000,"args":{"window_id":2,"frame_seq":2,"kind":"Clock","target_ns":2000000,"interval_ns":8000000,"serial":1,"presented_ns":9000000,"skipped":false,"dropped":false,"repeats":false,"cause":null,"next":null,"input_ns":0,"annotations":{},"build_begin_ns":5000000,"render_end_ns":6000000}}
+,{"ph":"X","pid":1,"tid":1,"name":"frame","ts":5000.000,"dur":1000.000,"args":{"window_id":2}}
+,{"ph":"X","pid":1,"tid":1,"name":"build","ts":5000.000,"dur":250.000,"args":{"window_id":2}}
+,{"ph":"X","pid":1,"tid":1,"name":"render","ts":5500.000,"dur":500.000,"args":{"window_id":2,"draw_calls":0,"instances":0,"index_bytes":0,"index_list_reused":false,"slot_bytes":0,"atlas_bytes":0}}
+,{"ph":"i","s":"t","pid":1,"tid":1,"name":"ev_ui.multi_frame","ts":8000.000,"args":{"window_id":1,"frame_seq":3,"kind":"Clock","target_ns":8000000,"interval_ns":8000000,"serial":2,"presented_ns":14000000,"skipped":false,"dropped":false,"repeats":false,"cause":null,"next":null,"input_ns":0,"annotations":{},"build_begin_ns":8000000,"render_end_ns":9000000}}
+,{"ph":"X","pid":1,"tid":1,"name":"frame","ts":8000.000,"dur":1000.000,"args":{"window_id":1}}
+,{"ph":"X","pid":1,"tid":1,"name":"build","ts":8000.000,"dur":250.000,"args":{"window_id":1}}
+,{"ph":"X","pid":1,"tid":1,"name":"render","ts":8500.000,"dur":500.000,"args":{"window_id":1,"draw_calls":0,"instances":0,"index_bytes":0,"index_list_reused":false,"slot_bytes":0,"atlas_bytes":0}}
+,{"ph":"i","s":"t","pid":1,"tid":1,"name":"ev_ui.multi_frame","ts":13000.000,"args":{"window_id":2,"frame_seq":4,"kind":"Clock","target_ns":10000000,"interval_ns":8000000,"serial":2,"presented_ns":17000000,"skipped":false,"dropped":false,"repeats":false,"cause":null,"next":null,"input_ns":0,"annotations":{},"build_begin_ns":13000000,"render_end_ns":14000000}}
+,{"ph":"X","pid":1,"tid":1,"name":"frame","ts":13000.000,"dur":1000.000,"args":{"window_id":2}}
+,{"ph":"X","pid":1,"tid":1,"name":"build","ts":13000.000,"dur":250.000,"args":{"window_id":2}}
+,{"ph":"X","pid":1,"tid":1,"name":"render","ts":13500.000,"dur":500.000,"args":{"window_id":2,"draw_calls":0,"instances":0,"index_bytes":0,"index_list_reused":false,"slot_bytes":0,"atlas_bytes":0}}
+,{"ph":"i","s":"t","pid":1,"tid":2,"name":"presented","ts":6000.000,"args":{"window_id":1}}
+,{"ph":"X","pid":1,"tid":2,"name":"presentation interval","ts":6000.000,"dur":8000.000,"args":{"window_id":1}}
+,{"ph":"i","s":"t","pid":1,"tid":2,"name":"presented","ts":14000.000,"args":{"window_id":1}}
+,{"ph":"i","s":"t","pid":1,"tid":3,"name":"presented","ts":9000.000,"args":{"window_id":2}}
+,{"ph":"X","pid":1,"tid":3,"name":"presentation interval","ts":9000.000,"dur":8000.000,"args":{"window_id":2}}
+,{"ph":"i","s":"t","pid":1,"tid":3,"name":"presented","ts":17000.000,"args":{"window_id":2}}
+]}

@@ -8,6 +8,7 @@
 mod diff;
 mod functions;
 mod inert;
+mod multi_presentation;
 mod pick;
 mod presentation;
 mod recording;
@@ -20,6 +21,7 @@ mod tree;
 pub use diff::*;
 pub use functions::*;
 pub use inert::{REPLACEMENT, unsafe_to_print};
+pub use multi_presentation::*;
 pub use pick::*;
 pub use presentation::*;
 pub use recording::*;

@@ -19,6 +19,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
 use std::mem::take;
 
+mod multi;
 mod presentation;
 
 pub(crate) const FORMAT: &str = "chrome-trace";
@@ -409,6 +410,8 @@ struct Trace<'a> {
     why: Option<Cow<'static, str>>,
     stats: Stats,
     presentation: presentation::Table,
+    multi: multi::Table,
+    legacy_dispatch: bool,
 }
 
 impl<'a> Trace<'a> {
@@ -436,6 +439,8 @@ impl<'a> Trace<'a> {
             why: None,
             stats: Stats::default(),
             presentation: presentation::Table::default(),
+            multi: multi::Table::default(),
+            legacy_dispatch: false,
         }
     }
 
@@ -491,13 +496,20 @@ impl<'a> Trace<'a> {
     /// what an event is, by its phase and name. The first arm that
     /// matches decides.
     fn apply(&mut self, event: &Event<'a>) -> Result<(), Skip> {
-        let Field::Is(ph) = event.ph else {
-            return Err(Skip::Shape);
-        };
         let name = match &event.name {
             Field::Is(name) => &**name,
             _ => "",
         };
+        let Field::Is(ph) = event.ph else {
+            if multi::Table::relevant(name) {
+                self.multi.reject();
+            }
+            return Err(Skip::Shape);
+        };
+        if multi::Table::relevant(name) {
+            self.multi
+                .event(event, ph, name, self.builder.limits().records)?;
+        }
         match (ph, name) {
             ('M', "thread_name") => self.name_thread_or_process(event, true),
             ('M', "process_name") => self.name_thread_or_process(event, false),
@@ -507,17 +519,24 @@ impl<'a> Trace<'a> {
             ('P' | 'X' | 'I', "CpuProfile") => self.single_profile(event),
             ('X', _) => self.complete(event),
             ('B' | 'E', _) => self.edge(event, ph == 'B'),
-            ('i' | 'I', name) if name.ends_with(" dispatch") => match self.instant(event) {
-                Ok((thread, at)) => {
-                    self.presentation
-                        .dispatch(event, thread, at, self.builder.limits().records)?;
-                    Ok(())
+            ('i' | 'I', name) if name.ends_with(" dispatch") => {
+                self.legacy_dispatch = true;
+                match self.instant(event) {
+                    Ok((thread, at)) => {
+                        self.presentation.dispatch(
+                            event,
+                            thread,
+                            at,
+                            self.builder.limits().records,
+                        )?;
+                        Ok(())
+                    }
+                    Err(why) => {
+                        self.presentation.invalid();
+                        Err(why)
+                    }
                 }
-                Err(why) => {
-                    self.presentation.invalid();
-                    Err(why)
-                }
-            },
+            }
             ('i' | 'I' | 'R', _) => self.instant(event).map(|_| ()),
             // async, flow, counter and object events, and whatever else
             // there is. nothing more of them is read.
@@ -921,10 +940,18 @@ impl<'a> Trace<'a> {
         self.write_threads()?;
         self.write_profiles()?;
         let mut notes = self.notes(json);
+        let is_multi = self.multi.present();
+        let (multi, multi_note) = self.multi.finish(self.cut, self.legacy_dispatch);
+        notes.extend(multi_note);
         let (draws, note) = self.presentation.finish(self.cut);
         notes.extend(note);
         let mut builder = self.builder;
-        builder.presentation(draws)?;
+        if !is_multi {
+            builder.presentation(draws)?;
+        }
+        if let Some(multi) = multi {
+            builder.multi_presentation(multi)?;
+        }
         for note in &notes {
             builder.note(note.as_str());
         }

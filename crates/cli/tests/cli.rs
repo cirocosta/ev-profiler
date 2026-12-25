@@ -2138,3 +2138,204 @@ fn toolkit_presentation_matches_the_former_profiler_and_reports_typed_results() 
         "a whole-recording diagnostic cannot be filtered by a CPU range"
     );
 }
+
+/// An exact 2 ms observed overlap; serial 1 belongs independently to
+/// each selected window. Third window was selected but never drew.
+#[test]
+#[allow(clippy::too_many_lines)] // one end-to-end fixture with matched negative controls
+fn multi_window_feedback_is_separate_and_overlap_is_observed_not_inferred() {
+    use serde_json::{Value, json};
+    let row = |window: u64,
+               seq: u64,
+               dispatch: u64,
+               target: u64,
+               begin: u64,
+               end: u64,
+               presented: Option<u64>,
+               dropped: bool| {
+        json!({
+            "name":"ev_ui.multi_frame", "ph":"i", "s":"t", "pid":1, "tid":1, "ts":dispatch/1000,
+            "args":{"window_id":window,"frame_seq":seq,"kind":"Clock", "target_ns":target,
+                "interval_ns":8_000_000,"serial":1,"presented_ns":presented,"skipped":false,"dropped":dropped,
+                "repeats":false,"cause":"clock","next":null,"build_begin_ns":begin,"render_end_ns":end}
+        })
+    };
+    let mut doc = json!({"traceEvents":[
+        {"name":"ev_ui.multi_window","ph":"M","pid":1,"tid":1,"args":{"version":1,"clock":"shared_monotonic","origin_ns":42,"incomplete":false,"windows":[
+            {"window_id":10,"draws":1,"overflow":0,"evicted":0,"incomplete":false},
+            {"window_id":20,"draws":1,"overflow":0,"evicted":0,"incomplete":false},
+            {"window_id":30,"draws":0,"overflow":0,"evicted":0,"incomplete":false}]}},
+        {"name":"ev_ui.multi_capture","ph":"i","pid":1,"tid":1,"ts":0},
+        row(10,1,0,0,1_000_000,4_000_000,Some(6_000_000),false),
+        row(20,2,5_000_000,2_000_000,5_000_000,6_000_000,None,true),
+    ]});
+    let read = |doc: &Value| -> Value {
+        let run = run_with(&["presentation", "--json", "-"], doc.to_string().as_bytes());
+        assert_eq!((run.status, run.err.as_str()), (0, ""));
+        serde_json::from_str(&run.out).unwrap()
+    };
+    let original = read(&doc);
+    assert!(original["presentation"].is_null());
+    let windows = &original["multi_window_presentation"]["windows"];
+    assert_eq!(windows[0]["presentation"]["on_time"], 1);
+    assert_eq!(windows[1]["presentation"]["dropped"], 1);
+    assert_eq!(windows[1]["observed_overlap"]["sum_ns"], 2_000_000);
+    assert_eq!(windows[1]["observed_overlap"]["max_frame_seq"], 2);
+    assert_eq!(windows[0]["observed_overlap"]["sum_ns"], 0);
+    assert!(windows[2]["presentation"].is_null());
+    assert!(windows[2]["observed_overlap"].is_null());
+    let summary = run_with(&["summary", "--json", "-"], doc.to_string().as_bytes());
+    assert_eq!((summary.status, summary.err.as_str()), (0, ""));
+    let summary: Value = serde_json::from_str(&summary.out).unwrap();
+    assert_eq!(
+        summary["multi_window_presentation"],
+        original["multi_window_presentation"]
+    );
+    let bad = |doc: &Value| {
+        let result = read(doc);
+        assert!(result["multi_window_presentation"].is_null());
+        assert!(result["presentation"].is_null());
+        let run = run_with(&["presentation", "-"], doc.to_string().as_bytes());
+        assert!(
+            run.out
+                .contains("Skipped the multi-window presentation table")
+        );
+    };
+    // Mixed/unknown clocks, undeclared windows, count mismatch, missing
+    // metadata, duplicate sequence, half a work pair, mixed legacy.
+    for (index, key, value) in [
+        (0, "clock", json!("different")),
+        (2, "window_id", json!(99)),
+        (3, "frame_seq", json!(1)),
+        (3, "render_end_ns", Value::Null),
+        (3, "render_end_ns", json!(5_000_000)), // zero-duration hull
+        (3, "serial", Value::Null),             // dropped without a submission
+        (3, "skipped", json!(true)),            // skipped cannot also have a serial/drop
+        (3, "serial", json!(0)),
+    ] {
+        let mut malformed = doc.clone();
+        malformed["traceEvents"][index]["args"][key] = value;
+        bad(&malformed);
+    }
+    let mut malformed = doc.clone();
+    malformed["traceEvents"].as_array_mut().unwrap().remove(0);
+    bad(&malformed);
+    let mut malformed = doc.clone();
+    malformed["traceEvents"][0]["args"]["windows"][1]["draws"] = json!(2);
+    bad(&malformed);
+    let mut malformed = doc.clone();
+    let mut legacy = malformed["traceEvents"][2].clone();
+    legacy["name"] = json!("Clock dispatch");
+    malformed["traceEvents"]
+        .as_array_mut()
+        .unwrap()
+        .push(legacy);
+    bad(&malformed);
+    let mut duplicate = doc.clone();
+    duplicate["traceEvents"][0]["args"]["windows"][0]["draws"] = json!(2);
+    duplicate["traceEvents"][0]["args"]["windows"][1]["draws"] = json!(0);
+    duplicate["traceEvents"][3]["args"]["window_id"] = json!(10);
+    bad(&duplicate); // same serial within one window; cross-window collision is valid
+    let mut nested = doc.clone();
+    nested["traceEvents"][0]["args"]["incomplete"] = json!(true);
+    nested["traceEvents"][3]["ts"] = json!(3_000);
+    assert!(read(&nested)["multi_window_presentation"]["windows"][1]["observed_overlap"].is_null());
+    let mut immediate = doc.clone();
+    let args = &mut immediate["traceEvents"][3]["args"];
+    args["kind"] = json!("Immediate");
+    args["interval_ns"] = json!(0);
+    args["dropped"] = json!(false);
+    args["presented_ns"] = json!(7_000_000);
+    let result = read(&immediate);
+    let immediate = &result["multi_window_presentation"]["windows"][1];
+    assert_eq!(immediate["presentation"]["no_interval"], 1);
+    assert_eq!(immediate["presentation"]["on_time"], 0);
+    assert_eq!(immediate["observed_overlap"]["sum_ns"], 2_000_000);
+    // Skipped and missing are lawful distinct feedback states.
+    let mut skipped = doc.clone();
+    let args = &mut skipped["traceEvents"][3]["args"];
+    args["serial"] = Value::Null;
+    args["dropped"] = json!(false);
+    args["skipped"] = json!(true);
+    assert_eq!(
+        read(&skipped)["multi_window_presentation"]["windows"][1]["presentation"]["unsubmitted"],
+        1
+    );
+    // Missing work endpoints or incomplete/overflow metadata means no
+    // attribution. Per-window complete feedback remains independent.
+    let mut unknown = doc.clone();
+    unknown["traceEvents"][3]["args"]["build_begin_ns"] = Value::Null;
+    unknown["traceEvents"][3]["args"]["render_end_ns"] = Value::Null;
+    assert!(
+        read(&unknown)["multi_window_presentation"]["windows"][1]["observed_overlap"].is_null()
+    );
+    doc["traceEvents"][0]["args"]["windows"][0]["overflow"] = json!(1);
+    let over = read(&doc);
+    let windows = &over["multi_window_presentation"]["windows"];
+    assert!(windows[0]["presentation"].is_null());
+    assert_eq!(windows[1]["presentation"]["dropped"], 1);
+    assert!(windows[1]["observed_overlap"].is_null());
+    // Zero-limit/zero-draw capture remains explicit rather than an empty import.
+    let events = doc["traceEvents"].as_array_mut().unwrap();
+    events.truncate(2);
+    let metadata = &mut events[0]["args"];
+    metadata["origin_ns"] = json!(0);
+    metadata["windows"][0]["draws"] = json!(0);
+    metadata["windows"][1]["draws"] = json!(0);
+    assert_eq!(
+        read(&doc)["multi_window_presentation"]["windows"][0]["draws"],
+        0
+    );
+}
+
+/// Actual EV UI writer output, from deterministic scripted times. This
+/// tests the exact cross-repository contract, not native display cadence.
+/// Generated on EV UI 275f1feb + #73 writer candidate, by
+/// `selection_measure::tests::multi_trace_preserves_one_shared_origin_and_known_work_hull`
+/// with `EV_UI_MULTI_TRACE_FIXTURE` set. SHA256 9a21ce61eca6b005f27c2518ab9d9e541e54a9840becaf1be1bea16b9eff78d2.
+#[test]
+fn ev_ui_writer_multi_window_round_trip() {
+    let input = include_bytes!("fixtures/multi-presentation.json");
+    golden("multi-presentation.txt", &["presentation", "-"], input);
+    let ran = run_with(&["presentation", "--json", "-"], input);
+    assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+    let result: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+    assert!(result["presentation"].is_null());
+    assert_eq!(result["recording"]["tracks"].as_array().unwrap().len(), 3);
+    let multi = &result["multi_window_presentation"];
+    assert_eq!(multi["origin_ns"], 40_000_000);
+    let windows = &multi["windows"];
+    assert_eq!(windows[0]["presentation"]["on_time"], 2);
+    assert_eq!(windows[1]["presentation"]["on_time"], 2);
+    assert_eq!(windows[0]["observed_overlap"]["sum_ns"], 0);
+    assert_eq!(windows[1]["observed_overlap"]["sum_ns"], 2_000_000);
+    assert_eq!(windows[1]["observed_overlap"]["max_ns"], 2_000_000);
+    assert_eq!(windows[1]["observed_overlap"]["max_frame_seq"], 2);
+}
+
+/// Actual EV UI #73 writer on 275f1feb + candidate, generated by
+/// `selection_measure::tests::multi_immediate_without_refresh_still_records_observed_work`
+/// with `EV_UI_MULTI_ZERO_FIXTURE` set. SHA256 8bdc6e13d01252b78caef6c03455d214b9c32aeef4c8a5b37b03f6207764fdfe.
+#[test]
+fn ev_ui_writer_immediate_without_refresh_retains_work_and_feedback() {
+    let input = include_bytes!("fixtures/multi-presentation-immediate.json");
+    let ran = run_with(&["presentation", "--json", "-"], input);
+    assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+    let result: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+    assert!(result["presentation"].is_null());
+    assert_eq!(result["recording"]["notes"], serde_json::json!([]));
+    let windows = &result["multi_window_presentation"]["windows"];
+    for window in windows.as_array().unwrap() {
+        let p = &window["presentation"];
+        assert_eq!(p["no_interval"], 1);
+        assert_eq!(p["on_time"], 0);
+        assert_eq!(p["late"], 0);
+        assert_eq!(p["not_dispatched"], 0);
+        assert!(p["behind_target"].is_null());
+    }
+    assert_eq!(windows[0]["presentation"]["dropped"], 1);
+    assert_eq!(windows[1]["presentation"]["missing"], 1);
+    assert_eq!(windows[1]["presentation"]["unsubmitted"], 1);
+    assert_eq!(windows[1]["observed_overlap"]["sum_ns"], 2_000_000);
+    assert_eq!(windows[1]["observed_overlap"]["max_frame_seq"], 2);
+}

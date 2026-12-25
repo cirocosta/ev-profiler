@@ -90,8 +90,8 @@ Every result has integer `schema: 2` and string `command` (the default is `summa
 
 | Query | Payload |
 | --- | --- |
-| `summary`, `top` | `recording`, `selection`, `functions`; summary also includes optional `presentation` |
-| `presentation` | `recording`, `presentation` (null or whole-recording diagnostics), no selection |
+| `summary`, `top` | `recording`, `selection`, `functions`; summary also includes optional `presentation` or `multi_window_presentation` |
+| `presentation` | `recording`, `presentation` (null or whole-recording diagnostics), optional `multi_window_presentation`, no selection |
 | Grouped `top` | `recording`, `selection`, `groups` |
 | `tree`, `callers`, `stacks` | `recording`, `selection`, matching result member |
 | `spans` | `recording`, `spans`; no selection |
@@ -115,6 +115,30 @@ unsigned `span_ns` and `interval_ns`, nullable `serial`,
 `verdict` (a snake-case string, or `{"late":N}`), nullable signed
 `render_from_target_ns`, and the number of draws `between`.
 These are display feedback values, not selected CPU samples.
+
+Opt-in EV UI multi-window recordings use `multi_window_presentation` instead
+of the legacy single `presentation` object (omitted from summary, null from
+`presentation`). It contains integer `origin_ns` (the common source clock),
+boolean `incomplete` and `windows` (two to four explicitly selected windows,
+in selection order). Each window has `window_id`, `draws`, `overflow`,
+`evicted`, `incomplete`, nullable `presentation` using the same shape as
+above, and nullable `observed_overlap`. A selected window with no rows or
+incomplete/overflow/evicted feedback has unknown presentation, not zero.
+For multi-window draws a non-null next request is known true, while a
+null request is known false when a valid paired work hull proves the frame
+finished; otherwise it is unknown. A zero refresh interval cannot establish
+lateness, even when its observed work hull and display receipt are valid.
+
+`observed_overlap` contains `draws_with_overlap`, `sum_ns`, `max_ns`, and
+nullable `max_frame_seq` (global one-based frame identity; null if no
+positive overlap). For each receiving draw the query intersects its
+[target, dispatch) with earlier selected other-window [build, render-end)
+work hulls on the same UI thread. Only disjoint, chronologically complete
+hulls are counted; nested, missing or incomplete timing yields null. A
+zero means no overlap observed among the captured selected windows, not
+an absence of contention elsewhere. `sum_ns` sums overlaps across draws,
+not unique thread occupancy. It is an upper bound on *observed earlier
+work hulls*, not proof of CPU time, causality or physical FPS.
 
 ### Recording and track metadata
 
