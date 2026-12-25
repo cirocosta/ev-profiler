@@ -8,16 +8,26 @@ edition = "2024"
 publish = false
 
 [features]
-linux-preview = ["ev-ui/linux-preview"]
+linux-preview = ["ev-ui/linux-preview", "dep:libc", "dep:signal-hook"]
 
 [dependencies]
 evp-model = { path = "../crates/model" }
 evp-import = { path = "../crates/import" }
 evp-chart = { path = "../crates/chart" }
 evp-query = { path = "../crates/query" }
-ev-ui = { git = "https://github.com/cirocosta/ev-ui", rev = "275f1feb24c7c40c54740537aa018cd93b41e616" }
-ev-draw = { git = "https://github.com/cirocosta/ev-ui", rev = "275f1feb24c7c40c54740537aa018cd93b41e616" }
+ev-ui = { git = "https://github.com/cirocosta/ev-ui", rev = "fac537c0a5d074241fbaef2650e2bc61a5d00d36" }
+ev-draw = { git = "https://github.com/cirocosta/ev-ui", rev = "fac537c0a5d074241fbaef2650e2bc61a5d00d36" }
 rustc-hash = "2.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { version = "0.2", optional = true }
+signal-hook = { version = "0.3.18", default-features = false, optional = true }
+
+[[test]]
+name = "close_signals"
+path = "tests/close_signals.rs"
+harness = false
+required-features = ["linux-preview"]
 
 [profile.dev]
 debug = "line-tables-only"

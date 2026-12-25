@@ -1,5 +1,7 @@
 //! An optional native shell over the standalone profiler's shared model.
 mod canvas;
+#[cfg(all(target_os = "linux", feature = "linux-preview"))]
+mod close_signals;
 use canvas::{Canvas, Face, Fonts};
 use ev_ui::draw::geom::{Point, Rect};
 use ev_ui::host::{Button, Event, PointerKind, Scroll, ScrollPhase, ScrollUnit};
@@ -390,6 +392,8 @@ fn launch() -> Result<(), String> {
     if args.next().is_some() {
         return Err(USAGE.into());
     }
+    #[cfg(all(target_os = "linux", feature = "linux-preview"))]
+    let close = close_signals::install().map_err(|error| format!("close signal setup: {error}"))?;
     let profile = Arc::new(
         evp_import::open(Path::new(&file), &evp_import::Options::default())
             .map_err(|error| error.to_string())?,
@@ -408,10 +412,13 @@ fn launch() -> Result<(), String> {
     #[cfg(all(target_os = "linux", feature = "linux-preview"))]
     // SAFETY: this is the initial thread and owns the one SDL/X11 window.
     unsafe {
-        config.run(
-            move |cx| Viewer::new(profile, track, cx, proof),
-            Context::system_theme,
-        )
+        let app = move |cx: &Context| Viewer::new(profile, track, cx, proof);
+        if let Some((_registration, reader)) = close {
+            // The guard outlives SDL's event loop and its worker threads.
+            config.run_with_close_source(app, Context::system_theme, reader)
+        } else {
+            config.run(app, Context::system_theme)
+        }
     }
     #[cfg(not(any(
         target_os = "macos",
