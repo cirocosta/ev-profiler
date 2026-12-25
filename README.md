@@ -17,6 +17,8 @@ This reads a real CPU recording shipped with the repository. No recorder, elevat
 
 ## Learn more
 
+For an optional graphical flame explorer, see the [native viewer](viewer/README.md). The default CLI build has no graphical dependencies.
+
 - [First investigation: from a recording to a hot function](docs/getting-started.md)
 - [Command reference](docs/cli.md)
 - [Supported recording formats](docs/formats.md)

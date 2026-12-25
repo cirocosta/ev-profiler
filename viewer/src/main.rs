@@ -1,0 +1,507 @@
+//! An optional native shell over the standalone profiler's shared model.
+mod canvas;
+use canvas::{Canvas, Face, Fonts};
+use ev_ui::draw::geom::{Point, Rect};
+use ev_ui::host::{Button, Event, PointerKind, Scroll, ScrollPhase, ScrollUnit};
+use ev_ui::{App, Context, EventCx, Id, PaintCx, Role, Sizing, Style, Ui, WindowConfig};
+use evp_chart::{
+    axis::Axis,
+    flame::{Bar, Drawn},
+    latest::Latest,
+    scene::{Scenes, Scope, scenes},
+};
+use evp_model::{PathId, Profile, TrackId, Unit};
+use std::{borrow::Cow, path::Path, sync::Arc};
+const BAND: f32 = 22.0;
+const LABEL_LIMIT: usize = 1024;
+
+// The toolkit shapes the label's natural width before trimming it to fit.
+// Bound untrusted names before that work, preserving UTF-8 boundaries.
+fn bounded_label(name: &str) -> Cow<'_, str> {
+    if name.len() <= LABEL_LIMIT {
+        return Cow::Borrowed(name);
+    }
+    let mut label = String::with_capacity(LABEL_LIMIT);
+    label.push_str(&name[..name.floor_char_boundary(LABEL_LIMIT - 3)]);
+    label.push_str("...");
+    Cow::Owned(label)
+}
+
+fn bar_name(name: &str) -> &str {
+    // short() looks for delimiters over the entire input. Large names are
+    // instead passed straight to Canvas::fit, which clips before scanning.
+    if name.len() > LABEL_LIMIT {
+        name
+    } else {
+        evp_chart::flame::short(name)
+    }
+}
+
+fn unit_label(unit: Unit) -> &'static str {
+    match unit {
+        Unit::Time => "ns",
+        Unit::Samples => "samples",
+        Unit::Bytes => "bytes",
+        Unit::Count => "count",
+    }
+}
+const COLORS: [u32; 8] = [
+    0xe9c46a, 0xf4a261, 0xe76f51, 0x92c8b5, 0x90b4ea, 0xd6a9e0, 0xe4bc89, 0xa6c4e6,
+];
+#[derive(Default)]
+struct Depth {
+    row: usize,
+    fraction: f64,
+    cancelled: bool,
+}
+
+impl Depth {
+    // Accumulate logical rows, retaining fractional trackpad input until it
+    // advances a row. Clamp at the edges so reversing has no dead distance.
+    fn scroll(&mut self, s: &Scroll, rows: usize) -> bool {
+        match s.phase {
+            ScrollPhase::MayBegin => return false,
+            ScrollPhase::Began => {
+                self.cancelled = false;
+                self.fraction = 0.0;
+            }
+            ScrollPhase::None => self.cancelled = false,
+            ScrollPhase::Cancelled => {
+                self.cancelled = true;
+                self.fraction = 0.0;
+                return false;
+            }
+            ScrollPhase::MomentumBegan | ScrollPhase::Momentum | ScrollPhase::MomentumEnded
+                if self.cancelled =>
+            {
+                return false;
+            }
+            _ => {}
+        }
+        if !s.delta.1.is_finite() {
+            return false;
+        }
+        let unit = match s.unit {
+            ScrollUnit::Pixels => f64::from(BAND),
+            ScrollUnit::Lines => 1.0,
+        };
+        let old = self.row;
+        let max = rows.saturating_sub(1);
+        let delta = self.fraction - f64::from(s.delta.1) / unit;
+        let whole = delta.trunc();
+        self.row = self.row.saturating_add_signed(whole as isize).min(max);
+        self.fraction = delta - whole;
+        if (self.row == 0 && self.fraction < 0.0) || (self.row == max && self.fraction > 0.0) {
+            self.fraction = 0.0;
+        }
+        old != self.row
+    }
+}
+
+struct Viewer {
+    profile: Arc<Profile>,
+    wanted: TrackId,
+    latest: Option<Latest<Scenes>>,
+    error: Option<String>,
+    axis: Axis,
+    depth: Depth,
+    selection: Option<Bar>,
+    chart: Id,
+    drawn: Vec<Drawn>,
+    hits: Vec<(Rect, Bar)>,
+    fonts: Fonts,
+    proof: bool,
+    printed: bool,
+}
+impl Viewer {
+    fn new(profile: Arc<Profile>, track: TrackId, cx: &Context, proof: bool) -> Self {
+        let waker = cx.waker.clone();
+        let (latest, error) = match scenes(profile.clone(), Arc::new(move || waker.wake())) {
+            Ok(mut work) => {
+                work.ask(Scope::of([track]));
+                (Some(work), None)
+            }
+            Err(error) => (None, Some(error.to_string())),
+        };
+        Self {
+            profile,
+            wanted: track,
+            latest,
+            error,
+            axis: Axis::new(0..1),
+            depth: Depth::default(),
+            selection: None,
+            chart: Id::new("flame"),
+            drawn: Vec::new(),
+            hits: Vec::new(),
+            fonts: Fonts::new(cx.shaper.clone(), cx.atlas.clone()),
+            proof,
+            printed: false,
+        }
+    }
+    fn update(&mut self) -> bool {
+        let Some(work) = self.latest.as_mut() else {
+            return false;
+        };
+        match work.update() {
+            Some(Ok(())) => {
+                self.axis = Axis::new(0..work.current().flame.total());
+                self.depth = Depth::default();
+                self.selection = None;
+                self.hits.clear();
+                self.error = None;
+                true
+            }
+            Some(Err(error)) => {
+                self.error = Some(error.to_string());
+                true
+            }
+            None => false,
+        }
+    }
+    fn move_track(&mut self, right: bool) {
+        let next = if right {
+            self.wanted.index().saturating_add(1)
+        } else {
+            self.wanted.index().saturating_sub(1)
+        };
+        let Some(next) = self.profile.track_ids().nth(next) else {
+            return;
+        };
+        if next == self.wanted {
+            return;
+        }
+        self.wanted = next;
+        if let Some(work) = &mut self.latest {
+            work.replace(Scope::of([next]));
+        }
+    }
+    fn name(&self, path: PathId) -> &str {
+        self.profile
+            .frame(path)
+            .map_or("", |f| &self.profile.symbol(f.symbol).name)
+    }
+}
+impl App for Viewer {
+    fn build(&mut self, ui: &mut Ui) {
+        self.update();
+        let heading = ui.theme().heading;
+        let caption = ui.theme().caption;
+        let page = Style::column()
+            .grow()
+            .pad(12.0)
+            .gap(6.0)
+            .fill(ui.theme().background);
+        ui.container(Id::new("page"), &page, |ui| {
+            ui.label(
+                Id::new("title"),
+                "EV Profiler — Flame graph (weight, not time)",
+                &heading,
+                false,
+            );
+            ui.container(Id::new("tools"), &Style::row().gap(6.0), |ui| {
+                if ui.button(Id::new("prev"), "Previous track").clicked {
+                    self.move_track(false);
+                    ui.request_frame();
+                }
+                if ui.button(Id::new("next"), "Next track").clicked {
+                    self.move_track(true);
+                    ui.request_frame();
+                }
+                if ui.button(Id::new("fit"), "Fit").clicked {
+                    self.axis.show(self.axis.full().clone());
+                    self.depth = Depth::default();
+                    self.selection = None;
+                    ui.request_frame();
+                }
+                if let Some(work) = &self.latest {
+                    let scene = work.current();
+                    let shown = scene.scope.as_ref().and_then(|s| s.tracks.first()).copied();
+                    let unit = shown.map_or("", |t| unit_label(self.profile.track(t).unit()));
+                    let shown = shown.map_or(Cow::Borrowed("none"), |t| {
+                        bounded_label(self.profile.track(t).name())
+                    });
+                    let requested = bounded_label(self.profile.track(self.wanted).name());
+                    let status = format!(
+                        "Shown: {} | Requested: {} | {} {} | {}",
+                        shown,
+                        requested,
+                        scene.flame.total(),
+                        unit,
+                        if work.busy() { "Computing…" } else { "Ready" }
+                    );
+                    ui.label_truncated(Id::new("track"), &status, &caption);
+                }
+            });
+            let details = self.selection.map_or_else(
+                || Cow::Borrowed("Click a bar to zoom; scroll for depth"),
+                |bar| {
+                    let unit = self
+                        .latest
+                        .as_ref()
+                        .and_then(|w| w.current().scope.as_ref()?.tracks.first().copied())
+                        .map_or("", |t| unit_label(self.profile.track(t).unit()));
+                    Cow::Owned(format!(
+                        "{} {} | {}",
+                        bar.total,
+                        unit,
+                        bounded_label(self.name(bar.path))
+                    ))
+                },
+            );
+            ui.label_truncated(
+                Id::new("detail"),
+                self.error.as_deref().unwrap_or(&details),
+                &caption,
+            );
+            self.chart = ui
+                .reserve(Id::new("flame"), Role::Image, Sizing::GROW, Sizing::GROW)
+                .id();
+        });
+    }
+    fn wake(&mut self) -> bool {
+        self.update()
+    }
+    fn pre_input(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
+        if target != Some(self.chart) || self.latest.as_ref().is_some_and(Latest::busy) {
+            return;
+        }
+        match event {
+            Event::Pointer(p) if p.kind == PointerKind::Down && p.button == Some(Button::Left) => {
+                let at = Point::new(p.position.0, p.position.1);
+                if let Some((_, bar)) = self.hits.iter().find(|(r, _)| r.contains(at)) {
+                    self.selection = Some(*bar);
+                    self.axis.show(bar.span());
+                    cx.handled();
+                    cx.request_frame();
+                }
+            }
+            Event::Scroll(s) => {
+                let n = self.latest.as_ref().map_or(0, |w| w.current().flame.rows());
+                cx.handled();
+                if self.depth.scroll(s, n) {
+                    cx.request_frame();
+                }
+            }
+            _ => {}
+        }
+    }
+    fn paint(&mut self, cx: &mut PaintCx) {
+        self.hits.clear();
+        let Some(area) = cx.rect(self.chart) else {
+            return;
+        };
+        let Some(work) = &self.latest else {
+            return;
+        };
+        let scene = work.current();
+        if scene.flame.total() == 0 || area.w <= 0.0 || area.h <= 0.0 {
+            return;
+        }
+        let scale = cx.scale().0;
+        let width = (area.w * scale).round() as u32;
+        if width == 0 {
+            return;
+        }
+        let mut canvas = Canvas::new(cx, &mut self.fonts, area);
+        canvas.fill(area, 0x131820, 0.0);
+        let rows = (area.h / BAND).floor() as usize;
+        let end = self.depth.row.saturating_add(rows).min(scene.flame.rows());
+        for row in self.depth.row..end {
+            scene
+                .flame
+                .draw(row, self.axis.shown(), width, &mut self.drawn);
+            let y = area.y + (row - self.depth.row) as f32 * BAND;
+            for item in &self.drawn {
+                let left = item.left as f32 / scale;
+                let right = item.right as f32 / scale;
+                let rect = Rect::new(
+                    area.x + left,
+                    y,
+                    (right - left - 1.0 / scale).max(1.0 / scale),
+                    BAND - 1.0,
+                );
+                let Some(frame) = self.profile.frame(item.bar.path) else {
+                    continue;
+                };
+                let color = COLORS[frame.symbol.index() % COLORS.len()];
+                let edge = (self
+                    .selection
+                    .is_some_and(|selected| selected.path == item.bar.path))
+                .then_some((1.0, 0xffffff));
+                canvas.bar(rect, color, edge);
+                if rect.w >= 28.0 {
+                    let name = &self.profile.symbol(frame.symbol).name;
+                    canvas.fit(
+                        rect.x + 4.0,
+                        rect.y + 14.0,
+                        rect.w - 8.0,
+                        Face::Normal,
+                        0x101820,
+                        bar_name(name),
+                    );
+                }
+                self.hits.push((rect, item.bar));
+            }
+        }
+        if self.proof && !self.printed && !self.hits.is_empty() {
+            self.printed = true;
+            println!(
+                "VIEWER scene ready: total={} rows={} visible_bars={} scale={scale}",
+                scene.flame.total(),
+                scene.flame.rows(),
+                self.hits.len()
+            );
+        }
+    }
+}
+
+fn launch() -> Result<(), String> {
+    const USAGE: &str = "usage: ev-profiler-viewer FILE [--proof]";
+    let mut args = std::env::args_os().skip(1);
+    let file = args.next().ok_or(USAGE)?;
+    if file == "--help" || file == "-h" {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let proof = match args.next() {
+        None => false,
+        Some(arg) if arg == "--proof" => true,
+        Some(_) => return Err(USAGE.into()),
+    };
+    if args.next().is_some() {
+        return Err(USAGE.into());
+    }
+    let profile = Arc::new(
+        evp_import::open(Path::new(&file), &evp_import::Options::default())
+            .map_err(|error| error.to_string())?,
+    );
+    let track = evp_query::default_track(&profile, false).ok_or("recording has no tracks")?;
+    let mut config = WindowConfig::default();
+    config.options.title = "EV Profiler Viewer".into();
+    config.options.size = (1000.0, 720.0);
+    #[cfg(target_os = "macos")]
+    {
+        config.run(
+            move |cx| Viewer::new(profile, track, cx, proof),
+            Context::system_theme,
+        )
+    }
+    #[cfg(all(target_os = "linux", feature = "linux-preview"))]
+    // SAFETY: this is the initial thread and owns the one SDL/X11 window.
+    unsafe {
+        config.run(
+            move |cx| Viewer::new(profile, track, cx, proof),
+            Context::system_theme,
+        )
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        all(target_os = "linux", feature = "linux-preview")
+    )))]
+    {
+        let _ = (config, profile, track, proof);
+        Err("enable linux-preview on Linux".into())
+    }
+}
+fn main() {
+    if let Err(error) = launch() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn external_names_are_bounded_before_paint() {
+        assert!(matches!(bounded_label("crate::function"), Cow::Borrowed(_)));
+        assert_eq!(bar_name("crate::function"), "function");
+        let name = format!("{}調::tail", "a".repeat(LABEL_LIMIT - 4));
+        let label = bounded_label(&name);
+        assert!(label.len() <= LABEL_LIMIT);
+        assert!(label.ends_with("..."));
+        assert_eq!(
+            label.as_ref(),
+            format!("{}...", "a".repeat(LABEL_LIMIT - 4))
+        );
+        // A name with an enormous suffix isn't repeatedly traversed to find
+        // delimiters; the canvas will read only the bounded prefix.
+        let long = format!("crate::{}::tail", "調".repeat(22_000));
+        for _ in 0..1024 {
+            let bar = bar_name(&long);
+            assert_eq!(bar.as_ptr(), long.as_ptr());
+            assert_eq!(bar.len(), long.len());
+        }
+    }
+
+    #[test]
+    fn fractional_scroll_moves_only_after_a_full_row() {
+        let mut depth = Depth::default();
+        let wheel = |delta, unit, phase| Scroll::new((0.0, delta), unit).with_phase(phase);
+        use ScrollPhase::*;
+        use ScrollUnit::*;
+        assert!(!depth.scroll(&wheel(-11.0, Pixels, MayBegin), 4));
+        assert!(!depth.scroll(&wheel(-5.5, Pixels, Began), 4));
+        assert!(!depth.scroll(&wheel(-5.5, Pixels, Changed), 4));
+        assert!(!depth.scroll(&wheel(-5.5, Pixels, Ended), 4));
+        assert!(depth.scroll(&wheel(-5.5, Pixels, MomentumBegan), 4));
+        assert_eq!(depth.row, 1);
+        assert!(!depth.scroll(&wheel(-11.0, Pixels, Momentum), 4));
+        assert!(!depth.scroll(&wheel(-11.0, Pixels, Cancelled), 4));
+        assert!(!depth.scroll(&wheel(-22.0, Pixels, Momentum), 4));
+        assert!(!depth.scroll(&wheel(f32::NAN, Pixels, Began), 4));
+        assert!(!depth.scroll(&wheel(f32::INFINITY, Lines, None), 4));
+        assert!(!depth.scroll(&wheel(-0.5, Lines, None), 4));
+        assert!(depth.scroll(&wheel(-0.5, Lines, None), 4));
+        assert_eq!(depth.row, 2);
+        assert!(depth.scroll(&wheel(-f32::MAX, Lines, None), 4));
+        assert_eq!(depth.row, 3);
+        assert!(!depth.scroll(&wheel(-0.5, Lines, None), 4));
+        assert!(depth.scroll(&wheel(1.0, Lines, None), 4));
+        assert_eq!(depth.row, 2);
+        assert!(depth.scroll(&wheel(f32::MAX, Pixels, None), 4));
+        assert_eq!(depth.row, 0);
+        assert!(!depth.scroll(&wheel(0.75, Lines, None), 4));
+        assert!(depth.scroll(&wheel(-1.0, Lines, None), 4));
+        assert_eq!(depth.row, 1);
+    }
+
+    #[test]
+    fn fixture_uses_shared_import_and_scene_worker() {
+        let profile = Arc::new(
+            evp_import::decode(
+                "example.folded",
+                include_bytes!("../example.folded"),
+                &evp_import::Options::default(),
+            )
+            .unwrap(),
+        );
+        let track = evp_query::default_track(&profile, false).unwrap();
+        let (send, recv) = std::sync::mpsc::channel();
+        let mut worker = scenes(
+            profile,
+            Arc::new(move || {
+                let _ = send.send(());
+            }),
+        )
+        .unwrap();
+        worker.ask(Scope::of([track]));
+        recv.recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        assert!(matches!(worker.update(), Some(Ok(()))));
+        let scene = worker.current();
+        assert_eq!(scene.costs.total(), 108);
+        assert_eq!(scene.flame.total(), 108);
+        assert_eq!(scene.flame.rows(), 4);
+        let mut drawn = Vec::new();
+        let count: usize = (0..scene.flame.rows())
+            .map(|row| {
+                scene.flame.draw(row, &(0..108), 1000, &mut drawn);
+                drawn.len()
+            })
+            .sum();
+        assert_eq!(count, 6);
+    }
+}
