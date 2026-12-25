@@ -1,46 +1,16 @@
-# The JSON form
+# JSON contract (schema 2)
 
-With `--json` a command prints its answer as one JSON object and a line
-feed on standard output. Every command takes the option but `folded`,
-`report` and `help`. The object holds what the text form holds, exactly:
-integers where the text rounds, raw names where the text replaces
-characters, and members that the text has no room for, such as the file
-and line of a function. [cli.md](cli.md) describes the commands and
-their options, and [model.md](model.md) the tracks, samples, spans and
-costs that the members count. A failure prints no JSON: standard output
-stays empty, standard error gets one line of text, and the exit status
-is 1 or 2.
+Use `--json` for programmatic queries, including `formats`. Successful commands write one JSON object followed by a newline to stdout. `folded`, `report`, `record` and help are not JSON queries. Read/select/compare errors leave stdout empty and return a nonzero exit status with a diagnostic on stderr; see [exit codes](cli.md#exit-status-and-errors).
 
-## What a consumer can rely on
+## Compatibility and integer precision
 
-This is schema 2, and `schema` says so in every object. Schema 2
-separates observed perf frame sites from logical functions: function
-counts, function rows, tree paths, and caller chains no longer split
-at source lines. Physical stack rows retain their observed locations;
-file/line group function counts refer to distinct logical functions.
-The layout and meaning of other formats' answers are unchanged.
+Check `schema` before consuming an answer. Under schema 2 existing fields and meanings are preserved; additive fields may appear, so ignore unknown fields. Schema 2 separates a logical function from physical sampled source sites. Function counts, function rows, tree paths and caller chains aggregate logical identity; physical stacks preserve observed locations, and grouped file/line function counts refer to distinct logical functions. Schema 1 consumers must not assume identical identity semantics.
 
-- A member is not renamed or removed and does not change its meaning
-  under schema 2; such a change raises the number. Members may be added
-  to any object without a change of `schema`, so ignore the members that
-  you do not know.
-- Every number is an exact integer: nanoseconds for a time (members that
-  end in `_ns`, and weights of unit `time`), bytes for unit `bytes`,
-  counts for the rest. There is no floating point value; a share is for
-  the reader to compute. A weight is an unsigned 64-bit integer, so read
-  it with care where numbers are doubles. `origin_ns` is a 128-bit
-  integer and is written as a string.
-- Strings are raw. The names of tracks, functions, modules and files,
-  the labels and the notes are as the recording has them, control
-  characters included. Make them safe before you print them.
-- `null` means that a thing is not known or was not asked for. An
-  unknown `module` or `file` is the empty string and an unknown `line`
-  is 0.
+Times and weights are exact integers, never floating-point percentages. Time is in nanoseconds (`*_ns`, and weights in tracks of unit `time`); bytes or counts use their respective units. Weights can require the full unsigned 64-bit range. `origin_ns` is a signed 128-bit decimal integer represented as a string. Use an integer-capable parser rather than a double when exactness matters. Values of `null` indicate unknown or not requested, except that unknown function module/file strings are empty, and unknown line is zero. Names and messages contain the raw input strings, including control characters: escape or sanitize them before display.
 
-## A complete example
+## Read an example
 
-One of the two tracks is cut, at the line `...`. Nothing else is cut.
-The file is in `crates/import/tests/fixtures/pprof/`.
+This is the actual top-cost answer for a shipped Go mutex recording, with just one of the two tracks elided (`...` below is not JSON syntax).
 
 ```
 $ ev-profiler top mutex.pprof --limit 1 --json
@@ -112,112 +82,93 @@ $ ev-profiler top mutex.pprof --limit 1 --json
   }
 }
 ```
+The row describes a function's two costs relative to `selection.weight`, not to wall-clock duration. `count` says how many rows qualify; `rows` contains only the requested limit.
 
-## The envelope
+## Envelope
 
-Every object starts with `schema` (the integer 2) and `command` (the
-name of the command, `summary` when none was named). What follows
-depends on the command:
+Every result has integer `schema: 2` and string `command` (the default is `summary`). Remaining members depend on the command:
 
-| Command | Members |
+| Query | Payload |
 | --- | --- |
 | `summary`, `top` | `recording`, `selection`, `functions` |
-| `top --by module`, `top --by file`, `top --by line` | `recording`, `selection`, `groups` |
-| `tree`, `callers`, `stacks` | `recording`, `selection`, and `tree`, `callers` or `stacks` |
-| `spans` | `recording`, `spans`. No selection is made |
-| `spans --during NAME` | `recording`, `selection`, `occurrences` |
-| `diff` | `before`, `after`, each an object of `recording` and `selection`; then `diff` |
-| `formats` | `formats`, an array of the format names |
+| Grouped `top` | `recording`, `selection`, `groups` |
+| `tree`, `callers`, `stacks` | `recording`, `selection`, matching result member |
+| `spans` | `recording`, `spans`; no selection |
+| `spans --during` | `recording`, `selection`, `occurrences` |
+| `diff` | `before` and `after` (each `recording` and `selection`), `diff` |
+| `formats` | `formats` array of names |
 
-### `recording`
+### Recording and track metadata
 
-| Member | Type | Meaning |
+| `recording` field | Type | Interpretation |
 | --- | --- | --- |
-| `path` | string | the path as given; `-` for standard input |
-| `format` | string | the name of the format, as `ev-profiler formats` prints it |
-| `origin_ns` | string | the time on the clock of the file at which the recording clock is 0, as a decimal integer. `--anchor` takes times of that clock |
-| `duration_ns` | integer | the length of the recording clock; 0 when no track has a clock |
-| `functions` | integer | how many distinct functions the recording names |
-| `tracks` | array | one object for each track, in the order of the recording |
-| `preferred` | integer or null | the number of the track that the format prefers |
-| `notes` | array of strings | what the reader of the format has to say, such as what it skipped. The text form prints them in `summary` only |
+| `path`, `format` | String | Input as supplied (`-` for stdin), normalized format name |
+| `origin_ns` | String | Original-clock instant for normalized time zero |
+| `duration_ns` | Integer | Normalized-clock extent, zero for untimed data |
+| `functions` | Integer | Distinct logical function identities in recording (including span/mark names) |
+| `tracks` | Array | Tracks in recording order |
+| `preferred` | Integer/null | Format's preferred track number |
+| `notes` | String array | Reader observations and limitations |
 
-A track:
+Each `tracks` object:
 
-| Member | Type | Meaning |
+| Field | Type | Interpretation |
 | --- | --- | --- |
-| `number` | integer | from 1; what `--track` takes |
-| `name` | string | the name of the track |
-| `kind` | string | `points`, `intervals` or `aggregate` |
-| `unit` | string | `time`, `samples`, `bytes` or `count`: what `weight` counts |
-| `event` | string or null | what was measured, when the recording says so |
-| `process`, `pid`, `tid` | string, integer, integer, or null | the thread that the track is of |
-| `samples`, `marks` | integer | how many records and marks the whole track holds |
-| `weight` | integer | the sum of the weights of the whole track |
-| `extent_ns` | `[start, end]` or null | where its samples and marks lie on the recording clock; null without a clock |
-| `cpu` | object or null | CPU time that the recording reports for the thread: `raw_ns`, all that it reports; `attributed_ns`, the part that belongs to the samples of the track; `missing`, how many values it left out. [formats.md](formats.md) says which formats have it |
+| `number`, `name` | Integer, string | One-based track number and name |
+| `kind` | String | `points`, `intervals`, `aggregate` |
+| `unit` | String | `time`, `samples`, `bytes`, `count` |
+| `event` | String/null | Measurement type when known |
+| `process`, `pid`, `tid` | String/null, integer/null, integer/null | Recorded thread identity |
+| `samples`, `marks`, `weight` | Integer | Whole-track sample count, mark count and sum of weights |
+| `extent_ns` | `[start,end]`/null | Timed sample and mark extent, otherwise null |
+| `cpu` | Object/null | Reported thread CPU time (`raw_ns`, `attributed_ns`, `missing` number of absent values); not a cost |
 
-### `selection`
+### Selection
 
-| Member | Type | Meaning |
+| Field | Type | Interpretation |
 | --- | --- | --- |
-| `tracks` | array of integers | the numbers of the selected tracks |
-| `compatible` | array of integers | tracks that are not selected and have the same kind, unit and event |
-| `kind`, `unit`, `event` | as in a track | of the selected tracks |
-| `range` | `[start, end]` | the bounds of the selection in nanoseconds on the recording clock, `end` not included; on tracks without a clock, 0 and their weight |
-| `explicit` | boolean | whether `--range` was given |
-| `samples`, `marks`, `weight` | integer | what the selection holds, after the filter. `weight` is the whole of every share |
-| `filter` | object or null | with `--focus` or `--ignore`: the two texts as `focus` and `ignore` (each a string or null), and `samples` and `weight`, what the selection held before the filter |
-| `during` | object or null | with `--during`: the span and the choice among its occurrences |
-| `windows` | object or null | with `--during`: the windows of the selection and what they hold |
+| `tracks`, `compatible` | Integer arrays | Selected track numbers and unselected tracks with compatible kind/unit/event |
+| `kind`, `unit`, `event` | Same as track | Measurement being queried |
+| `range` | `[start,end]` integers | Half-open normalized time bounds, or `[0,weight]` for aggregate tracks |
+| `explicit` | Boolean | `--range` was supplied |
+| `samples`, `marks`, `weight` | Integer | Selected sample count, marks and denominator. Stack filters affect samples and weight, not marks. |
+| `filter` | Object/null | `focus`, `ignore` strings/null and pre-filter `samples`, `weight` |
+| `during` | Object/null | Span selection metadata below |
+| `windows` | Object/null | Time coverage metadata below |
 
-`during` holds `name`; `file` and `anchor_ns`, the path and the
-`[there, here]` of `--spans` and `--anchor`, or null; `tracks`, the
-numbers of the tracks whose occurrences were used, in `file` when there
-is one; `occurrences`, how many they hold; `chosen`, how many the choice
-kept; and the choice as given, each null when it was not: `numbers`,
-`longer_ns`, `label`, `slowest`.
+The `during` object has `name`, `file` (optional span-file path), `anchor_ns` (`[there,here]` or null), `tracks` (span-source track numbers), `occurrences` (available), `chosen` (selected), and choice options `numbers`, `longer_ns`, `label`, `slowest` (null when absent). Anchors are original-clock times, not offsets from normalized origin.
 
-`windows` holds `count`; `time_ns`, their length together; `sampled`,
-the windows that hold a sample; `empty`, those that hold none between
-the first and the last sample of the selected tracks; `unrecorded`,
-those that hold none before the first or after the last; `outside`, the
-chosen occurrences that do not reach into the selection and are not
-among `count`; `samples` and `weight`, what the tracks hold of the
-windows before the filter; and `ranges_ns`, every window as
-`[start, end]` in order. This is the text form's `Coverage` line.
+The `windows` object has:
 
-## The answers
-
-A function is the four members `name`, `module`, `file` and `line`. In a
-row they stand beside the costs, not in an object of their own. A
-function whose name is an address that no symbol was found for has a
-fifth, `address`: `"absolute"` for an address in memory, such as
-`0x1047c3f20`, and `"build_offset"` for an offset in a build, such as
-`+0x197be1 (build 3f2a9c1e)`. A function that its author named `0x42`
-has no such member.
-
-| Member | Holds |
+| Field | Meaning |
 | --- | --- |
-| `functions` | `sort` (`own`, `total` or `name`); `count`, the functions that qualify: those with a cost of their own in `summary`, those with any cost in `top`; `rows`, each a function with `own` and `total` |
-| `groups` | `by` (`module`, `file` or `line`); `sort`; `count`, the groups with a cost; `rows`, each `name` (empty when not known), `functions` (how many of its functions have a cost), `own`, `total`; line groups also include `line` (0 if unknown or the file is unknown) |
-| `tree` | `min_weight`, the weight that `--min` stands for; `depth`, the levels allowed; `count`, the paths with a cost; `omitted`; `rows`, each a function with `depth` (0 is an outermost caller), `own`, `total`, `omitted` |
-| `callers` | `min_weight`; `depth`; `omitted`; `rows`, each a function with `depth` (0 is a starting function, 1 its caller), `weight`, `omitted` |
-| `stacks` | `count`, the call paths with a cost of their own; `rows`, each `own`, `frames` (functions, the leaf first) and `omitted` |
-| `spans` | `names`, each `name`, `tracks`, `occurrences`, `time_ns`, `shortest_ns`, `longest_ns`; `total`, how many names there are |
-| `occurrences` | `rows`, each `number`, `track`, `range_ns` (`[start, end]` on the recording clock), `label` (string or null), `samples`, `weight`; `total`, how many chosen occurrences there are |
-| `diff` | `sort` (`share` or `weight`); `cost` (`own` or `total`); `aliases`, an array of `[OLD, NEW]`; optional `by` (`module` or `file`), optional `unknown` (costs without the grouping key), `changed`, the functions or groups whose cost changed in the measure of `sort`, and `unchanged`, the others; `raw_addresses` and `other_builds`, counts that are absent when zero (below); `rows`, each `name`, `module`, `before` and `after` (each `own` and `total`), `status` (`changed`, `new` or `gone`), and `address` (`absolute` or `build_offset`) when the name was made from an address |
+| `count`, `time_ns` | Window count and combined nonoverlapping length |
+| `sampled` | Windows containing samples |
+| `empty` | No samples, but inside selected tracks' first-to-last-sample extent |
+| `unrecorded` | No samples and outside that extent |
+| `outside` | Chosen span occurrences entirely outside the selected range, not included in count |
+| `samples`, `weight` | Counts and weight across windows before stack filtering |
+| `ranges_ns` | Ordered half-open `[start,end]` window pairs |
 
-The rows of `tree` and `callers` are in depth-first order: the parent of
-a row is the nearest row above it with a smaller `depth`. The selection
-itself, `(all)` in the text, is not a row of `tree`. A row of `callers`
-has in `weight` the own cost of the starting function that was observed
-under that chain. In `occurrences`, `samples` and `weight` are what the
-selected tracks hold of the occurrence, before the filter. In `diff`, a row
-has both costs of both sides whatever `--cost` says. The order of the
-rows, `changed` and `unchanged` refer to the cost named by `cost`.
-By default `diff` compares functions, omits `by` and `unknown`, and
-uses the module after `--alias` in `module`.
+## Result members
+
+A function row contains `name`, `module`, `file`, `line`, alongside its costs or depth. Address-derived functions also include `address`: `absolute` (e.g. an unknown memory address) or `build_offset` (file offset in a known build). A literal function named `0x42` does not have that field. Physical stack rows retain recorded source sites; logical query rows hold function definition identity.
+
+| Member | Fields and row layout |
+| --- | --- |
+| `functions` | `sort` (`own`/`total`/`name`), `count` eligible functions (own cost in summary, any cost in top), `rows`: function fields plus `own`, `total` |
+| `groups` | `by` (`module`/`file`/`line`), `sort`, `count`, `rows`: `name` (empty when unknown), distinct logical `functions`, `own`, `total`; line groups include `line` (zero if file or line unknown) |
+| `tree` | `min_weight`, `depth`, `count` paths with cost, `omitted`, `rows`: function fields plus `depth`, `own`, `total`, `omitted` |
+| `callers` | `min_weight`, `depth`, `omitted`, `rows`: function fields plus `depth`, `weight` (starting function own cost under this chain), `omitted` |
+| `stacks` | `count` paths with own cost, `rows`: `own`, `frames` (function objects leaf-first), `omitted` frame count |
+| `spans` | `total` eligible names, `names`: `name`, `tracks`, `occurrences`, `time_ns`, `shortest_ns`, `longest_ns` |
+| `occurrences` | `total` chosen occurrences, `rows`: `number`, `track`, `range_ns`, `label` string/null, `samples`, `weight` (pre-filter) |
+
+Tree and caller rows are depth-first, starting at depth zero; the nearest earlier row of smaller depth is a row's parent. Tree root `(all)` from text is not a JSON row. The cut is applied to the selected query, not the recording.
+
+### Comparison
+
+`diff` has `sort` (`share`/`weight`), `cost` (`own`/`total`), `aliases` pairs `[OLD,NEW]`, `changed`, `unchanged`, and `rows`. Each row has `name`, `module`, `before` and `after` cost objects (`own`, `total`), `status` (`changed`/`new`/`gone`), and optional `address`. Both cost types are always included, regardless of the chosen ranking. Rows and counts follow the selected cost and sorting measure; the module is the aliased module key. Default function comparisons omit `by` and `unknown`.
 
 ```
 $ ev-profiler diff mutex.pprof block.pprof --limit 1 --cost total --json
@@ -243,16 +194,7 @@ $ ev-profiler diff mutex.pprof block.pprof --limit 1 --cost total --json
         "status": "gone"
 ...
 ```
-
-With `--by`, `diff.by` identifies the grouping key. The row's `name` is
-the module after aliases or the recorded file path. An empty `name`
-means the key is unknown. The row's `module` is always empty. A stack
-contributes to each group's `total` once. Grouped comparisons omit
-`raw_addresses` and the row's `address`.
-
-If either selection has a frame without the key, `diff.unknown` gives
-the costs of that group even when its row is unchanged or beyond the
-limit. Both `before` and `after` hold `own` and `total`, as in a row.
+Grouped comparisons add `by` (`module`/`file`). The row name is the group key (empty if unknown), module is empty, and grouped comparisons omit address diagnostics. If either selection has a frame with unknown key, `unknown` contains `before` and `after` own/total costs including unchanged and omitted groups. These inclusive costs deduplicate matching stacks.
 
 ```
 $ ev-profiler diff mutex.pprof block.pprof --by file --limit 1 --json
@@ -279,46 +221,22 @@ $ ev-profiler diff mutex.pprof block.pprof --by file --limit 1 --json
         "status": "changed"
 ...
 ```
+For function comparisons, optional `raw_addresses` counts distinct absolute-address groups across selections, including unchanged and omitted groups (absent when zero). Their rows have `address: absolute`. An offset in a known build has `address: build_offset` and includes the offset and build ID in its name; it does not count toward `raw_addresses`. Optional `other_builds` counts such rows absent from the other side when that side has cost in a different build of the same module (absent when zero). Address similarity is not proof of identical code.
 
-## What was left out
+## Truncated results
 
-`--limit`, `--min` and `--depth` cut rows, and each answer says how much
-it cut. `--limit 0` asks for every row.
-
-| Answer | How to know what is missing |
+| Result | Omitted information |
 | --- | --- |
-| `functions`, `groups`, `stacks` | `count` is the number of rows there are; `rows` holds the first of them |
-| `spans`, `occurrences` | `total` is the number of rows there are |
-| `diff` | `changed` is the number of rows there are; `unchanged` functions or groups are never rows |
-| `tree`, `callers` | `omitted` in each row is `{"count", "weight"}`: its children that are not rows and the sum of their totals (in `callers`, of their weights). `omitted` beside `rows` is the same for the outermost level |
-| a row of `stacks` | `omitted` is an integer: the frames further out than `--depth` |
+| Functions/groups/stacks | `count` total eligible rows; return prefix in `rows` |
+| Spans/occurrences | `total` eligible rows |
+| Diff | `changed` possible changed rows; `unchanged` never emitted |
+| Tree/callers | `omitted` object `{count, weight}` for omitted children and their total costs (caller weight for callers); same object beside rows for outermost level |
+| Individual stack | `omitted` integer beyond selected depth |
 
-## Computing a share
+`--limit 0` removes the row count limit; tree/callers may still be cut by depth and minimum.
 
-A share is a cost over `selection.weight` of the same object: `own`,
-`total` or `weight` of a row, in the unit `selection.unit`. In the
-example above, `sync.(*Mutex).Unlock` has 38324111 of 38340110
-nanoseconds, which the text prints as `99.96%`. The text form rounds
-half up in integers, `(cost * 10000 + weight / 2) / weight` hundredths
-of a percent, and a reader that wants the same digits does the same.
-The `own` costs of all functions add up to `selection.weight`. Totals
-include callees, so they overlap and do not add up.
+## Compute shares without overflow
 
-For function comparisons of pprof, `perf script` and macOS `sample`
-recordings, `diff.raw_addresses` counts the distinct absolute
-address groups across the two selections, including unchanged and omitted
-groups. It is absent when zero. Rows for these groups have
-`"address": "absolute"`. A function literally named `0x42` has no such
-field. Two recordings can load the same code at different addresses, or
-different code at the same address. A row identified by a file offset
-and a build ID has `"address": "build_offset"`. The name includes both
-values. These rows do not contribute to `raw_addresses`.
-`diff.other_builds` counts the rows of this kind whose build the other
-selection has no cost in, while it has a cost in another build of the
-same module: they have no match there. It is absent when zero.
+Divide a cost by the corresponding `selection.weight`. The CLI computes hundredths of a percent half-up as `(cost * 10000 + weight / 2) / weight` using sufficiently wide arithmetic. Nonzero tiny values and values just below 100% have special display rules in text; JSON gives the inputs, not formatted percentages. Zero denominators have no share. All function own costs sum to selection weight; inclusive costs overlap and cannot be summed as a decomposition.
 
-In `diff` the two wholes are `before.selection.weight` (`B`) and
-`after.selection.weight` (`A`). For a row with costs `b` and `a`, the
-change is `a - b` and the change in share is `a/A - b/B`. Its sign is
-the sign of `a*B - b*A`, and its size is that number over `A*B`. The
-products can pass 64 bits. When `B` or `A` is 0 there is no share.
+For a diff with before weight `B`, after weight `A`, and row costs `b`, `a`, its weight change is `a-b` and share change is `a/A-b/B`. Use wide signed or arbitrary-precision arithmetic for products: sign is the sign of `a*B-b*A`, magnitude divided by `A*B`. The products can exceed 64 bits. Convert to percentage points for display. If either denominator is zero, share comparison is undefined.
