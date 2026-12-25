@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "ev-profiler-viewer"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+linux-preview = ["ev-ui/linux-preview"]
+
+[dependencies]
+evp-model = { path = "../crates/model" }
+evp-import = { path = "../crates/import" }
+evp-chart = { path = "../crates/chart" }
+evp-query = { path = "../crates/query" }
+ev-ui = { git = "https://github.com/cirocosta/ev-ui", rev = "c6fc09e96bc276b4bbf115c587ab77d3c4bb0b6b" }
+ev-draw = { git = "https://github.com/cirocosta/ev-ui", rev = "c6fc09e96bc276b4bbf115c587ab77d3c4bb0b6b" }
+rustc-hash = "2.1"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+debug = "line-tables-only"

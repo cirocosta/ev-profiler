@@ -1,0 +1,66 @@
+# Optional native profile viewer
+
+A first native frontend over the same profiler used by the CLI. The root
+workspace still builds and tests independently, without EV UI or platform
+windowing dependencies. This nested workspace has its own lockfile and pins
+EV UI to a tested Git revision.
+
+![Native flame viewer showing the bundled four-stack fixture](example.png)
+
+Screenshot captured in a private X11 window using the bundled synthetic fixture.
+
+## Run
+
+From the standalone profiler repository, on macOS:
+
+    cargo run --locked --manifest-path viewer/Cargo.toml --release -- viewer/example.folded
+
+On Linux with SDL2, X11/XWayland and OpenGL 4.3:
+
+    cargo run --locked --manifest-path viewer/Cargo.toml --release --features linux-preview -- viewer/example.folded
+
+The optional viewer opens a file supported by evp-import. For an Instruments
+bundle or a native recorder directory, give it the exported samples file.
+It begins on the CLI's default track. Previous/Next select another track,
+click a bar to zoom to its weight range and see its weight, unit and name,
+scroll to change stack depth, and Fit resets the view. Flame widths represent accumulated
+weight, not chronological duration. Labels and quads are emitted only for
+visible, pixel-wide bars. Scene analysis runs on the standalone latest-only
+worker; a host wake delivers the result rather than continuously polling.
+
+This is a deliberately small first slice, not full legacy Explorer parity.
+It does not yet have the time-order stack chart, the call-tree/function
+tables, range and span brushes, multi-track selection, or screenshot/report
+exports; use the headless CLI for equivalent query/report functionality
+where available. For toolkit frame pacing, use the toolkit's controlled recording example
+and the CLI's `presentation` command. This viewer does not replay the old
+inspector's private self-benchmark JSONL or implement live self-recording.
+
+## Verify
+
+The root CLI remains unchanged:
+
+    cargo build --locked
+    target/debug/ev-profiler summary viewer/example.folded
+
+Viewer tests:
+
+    cargo test --locked --manifest-path viewer/Cargo.toml --features linux-preview
+
+On macOS, omit the feature. For private Linux X11 smoke verification, install
+Xvfb, XTest, SDL2, software GL, and Python Pillow. The script assumes the
+bundled fonts, a 1280x900 private display at scale 1, and the debug viewer:
+
+    cargo build --locked --manifest-path viewer/Cargo.toml --features linux-preview
+    EVP_VIEWER_PRIVATE_X11=1 SDL_VIDEODRIVER=x11 LIBGL_ALWAYS_SOFTWARE=1 \
+      xvfb-run -a -s '-noreset -screen 0 1280x900x24' \
+      python3 viewer/tests/smoke_x11.py /tmp/ev-profiler-viewer-smoke
+
+The smoke uses actual XTest clicks and screen readback: it asserts the
+expected shared-model count and that zoom changes chart pixels, then Fit
+restores them. Never run it on a user's ordinary display. This is software
+OpenGL correctness evidence, not physical display timing or FPS.
+
+The paint-only bounded label cache was extracted from EV UI's former
+inspector; the importer, model, query engine, scene worker, and flame
+layout come from this repository, not a copied profiler.

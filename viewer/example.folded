@@ -1,0 +1,4 @@
+main;render;draw 72
+main;render;layout 18
+main;idle 10
+main;render;draw;upload 8
