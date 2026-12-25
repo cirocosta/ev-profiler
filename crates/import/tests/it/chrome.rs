@@ -1576,3 +1576,49 @@ fn contradictory_feedback_or_reversed_dispatch_order_cannot_make_a_verdict() {
     assert_eq!(p.draws(), []);
     assert!(p.notes().iter().any(|n| n.contains("reordered")));
 }
+
+#[test]
+fn multi_window_diagnostics_share_the_record_budget_and_reject_missing_anchor() {
+    let doc = r#"{"traceEvents":[
+        {"name":"ev_ui.multi_window","ph":"M","pid":1,"tid":1,"args":{"version":1,"clock":"shared_monotonic","origin_ns":1,"incomplete":false,"windows":[{"window_id":1,"draws":1,"overflow":0,"evicted":0,"incomplete":false},{"window_id":2,"draws":0,"overflow":0,"evicted":0,"incomplete":false}]}},
+        {"name":"ev_ui.multi_capture","ph":"i","pid":1,"tid":1,"ts":0},
+        {"name":"ev_ui.multi_frame","ph":"i","pid":1,"tid":1,"ts":0,"args":{"window_id":1,"frame_seq":1,"kind":"Clock","target_ns":0,"interval_ns":10,"serial":1,"presented_ns":null,"skipped":false,"dropped":false,"repeats":false,"cause":null,"next":null,"build_begin_ns":0,"render_end_ns":1}}
+    ]}"#;
+    let next = |document: &str| {
+        read(document)
+            .unwrap()
+            .multi_presentation()
+            .unwrap()
+            .windows[0]
+            .draws[0]
+            .next
+    };
+    assert_eq!(next(doc), Some(false)); // a paired work hull proves finish
+    assert_eq!(
+        next(&doc.replace(r#""next":null"#, r#""next":"request""#)),
+        Some(true)
+    );
+    let unknown = doc.replace(
+        r#""build_begin_ns":0,"render_end_ns":1"#,
+        r#""build_begin_ns":null,"render_end_ns":null"#,
+    );
+    assert_eq!(next(&unknown), None);
+    assert_eq!(
+        next(&unknown.replace(r#""next":null"#, r#""next":"request""#)),
+        Some(true)
+    );
+    // Anchor + frame marker + diagnostic row spend three records.
+    let limits = |records| Limits {
+        records,
+        ..Limits::default()
+    };
+    assert!(decode_as(Format::ChromeTrace, doc.as_bytes(), limits(3)).is_ok());
+    assert!(decode_as(Format::ChromeTrace, doc.as_bytes(), limits(2)).is_err());
+    let p = read(&doc.replace("ev_ui.multi_capture", "not an anchor")).unwrap();
+    assert!(p.multi_presentation().is_none());
+    assert!(
+        p.notes()
+            .iter()
+            .any(|n| n.contains("Skipped the multi-window presentation table"))
+    );
+}

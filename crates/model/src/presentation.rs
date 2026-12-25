@@ -33,3 +33,48 @@ impl Draw {
         Ok(())
     }
 }
+
+/// An explicitly selected, process-wide capture on one monotonic clock.
+/// The window table includes selected windows even when no draw ran.
+#[derive(Debug)]
+pub struct MultiPresentation {
+    pub origin_ns: u64,
+    pub incomplete: bool,
+    pub windows: Vec<WindowPresentation>,
+}
+
+#[derive(Debug)]
+pub struct WindowPresentation {
+    pub window_id: u64,
+    pub overflow: u64,
+    pub evicted: u64,
+    pub incomplete: bool,
+    pub draws: Vec<Draw>,
+    /// Parallel to draws. Unknown work has neither endpoint.
+    pub work: Vec<FrameWork>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct FrameWork {
+    pub sequence: u64,
+    pub build_begin: Option<i64>,
+}
+
+impl MultiPresentation {
+    pub(crate) fn shifted(&mut self, origin: u64) -> Result<(), crate::BuildError> {
+        for window in &mut self.windows {
+            for draw in &mut window.draws {
+                draw.shifted(origin)?;
+            }
+            for work in &mut window.work {
+                if let Some(begin) = work.build_begin {
+                    work.build_begin = Some(
+                        i64::try_from(i128::from(begin) - i128::from(origin))
+                            .map_err(|_| crate::BuildError::ClockOverflow)?,
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+}

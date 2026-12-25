@@ -291,6 +291,9 @@ impl<'a> Question<'a> {
         let presentation = summary
             .then(|| query::presentation(&self.loaded.profile))
             .flatten();
+        let multi_window_presentation = summary
+            .then(|| query::multi_window_presentation(&self.loaded.profile))
+            .flatten();
         if args.json {
             return json(&Single {
                 schema: SCHEMA,
@@ -299,6 +302,7 @@ impl<'a> Question<'a> {
                 selection: self.selected(),
                 answer,
                 presentation,
+                multi_window_presentation,
             });
         }
         let mut out = String::new();
@@ -307,6 +311,10 @@ impl<'a> Question<'a> {
         if let Some(presentation) = &presentation {
             out.push('\n');
             out.push_str(&query::presentation_text(presentation));
+        }
+        if let Some(multi) = &multi_window_presentation {
+            out.push('\n');
+            out.push_str(&query::multi_window_presentation_text(multi));
         }
         // what the import left out is said once, by `summary`.
         let notes = self.loaded.profile.notes();
@@ -354,6 +362,8 @@ struct Single<'a> {
     answer: Answer<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     presentation: Option<query::Presentation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    multi_window_presentation: Option<query::MultiWindowReport>,
 }
 
 /// The JSON form of `spans` without `--during`. It makes no selection,
@@ -513,20 +523,28 @@ fn presentation_reply(args: &Args, loaded: &Loaded) -> String {
         command: &'static str,
         recording: Recording<'a>,
         presentation: Option<query::Presentation>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        multi_window_presentation: Option<query::MultiWindowReport>,
     }
     let presentation = query::presentation(&loaded.profile);
+    let multi_window_presentation = query::multi_window_presentation(&loaded.profile);
     if args.json {
         return json(&Out {
             schema: SCHEMA,
             command: "presentation",
             recording: Recording::of(&loaded.profile, &loaded.path),
             presentation,
+            multi_window_presentation,
         });
     }
-    let mut out = presentation.as_ref().map_or_else(
-        || "No complete toolkit presentation table in this recording.\n".to_owned(),
-        query::presentation_text,
-    );
+    let mut out = if let Some(multi) = &multi_window_presentation {
+        query::multi_window_presentation_text(multi)
+    } else {
+        presentation.as_ref().map_or_else(
+            || "No complete toolkit presentation table in this recording.\n".to_owned(),
+            query::presentation_text,
+        )
+    };
     for note in loaded.profile.notes() {
         out.push_str("Note: ");
         out.push_str(&text::sanitize(note));

@@ -1,0 +1,31 @@
+{"traceEvents":[
+{"ph":"M","pid":1,"tid":1,"name":"process_name","args":{"name":"ev-ui"}},
+{"ph":"M","pid":1,"tid":1,"name":"thread_name","args":{"name":"UI thread"}}
+,{"ph":"M","pid":1,"tid":1,"name":"ev_ui.multi_window","args":{"version":1,"clock":"shared_monotonic","origin_ns":40000000,"incomplete":false,"windows":[{"window_id":1,"draws":2,"overflow":0,"evicted":0,"incomplete":false},{"window_id":2,"draws":3,"overflow":0,"evicted":0,"incomplete":false}]}}
+
+,{"ph":"i","s":"t","pid":1,"tid":1,"name":"ev_ui.multi_capture","ts":0}
+,{"ph":"M","pid":1,"tid":2,"name":"thread_name","args":{"name":"Display window 1"}}
+,{"ph":"M","pid":1,"tid":3,"name":"thread_name","args":{"name":"Display window 2"}}
+,{"ph":"i","s":"t","pid":1,"tid":1,"name":"ev_ui.multi_frame","ts":0.000,"args":{"window_id":1,"frame_seq":1,"kind":"Immediate","target_ns":0,"interval_ns":0,"serial":1,"presented_ns":3000000,"skipped":false,"dropped":false,"repeats":false,"cause":null,"next":null,"input_ns":0,"annotations":{},"build_begin_ns":0,"render_end_ns":2000000}}
+,{"ph":"X","pid":1,"tid":1,"name":"frame","ts":0.000,"dur":2000.000,"args":{"window_id":1}}
+,{"ph":"X","pid":1,"tid":1,"name":"build","ts":0.000,"dur":500.000,"args":{"window_id":1}}
+,{"ph":"X","pid":1,"tid":1,"name":"render","ts":1000.000,"dur":1000.000,"args":{"window_id":1,"draw_calls":0,"instances":0,"index_bytes":0,"index_list_reused":false,"slot_bytes":0,"atlas_bytes":0}}
+,{"ph":"i","s":"t","pid":1,"tid":1,"name":"ev_ui.multi_frame","ts":3000.000,"args":{"window_id":2,"frame_seq":2,"kind":"Immediate","target_ns":0,"interval_ns":0,"serial":1,"presented_ns":6000000,"skipped":false,"dropped":false,"repeats":false,"cause":null,"next":null,"input_ns":0,"annotations":{},"build_begin_ns":3000000,"render_end_ns":5000000}}
+,{"ph":"X","pid":1,"tid":1,"name":"frame","ts":3000.000,"dur":2000.000,"args":{"window_id":2}}
+,{"ph":"X","pid":1,"tid":1,"name":"build","ts":3000.000,"dur":500.000,"args":{"window_id":2}}
+,{"ph":"X","pid":1,"tid":1,"name":"render","ts":4000.000,"dur":1000.000,"args":{"window_id":2,"draw_calls":0,"instances":0,"index_bytes":0,"index_list_reused":false,"slot_bytes":0,"atlas_bytes":0}}
+,{"ph":"i","s":"t","pid":1,"tid":1,"name":"ev_ui.multi_frame","ts":6000.000,"args":{"window_id":1,"frame_seq":3,"kind":"Immediate","target_ns":6000000,"interval_ns":0,"serial":2,"presented_ns":null,"skipped":false,"dropped":true,"repeats":false,"cause":null,"next":null,"input_ns":0,"annotations":{},"build_begin_ns":6000000,"render_end_ns":8000000}}
+,{"ph":"X","pid":1,"tid":1,"name":"frame","ts":6000.000,"dur":2000.000,"args":{"window_id":1}}
+,{"ph":"X","pid":1,"tid":1,"name":"build","ts":6000.000,"dur":500.000,"args":{"window_id":1}}
+,{"ph":"X","pid":1,"tid":1,"name":"render","ts":7000.000,"dur":1000.000,"args":{"window_id":1,"draw_calls":0,"instances":0,"index_bytes":0,"index_list_reused":false,"slot_bytes":0,"atlas_bytes":0}}
+,{"ph":"i","s":"t","pid":1,"tid":1,"name":"ev_ui.multi_frame","ts":9000.000,"args":{"window_id":2,"frame_seq":4,"kind":"Immediate","target_ns":9000000,"interval_ns":0,"serial":null,"presented_ns":null,"skipped":true,"dropped":false,"repeats":false,"cause":null,"next":null,"input_ns":0,"annotations":{},"build_begin_ns":9000000,"render_end_ns":11000000}}
+,{"ph":"X","pid":1,"tid":1,"name":"frame","ts":9000.000,"dur":2000.000,"args":{"window_id":2}}
+,{"ph":"X","pid":1,"tid":1,"name":"build","ts":9000.000,"dur":500.000,"args":{"window_id":2}}
+,{"ph":"X","pid":1,"tid":1,"name":"render","ts":10000.000,"dur":1000.000,"args":{"window_id":2,"draw_calls":0,"instances":0,"index_bytes":0,"index_list_reused":false,"slot_bytes":0,"atlas_bytes":0}}
+,{"ph":"i","s":"t","pid":1,"tid":1,"name":"ev_ui.multi_frame","ts":12000.000,"args":{"window_id":2,"frame_seq":5,"kind":"Immediate","target_ns":12000000,"interval_ns":0,"serial":2,"presented_ns":null,"skipped":false,"dropped":false,"repeats":false,"cause":null,"next":null,"input_ns":0,"annotations":{},"build_begin_ns":12000000,"render_end_ns":14000000}}
+,{"ph":"X","pid":1,"tid":1,"name":"frame","ts":12000.000,"dur":2000.000,"args":{"window_id":2}}
+,{"ph":"X","pid":1,"tid":1,"name":"build","ts":12000.000,"dur":500.000,"args":{"window_id":2}}
+,{"ph":"X","pid":1,"tid":1,"name":"render","ts":13000.000,"dur":1000.000,"args":{"window_id":2,"draw_calls":0,"instances":0,"index_bytes":0,"index_list_reused":false,"slot_bytes":0,"atlas_bytes":0}}
+,{"ph":"i","s":"t","pid":1,"tid":2,"name":"presented","ts":3000.000,"args":{"window_id":1}}
+,{"ph":"i","s":"t","pid":1,"tid":3,"name":"presented","ts":6000.000,"args":{"window_id":2}}
+]}

@@ -233,7 +233,10 @@ fn distribution(draws: &[Draw], from: impl Fn(&Draw) -> i64) -> Option<Distribut
 /// The complete toolkit presentation table, never filtered by CPU track
 /// selection or a sample range (those do not delimit host feedback).
 pub fn presentation(profile: &Profile) -> Option<Presentation> {
-    let draws = profile.draws();
+    presentation_rows(profile.draws())
+}
+
+pub(crate) fn presentation_rows(draws: &[Draw]) -> Option<Presentation> {
     if draws.is_empty() {
         return None;
     }

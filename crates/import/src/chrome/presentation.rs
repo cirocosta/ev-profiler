@@ -29,9 +29,71 @@ fn nullable<T>(
     }
 }
 
+fn cause_present(args: &mut Json<'_>, multi: bool) -> Option<bool> {
+    if multi {
+        Some(
+            nullable(args, |a| Some(!a.string().ok()?.is_empty()))
+                .ok()?
+                .unwrap_or(false),
+        )
+    } else {
+        let present = args.peek().ok()? != ValueKind::Null;
+        args.skip().ok()?;
+        Some(present)
+    }
+}
+
 /// The writer's required fields are strict integers and booleans. An older
 /// writer need not supply repeats/cause/next; a complete row can lack feedback.
-fn row(event: &Event<'_>, dispatch: u64) -> Option<Draw> {
+pub(super) struct Parsed {
+    pub draw: Draw,
+    pub window: u64,
+    pub sequence: u64,
+    pub build_begin: Option<i64>,
+}
+
+#[derive(Default)]
+struct MultiFields {
+    window: u64,
+    sequence: u64,
+    build_begin: Option<i64>,
+    render_end: Option<i64>,
+}
+
+impl MultiFields {
+    fn read(&mut self, key: &str, args: &mut Json<'_>) -> Option<u16> {
+        Some(match key {
+            "window_id" => {
+                self.window = number(args)?;
+                512
+            }
+            "frame_seq" => {
+                self.sequence = number(args)?;
+                1024
+            }
+            "build_begin_ns" => {
+                self.build_begin = nullable(args, number).ok()?;
+                2048
+            }
+            "render_end_ns" => {
+                self.render_end = nullable(args, number).ok()?;
+                4096
+            }
+            "kind" => {
+                if !matches!(&*args.string().ok()?, "Clock" | "Immediate" | "Resize") {
+                    return None;
+                }
+                8192
+            }
+            _ => {
+                args.skip().ok()?;
+                0
+            }
+        })
+    }
+}
+
+pub(super) fn row(event: &Event<'_>, dispatch: u64, multi: bool) -> Option<Parsed> {
     let mut args = event.args.clone()?;
     if args.peek().ok()? != ValueKind::Object {
         return None;
@@ -47,6 +109,7 @@ fn row(event: &Event<'_>, dispatch: u64) -> Option<Draw> {
     let mut cause = false;
     let mut next = false;
     let mut seen = 0_u16;
+    let mut fields = MultiFields::default();
     while let Some(key) = args.key().ok()? {
         let bit = match &*key {
             "target_ns" => {
@@ -78,15 +141,14 @@ fn row(event: &Event<'_>, dispatch: u64) -> Option<Draw> {
                 64
             }
             "cause" => {
-                cause = args.peek().ok()? != ValueKind::Null;
-                args.skip().ok()?;
+                cause = cause_present(&mut args, multi)?;
                 128
             }
             "next" => {
-                next = args.peek().ok()? != ValueKind::Null;
-                args.skip().ok()?;
+                next = cause_present(&mut args, multi)?;
                 256
             }
+            _ if multi => fields.read(&key, &mut args)?,
             _ => {
                 args.skip().ok()?;
                 0
@@ -99,17 +161,35 @@ fn row(event: &Event<'_>, dispatch: u64) -> Option<Draw> {
         }
         seen |= bit;
     }
-    Some(Draw {
-        dispatch: i64::try_from(dispatch).ok()?,
-        target: target?,
-        interval: interval?,
-        serial,
-        presented,
-        render_end: None,
-        skipped: skipped?,
-        repeats,
-        dropped: dropped?,
-        next: cause.then_some(next),
+    if multi
+        && (seen & 0x3fff != 0x3fff || fields.build_begin.is_some() != fields.render_end.is_some())
+    {
+        return None;
+    }
+    Some(Parsed {
+        window: fields.window,
+        sequence: fields.sequence,
+        build_begin: fields.build_begin,
+        draw: Draw {
+            dispatch: i64::try_from(dispatch).ok()?,
+            target: target?,
+            interval: interval?,
+            serial,
+            presented,
+            render_end: fields.render_end,
+            skipped: skipped?,
+            repeats,
+            dropped: dropped?,
+            // Multi markers explicitly carry a nullable next request. A
+            // non-null request is known true even without a cause. A valid
+            // work hull proves frame_finished ran, so null then means false;
+            // without a hull null may instead mean the finish was missing.
+            next: if multi {
+                (next || fields.build_begin.is_some()).then_some(next)
+            } else {
+                cause.then_some(next)
+            },
+        },
     })
 }
 
@@ -128,7 +208,10 @@ impl Table {
         max_rows: usize,
     ) -> Result<(), evp_model::BuildError> {
         let first = *self.thread.get_or_insert(thread);
-        let Some(draw) = row(event, at).filter(|_| thread == first) else {
+        let Some(draw) = row(event, at, false)
+            .map(|r| r.draw)
+            .filter(|_| thread == first)
+        else {
             self.invalid();
             return Ok(());
         };

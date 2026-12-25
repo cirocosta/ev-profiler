@@ -23,7 +23,7 @@ pub use builder::{Builder, TrackSpec};
 pub use error::BuildError;
 pub use limits::{Limit, Limits};
 pub use path::{Frame, LogicalPathId, PathId};
-pub use presentation::Draw;
+pub use presentation::{Draw, FrameWork, MultiPresentation, WindowPresentation};
 pub use profile::Profile;
 pub use site::{FrameId, FrameSite, SourceFileId};
 pub use symbol::{Symbol, SymbolId, SymbolOrigin, SymbolRef};

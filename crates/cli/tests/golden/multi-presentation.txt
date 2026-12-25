@@ -1,0 +1,30 @@
+Multi-window presentation | shared monotonic origin 40000000 ns, 2 windows
+
+Window 1 | 2 captured draws, 0 overflow, 0 evicted
+Presentation  |  2 draws, whole recording
+On time             2   shown at most 1.5 refreshes after target_ns
+Late                0   shown more than 1.5 refreshes after target_ns
+Dropped             0   dropped: true
+Missing             0   serial set, presented_ns null
+Unsubmitted         0   serial null or skipped: true
+Repeated            0   driver reuse eligible; measured draw still attempted
+Not dispatched      0   no dispatch for target_ns at least one interval after the render end of a draw that asked
+Displayed           2   distinct presented_ns, long gaps 0 (next presented_ns at least 1.5 * interval_ns later, the largest nonzero interval_ns shown at either time)
+Behind target    p50 0.750   p95 0.750   max 0.750 refreshes   (presented_ns - target_ns) / interval_ns
+Age at display   p50 0.750   p95 0.750   max 0.750 refreshes   (presented_ns - 1000 * ts) / interval_ns
+Observed earlier other-window work overlap: 0 draws, 0 ns sum over draws, 0 ns max
+
+Window 2 | 2 captured draws, 0 overflow, 0 evicted
+Presentation  |  2 draws, whole recording
+On time             2   shown at most 1.5 refreshes after target_ns
+Late                0   shown more than 1.5 refreshes after target_ns
+Dropped             0   dropped: true
+Missing             0   serial set, presented_ns null
+Unsubmitted         0   serial null or skipped: true
+Repeated            0   driver reuse eligible; measured draw still attempted
+Not dispatched      0   no dispatch for target_ns at least one interval after the render end of a draw that asked
+Displayed           2   distinct presented_ns, long gaps 0 (next presented_ns at least 1.5 * interval_ns later, the largest nonzero interval_ns shown at either time)
+Behind target    p50 0.875   p95 0.875   max 0.875 refreshes   (presented_ns - target_ns) / interval_ns
+Age at display   p50 0.500   p95 0.500   max 0.500 refreshes   (presented_ns - 1000 * ts) / interval_ns
+Observed earlier other-window work overlap: 1 draw, 2000000 ns sum over draws, 2000000 ns max
+Overlap is an observed upper bound on selected earlier frame-work hulls, not CPU time, causal delay, or physical FPS.

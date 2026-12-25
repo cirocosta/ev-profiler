@@ -73,6 +73,7 @@ pub struct Builder {
     paths: HashMap<u64, PathId, Seeded>,
     tracks: Vec<Track>,
     draws: Vec<Draw>,
+    multi_presentation: Option<Box<crate::MultiPresentation>>,
     notes: Vec<String>,
     // the first and last tick declared without a cost.
     clock: Option<(u64, u64)>,
@@ -105,6 +106,7 @@ impl Builder {
             paths: HashMap::with_hasher(Seeded::new()),
             tracks: Vec::new(),
             draws: Vec::new(),
+            multi_presentation: None,
             notes: Vec::new(),
             clock: None,
             preferred: None,
@@ -612,6 +614,21 @@ impl Builder {
         Ok(())
     }
 
+    /// Preserve an opt-in bounded multi-window table, without changing the legacy draws.
+    pub fn multi_presentation(
+        &mut self,
+        capture: Box<crate::MultiPresentation>,
+    ) -> Result<(), BuildError> {
+        for window in &capture.windows {
+            self.records_left = self
+                .records_left
+                .checked_sub(window.draws.len())
+                .ok_or_else(|| over(Limit::Records, self.limits.records))?;
+        }
+        self.multi_presentation = Some(capture);
+        Ok(())
+    }
+
     pub fn note(&mut self, message: impl Into<String>) {
         let message = message.into();
         if self.notes.len() < MAX_NOTES && message.len() <= MAX_NOTE_BYTES {
@@ -625,6 +642,7 @@ impl Builder {
             format,
             mut tracks,
             mut draws,
+            mut multi_presentation,
             notes,
             clock,
             preferred,
@@ -659,6 +677,9 @@ impl Builder {
         for draw in &mut draws {
             draw.shifted(origin)?;
         }
+        if let Some(capture) = &mut multi_presentation {
+            capture.shifted(origin)?;
+        }
         let declared = clock
             .map(|(_, last)| {
                 (last - origin)
@@ -687,6 +708,7 @@ impl Builder {
             format,
             tracks,
             draws,
+            multi_presentation,
             notes,
             preferred,
             origin: i128::from(origin),

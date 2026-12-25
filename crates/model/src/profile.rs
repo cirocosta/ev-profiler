@@ -12,6 +12,7 @@ pub struct Profile {
     pub(crate) format: &'static str,
     pub(crate) tracks: Vec<Track>,
     pub(crate) draws: Vec<Draw>,
+    pub(crate) multi_presentation: Option<Box<crate::MultiPresentation>>,
     pub(crate) notes: Vec<String>,
     pub(crate) preferred: Option<TrackId>,
     pub(crate) origin: i128,
@@ -38,6 +39,10 @@ impl Profile {
     /// They are diagnostics over the whole recording and not CPU samples.
     pub fn draws(&self) -> &[Draw] {
         &self.draws
+    }
+
+    pub fn multi_presentation(&self) -> Option<&crate::MultiPresentation> {
+        self.multi_presentation.as_deref()
     }
 
     #[inline]
