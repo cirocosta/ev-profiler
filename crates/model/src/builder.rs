@@ -7,7 +7,7 @@ use crate::path::{Node, logical_paths, mark_outermost};
 use crate::site::{FrameId, Site, SiteBuilder};
 use crate::symbol::Interner;
 use crate::{
-    BuildError, Kind, LabelId, Limit, Limits, Mark, PathId, Profile, Sample, Span, SymbolId,
+    BuildError, Draw, Kind, LabelId, Limit, Limits, Mark, PathId, Profile, Sample, Span, SymbolId,
     SymbolRef, Thread, ThreadCpu, Track, TrackId, Unit,
 };
 use std::cmp::Reverse;
@@ -72,6 +72,7 @@ pub struct Builder {
     nodes: Vec<Node>,
     paths: HashMap<u64, PathId, Seeded>,
     tracks: Vec<Track>,
+    draws: Vec<Draw>,
     notes: Vec<String>,
     // the first and last tick declared without a cost.
     clock: Option<(u64, u64)>,
@@ -103,6 +104,7 @@ impl Builder {
             nodes: vec![Node::ROOT],
             paths: HashMap::with_hasher(Seeded::new()),
             tracks: Vec::new(),
+            draws: Vec::new(),
             notes: Vec::new(),
             clock: None,
             preferred: None,
@@ -597,6 +599,19 @@ impl Builder {
     }
 
     /// A sentence for the reader. Notes past the limit are dropped.
+    /// Preserve toolkit dispatch diagnostics in input order. They spend
+    /// the same record budget as the marks/samples that were imported.
+    /// Tick values are on the input clock; finish shifts them with the
+    /// tracks. Call once for the complete table, never for partial rows.
+    pub fn presentation(&mut self, draws: Vec<Draw>) -> Result<(), BuildError> {
+        self.records_left = self
+            .records_left
+            .checked_sub(draws.len())
+            .ok_or_else(|| over(Limit::Records, self.limits.records))?;
+        self.draws = draws;
+        Ok(())
+    }
+
     pub fn note(&mut self, message: impl Into<String>) {
         let message = message.into();
         if self.notes.len() < MAX_NOTES && message.len() <= MAX_NOTE_BYTES {
@@ -609,6 +624,7 @@ impl Builder {
         let Self {
             format,
             mut tracks,
+            mut draws,
             notes,
             clock,
             preferred,
@@ -640,6 +656,9 @@ impl Builder {
             return Err(BuildError::Empty);
         }
         let origin = normalize(&mut tracks, clock.map(|(first, _)| first))?;
+        for draw in &mut draws {
+            draw.shifted(origin)?;
+        }
         let declared = clock
             .map(|(_, last)| {
                 (last - origin)
@@ -667,6 +686,7 @@ impl Builder {
         Ok(Profile {
             format,
             tracks,
+            draws,
             notes,
             preferred,
             origin: i128::from(origin),

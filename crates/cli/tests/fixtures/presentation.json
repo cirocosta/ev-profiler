@@ -1,0 +1,113 @@
+{"traceEvents":[
+{"ph":"M","pid":1,"tid":1,"name":"process_name","args":{"name":"ev-ui"}},
+{"ph":"M","pid":1,"tid":1,"name":"thread_name","args":{"name":"UI thread"}},
+{"ph":"M","pid":1,"tid":2,"name":"thread_name","args":{"name":"Display"}}
+,{"ph":"i","s":"t","pid":1,"tid":1,"name":"Clock dispatch","ts":0.000,"args":{"target_ns":16666667,"interval_ns":16666667,"serial":1,"presented_ns":33333334,"skipped":false,"dropped":false,"repeats":false,"cause":"","next":"","input_ns":0,"annotations":{}}}
+,{"ph":"X","pid":1,"tid":1,"name":"frame","ts":10.000,"dur":290.000}
+,{"ph":"X","pid":1,"tid":1,"name":"build","ts":10.000,"dur":20.000}
+,{"ph":"X","pid":1,"tid":1,"name":"layout","ts":30.000,"dur":10.000}
+,{"ph":"X","pid":1,"tid":1,"name":"hash","ts":40.000,"dur":5.000}
+,{"ph":"X","pid":1,"tid":1,"name":"paint","ts":45.000,"dur":30.000}
+,{"ph":"X","pid":1,"tid":1,"name":"render","ts":100.000,"dur":200.000,"args":{"draw_calls":0,"instances":0,"index_bytes":0,"index_list_reused":false,"slot_bytes":0,"atlas_bytes":0}}
+,{"ph":"i","s":"t","pid":1,"tid":1,"name":"Clock dispatch","ts":16666.667,"args":{"target_ns":33333334,"interval_ns":16666667,"serial":2,"presented_ns":50000001,"skipped":false,"dropped":false,"repeats":true,"cause":"","next":"","input_ns":0,"annotations":{}}}
+,{"ph":"X","pid":1,"tid":1,"name":"frame","ts":16676.667,"dur":290.000}
+,{"ph":"X","pid":1,"tid":1,"name":"build","ts":16676.667,"dur":20.000}
+,{"ph":"X","pid":1,"tid":1,"name":"layout","ts":16696.667,"dur":10.000}
+,{"ph":"X","pid":1,"tid":1,"name":"hash","ts":16706.667,"dur":5.000}
+,{"ph":"X","pid":1,"tid":1,"name":"paint","ts":16711.667,"dur":30.000}
+,{"ph":"X","pid":1,"tid":1,"name":"render","ts":16766.667,"dur":200.000,"args":{"draw_calls":0,"instances":0,"index_bytes":0,"index_list_reused":false,"slot_bytes":0,"atlas_bytes":0}}
+,{"ph":"i","s":"t","pid":1,"tid":1,"name":"Clock dispatch","ts":33333.334,"args":{"target_ns":50000001,"interval_ns":16666667,"serial":3,"presented_ns":66666668,"skipped":false,"dropped":false,"repeats":false,"cause":"","next":"","input_ns":0,"annotations":{}}}
+,{"ph":"X","pid":1,"tid":1,"name":"frame","ts":33343.334,"dur":290.000}
+,{"ph":"X","pid":1,"tid":1,"name":"build","ts":33343.334,"dur":20.000}
+,{"ph":"X","pid":1,"tid":1,"name":"layout","ts":33363.334,"dur":10.000}
+,{"ph":"X","pid":1,"tid":1,"name":"hash","ts":33373.334,"dur":5.000}
+,{"ph":"X","pid":1,"tid":1,"name":"paint","ts":33378.334,"dur":30.000}
+,{"ph":"X","pid":1,"tid":1,"name":"render","ts":33433.334,"dur":200.000,"args":{"draw_calls":0,"instances":0,"index_bytes":0,"index_list_reused":false,"slot_bytes":0,"atlas_bytes":0}}
+,{"ph":"i","s":"t","pid":1,"tid":1,"name":"Clock dispatch","ts":50000.001,"args":{"target_ns":66666668,"interval_ns":16666667,"serial":4,"presented_ns":100000002,"skipped":false,"dropped":false,"repeats":false,"cause":"","next":"","input_ns":0,"annotations":{}}}
+,{"ph":"X","pid":1,"tid":1,"name":"frame","ts":50010.001,"dur":17656.667}
+,{"ph":"X","pid":1,"tid":1,"name":"build","ts":50010.001,"dur":20.000}
+,{"ph":"X","pid":1,"tid":1,"name":"layout","ts":50030.001,"dur":10.000}
+,{"ph":"X","pid":1,"tid":1,"name":"hash","ts":50040.001,"dur":5.000}
+,{"ph":"X","pid":1,"tid":1,"name":"paint","ts":50045.001,"dur":30.000}
+,{"ph":"X","pid":1,"tid":1,"name":"render","ts":50100.001,"dur":17566.667,"args":{"draw_calls":0,"instances":0,"index_bytes":0,"index_list_reused":false,"slot_bytes":0,"atlas_bytes":0}}
+,{"ph":"i","s":"t","pid":1,"tid":1,"name":"Clock dispatch","ts":66666.668,"args":{"target_ns":83333335,"interval_ns":16666667,"serial":5,"presented_ns":null,"skipped":false,"dropped":true,"repeats":false,"cause":"","next":"","input_ns":0,"annotations":{}}}
+,{"ph":"X","pid":1,"tid":1,"name":"frame","ts":66676.668,"dur":290.000}
+,{"ph":"X","pid":1,"tid":1,"name":"build","ts":66676.668,"dur":20.000}
+,{"ph":"X","pid":1,"tid":1,"name":"layout","ts":66696.668,"dur":10.000}
+,{"ph":"X","pid":1,"tid":1,"name":"hash","ts":66706.668,"dur":5.000}
+,{"ph":"X","pid":1,"tid":1,"name":"paint","ts":66711.668,"dur":30.000}
+,{"ph":"X","pid":1,"tid":1,"name":"render","ts":66766.668,"dur":200.000,"args":{"draw_calls":0,"instances":0,"index_bytes":0,"index_list_reused":false,"slot_bytes":0,"atlas_bytes":0}}
+,{"ph":"i","s":"t","pid":1,"tid":1,"name":"Clock dispatch","ts":83333.335,"args":{"target_ns":100000002,"interval_ns":16666667,"serial":6,"presented_ns":133333336,"skipped":false,"dropped":false,"repeats":false,"cause":"","next":"","input_ns":0,"annotations":{}}}
+,{"ph":"X","pid":1,"tid":1,"name":"frame","ts":83343.335,"dur":290.000}
+,{"ph":"X","pid":1,"tid":1,"name":"build","ts":83343.335,"dur":20.000}
+,{"ph":"X","pid":1,"tid":1,"name":"layout","ts":83363.335,"dur":10.000}
+,{"ph":"X","pid":1,"tid":1,"name":"hash","ts":83373.335,"dur":5.000}
+,{"ph":"X","pid":1,"tid":1,"name":"paint","ts":83378.335,"dur":30.000}
+,{"ph":"X","pid":1,"tid":1,"name":"render","ts":83433.335,"dur":200.000,"args":{"draw_calls":0,"instances":0,"index_bytes":0,"index_list_reused":false,"slot_bytes":0,"atlas_bytes":0}}
+,{"ph":"i","s":"t","pid":1,"tid":1,"name":"Clock dispatch","ts":100000.002,"args":{"target_ns":116666669,"interval_ns":16666667,"serial":null,"presented_ns":null,"skipped":true,"dropped":false,"repeats":true,"cause":"","next":"","input_ns":0,"annotations":{}}}
+,{"ph":"X","pid":1,"tid":1,"name":"frame","ts":100010.002,"dur":290.000}
+,{"ph":"X","pid":1,"tid":1,"name":"build","ts":100010.002,"dur":20.000}
+,{"ph":"X","pid":1,"tid":1,"name":"layout","ts":100030.002,"dur":10.000}
+,{"ph":"X","pid":1,"tid":1,"name":"hash","ts":100040.002,"dur":5.000}
+,{"ph":"X","pid":1,"tid":1,"name":"paint","ts":100045.002,"dur":30.000}
+,{"ph":"X","pid":1,"tid":1,"name":"render","ts":100100.002,"dur":200.000,"args":{"draw_calls":0,"instances":0,"index_bytes":0,"index_list_reused":false,"slot_bytes":0,"atlas_bytes":0}}
+,{"ph":"i","s":"t","pid":1,"tid":1,"name":"Clock dispatch","ts":116666.669,"args":{"target_ns":133333336,"interval_ns":16666667,"serial":7,"presented_ns":150000003,"skipped":false,"dropped":false,"repeats":false,"cause":"","next":"","input_ns":0,"annotations":{}}}
+,{"ph":"X","pid":1,"tid":1,"name":"frame","ts":116676.669,"dur":290.000}
+,{"ph":"X","pid":1,"tid":1,"name":"build","ts":116676.669,"dur":20.000}
+,{"ph":"X","pid":1,"tid":1,"name":"layout","ts":116696.669,"dur":10.000}
+,{"ph":"X","pid":1,"tid":1,"name":"hash","ts":116706.669,"dur":5.000}
+,{"ph":"X","pid":1,"tid":1,"name":"paint","ts":116711.669,"dur":30.000}
+,{"ph":"X","pid":1,"tid":1,"name":"render","ts":116766.669,"dur":200.000,"args":{"draw_calls":0,"instances":0,"index_bytes":0,"index_list_reused":false,"slot_bytes":0,"atlas_bytes":0}}
+,{"ph":"i","s":"t","pid":1,"tid":1,"name":"Clock dispatch","ts":133333.336,"args":{"target_ns":150000003,"interval_ns":16666667,"serial":8,"presented_ns":null,"skipped":false,"dropped":false,"repeats":false,"cause":"","next":"","input_ns":0,"annotations":{}}}
+,{"ph":"X","pid":1,"tid":1,"name":"frame","ts":133343.336,"dur":290.000}
+,{"ph":"X","pid":1,"tid":1,"name":"build","ts":133343.336,"dur":20.000}
+,{"ph":"X","pid":1,"tid":1,"name":"layout","ts":133363.336,"dur":10.000}
+,{"ph":"X","pid":1,"tid":1,"name":"hash","ts":133373.336,"dur":5.000}
+,{"ph":"X","pid":1,"tid":1,"name":"paint","ts":133378.336,"dur":30.000}
+,{"ph":"X","pid":1,"tid":1,"name":"render","ts":133433.336,"dur":200.000,"args":{"draw_calls":0,"instances":0,"index_bytes":0,"index_list_reused":false,"slot_bytes":0,"atlas_bytes":0}}
+,{"ph":"i","s":"t","pid":1,"tid":1,"name":"Clock dispatch","ts":150000.003,"args":{"target_ns":150000003,"interval_ns":0,"serial":9,"presented_ns":166666670,"skipped":false,"dropped":false,"repeats":false,"cause":"","next":"","input_ns":0,"annotations":{}}}
+,{"ph":"X","pid":1,"tid":1,"name":"frame","ts":150010.003,"dur":290.000}
+,{"ph":"X","pid":1,"tid":1,"name":"build","ts":150010.003,"dur":20.000}
+,{"ph":"X","pid":1,"tid":1,"name":"layout","ts":150030.003,"dur":10.000}
+,{"ph":"X","pid":1,"tid":1,"name":"hash","ts":150040.003,"dur":5.000}
+,{"ph":"X","pid":1,"tid":1,"name":"paint","ts":150045.003,"dur":30.000}
+,{"ph":"X","pid":1,"tid":1,"name":"render","ts":150100.003,"dur":200.000,"args":{"draw_calls":0,"instances":0,"index_bytes":0,"index_list_reused":false,"slot_bytes":0,"atlas_bytes":0}}
+,{"ph":"i","s":"t","pid":1,"tid":1,"name":"Clock dispatch","ts":166666.670,"args":{"target_ns":200000004,"interval_ns":33333334,"serial":10,"presented_ns":200000004,"skipped":false,"dropped":false,"repeats":false,"cause":"","next":"","input_ns":0,"annotations":{}}}
+,{"ph":"X","pid":1,"tid":1,"name":"frame","ts":166676.670,"dur":290.000}
+,{"ph":"X","pid":1,"tid":1,"name":"build","ts":166676.670,"dur":20.000}
+,{"ph":"X","pid":1,"tid":1,"name":"layout","ts":166696.670,"dur":10.000}
+,{"ph":"X","pid":1,"tid":1,"name":"hash","ts":166706.670,"dur":5.000}
+,{"ph":"X","pid":1,"tid":1,"name":"paint","ts":166711.670,"dur":30.000}
+,{"ph":"X","pid":1,"tid":1,"name":"render","ts":166766.670,"dur":200.000,"args":{"draw_calls":0,"instances":0,"index_bytes":0,"index_list_reused":false,"slot_bytes":0,"atlas_bytes":0}}
+,{"ph":"i","s":"t","pid":1,"tid":1,"name":"Clock dispatch","ts":183333.337,"args":{"target_ns":200000004,"interval_ns":16666667,"serial":11,"presented_ns":200000004,"skipped":false,"dropped":false,"repeats":false,"cause":"","next":"","input_ns":0,"annotations":{}}}
+,{"ph":"X","pid":1,"tid":1,"name":"frame","ts":183343.337,"dur":290.000}
+,{"ph":"X","pid":1,"tid":1,"name":"build","ts":183343.337,"dur":20.000}
+,{"ph":"X","pid":1,"tid":1,"name":"layout","ts":183363.337,"dur":10.000}
+,{"ph":"X","pid":1,"tid":1,"name":"hash","ts":183373.337,"dur":5.000}
+,{"ph":"X","pid":1,"tid":1,"name":"paint","ts":183378.337,"dur":30.000}
+,{"ph":"X","pid":1,"tid":1,"name":"render","ts":183433.337,"dur":200.000,"args":{"draw_calls":0,"instances":0,"index_bytes":0,"index_list_reused":false,"slot_bytes":0,"atlas_bytes":0}}
+,{"ph":"i","s":"t","pid":1,"tid":1,"name":"Clock dispatch","ts":233333.338,"args":{"target_ns":250000005,"interval_ns":16666667,"serial":12,"presented_ns":266666672,"skipped":false,"dropped":false,"repeats":false,"cause":"","next":"","input_ns":0,"annotations":{}}}
+,{"ph":"X","pid":1,"tid":1,"name":"frame","ts":233343.338,"dur":290.000}
+,{"ph":"X","pid":1,"tid":1,"name":"build","ts":233343.338,"dur":20.000}
+,{"ph":"X","pid":1,"tid":1,"name":"layout","ts":233363.338,"dur":10.000}
+,{"ph":"X","pid":1,"tid":1,"name":"hash","ts":233373.338,"dur":5.000}
+,{"ph":"X","pid":1,"tid":1,"name":"paint","ts":233378.338,"dur":30.000}
+,{"ph":"X","pid":1,"tid":1,"name":"render","ts":233433.338,"dur":200.000,"args":{"draw_calls":0,"instances":0,"index_bytes":0,"index_list_reused":false,"slot_bytes":0,"atlas_bytes":0}}
+,{"ph":"i","s":"t","pid":1,"tid":2,"name":"presented","ts":33333.334}
+,{"ph":"X","pid":1,"tid":2,"name":"presentation interval","ts":33333.334,"dur":16666.667}
+,{"ph":"i","s":"t","pid":1,"tid":2,"name":"presented","ts":50000.001}
+,{"ph":"X","pid":1,"tid":2,"name":"presentation interval","ts":50000.001,"dur":16666.667}
+,{"ph":"i","s":"t","pid":1,"tid":2,"name":"presented","ts":66666.668}
+,{"ph":"X","pid":1,"tid":2,"name":"long presentation gap","ts":66666.668,"dur":33333.334}
+,{"ph":"i","s":"t","pid":1,"tid":2,"name":"presented","ts":100000.002}
+,{"ph":"X","pid":1,"tid":2,"name":"long presentation gap","ts":100000.002,"dur":33333.334}
+,{"ph":"i","s":"t","pid":1,"tid":2,"name":"presented","ts":133333.336}
+,{"ph":"X","pid":1,"tid":2,"name":"presentation interval","ts":133333.336,"dur":16666.667}
+,{"ph":"i","s":"t","pid":1,"tid":2,"name":"presented","ts":150000.003}
+,{"ph":"X","pid":1,"tid":2,"name":"presentation interval","ts":150000.003,"dur":16666.667}
+,{"ph":"i","s":"t","pid":1,"tid":2,"name":"presented","ts":166666.670}
+,{"ph":"X","pid":1,"tid":2,"name":"presentation interval","ts":166666.670,"dur":33333.334}
+,{"ph":"i","s":"t","pid":1,"tid":2,"name":"presented","ts":200000.004}
+,{"ph":"X","pid":1,"tid":2,"name":"long presentation gap","ts":200000.004,"dur":66666.668}
+,{"ph":"i","s":"t","pid":1,"tid":2,"name":"presented","ts":266666.672}
+]}

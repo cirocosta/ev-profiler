@@ -2086,3 +2086,55 @@ fn the_examples_in_the_documents_are_what_the_tool_prints() {
     // a document that lost its fences would pass with nothing checked.
     assert!(examples >= 20, "{examples} examples were found");
 }
+
+// The real EV UI selection_measure writer, at c6fc09e96bc276b4bbf115c587ab77d3c4bb0b6b,
+// generated this recording from its former profiler's 13-draw parity test.
+// The golden text comes from that test, not from the new implementation.
+const PRESENTATION: &[u8] = include_bytes!("fixtures/presentation.json");
+
+#[test]
+fn toolkit_presentation_matches_the_former_profiler_and_reports_typed_results() {
+    golden("presentation.txt", &["presentation", "-"], PRESENTATION);
+    let json = run_with(&["presentation", "--json", "-"], PRESENTATION);
+    assert_eq!((json.status, json.err.as_str()), (0, ""));
+    let answer: serde_json::Value = serde_json::from_str(&json.out).unwrap();
+    let p = &answer["presentation"];
+    for (key, expected) in [
+        ("draws", 13),
+        ("on_time", 7),
+        ("late", 2),
+        ("dropped", 1),
+        ("missing", 1),
+        ("unsubmitted", 1),
+        ("repeated", 2),
+        ("no_interval", 1),
+        ("not_dispatched", 2),
+        ("displayed", 9),
+        ("long_gap_count", 3),
+        ("longest_late_run", 2),
+        ("worst_late_refreshes", 1),
+    ] {
+        assert_eq!(p[key], expected, "{key}");
+    }
+    assert_eq!(p["long_gaps"][0]["serial"], 12);
+    let ratio = &p["behind_target"]["p50"];
+    assert_eq!(ratio["lag_ns"], ratio["interval_ns"]);
+    assert!(ratio["lag_ns"].is_i64() && ratio["interval_ns"].is_u64());
+
+    let summary = run_with(&["summary", "--json", "-"], PRESENTATION);
+    assert_eq!((summary.status, summary.err.as_str()), (0, ""));
+    let summary: serde_json::Value = serde_json::from_str(&summary.out).unwrap();
+    assert_eq!(&summary["presentation"], p);
+    let ordinary = run_with(
+        &["presentation", "--json", "-"],
+        br#"[{"ph":"i","name":"mark","ts":1}]"#,
+    );
+    assert_eq!(ordinary.status, 0);
+    let ordinary: serde_json::Value = serde_json::from_str(&ordinary.out).unwrap();
+    assert!(ordinary["presentation"].is_null());
+    let invalid = run_with(&["presentation", "--range", "0..1", "-"], PRESENTATION);
+    assert_ne!(
+        invalid.status, 0,
+        "a whole-recording diagnostic cannot be filtered by a CPU range"
+    );
+}

@@ -11,6 +11,7 @@ use std::time::Duration;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Summary,
+    Presentation,
     Top,
     Tree,
     Callers,
@@ -24,8 +25,9 @@ pub enum Command {
 }
 
 impl Command {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Summary,
+        Self::Presentation,
         Self::Top,
         Self::Tree,
         Self::Callers,
@@ -41,6 +43,7 @@ impl Command {
     pub fn name(self) -> &'static str {
         match self {
             Self::Summary => "summary",
+            Self::Presentation => "presentation",
             Self::Top => "top",
             Self::Tree => "tree",
             Self::Callers => "callers",
@@ -184,6 +187,9 @@ impl Opt {
     /// Whether `command` takes the option, whatever its files.
     fn goes_with(self, command: Command) -> bool {
         use Command::{Callers, Diff, Folded, Formats, Help, Report, Stacks, Top, Tree};
+        if command == Command::Presentation {
+            return matches!(self, Self::Format | Self::Run | Self::Json);
+        }
         let reads = !matches!(command, Formats | Help);
         match self {
             Self::Format
@@ -364,6 +370,7 @@ Usage: ev-profiler [COMMAND] [OPTIONS] FILE...
 Commands:
   summary FILE        the recording, the selection and the hottest functions
                       (the default when no command is named)
+  presentation FILE   whole-recording toolkit presentation feedback
   top FILE            functions by cost
   tree FILE           the call tree, heaviest first
   callers FILE        hot functions and the chains of callers that lead to them

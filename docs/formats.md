@@ -48,7 +48,7 @@ Default model and decoder limits are explicit. Exceeding a limit refuses the rec
 | What | Limit | Message |
 | --- | --- | --- |
 | input bytes; bytes after gzip | 268,435,456 | `the recording is larger than 268435456 bytes`, `the recording expands to more than 268435456 bytes` |
-| samples and marks, all tracks | 4,000,000 | `the recording exceeds 4000000 samples and marks` |
+| samples, marks and diagnostic presentation rows, all tracks | 4,000,000 | `the recording exceeds 4000000 samples and marks` |
 | spans, all tracks | 2,000,000 | `the recording exceeds 2000000 spans` |
 | functions; physical frame sites (when enabled, including default sites) | 500,000 each | `the recording exceeds 500000 symbols` |
 | call paths | 2,000,000 | `the recording exceeds 2000000 call paths` |
@@ -73,7 +73,7 @@ Default model and decoder limits are explicit. Exceeding a limit refuses the rec
 | perf-script: command, id and event of a sample; sample: a row after ` (in ` | 131,072 bytes | the line is not a sample; `oversized image details on line N` |
 | `.trace` bundle: each export | 120 seconds, 268,435,456 bytes | `xctrace export did not finish within 120 seconds` |
 
-Reader notes are capped at 32 and 4096 bytes per note; excess notes may be dropped. Physical frame sites have the same numerical ceiling as symbols, including default sites. Observed source paths spend the shared name-byte budget. Never infer a complete capture simply because a decoder accepted it.
+Presentation rows also spend this shared record budget; their timestamps are diagnostic data, not additional sample weights. Reader notes are capped at 32 and 4096 bytes per note; excess notes may be dropped. Physical frame sites have the same numerical ceiling as symbols, including default sites. Observed source paths spend the shared name-byte budget. Never infer a complete capture simply because a decoder accepted it.
 
 ## Names and source locations
 

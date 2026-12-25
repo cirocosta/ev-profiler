@@ -5,7 +5,7 @@ use std::fmt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// samples and marks together, across all tracks.
+    /// Samples, marks and optional presentation rows, across all tracks.
     pub records: usize,
     /// spans, across all tracks.
     pub spans: usize,
