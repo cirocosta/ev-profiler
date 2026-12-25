@@ -1,0 +1,401 @@
+//! Optional native lane. Its time ruler is independent of flame weights.
+use crate::Depth;
+use crate::canvas::{Canvas, Face, Fonts};
+use crate::presentation::{self as p, Bucket, Projection};
+use ev_ui::draw::geom::Rect;
+use ev_ui::host::Scroll;
+use ev_ui::{EventCx, Id, PaintCx, Role, Sizing, Style, Ui};
+use evp_chart::{
+    axis::{self, Axis, Ruler},
+    scene::Scope,
+};
+use evp_model::{Draw, Profile, TrackId};
+use evp_query::{Verdict, verdict};
+use std::{
+    fmt::{self, Write},
+    ops::Range,
+};
+
+const HEIGHT: f32 = 44.0;
+const BACK: u32 = 0x131820;
+const UNKNOWN: u8 = p::MISSING | p::UNSUBMITTED | p::NO_INTERVAL;
+const CLASSES: [(u8, u32, &str); 6] = [
+    (p::DROPPED, 0xd35b50, "dropped"),
+    (p::LATE, 0xeaa353, "late"),
+    (p::MISSING, 0xb397ed, "missing"),
+    (p::UNSUBMITTED, 0x858e99, "unsubmitted"),
+    (p::NO_INTERVAL, 0x79acc9, "no interval"),
+    (p::ON_TIME, 0x83bf99, "on time"),
+];
+
+pub enum Action {
+    Select(usize, Range<usize>),
+    Clear,
+}
+
+pub struct Lane {
+    projection: Projection,
+    axis: Axis,
+    pan_state: Depth,
+    id: Id,
+    buckets: Vec<Bucket>,
+    selected: Option<usize>,
+    detail: String,
+    label: String,
+    range_status: String,
+    scope: Scope,
+    painted: Option<(Rect, Range<u64>, u32)>,
+}
+
+struct Optional<T>(Option<T>);
+impl<T: fmt::Display> fmt::Display for Optional<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            Some(n) => n.fmt(f),
+            None => f.write_str("unknown"),
+        }
+    }
+}
+
+fn columns(area: Rect, scale: f32) -> u32 {
+    ((area.w * scale).round() as u32).min(p::MAX_COLUMNS)
+}
+
+impl Lane {
+    pub fn new(projection: Projection, duration: u64, track: TrackId) -> Self {
+        let mut lane = Self {
+            projection,
+            axis: Axis::new(0..duration),
+            pan_state: Depth::default(),
+            id: Id::new("presentation-lane"),
+            buckets: Vec::new(),
+            selected: None,
+            detail: String::with_capacity(512),
+            label: String::with_capacity(64),
+            range_status: String::with_capacity(160),
+            scope: Scope::of([track]),
+            painted: None,
+        };
+        lane.clear();
+        lane
+    }
+    pub fn id(&self) -> Id {
+        self.id
+    }
+    pub fn track(&mut self, track: TrackId) {
+        self.scope = Scope::of([track]);
+        self.clear();
+    }
+    fn clear(&mut self) {
+        self.selected = None;
+        self.detail.clear();
+        self.detail.push_str("Click an observed draw. Left/Right steps individual rows; a mixed pixel can hold several draws.");
+        self.scope.range = None;
+    }
+
+    pub fn select(&mut self, action: Action, profile: &Profile, track: TrackId) -> Scope {
+        let Action::Select(row, bucket) = action else {
+            self.clear();
+            return self.scope.clone();
+        };
+        let Some(draw) = profile.draws().get(row) else {
+            self.clear();
+            return self.scope.clone();
+        };
+        self.selected = Some(row);
+        self.detail.clear();
+        write!(self.detail, "Draw {}/{}: ", row + 1, profile.draws().len()).unwrap();
+        match verdict(draw) {
+            Verdict::Late(n) => write!(
+                self.detail,
+                "late ({n} {})",
+                if n == 1 { "refresh" } else { "refreshes" }
+            )
+            .unwrap(),
+            v => self.detail.push_str(match v {
+                Verdict::OnTime => "on time",
+                Verdict::Dropped => "dropped",
+                Verdict::Missing => "missing receipt",
+                Verdict::Unsubmitted => "unsubmitted",
+                Verdict::NoInterval => "no refresh interval",
+                Verdict::Late(_) => unreachable!(),
+            }),
+        }
+        write!(
+            self.detail,
+            " | serial {} | target {} ns, dispatch {} ns, render end {} ns, receipt {} ns",
+            Optional(draw.serial),
+            draw.target,
+            draw.dispatch,
+            Optional(draw.render_end),
+            Optional(draw.presented)
+        )
+        .unwrap();
+        if bucket.len() > 1 {
+            let mask = self.projection.mask(profile.draws(), bucket.clone());
+            write!(self.detail, " | selected pixel: {} draws (", bucket.len()).unwrap();
+            let mut separator = "";
+            for (bit, _, label) in CLASSES {
+                if mask & bit != 0 {
+                    write!(self.detail, "{separator}{label}").unwrap();
+                    separator = ", ";
+                }
+            }
+            self.detail.push(')');
+        }
+        self.scope.range = match p::interval(profile, track, row) {
+            Ok(range) => {
+                self.detail
+                    .push_str(" | Aggregate flame of selected interval (not exclusive frame cost)");
+                if profile
+                    .draws()
+                    .get(row + 1)
+                    .is_some_and(|next| p::tick(next) < range.end)
+                {
+                    self.detail.push_str("; overlaps next dispatch");
+                }
+                Some(range)
+            }
+            Err(reason) => {
+                write!(self.detail, " | No interval selection: {reason}").unwrap();
+                None
+            }
+        };
+        let at = p::tick(draw);
+        let shown = self.axis.shown();
+        if !shown.contains(&at) {
+            let span = shown.end - shown.start;
+            let start = at
+                .saturating_sub(span / 2)
+                .min(self.axis.full().end.saturating_sub(span));
+            self.axis.show(start..start.saturating_add(span));
+        }
+        self.scope.clone()
+    }
+
+    pub fn advance(&self, draws: &[Draw], right: bool) -> Option<Action> {
+        if draws.is_empty() {
+            return None;
+        }
+        let row = match self.selected {
+            Some(row) if right => row.saturating_add(1).min(draws.len() - 1),
+            Some(row) => row.saturating_sub(1),
+            None => 0,
+        };
+        (self.selected != Some(row)).then_some(Action::Select(row, row..row + 1))
+    }
+
+    pub fn click(&self, cx: &EventCx, draws: &[Draw], x: f32, y: f32) -> Option<Action> {
+        let area = cx.geometry().rect(self.id)?;
+        if x < area.x || x >= area.x + area.w || y < area.y || y >= area.y + HEIGHT - 18.0 {
+            return None;
+        }
+        // Use the actually painted geometry/axis width, not a future
+        // layout or hit list after an unpresented zoom/pan.
+        let (painted, shown, width) = self.painted.as_ref()?;
+        if *painted != area || shown != self.axis.shown() {
+            return None;
+        }
+        let width = *width;
+        if width == 0 {
+            return None;
+        }
+        let column = (((x - area.x) / area.w * width as f32).floor() as u32).min(width - 1);
+        let radius = (3.0 * width as f32 / area.w).ceil() as u32;
+        let rows = p::rows_near(draws, self.axis.shown(), width, column, radius);
+        (!rows.is_empty()).then_some(Action::Select(rows.start, rows))
+    }
+
+    pub fn build(
+        &mut self,
+        ui: &mut Ui,
+        draws: &[Draw],
+        shown_scope: Option<&Scope>,
+        busy: bool,
+    ) -> Option<Action> {
+        let mut action = None;
+        let caption = ui.theme().caption;
+        ui.container(
+            Id::new("presentation-tools"),
+            &Style::row().gap(6.0),
+            |ui| {
+                ui.label(
+                    Id::new("presentation-heading"),
+                    "Observed draws (time, not refresh grid)",
+                    &caption,
+                    false,
+                );
+                for (id, label, zoom) in [
+                    ("timeline-in", "Zoom +", 0.5),
+                    ("timeline-out", "Zoom −", 2.0),
+                ] {
+                    if ui.button(Id::new(id), label).clicked {
+                        self.axis.move_by(0.5, zoom, 0.0);
+                        ui.request_frame();
+                    }
+                }
+                if ui.button(Id::new("timeline-fit"), "Fit time").clicked {
+                    self.axis.show(self.axis.full().clone());
+                    ui.request_frame();
+                }
+                if ui.button(Id::new("draw-prev"), "Previous draw").clicked {
+                    action = self.advance(draws, false);
+                }
+                if ui.button(Id::new("draw-next"), "Next draw").clicked {
+                    action = self.advance(draws, true);
+                }
+                if ui.button(Id::new("draw-clear"), "Clear draw").clicked {
+                    action = Some(Action::Clear);
+                }
+            },
+        );
+        self.range_status.clear();
+        let describe = |out: &mut String, scope: Option<&Scope>| match scope {
+            None => out.push_str("none"),
+            Some(s) => match &s.range {
+                Some(r) => write!(out, "{}..{} ns", r.start, r.end).unwrap(),
+                None => out.push_str("whole track"),
+            },
+        };
+        self.range_status.push_str("Flame shown: ");
+        describe(&mut self.range_status, shown_scope);
+        self.range_status.push_str(" | Requested: ");
+        describe(&mut self.range_status, Some(&self.scope));
+        if busy {
+            self.range_status.push_str(" (computing)");
+        }
+        ui.label_truncated(Id::new("presentation-range"), &self.range_status, &caption);
+        ui.label(Id::new("presentation-detail"), &self.detail, &caption, true);
+        ui.label_truncated(Id::new("presentation-legend"), "Green on time · Amber late · Red dropped · Purple missing · Gray unsubmitted · Blue no interval · Stripe mixed", &caption);
+        self.id = ui
+            .reserve(
+                Id::new("presentation-lane"),
+                Role::List,
+                Sizing::GROW,
+                Sizing::Fixed(HEIGHT),
+            )
+            .id();
+        action
+    }
+
+    pub fn pan(&mut self, scroll: &Scroll, width: f32) -> bool {
+        // Same residual/cancellation policy as the aggregate viewport;
+        // the lane has no vertical rows, so only its horizontal axis moves.
+        self.pan_state.scroll(scroll, 0, &mut self.axis, width)
+    }
+
+    pub fn paint(&mut self, cx: &mut PaintCx, fonts: &mut Fonts, draws: &[Draw]) {
+        let Some(area) = cx.rect(self.id) else {
+            return;
+        };
+        let width = columns(area, cx.scale().0);
+        if width == 0 {
+            return;
+        }
+        let scale = area.w / width as f32;
+        self.buckets
+            .reserve((width as usize).saturating_sub(self.buckets.len()));
+        let shown = self.axis.shown();
+        self.painted = Some((area, shown.clone(), width));
+        self.projection
+            .project(draws, shown, width, &mut self.buckets);
+        let mut canvas = Canvas::new(cx, fonts, area);
+        canvas.fill(area, BACK, 0.0);
+        let mut i = 0;
+        while i < self.buckets.len() {
+            let first = self.buckets[i];
+            let mut end = first.column + 1;
+            i += 1;
+            while i < self.buckets.len()
+                && self.buckets[i].column == end
+                && self.buckets[i].mask == first.mask
+            {
+                end += 1;
+                i += 1;
+            }
+            let rect = Rect::new(
+                area.x + first.column as f32 * scale,
+                area.y + 3.0,
+                (end - first.column) as f32 * scale,
+                18.0,
+            );
+            let color = CLASSES
+                .iter()
+                .find(|c| first.mask & c.0 != 0)
+                .map_or(BACK, |c| c.1);
+            canvas.fill(rect, color, 0.0);
+            if first.mask.count_ones() > 1 {
+                // Visible mixed stripe; unknown stays visible beside a late/drop.
+                let mixed = if first.mask & UNKNOWN != 0 {
+                    0xe0bcff
+                } else {
+                    0xd6dde8
+                };
+                canvas.fill(Rect::new(rect.x, rect.y + 14.0, rect.w, 4.0), mixed, 0.0);
+            }
+        }
+        if let Some(draw) = self.selected.and_then(|i| draws.get(i)) {
+            for (at, color, y, h) in [
+                (Some(draw.dispatch), 0xffffff, area.y + 1., 22.),
+                (Some(draw.target), 0x72d0f3, area.y + 22., 10.),
+                (draw.presented, 0xe8eee8, area.y + 22., 10.),
+            ] {
+                if let Some(at) = at
+                    .and_then(|v| u64::try_from(v).ok())
+                    .filter(|v| shown.contains(v))
+                {
+                    let x = area.x + axis::edge(shown, width, at).min(width - 1) as f32 * scale;
+                    canvas.fill(Rect::new(x, y, scale.max(1.), h), color, 0.0);
+                }
+            }
+        }
+        let ruler = Ruler::new(shown, 5);
+        for tick in ruler.ticks() {
+            let x = area.x + axis::edge(shown, width, tick) as f32 * scale;
+            canvas.fill(Rect::new(x, area.y + 24.0, scale, 4.0), 0x9099a5, 0.0);
+            self.label.clear();
+            write!(self.label, "{}", ruler.label(tick)).unwrap();
+            canvas.fit(
+                x + 2.0,
+                area.y + 40.0,
+                (area.x + area.w - x - 2.0).min(area.w / 5.0).max(0.0),
+                Face::Normal,
+                0xbac5d3,
+                &self.label,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ev_ui::host::{ScrollPhase::*, ScrollUnit::Pixels};
+    #[test]
+    fn cancelled_momentum_cannot_pan_the_observed_clock() {
+        let profile = evp_import::decode_as(
+            evp_import::Format::ChromeTrace,
+            include_bytes!("../../crates/cli/tests/fixtures/presentation.json"),
+            evp_import::Limits::default(),
+        )
+        .unwrap();
+        let mut lane = Lane::new(
+            Projection::new(profile.draws()).unwrap(),
+            1000,
+            profile.track_ids().next().unwrap(),
+        );
+        lane.axis.show(100..200);
+        let wheel = |dx, phase| Scroll::new((dx, 0.0), Pixels).with_phase(phase);
+        assert!(lane.pan(&wheel(-10.0, Began), 100.0));
+        assert_eq!(*lane.axis.shown(), 110..210);
+        assert!(!lane.pan(&wheel(-0.25, Changed), 100.0));
+        assert!(!lane.pan(&wheel(-20.0, Cancelled), 100.0));
+        assert!(!lane.pan(&wheel(-20.0, MomentumBegan), 100.0));
+        assert!(!lane.pan(&wheel(-20.0, Momentum), 100.0));
+        assert_eq!(*lane.axis.shown(), 110..210);
+        assert!(lane.pan(&wheel(-1.0, None), 100.0));
+        assert_eq!(*lane.axis.shown(), 111..211);
+        assert!(lane.pan(&wheel(-1.0, Began), 100.0));
+        assert_eq!(*lane.axis.shown(), 112..212);
+    }
+}
