@@ -90,13 +90,31 @@ Every result has integer `schema: 2` and string `command` (the default is `summa
 
 | Query | Payload |
 | --- | --- |
-| `summary`, `top` | `recording`, `selection`, `functions` |
+| `summary`, `top` | `recording`, `selection`, `functions`; summary also includes optional `presentation` |
+| `presentation` | `recording`, `presentation` (null or whole-recording diagnostics), no selection |
 | Grouped `top` | `recording`, `selection`, `groups` |
 | `tree`, `callers`, `stacks` | `recording`, `selection`, matching result member |
 | `spans` | `recording`, `spans`; no selection |
 | `spans --during` | `recording`, `selection`, `occurrences` |
 | `diff` | `before` and `after` (each `recording` and `selection`), `diff` |
 | `formats` | `formats` array of names |
+
+### Presentation feedback
+
+When available, `presentation` has the counts `draws`, `on_time`,
+`late`, `dropped`, `missing`, `unsubmitted`, `no_interval`,
+`displayed`, `long_gap_count`, `longest_late_run`, and
+`worst_late_refreshes`. Optional `repeated` and `not_dispatched` are
+null if the writer did not provide enough information. `behind_target`
+and `age_at_display` are null or objects of exact refresh ratios
+(`p50`, `p95`, `max`, each an object of signed integer `lag_ns` and positive integer `interval_ns`). Text rounds the ratios to three decimal places.
+
+`long_gaps` contains at most ten rows sorted longest first, then
+earliest. Each has signed normalized `start_ns` and `end_ns`,
+unsigned `span_ns` and `interval_ns`, nullable `serial`,
+`verdict` (a snake-case string, or `{"late":N}`), nullable signed
+`render_from_target_ns`, and the number of draws `between`.
+These are display feedback values, not selected CPU samples.
 
 ### Recording and track metadata
 

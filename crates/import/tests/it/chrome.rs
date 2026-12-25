@@ -1478,3 +1478,101 @@ fn robustness_cut_and_mutated_traces_end_in_a_profile_or_an_error() {
     assert!(accepted > 1000 && refused > 1000, "{accepted} {refused}");
     assert!(started.elapsed().as_secs() < 60);
 }
+
+const DRAW_ARGS: &str = r#"{"target_ns":17000000,"interval_ns":16666667,"serial":1,"presented_ns":18000000,"skipped":false,"dropped":false}"#;
+
+#[test]
+fn toolkit_dispatch_rows_share_the_clock_and_render_and_preserve_missing_feedback() {
+    let p = read(&format!(r#"[
+        {{"ph":"i","ts":1000,"pid":1,"tid":1,"name":"Clock dispatch","args":{DRAW_ARGS}}},
+        {{"ph":"X","ts":1100,"dur":200,"pid":1,"tid":2,"name":"render"}},
+        {{"ph":"X","ts":1200,"dur":200,"pid":1,"tid":1,"name":"render"}},
+        {{"ph":"I","ts":3000,"pid":1,"tid":1,"name":"Clock dispatch","args":{{"target_ns":0,"interval_ns":0,"serial":2,"presented_ns":null,"skipped":false,"dropped":false,"cause":"wake","next":null,"repeats":true}}}}
+    ]"#)).unwrap();
+    let [a, b] = p.draws() else {
+        panic!("two draws")
+    };
+    assert_eq!(p.origin(), 1_000_000);
+    assert_eq!(
+        (a.dispatch, a.target, a.presented, a.render_end),
+        (0, 16_000_000, Some(17_000_000), Some(400_000))
+    );
+    assert_eq!((a.next, a.repeats), (None, None));
+    assert_eq!(
+        (b.dispatch, b.target, b.presented, b.next, b.repeats),
+        (2_000_000, -1_000_000, None, Some(false), Some(true))
+    );
+    quiet(&p);
+}
+
+#[test]
+fn a_mixed_or_malformed_dispatch_omits_the_entire_table_not_the_cpu_marks() {
+    let bare = read(r#"[{"ph":"i","ts":1,"name":"Clock dispatch"}]"#).unwrap();
+    assert_eq!(bare.draws(), []);
+    quiet(&bare);
+    for bad in [
+        r#"{"ph":"i","ts":2,"name":"Clock dispatch","args":{"target_ns":1,"serial":1,"presented_ns":null,"skipped":false,"dropped":false}}"#.to_owned(),
+        format!(r#"{{"ph":"i","ts":2,"tid":2,"name":"Clock dispatch","args":{DRAW_ARGS}}}"#),
+        format!(r#"{{"ph":"i","ts":"bad","name":"Clock dispatch","args":{DRAW_ARGS}}}"#),
+        r#"{"ph":"i","ts":2,"name":"Clock dispatch","args":{"target_ns":1,"target_ns":2,"interval_ns":10,"serial":1,"presented_ns":10,"skipped":false,"dropped":false}}"#.to_owned(),
+        r#"{"ph":"i","ts":2,"name":"Clock dispatch","args":{"target_ns":1,"interval_ns":10,"serial":1,"presented_ns":10,"skipped":"false","dropped":false}}"#.to_owned(),
+    ] {
+        let p = read(&format!(r#"[{{"ph":"i","ts":1,"name":"Clock dispatch","args":{DRAW_ARGS}}},{bad}]"#)).unwrap();
+        assert_eq!(p.draws(), [], "{bad}");
+        assert!(p.notes().iter().any(|n| n.contains("Skipped the presentation table")), "{bad}: {:?}", p.notes());
+        assert!(!p.tracks().is_empty(), "ordinary Chrome marks survive");
+    }
+}
+
+#[test]
+fn a_dispatch_table_spends_the_model_record_budget_and_non_toolkit_events_do_not() {
+    let one = format!(r#"[{{"ph":"i","ts":1,"name":"Clock dispatch","args":{DRAW_ARGS}}}]"#);
+    let limits = Limits {
+        records: 1,
+        ..Limits::default()
+    };
+    assert!(decode_as(Format::ChromeTrace, one.as_bytes(), limits).is_err());
+    let ordinary = read(&format!(
+        r#"[{{"ph":"i","ts":1,"name":"ordinary mark","args":{DRAW_ARGS}}}]"#
+    ))
+    .unwrap();
+    assert_eq!(ordinary.draws(), []);
+    quiet(&ordinary);
+    let p = decode_as(
+        Format::ChromeTrace,
+        br#"[{"ph":"i","ts":1,"name":"ordinary mark"}]"#,
+        limits,
+    )
+    .unwrap();
+    assert_eq!(p.draws(), []);
+}
+
+#[test]
+fn contradictory_feedback_or_reversed_dispatch_order_cannot_make_a_verdict() {
+    for args in [
+        DRAW_ARGS.replace("\"dropped\":false", "\"dropped\":true"),
+        DRAW_ARGS.replace("\"skipped\":false", "\"skipped\":true"),
+        DRAW_ARGS.replace("\"serial\":1", "\"serial\":null"),
+        DRAW_ARGS.replace("\"presented_ns\":18000000", "\"presented_ns\":0"),
+    ] {
+        let p = read(&format!(
+            r#"[{{"ph":"i","ts":1,"name":"Clock dispatch","args":{args}}}]"#
+        ))
+        .unwrap();
+        assert_eq!(p.draws(), []);
+        assert!(
+            p.notes()
+                .iter()
+                .any(|n| n.contains("Skipped the presentation table"))
+        );
+    }
+    let p = read(&format!(
+        r#"[
+        {{"ph":"i","ts":2,"name":"Clock dispatch","args":{DRAW_ARGS}}},
+        {{"ph":"i","ts":1,"name":"Clock dispatch","args":{DRAW_ARGS}}}
+    ]"#
+    ))
+    .unwrap();
+    assert_eq!(p.draws(), []);
+    assert!(p.notes().iter().any(|n| n.contains("reordered")));
+}

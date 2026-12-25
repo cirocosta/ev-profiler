@@ -7,6 +7,7 @@ Usage: ev-profiler [COMMAND] [OPTIONS] FILE...
 Commands:
   summary FILE        the recording, the selection and the hottest functions
                       (the default when no command is named)
+  presentation FILE   whole-recording toolkit presentation feedback
   top FILE            functions by cost
   tree FILE           the call tree, heaviest first
   callers FILE        hot functions and the chains of callers that lead to them

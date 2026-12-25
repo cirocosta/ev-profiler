@@ -2,13 +2,16 @@
 
 use crate::path::{Frame, LogicalPathId, Node};
 use crate::site::Sites;
-use crate::{FrameId, FrameSite, LabelId, PathId, SourceFileId, Symbol, SymbolId, Track, TrackId};
+use crate::{
+    Draw, FrameId, FrameSite, LabelId, PathId, SourceFileId, Symbol, SymbolId, Track, TrackId,
+};
 use std::ops::Range;
 
 #[derive(Debug)]
 pub struct Profile {
     pub(crate) format: &'static str,
     pub(crate) tracks: Vec<Track>,
+    pub(crate) draws: Vec<Draw>,
     pub(crate) notes: Vec<String>,
     pub(crate) preferred: Option<TrackId>,
     pub(crate) origin: i128,
@@ -29,6 +32,12 @@ impl Profile {
     #[inline]
     pub fn tracks(&self) -> &[Track] {
         &self.tracks
+    }
+
+    /// Complete toolkit presentation rows, when the recording has them.
+    /// They are diagnostics over the whole recording and not CPU samples.
+    pub fn draws(&self) -> &[Draw] {
+        &self.draws
     }
 
     #[inline]

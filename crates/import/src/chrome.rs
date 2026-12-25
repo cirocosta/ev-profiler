@@ -19,6 +19,8 @@ use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
 use std::mem::take;
 
+mod presentation;
+
 pub(crate) const FORMAT: &str = "chrome-trace";
 
 /// the part that positional errors name.
@@ -406,6 +408,7 @@ struct Trace<'a> {
     /// why the first broken CPU profile could not be read.
     why: Option<Cow<'static, str>>,
     stats: Stats,
+    presentation: presentation::Table,
 }
 
 impl<'a> Trace<'a> {
@@ -432,6 +435,7 @@ impl<'a> Trace<'a> {
             broken: 0,
             why: None,
             stats: Stats::default(),
+            presentation: presentation::Table::default(),
         }
     }
 
@@ -503,7 +507,18 @@ impl<'a> Trace<'a> {
             ('P' | 'X' | 'I', "CpuProfile") => self.single_profile(event),
             ('X', _) => self.complete(event),
             ('B' | 'E', _) => self.edge(event, ph == 'B'),
-            ('i' | 'I' | 'R', _) => self.instant(event),
+            ('i' | 'I', name) if name.ends_with(" dispatch") => match self.instant(event) {
+                Ok((thread, at)) => {
+                    self.presentation
+                        .dispatch(event, thread, at, self.builder.limits().records)?;
+                    Ok(())
+                }
+                Err(why) => {
+                    self.presentation.invalid();
+                    Err(why)
+                }
+            },
+            ('i' | 'I' | 'R', _) => self.instant(event).map(|_| ()),
             // async, flow, counter and object events, and whatever else
             // there is. nothing more of them is read.
             _ => {
@@ -616,6 +631,9 @@ impl<'a> Trace<'a> {
                 symbol,
             });
         }
+        if matches!(&event.name, Field::Is(name) if name == "render") {
+            self.presentation.render(thread, start, end);
+        }
         Ok(())
     }
 
@@ -635,13 +653,13 @@ impl<'a> Trace<'a> {
 
     /// `i`, `I` and `R` are marks on the thread that their `pid` and
     /// `tid` name, whatever their scope.
-    fn instant(&mut self, event: &Event<'a>) -> Result<(), Skip> {
+    fn instant(&mut self, event: &Event<'a>) -> Result<((i64, i64), u64), Skip> {
         let thread = event.thread()?;
         let at = event.timestamp()?;
         let symbol = self.symbol(event)?;
         self.keep()?;
         self.lane(thread)?.marks.push((at, symbol));
-        Ok(())
+        Ok((thread, at))
     }
 
     /// the profile that a header or chunk belongs to. `tid` is
@@ -902,8 +920,11 @@ impl<'a> Trace<'a> {
     fn finish(mut self, json: &Json<'_>) -> Result<Profile, Flaw> {
         self.write_threads()?;
         self.write_profiles()?;
-        let notes = self.notes(json);
+        let mut notes = self.notes(json);
+        let (draws, note) = self.presentation.finish(self.cut);
+        notes.extend(note);
         let mut builder = self.builder;
+        builder.presentation(draws)?;
         for note in &notes {
             builder.note(note.as_str());
         }

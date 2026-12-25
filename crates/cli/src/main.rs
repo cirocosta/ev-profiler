@@ -287,6 +287,10 @@ impl<'a> Question<'a> {
     /// The answer of a command in the form that was asked for.
     fn reply(&'a self, args: &Args, view: View) -> String {
         let answer = self.answer(args, view);
+        let summary = view == View::Summary;
+        let presentation = summary
+            .then(|| query::presentation(&self.loaded.profile))
+            .flatten();
         if args.json {
             return json(&Single {
                 schema: SCHEMA,
@@ -294,12 +298,16 @@ impl<'a> Question<'a> {
                 recording: self.recording(),
                 selection: self.selected(),
                 answer,
+                presentation,
             });
         }
-        let summary = view == View::Summary;
         let mut out = String::new();
         let selected = self.head(&mut out, summary);
         text::answer(&mut out, &answer, &selected, args.min_millionths());
+        if let Some(presentation) = &presentation {
+            out.push('\n');
+            out.push_str(&query::presentation_text(presentation));
+        }
         // what the import left out is said once, by `summary`.
         let notes = self.loaded.profile.notes();
         if summary && !notes.is_empty() {
@@ -344,6 +352,8 @@ struct Single<'a> {
     selection: SelectionSummary<'a>,
     #[serde(flatten)]
     answer: Answer<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    presentation: Option<query::Presentation>,
 }
 
 /// The JSON form of `spans` without `--during`. It makes no selection,
@@ -469,6 +479,7 @@ fn run(args: &Args) -> Result<Vec<u8>, Failure> {
     let one = || Question::new(&loaded[0], args, &args.track, args.range, span_source);
     let text = match (args.command, &loaded[..]) {
         (Command::Formats, _) => formats(args),
+        (Command::Presentation, [recording]) => presentation_reply(args, recording),
         (Command::Diff | Command::Report, [before, after]) => compare(args, before, after)?,
         (Command::Report, _) => markdown::report(&one()?.part(args)),
         (Command::Folded, _) => {
@@ -486,9 +497,42 @@ fn run(args: &Args) -> Result<Vec<u8>, Failure> {
         (Command::Callers, _) => one()?.reply(args, View::Callers),
         (Command::Stacks, _) => one()?.reply(args, View::Stacks),
         // `help` is answered before anything is read.
-        (Command::Diff | Command::Help, _) => unreachable!("the parser counts the files"),
+        (Command::Diff | Command::Help | Command::Presentation, _) => {
+            unreachable!("the parser counts the files")
+        }
     };
     Ok(text.into_bytes())
+}
+
+/// Presentation feedback belongs to the whole recording, not a track
+/// or CPU cost selection. Let the absence of a complete table be explicit.
+fn presentation_reply(args: &Args, loaded: &Loaded) -> String {
+    #[derive(Serialize)]
+    struct Out<'a> {
+        schema: u32,
+        command: &'static str,
+        recording: Recording<'a>,
+        presentation: Option<query::Presentation>,
+    }
+    let presentation = query::presentation(&loaded.profile);
+    if args.json {
+        return json(&Out {
+            schema: SCHEMA,
+            command: "presentation",
+            recording: Recording::of(&loaded.profile, &loaded.path),
+            presentation,
+        });
+    }
+    let mut out = presentation.as_ref().map_or_else(
+        || "No complete toolkit presentation table in this recording.\n".to_owned(),
+        query::presentation_text,
+    );
+    for note in loaded.profile.notes() {
+        out.push_str("Note: ");
+        out.push_str(&text::sanitize(note));
+        out.push('\n');
+    }
+    out
 }
 
 /// two recordings, as a comparison or as a

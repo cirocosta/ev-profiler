@@ -10,7 +10,8 @@ ev-profiler record DIR [--time-limit TIME] --attach PID
 
 | Command | Operands | Result |
 | --- | --- | --- |
-| `summary` (default) | FILE | Track inventory, selection, own-cost ranking, reader notes |
+| `summary` (default) | FILE | Track inventory, selection, own-cost ranking, presentation (when present), reader notes |
+| `presentation` | FILE | Whole-recording toolkit dispatch and display feedback |
 | `top` | FILE | Function or source/group costs |
 | `tree` | FILE | Top-down call tree |
 | `callers` | FILE | Bottom-up caller chains |
@@ -101,12 +102,33 @@ The header identifies the recording and whole-track counts (selected tracks mark
 
 Source locations in physical stack listings are observed sites if recorded; function summaries, trees and callers retain logical identity rather than claiming those are definition lines. Text function tables disambiguate collisions among visible rows with just enough parent directories. Trees, callers and stacks show the file name alone; JSON retains the full path. Control characters, U+2028/U+2029 and bidi control marks (U+061C, U+200E/U+200F, U+202A–U+202E, U+2066–U+2069) are replaced by U+FFFD in text, errors and folded output, escaped in Markdown and preserved raw only in JSON.
 
+## Toolkit presentation feedback
+
+For a Chrome trace written by EV UI's selection measurement, use
+`ev-profiler presentation miss.json` (or add `--json`). The same table
+appears in `summary` when the trace contains complete dispatch arguments.
+It reports whole-recording display feedback, independently of the CPU
+track or selection; `presentation` accepts only reading format/run and
+JSON options. A render or GPU completion is not evidence of presentation.
+
+A submitted draw without feedback is **missing**, not proof it was
+dropped. Explicit dropped and skipped/unsubmitted states stay distinct.
+A draw shown within 1.5 refreshes after its target is on time; zero
+intervals cannot be judged. Repeated rows count driver reuse eligibility,
+while displayed times are deduplicated. Long gaps use 1.5 times the
+slower adjacent interval and list at most ten, longest first.
+The wake/undispatched count is only known when the writer indicates
+whether the draw requested another frame and the necessary render ends
+are present. Old traces may lack these optional fields; mixed or
+incomplete, contradictory or reordered dispatch tables are omitted with a reader note.
+
+
 ## Query and output options
 
 | Option | Commands | Default / constraint |
 | --- | --- | --- |
 | `--json` | Reading commands except folded/report; also formats | Text otherwise; [schema](json.md) |
-| `--limit N` | All reading commands except folded | 20; tree/callers 60; spans 40; stacks/report 10; 0 = no limit |
+| `--limit N` | All reading commands except folded and presentation | 20; tree/callers 60; spans 40; stacks/report 10; 0 = no limit |
 | `--sort KEY` | Top | `own`, `total`, `name`; default own |
 | `--by KEY` | Top, diff, two-file report | function/module/file; top additionally line |
 | `--min PERCENT` | Tree, callers | 1%; 0–100 with up to four decimals, optional `%` |
