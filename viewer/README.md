@@ -19,6 +19,12 @@ On Linux with SDL2, X11/XWayland and OpenGL 4.3:
 
     cargo run --locked --manifest-path viewer/Cargo.toml --release --features linux-preview -- viewer/example.folded
 
+On Linux, SIGINT and SIGTERM with default signal dispositions request an
+ordinary window close, including while the window is idle. Inherited non-default
+dispositions are preserved. Setting `SDL_NO_SIGNAL_HANDLERS` (even to `0`)
+opts out of the viewer-owned notification bridge and uses the toolkit’s normal
+SDL policy.
+
 The optional viewer opens a file supported by evp-import. For an Instruments
 bundle or a native recorder directory, give it the exported samples file.
 It begins on the CLI's default track. Previous/Next select another track,
@@ -42,9 +48,10 @@ Its colors are the CLI's presentation verdicts; a mixed pixel retains every
 class and the number of colliding rows. Click a marker (or use Left/Right
 while the lane is focused) to inspect the concrete draw, including target,
 dispatch, render end and receipt. Zoom and Fit time affect the lane only.
-When the trace supplies an explicit source thread and the selected timed
-track matches it, a valid dispatch-to-render-end interval filters the
-aggregate flame through the existing range query. It is not exclusive
+Select a time-unit interval track with the trace’s explicit, nonzero PID
+and TID. A valid dispatch-to-render-end interval within the recording then
+filters the aggregate flame through the existing range query. Point and
+aggregate tracks cannot supply this range. It is not exclusive
 frame CPU cost; overlapping draws may appear in the selection. Clear draw
 restores the whole track. Missing source/timing keeps the feedback visible
 without guessing a range. The lane shows observed draws, not a reconstructed

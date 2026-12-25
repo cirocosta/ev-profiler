@@ -46,14 +46,14 @@ flowchart LR
 
 The immutable model shares stack prefixes instead of storing every frame of every sample independently. Function identity is separate from source-site identity so a file or line query can attribute observations without splitting the identity of a logical function. See [the model](model.md) for exact semantics.
 
-A chart scene may be too expensive to rebuild within one refresh interval on a large recording. The chart worker computes costs, layout and coverage for a selection outside the frame path. A viewport reads a ready scene and prepares drawing lists; panning or zooming it does not need to select samples again. Changing the data selection is a separate operation. The workspace contains this headless chart machinery, not a complete native viewer. See [scale](scale.md) for the actual test boundary.
+A chart scene may be too expensive to rebuild within one refresh interval on a large recording. The chart worker computes costs, layout and coverage for a selection outside the frame path. A viewport reads a ready scene and prepares drawing lists; panning or zooming it does not need to select samples again. Changing the data selection is a separate operation. The default workspace contains this headless chart machinery. The optional [native viewer](../viewer/README.md) has a separate workspace and lockfile; it consumes the same importer, query and chart libraries and uses EV UI for the window. See [scale](scale.md) for the actual test boundary.
 
 ## Engineering boundaries
 
 - Importers depend on the model, not the CLI or query output. Format modules share parsing/budget primitives; Chrome's embedded V8 profiles are a deliberate exception to their otherwise independent decoders.
 - Serialization belongs to the query and CLI layers. Core model, analysis, chart and decoders do not derive `serde` traits. The JSON representation is a separately tested contract.
 - Public model accessors define what higher-level crates can observe. Avoid leaking interior storage into format-specific or view code.
-- The workspace forbids unsafe Rust. Tests exercise decoding through public entry points and check real fixtures, independent expected answers, malformed input, and output golden files. Large synthetic tests run separately in release mode.
+- The default workspace forbids unsafe Rust; the optional viewer has a separate native boundary for window startup and Linux signal integration. Tests exercise decoding through public entry points and check real fixtures, independent expected answers, malformed input, and output golden files. Large synthetic tests run separately in release mode.
 - Add a crate when it enforces a meaningful dependency or build boundary. If the goal is solely faster compilation, measure incremental edits and linking, not only a clean build.
 
 See [CONTRIBUTING](../CONTRIBUTING.md) for the development workflow and [design](design.md) for the measurement rules behind the product.

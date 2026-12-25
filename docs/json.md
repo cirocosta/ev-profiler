@@ -124,6 +124,9 @@ in selection order). Each window has `window_id`, `draws`, `overflow`,
 `evicted`, `incomplete`, nullable `presentation` using the same shape as
 above, and nullable `observed_overlap`. A selected window with no rows or
 incomplete/overflow/evicted feedback has unknown presentation, not zero.
+A top-level incomplete capture invalidates cross-window overlap for every
+window, but an independently complete window can retain its own presentation
+verdicts.
 For multi-window draws a non-null next request is known true, while a
 null request is known false when a valid paired work hull proves the frame
 finished; otherwise it is unknown. A zero refresh interval cannot establish
@@ -137,7 +140,8 @@ work hulls on the same UI thread. Only disjoint, chronologically complete
 hulls are counted; nested, missing or incomplete timing yields null. A
 zero means no overlap observed among the captured selected windows, not
 an absence of contention elsewhere. `sum_ns` sums overlaps across draws,
-not unique thread occupancy. It is an upper bound on *observed earlier
+not unique thread occupancy; it is an exact unsigned 128-bit integer,
+whereas each draw’s maximum is an unsigned 64-bit integer. It is an upper bound on *observed earlier
 work hulls*, not proof of CPU time, causality or physical FPS.
 
 ### Recording and track metadata

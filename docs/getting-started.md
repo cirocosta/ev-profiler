@@ -39,6 +39,20 @@ flowchart LR
 
 See [the model](model.md) for selection, overlap and weighting rules, including what changes for recordings that contain aggregate stacks rather than timestamps.
 
+## Inspect observed presentation feedback
+
+The toolkit’s multi-window presentation fixture exercises a distinct diagnostic:
+
+```sh
+PRESENTATION=crates/cli/tests/fixtures/multi-presentation.json
+$EVP presentation "$PRESENTATION"
+$EVP presentation "$PRESENTATION" --json
+```
+
+Window 1 has no observed overlap; Window 2 has one receiving draw with two milliseconds of overlap from an earlier other-window work interval on the same UI thread. This describes the observed work envelope, not exclusive CPU time or causality. A missing or incomplete observation is unknown, not zero. See [the presentation output contract](json.md) for the exact rules.
+
+For an interactive single-window example, open `crates/cli/tests/fixtures/presentation.json` in the [optional native viewer](../viewer/README.md), rather than the multi-window fixture. The Observed draws lane uses its own nanosecond ruler, distinct from the aggregate flame’s weight axis.
+
 ## Capture your own program
 
 Run a representative release build with debug line information. On macOS install Xcode and ensure `xctrace` is available; on Linux install `perf` and use an account authorized by the system to sample the target. The recording directory must not already exist.
