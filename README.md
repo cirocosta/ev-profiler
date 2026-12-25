@@ -1,0 +1,2 @@
+# Native X11 presentation lane proof (PR #44)
+Synthetic fixture / public repository diagnostic trace, private Xvfb software GL only, not physical FPS. Viewer candidate tree a024b6d3bae0fe8523bbd2b79ec735903ce714db. The selected late draw overlaps next dispatch; timeline and aggregate selected interval are separate. Historical screenshot shows same-pixel multiple on-time observations, not a selected mixed-verdict bucket. No user desktop content.
