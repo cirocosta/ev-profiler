@@ -58,17 +58,19 @@ struct Depth {
 impl Depth {
     // Accumulate logical rows, retaining fractional trackpad input until it
     // advances a row. Clamp at the edges so reversing has no dead distance.
-    fn scroll(&mut self, s: &Scroll, rows: usize) -> bool {
+    fn scroll(&mut self, s: &Scroll, rows: usize, axis: &mut Axis, width: f32) -> bool {
         match s.phase {
             ScrollPhase::MayBegin => return false,
             ScrollPhase::Began => {
                 self.cancelled = false;
                 self.fraction = 0.0;
+                axis.show(axis.shown().clone());
             }
             ScrollPhase::None => self.cancelled = false,
             ScrollPhase::Cancelled => {
                 self.cancelled = true;
                 self.fraction = 0.0;
+                axis.show(axis.shown().clone());
                 return false;
             }
             ScrollPhase::MomentumBegan | ScrollPhase::Momentum | ScrollPhase::MomentumEnded
@@ -78,8 +80,19 @@ impl Depth {
             }
             _ => {}
         }
+        let old_range = axis.shown().clone();
+        if s.delta.0.is_finite() && s.delta.0 != 0.0 && width.is_finite() && width > 0.0 {
+            // Host deltas describe content motion. Moving content right shows
+            // earlier weights. A discrete horizontal line moves one band.
+            let pixels = match s.unit {
+                ScrollUnit::Pixels => f64::from(s.delta.0),
+                ScrollUnit::Lines => f64::from(s.delta.0) * f64::from(BAND),
+            };
+            axis.move_by(0.0, 1.0, -pixels / f64::from(width));
+        }
+        let panned = *axis.shown() != old_range;
         if !s.delta.1.is_finite() {
-            return false;
+            return panned;
         }
         let unit = match s.unit {
             ScrollUnit::Pixels => f64::from(BAND),
@@ -94,7 +107,7 @@ impl Depth {
         if (self.row == 0 && self.fraction < 0.0) || (self.row == max && self.fraction > 0.0) {
             self.fraction = 0.0;
         }
-        old != self.row
+        panned || old != self.row
     }
 }
 
@@ -234,7 +247,11 @@ impl App for Viewer {
                 }
             });
             let details = self.selection.map_or_else(
-                || Cow::Borrowed("Click a bar to zoom; scroll for depth"),
+                || {
+                    Cow::Borrowed(
+                        "Click a bar to zoom; scroll vertically for depth, horizontally to pan",
+                    )
+                },
                 |bar| {
                     let unit = self
                         .latest
@@ -279,7 +296,8 @@ impl App for Viewer {
             Event::Scroll(s) => {
                 let n = self.latest.as_ref().map_or(0, |w| w.current().flame.rows());
                 cx.handled();
-                if self.depth.scroll(s, n) {
+                let width = cx.geometry().rect(self.chart).map_or(0.0, |rect| rect.w);
+                if self.depth.scroll(s, n, &mut self.axis, width) {
                     cx.request_frame();
                 }
             }
@@ -439,33 +457,82 @@ mod tests {
     #[test]
     fn fractional_scroll_moves_only_after_a_full_row() {
         let mut depth = Depth::default();
+        let mut axis = Axis::new(0..1);
         let wheel = |delta, unit, phase| Scroll::new((0.0, delta), unit).with_phase(phase);
         use ScrollPhase::*;
         use ScrollUnit::*;
-        assert!(!depth.scroll(&wheel(-11.0, Pixels, MayBegin), 4));
-        assert!(!depth.scroll(&wheel(-5.5, Pixels, Began), 4));
-        assert!(!depth.scroll(&wheel(-5.5, Pixels, Changed), 4));
-        assert!(!depth.scroll(&wheel(-5.5, Pixels, Ended), 4));
-        assert!(depth.scroll(&wheel(-5.5, Pixels, MomentumBegan), 4));
+        assert!(!depth.scroll(&wheel(-11.0, Pixels, MayBegin), 4, &mut axis, 100.0));
+        assert!(!depth.scroll(&wheel(-5.5, Pixels, Began), 4, &mut axis, 100.0));
+        assert!(!depth.scroll(&wheel(-5.5, Pixels, Changed), 4, &mut axis, 100.0));
+        assert!(!depth.scroll(&wheel(-5.5, Pixels, Ended), 4, &mut axis, 100.0));
+        assert!(depth.scroll(&wheel(-5.5, Pixels, MomentumBegan), 4, &mut axis, 100.0));
         assert_eq!(depth.row, 1);
-        assert!(!depth.scroll(&wheel(-11.0, Pixels, Momentum), 4));
-        assert!(!depth.scroll(&wheel(-11.0, Pixels, Cancelled), 4));
-        assert!(!depth.scroll(&wheel(-22.0, Pixels, Momentum), 4));
-        assert!(!depth.scroll(&wheel(f32::NAN, Pixels, Began), 4));
-        assert!(!depth.scroll(&wheel(f32::INFINITY, Lines, None), 4));
-        assert!(!depth.scroll(&wheel(-0.5, Lines, None), 4));
-        assert!(depth.scroll(&wheel(-0.5, Lines, None), 4));
+        assert!(!depth.scroll(&wheel(-11.0, Pixels, Momentum), 4, &mut axis, 100.0));
+        assert!(!depth.scroll(&wheel(-11.0, Pixels, Cancelled), 4, &mut axis, 100.0));
+        assert!(!depth.scroll(&wheel(-22.0, Pixels, Momentum), 4, &mut axis, 100.0));
+        assert!(!depth.scroll(&wheel(f32::NAN, Pixels, Began), 4, &mut axis, 100.0));
+        assert!(!depth.scroll(&wheel(f32::INFINITY, Lines, None), 4, &mut axis, 100.0));
+        assert!(!depth.scroll(&wheel(-0.5, Lines, None), 4, &mut axis, 100.0));
+        assert!(depth.scroll(&wheel(-0.5, Lines, None), 4, &mut axis, 100.0));
         assert_eq!(depth.row, 2);
-        assert!(depth.scroll(&wheel(-f32::MAX, Lines, None), 4));
+        assert!(depth.scroll(&wheel(-f32::MAX, Lines, None), 4, &mut axis, 100.0));
         assert_eq!(depth.row, 3);
-        assert!(!depth.scroll(&wheel(-0.5, Lines, None), 4));
-        assert!(depth.scroll(&wheel(1.0, Lines, None), 4));
+        assert!(!depth.scroll(&wheel(-0.5, Lines, None), 4, &mut axis, 100.0));
+        assert!(depth.scroll(&wheel(1.0, Lines, None), 4, &mut axis, 100.0));
         assert_eq!(depth.row, 2);
-        assert!(depth.scroll(&wheel(f32::MAX, Pixels, None), 4));
+        assert!(depth.scroll(&wheel(f32::MAX, Pixels, None), 4, &mut axis, 100.0));
         assert_eq!(depth.row, 0);
-        assert!(!depth.scroll(&wheel(0.75, Lines, None), 4));
-        assert!(depth.scroll(&wheel(-1.0, Lines, None), 4));
+        assert!(!depth.scroll(&wheel(0.75, Lines, None), 4, &mut axis, 100.0));
+        assert!(depth.scroll(&wheel(-1.0, Lines, None), 4, &mut axis, 100.0));
         assert_eq!(depth.row, 1);
+    }
+
+    #[test]
+    fn horizontal_pan_preserves_width_and_vertical_depth() {
+        let mut depth = Depth::default();
+        let mut axis = Axis::new(0..100);
+        axis.show(20..40);
+        use ScrollPhase::*;
+        use ScrollUnit::*;
+        let wheel = |x, y, unit, phase| Scroll::new((x, y), unit).with_phase(phase);
+        let mut scroll = |axis: &mut Axis, x, y, unit, phase| {
+            depth.scroll(&wheel(x, y, unit, phase), 4, axis, 100.0)
+        };
+        // Five one-pixel steps add up to exactly one weight unit.
+        for phase in [MayBegin, Began, Changed] {
+            assert!(!scroll(&mut axis, -1.0, 0.0, Pixels, phase));
+        }
+        assert!(scroll(&mut axis, -1.0, 0.0, Pixels, Changed));
+        assert!(!scroll(&mut axis, -1.0, 0.0, Pixels, Ended));
+        assert!(!scroll(&mut axis, -1.0, 0.0, Pixels, MomentumBegan));
+        assert_eq!(*axis.shown(), 21..41);
+        assert!(!scroll(&mut axis, -1.25, 0.0, Pixels, Cancelled));
+        assert!(!scroll(&mut axis, -100.0, 0.0, Pixels, Momentum));
+        assert_eq!(*axis.shown(), 21..41);
+        // Fractional wheels and diagonal input use both independent axes.
+        assert!(scroll(&mut axis, -0.5, -1.0, Lines, None));
+        assert_eq!(*axis.shown(), 23..43);
+        assert!(scroll(&mut axis, 0.5, 1.0, Lines, None));
+        assert_eq!(*axis.shown(), 21..41);
+        assert_eq!(depth.row, 0);
+        assert!(!depth.scroll(
+            &wheel(f32::NAN, f32::INFINITY, Lines, None),
+            4,
+            &mut axis,
+            100.0
+        ));
+        assert!(!depth.scroll(&wheel(100.0, 0.0, Pixels, None), 4, &mut axis, 0.0));
+        assert!(depth.scroll(&wheel(-f32::MAX, 0.0, Lines, None), 4, &mut axis, 100.0));
+        assert_eq!(*axis.shown(), 80..100);
+        // Outward subunit gestures at the edge do not accumulate dead distance.
+        for _ in 0..10 {
+            assert!(!depth.scroll(&wheel(-1.0, 0.0, Pixels, None), 4, &mut axis, 100.0));
+        }
+        assert!(depth.scroll(&wheel(2.5, 0.0, Pixels, None), 4, &mut axis, 100.0));
+        assert_eq!(*axis.shown(), 79..99);
+        axis.show(axis.full().clone());
+        assert!(!depth.scroll(&wheel(-100.0, 0.0, Pixels, None), 4, &mut axis, 100.0));
+        assert_eq!(*axis.shown(), 0..100);
     }
 
     #[test]
