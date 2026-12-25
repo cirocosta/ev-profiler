@@ -77,7 +77,14 @@ impl Axis {
         self.span = (self.span * zoom).clamp(1.0, float(full));
         // the span is within 1..=full, so the cast cannot wrap.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let new = (self.span.round() as u64).clamp(1, full);
+        // Exactly 1.0 is the pan-only operation, not an approximate zoom.
+        #[allow(clippy::float_cmp)]
+        let new = if zoom == 1.0 {
+            // Panning must not round the width through f64 (notably >2^53).
+            old
+        } else {
+            (self.span.round() as u64).clamp(1, full)
+        };
         let delta =
             anchor.clamp(0.0, 1.0) * (float(old) - float(new)) + pan * float(old) + self.residual;
         // a float that large saturates, and so does the sum: the clamp
@@ -85,10 +92,16 @@ impl Axis {
         #[allow(clippy::cast_possible_truncation)]
         let origin = i128::from(self.shown.start).saturating_add(delta.round() as i128);
         let start = origin.clamp(i128::from(self.full.start), i128::from(self.full.end - new));
-        self.residual = if origin == start {
-            delta - delta.round()
-        } else {
+        let residual = delta - delta.round();
+        // Do not retain distance outside either edge. A reversal starts
+        // immediately, even when the outward motion rounded to zero.
+        self.residual = if origin != start
+            || (start == i128::from(self.full.start) && residual < 0.0)
+            || (start == i128::from(self.full.end - new) && residual > 0.0)
+        {
             0.0
+        } else {
+            residual
         };
         let start = u64::try_from(start).expect("clamped to the full range");
         self.shown = start..start + new;
@@ -357,6 +370,26 @@ mod tests {
             assert_eq!(at(&axis), (999, 1000));
             axis.move_by(0.5, 1e20, 0.0);
             assert_eq!(at(&axis), (0, 1000));
+        }
+    }
+
+    #[test]
+    fn pan_keeps_exact_width_and_reverses_at_both_edges() {
+        let width = (1 << 53) + 1;
+        let mut axis = Axis::new(0..width * 2);
+        axis.show(0..width);
+        axis.move_by(0.0, 1.0, 10.0);
+        assert_eq!(*axis.shown(), width..width * 2);
+        axis.move_by(0.0, 1.0, -10.0);
+        assert_eq!(*axis.shown(), 0..width);
+        let mut axis = Axis::new(0..100);
+        for (range, direction, reversed) in [(0..20, -1.0, 1..21), (80..100, 1.0, 79..99)] {
+            axis.show(range);
+            for _ in 0..10 {
+                axis.move_by(0.0, 1.0, direction * 0.01);
+            }
+            axis.move_by(0.0, 1.0, -direction * 0.025);
+            assert_eq!(*axis.shown(), reversed);
         }
     }
 

@@ -7,7 +7,7 @@ EV UI to a tested Git revision.
 
 ![Native flame viewer showing the bundled four-stack fixture](example.png)
 
-Screenshot captured in a private X11 window using the bundled synthetic fixture.
+Screenshot captured after zooming and panning the bundled synthetic fixture in a private X11 window.
 
 ## Run
 
@@ -23,9 +23,11 @@ The optional viewer opens a file supported by evp-import. For an Instruments
 bundle or a native recorder directory, give it the exported samples file.
 It begins on the CLI's default track. Previous/Next select another track,
 click a bar to zoom to its weight range and see its weight, unit and name,
-scroll to change stack depth, and Fit resets the view. Flame widths represent accumulated
-weight, not chronological duration. Labels and quads are emitted only for
-visible, pixel-wide bars. Scene analysis runs on the standalone latest-only
+scroll vertically to change stack depth, scroll horizontally to pan a zoomed
+weight range, and Fit resets the view. Flame widths represent accumulated
+weight, not chronological duration. Panning only changes the visible range;
+it reuses the existing scene without rebuilding its costs or layout. Labels
+and quads are emitted only for visible, pixel-wide bars. Scene analysis runs on the standalone latest-only
 worker; a host wake delivers the result rather than continuously polling.
 
 This is a deliberately small first slice, not full legacy Explorer parity.
@@ -57,9 +59,10 @@ bundled fonts, a 1280x900 private display at scale 1, and the debug viewer:
       python3 viewer/tests/smoke_x11.py /tmp/ev-profiler-viewer-smoke
 
 The smoke uses actual XTest clicks and screen readback: it asserts the
-expected shared-model count and that zoom changes chart pixels, then Fit
-restores them. Never run it on a user's ordinary display. This is software
-OpenGL correctness evidence, not physical display timing or FPS.
+expected shared-model count, changed chart pixels after zoom and horizontal
+wheel panning, restoration after reversing that pan, then Fit. Never run it
+on a user's ordinary display. This is software OpenGL correctness evidence,
+not physical display timing or FPS.
 
 The paint-only bounded label cache was extracted from EV UI's former
 inspector; the importer, model, query engine, scene worker, and flame

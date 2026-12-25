@@ -41,10 +41,11 @@ with (out / "native.log").open("wb") as log:
             assert image.size == (1280, 900)
             image.save(out / name)
             return image
-        def click(x, y):
+        def click(x, y, button=1, count=1):
             xtest.XTestFakeMotionEvent(display, 0, x, y, 0)
-            xtest.XTestFakeButtonEvent(display, 1, 1, 0)
-            xtest.XTestFakeButtonEvent(display, 1, 0, 0)
+            for _ in range(count):
+                xtest.XTestFakeButtonEvent(display, button, 1, 0)
+                xtest.XTestFakeButtonEvent(display, button, 0, 0)
             x11.XFlush(display)
             time.sleep(0.4)
         def red_width(image):
@@ -53,12 +54,20 @@ with (out / "native.log").open("wb") as log:
             before = shot("viewer-before.png")
             click(500, 239)
             zoom = shot("viewer-zoom.png")
+            # X11 buttons 7/6 are horizontal wheel right/left. Pan within the
+            # existing zoom, then reverse to the original visible range.
+            click(500, 239, button=7, count=4)
+            pan = shot("viewer-pan.png")
+            click(500, 239, button=6, count=4)
+            reversed_pan = shot("viewer-pan-reversed.png")
             click(374, 142)
             fit = shot("viewer-fit.png")
-            counts = tuple(red_width(image) for image in (before, zoom, fit))
-            print("draw-red widths, initial/zoom/Fit:", counts)
+            counts = tuple(red_width(image) for image in (before, zoom, pan, reversed_pan, fit))
+            print("draw-red widths, initial/zoom/pan/reverse/Fit:", counts)
             assert counts[1] > counts[0] + 200
-            assert counts[0] == counts[2]
+            assert counts[1] > counts[2] + 50
+            assert counts[1] == counts[3]
+            assert counts[0] == counts[4]
         finally:
             x11.XCloseDisplay(display)
     finally:
