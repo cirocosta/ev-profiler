@@ -1,0 +1,57 @@
+# Investigate a performance recording
+
+Start with an existing recording. The repository includes real profiles used by importer tests, so you can follow the same steps without access to a particular recorder.
+
+Build from the repository root and use the resulting binary:
+
+```sh
+cargo build --locked --release
+EVP=./target/release/ev-profiler
+PROFILE=crates/import/tests/fixtures/pprof/cpu.pprof
+$EVP "$PROFILE"
+$EVP top "$PROFILE" --limit 5
+$EVP tree "$PROFILE" --limit 10
+```
+
+The header lists tracks and identifies the selected one. A track is a set of measurements with a unit and a meaning; CPU time, allocation bytes and sample counts are different measurements and must not be added indiscriminately. In the shipped Go CPU profile the default CPU track contains 108 stacks with 1.75 s of sample weight.
+
+`top` ranks functions. **Own** cost belongs to the function at the end of a sampled stack. **Total** includes stacks passing through that function; rows may overlap, so adding total costs is generally not meaningful. `tree` shows how callers lead to the work instead of flattening all contexts into one row. Use `callers` to go in the opposite direction, or `stacks` for entire sampled stacks.
+
+## Investigate only expensive paint intervals
+
+A second recording contains CPU samples and named intervals from a small drawing workload. Inspect the intervals, then select only paints lasting at least four milliseconds:
+
+```sh
+FRAMES=crates/import/tests/fixtures/instruments/frames.xml.gz
+$EVP spans "$FRAMES"
+$EVP top "$FRAMES" --during paint --longer 4ms --limit 5
+```
+
+The shipped recording contains 120 paint intervals. Twelve qualify, covering 108.01 ms; their selected samples weigh 108.00 ms. `spin` accounts for 100 ms of own sample cost (92.59% of the selection). The intervals measure duration; the sampled CPU weights estimate where execution spent time. Neither number is a physical display-latency measurement.
+
+```mermaid
+flowchart LR
+    A[Recording] --> B[Select measurement track]
+    B --> C[Intersect selected time windows]
+    C --> D[Rank the selected stack weights]
+    D --> E[Text, JSON or Markdown]
+```
+
+See [the model](model.md) for selection, overlap and weighting rules, including what changes for recordings that contain aggregate stacks rather than timestamps.
+
+## Capture your own program
+
+Run a representative release build with debug line information. On macOS install Xcode and ensure `xctrace` is available; on Linux install `perf` and use an account authorized by the system to sample the target. The recording directory must not already exist.
+
+```sh
+$EVP record before -- ./target/release/my-app input.txt
+$EVP top before
+# Build the candidate with the same settings and use a new recording directory.
+$EVP record after -- ./target/release/my-app input.txt
+$EVP diff before after
+$EVP report before after > comparison.md
+```
+
+Replace `my-app` and its argument with your program. Keep workload, recorder settings and measurement unit consistent. A sampling profile is not itself a latency benchmark; pair it with repeated wall-clock measurements and correctness checks.
+
+The [command reference](cli.md#recording-a-program) explains recording prerequisites, time limits, process attachment and errors. The [format reference](formats.md) shows what other recorders can import.
