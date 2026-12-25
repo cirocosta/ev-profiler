@@ -2,9 +2,11 @@
 mod canvas;
 #[cfg(all(target_os = "linux", feature = "linux-preview"))]
 mod close_signals;
+mod presentation;
+mod presentation_lane;
 use canvas::{Canvas, Face, Fonts};
 use ev_ui::draw::geom::{Point, Rect};
-use ev_ui::host::{Button, Event, PointerKind, Scroll, ScrollPhase, ScrollUnit};
+use ev_ui::host::{Button, Event, Key, KeyState, PointerKind, Scroll, ScrollPhase, ScrollUnit};
 use ev_ui::{App, Context, EventCx, Id, PaintCx, Role, Sizing, Style, Ui, WindowConfig};
 use evp_chart::{
     axis::Axis,
@@ -13,6 +15,8 @@ use evp_chart::{
     scene::{Scenes, Scope, scenes},
 };
 use evp_model::{PathId, Profile, TrackId, Unit};
+use presentation::Projection;
+use presentation_lane::{Action as DrawAction, Lane};
 use std::{borrow::Cow, path::Path, sync::Arc};
 const BAND: f32 = 22.0;
 const LABEL_LIMIT: usize = 1024;
@@ -121,6 +125,7 @@ struct Viewer {
     axis: Axis,
     depth: Depth,
     selection: Option<Bar>,
+    presentation: Option<Lane>,
     chart: Id,
     drawn: Vec<Drawn>,
     hits: Vec<(Rect, Bar)>,
@@ -129,7 +134,13 @@ struct Viewer {
     printed: bool,
 }
 impl Viewer {
-    fn new(profile: Arc<Profile>, track: TrackId, cx: &Context, proof: bool) -> Self {
+    fn new(
+        profile: Arc<Profile>,
+        track: TrackId,
+        projection: Option<Projection>,
+        cx: &Context,
+        proof: bool,
+    ) -> Self {
         let waker = cx.waker.clone();
         let (latest, error) = match scenes(profile.clone(), Arc::new(move || waker.wake())) {
             Ok(mut work) => {
@@ -139,6 +150,7 @@ impl Viewer {
             Err(error) => (None, Some(error.to_string())),
         };
         Self {
+            presentation: projection.map(|p| Lane::new(p, profile.duration(), track)),
             profile,
             wanted: track,
             latest,
@@ -187,8 +199,20 @@ impl Viewer {
             return;
         }
         self.wanted = next;
+        if let Some(lane) = &mut self.presentation {
+            lane.track(next);
+        }
         if let Some(work) = &mut self.latest {
             work.replace(Scope::of([next]));
+        }
+    }
+    fn select_draw(&mut self, action: DrawAction) {
+        let Some(lane) = &mut self.presentation else {
+            return;
+        };
+        let scope = lane.select(action, &self.profile, self.wanted);
+        if let Some(work) = &mut self.latest {
+            work.replace(scope);
         }
     }
     fn name(&self, path: PathId) -> &str {
@@ -273,6 +297,19 @@ impl App for Viewer {
                 self.error.as_deref().unwrap_or(&details),
                 &caption,
             );
+            if let Some(lane) = &mut self.presentation
+                && let Some(action) = lane.build(
+                    ui,
+                    self.profile.draws(),
+                    self.latest
+                        .as_ref()
+                        .and_then(|w| w.current().scope.as_ref()),
+                    self.latest.as_ref().is_some_and(Latest::busy),
+                )
+            {
+                self.select_draw(action);
+                ui.request_frame();
+            }
             self.chart = ui
                 .reserve(Id::new("flame"), Role::Image, Sizing::GROW, Sizing::GROW)
                 .id();
@@ -282,6 +319,39 @@ impl App for Viewer {
         self.update()
     }
     fn pre_input(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
+        if let Some(lane) = &mut self.presentation
+            && target == Some(lane.id())
+        {
+            let action = match event {
+                Event::Pointer(p)
+                    if p.kind == PointerKind::Down && p.button == Some(Button::Left) =>
+                {
+                    cx.focus(lane.id());
+                    lane.click(cx, self.profile.draws(), p.position.0, p.position.1)
+                }
+                Event::Key(k)
+                    if k.state == KeyState::Down
+                        && k.modifiers.is_empty()
+                        && matches!(k.key, Key::Left | Key::Right) =>
+                {
+                    lane.advance(self.profile.draws(), k.key == Key::Right)
+                }
+                Event::Scroll(s) => {
+                    let width = cx.geometry().rect(lane.id()).map_or(0.0, |r| r.w);
+                    if lane.pan(s, width) {
+                        cx.request_frame();
+                    }
+                    None
+                }
+                _ => return,
+            };
+            cx.handled();
+            if let Some(action) = action {
+                self.select_draw(action);
+                cx.request_frame();
+            }
+            return;
+        }
         if target != Some(self.chart) || self.latest.as_ref().is_some_and(Latest::busy) {
             return;
         }
@@ -308,6 +378,9 @@ impl App for Viewer {
     }
     fn paint(&mut self, cx: &mut PaintCx) {
         self.hits.clear();
+        if let Some(lane) = &mut self.presentation {
+            lane.paint(cx, &mut self.fonts, self.profile.draws());
+        }
         let Some(area) = cx.rect(self.chart) else {
             return;
         };
@@ -398,6 +471,7 @@ fn launch() -> Result<(), String> {
         evp_import::open(Path::new(&file), &evp_import::Options::default())
             .map_err(|error| error.to_string())?,
     );
+    let projection = Projection::new(profile.draws());
     let track = evp_query::default_track(&profile, false).ok_or("recording has no tracks")?;
     let mut config = WindowConfig::default();
     config.options.title = "EV Profiler Viewer".into();
@@ -405,14 +479,14 @@ fn launch() -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         config.run(
-            move |cx| Viewer::new(profile, track, cx, proof),
+            move |cx| Viewer::new(profile, track, projection, cx, proof),
             Context::system_theme,
         )
     }
     #[cfg(all(target_os = "linux", feature = "linux-preview"))]
     // SAFETY: this is the initial thread and owns the one SDL/X11 window.
     unsafe {
-        let app = move |cx: &Context| Viewer::new(profile, track, cx, proof);
+        let app = move |cx: &Context| Viewer::new(profile, track, projection, cx, proof);
         if let Some((_registration, reader)) = close {
             // The guard outlives SDL's event loop and its worker threads.
             config.run_with_close_source(app, Context::system_theme, reader)
@@ -425,7 +499,7 @@ fn launch() -> Result<(), String> {
         all(target_os = "linux", feature = "linux-preview")
     )))]
     {
-        let _ = (config, profile, track, proof);
+        let _ = (config, profile, track, projection, proof);
         Err("enable linux-preview on Linux".into())
     }
 }

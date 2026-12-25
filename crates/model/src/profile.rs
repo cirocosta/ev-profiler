@@ -12,6 +12,7 @@ pub struct Profile {
     pub(crate) format: &'static str,
     pub(crate) tracks: Vec<Track>,
     pub(crate) draws: Vec<Draw>,
+    pub(crate) presentation_source: Option<(u64, u64)>,
     pub(crate) multi_presentation: Option<Box<crate::MultiPresentation>>,
     pub(crate) notes: Vec<String>,
     pub(crate) preferred: Option<TrackId>,
@@ -39,6 +40,12 @@ impl Profile {
     /// They are diagnostics over the whole recording and not CPU samples.
     pub fn draws(&self) -> &[Draw] {
         &self.draws
+    }
+
+    /// Explicit source process/thread of the legacy dispatch table, if
+    /// the recording actually named both nonzero IDs consistently.
+    pub fn presentation_source(&self) -> Option<(u64, u64)> {
+        self.presentation_source
     }
 
     pub fn multi_presentation(&self) -> Option<&crate::MultiPresentation> {

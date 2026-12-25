@@ -34,8 +34,24 @@ This is a deliberately small first slice, not full legacy Explorer parity.
 It does not yet have the time-order stack chart, the call-tree/function
 tables, range and span brushes, multi-track selection, or screenshot/report
 exports; use the headless CLI for equivalent query/report functionality
-where available. For toolkit frame pacing, use the toolkit's controlled recording example
-and the CLI's `presentation` command. This viewer does not replay the old
+where available.
+
+For a legacy single-window toolkit trace with complete dispatch arguments,
+the optional **Observed draws** lane uses an independent nanosecond ruler.
+Its colors are the CLI's presentation verdicts; a mixed pixel retains every
+class and the number of colliding rows. Click a marker (or use Left/Right
+while the lane is focused) to inspect the concrete draw, including target,
+dispatch, render end and receipt. Zoom and Fit time affect the lane only.
+When the trace supplies an explicit source thread and the selected timed
+track matches it, a valid dispatch-to-render-end interval filters the
+aggregate flame through the existing range query. It is not exclusive
+frame CPU cost; overlapping draws may appear in the selection. Clear draw
+restores the whole track. Missing source/timing keeps the feedback visible
+without guessing a range. The lane shows observed draws, not a reconstructed
+refresh grid; it does not infer GPU presentation, synthesize due wake cells,
+or support the separate multi-window capture yet. Use the toolkit's
+controlled recording example and CLI `presentation` for its complete
+summary. This viewer does not replay the old
 inspector's private self-benchmark JSONL or implement live self-recording.
 
 ## Verify

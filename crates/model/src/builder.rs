@@ -73,6 +73,7 @@ pub struct Builder {
     paths: HashMap<u64, PathId, Seeded>,
     tracks: Vec<Track>,
     draws: Vec<Draw>,
+    presentation_source: Option<(u64, u64)>,
     multi_presentation: Option<Box<crate::MultiPresentation>>,
     notes: Vec<String>,
     // the first and last tick declared without a cost.
@@ -106,6 +107,7 @@ impl Builder {
             paths: HashMap::with_hasher(Seeded::new()),
             tracks: Vec::new(),
             draws: Vec::new(),
+            presentation_source: None,
             multi_presentation: None,
             notes: Vec::new(),
             clock: None,
@@ -605,11 +607,16 @@ impl Builder {
     /// the same record budget as the marks/samples that were imported.
     /// Tick values are on the input clock; finish shifts them with the
     /// tracks. Call once for the complete table, never for partial rows.
-    pub fn presentation(&mut self, draws: Vec<Draw>) -> Result<(), BuildError> {
+    pub fn presentation(
+        &mut self,
+        draws: Vec<Draw>,
+        source: Option<(u64, u64)>,
+    ) -> Result<(), BuildError> {
         self.records_left = self
             .records_left
             .checked_sub(draws.len())
             .ok_or_else(|| over(Limit::Records, self.limits.records))?;
+        self.presentation_source = source.filter(|_| !draws.is_empty());
         self.draws = draws;
         Ok(())
     }
@@ -642,6 +649,7 @@ impl Builder {
             format,
             mut tracks,
             mut draws,
+            presentation_source,
             mut multi_presentation,
             notes,
             clock,
@@ -708,6 +716,7 @@ impl Builder {
             format,
             tracks,
             draws,
+            presentation_source,
             multi_presentation,
             notes,
             preferred,

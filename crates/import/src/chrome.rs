@@ -651,7 +651,7 @@ impl<'a> Trace<'a> {
             });
         }
         if matches!(&event.name, Field::Is(name) if name == "render") {
-            self.presentation.render(thread, start, end);
+            self.presentation.render(event, thread, start, end);
         }
         Ok(())
     }
@@ -943,11 +943,11 @@ impl<'a> Trace<'a> {
         let is_multi = self.multi.present();
         let (multi, multi_note) = self.multi.finish(self.cut, self.legacy_dispatch);
         notes.extend(multi_note);
-        let (draws, note) = self.presentation.finish(self.cut);
+        let (draws, source, note) = self.presentation.finish(self.cut);
         notes.extend(note);
         let mut builder = self.builder;
         if !is_multi {
-            builder.presentation(draws)?;
+            builder.presentation(draws, source)?;
         }
         if let Some(multi) = multi {
             builder.multi_presentation(multi)?;

@@ -1,7 +1,7 @@
 //! The optional Ev UI dispatch arguments inside the ordinary Chrome decoder.
 //! No rows or extra JSON parsing for traces without dispatch markers.
 
-use super::{Event, Json, ValueKind};
+use super::{Event, Field, Json, ValueKind};
 use evp_model::Draw;
 
 type Key = (i64, i64);
@@ -10,6 +10,7 @@ type Key = (i64, i64);
 pub(super) struct Table {
     rows: Vec<Draw>,
     thread: Option<Key>,
+    source: Option<(u64, u64)>,
     bare: usize,
     valid: bool,
 }
@@ -193,6 +194,17 @@ pub(super) fn row(event: &Event<'_>, dispatch: u64, multi: bool) -> Option<Parse
     })
 }
 
+fn explicit_source(event: &Event<'_>) -> Option<(u64, u64)> {
+    let (Field::Is(pid), Field::Is(tid)) = (&event.pid, &event.tid) else {
+        return None;
+    };
+    let (pid, tid) = (u64::try_from(*pid).ok()?, u64::try_from(*tid).ok()?);
+    // The general Chrome decoder maps missing IDs to zero. Even an
+    // explicitly written zero can therefore alias unrelated timed rows;
+    // retain feedback but do not claim an unambiguous source track.
+    (pid != 0 && tid != 0).then_some((pid, tid))
+}
+
 impl Table {
     pub(super) fn invalid(&mut self) {
         self.bare += 1;
@@ -215,6 +227,12 @@ impl Table {
             self.invalid();
             return Ok(());
         };
+        let source = explicit_source(event);
+        if !self.valid {
+            self.source = source;
+        } else if self.source != source {
+            self.source = None;
+        }
         self.valid = true;
         // The writer emits a nondecreasing dispatch clock. Contradictory
         // feedback or a reordered dispatch cannot safely define a run,
@@ -241,7 +259,7 @@ impl Table {
         Ok(())
     }
 
-    pub(super) fn render(&mut self, thread: Key, at: u64, end: u64) {
+    pub(super) fn render(&mut self, event: &Event<'_>, thread: Key, at: u64, end: u64) {
         if Some(thread) != self.thread {
             return;
         }
@@ -250,12 +268,15 @@ impl Table {
             && i64::try_from(at).is_ok_and(|at| at >= last.dispatch)
         {
             last.render_end = i64::try_from(end).ok();
+            if self.source != explicit_source(event) {
+                self.source = None;
+            }
         }
     }
 
-    pub(super) fn finish(self, cut: bool) -> (Vec<Draw>, Option<String>) {
+    pub(super) fn finish(self, cut: bool) -> (Vec<Draw>, Option<(u64, u64)>, Option<String>) {
         if self.bare == 0 && !cut {
-            return (self.rows, None);
+            return (self.rows, self.source, None);
         }
         let note = self.valid.then(|| {
             if cut {
@@ -264,6 +285,6 @@ impl Table {
                 format!("Skipped the presentation table: dispatch markers without complete frame arguments, with contradictory or reordered feedback, or on another thread ({})", self.bare)
             }
         });
-        (Vec::new(), note)
+        (Vec::new(), None, note)
     }
 }
