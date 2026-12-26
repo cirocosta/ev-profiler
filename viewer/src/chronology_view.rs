@@ -3,6 +3,7 @@ use crate::{
     BAND, COLORS, Depth, bar_name, bounded_label,
     canvas::{Canvas, Face, Fonts},
     chronology::{self, Cell, Chronologies, Key, Request, Viewport},
+    presentation::FrameFocus,
     presentation_lane::Lane,
 };
 use ev_ui::{
@@ -88,6 +89,7 @@ pub struct View {
     wanted: Option<Key>,
     painted: Option<Painted>,
     selected: Option<u32>,
+    draw_focus: Option<FrameFocus>,
     detail: String,
     text: String,
 }
@@ -104,6 +106,7 @@ impl View {
             wanted: None,
             painted: None,
             selected: None,
+            draw_focus: None,
             detail: String::with_capacity(256),
             text: String::with_capacity(192),
         })
@@ -122,7 +125,17 @@ impl View {
     fn clear_hit(&mut self) {
         self.painted = None;
         self.selected = None;
+        self.draw_focus = None;
         self.detail.clear();
+    }
+    pub fn focus(&mut self, focus: FrameFocus) {
+        self.clear_hit();
+        self.axis.show(focus.frame.range());
+        self.depth = Depth {
+            row: focus.frame.depth as usize,
+            ..Depth::default()
+        };
+        self.draw_focus = Some(focus);
     }
     pub fn fit(&mut self) {
         self.axis.show(self.axis.full().clone());
@@ -165,6 +178,13 @@ impl View {
         {
             return;
         }
+        // An explicit semantic focus survives geometry-only layout changes.
+        // It is resolved again against only the new exact ready key.
+        let focus = self.draw_focus.take().filter(|focus| {
+            viewport.track == focus.track
+                && viewport.clock == focus.frame.range()
+                && viewport.rows.start == focus.frame.depth as usize
+        });
         self.clear_hit();
         self.revision = self
             .revision
@@ -185,6 +205,7 @@ impl View {
         } else {
             self.work.replace(Request::View(key.clone()));
         }
+        self.draw_focus = focus;
         self.wanted = Some(key);
     }
     pub fn click(
@@ -219,6 +240,7 @@ impl View {
         let Some(cell) = grid.cells.get(row * grid.width + column).copied() else {
             return false;
         };
+        self.draw_focus = None;
         let (index, partial) = match cell {
             Cell::One { index, partial } => (index, partial),
             other => {
@@ -316,6 +338,30 @@ impl View {
         let grid = &scene.grid;
         if grid.width == 0 {
             return;
+        }
+        if let Some(focus) = self.draw_focus
+            && self.selected != Some(focus.index)
+        {
+            if key.viewport.track == focus.track
+                && key.viewport.clock == focus.frame.range()
+                && grid.rows.start == focus.frame.depth as usize
+                && matches!(grid.cells.first(), Some(Cell::One { index, partial: false }) if *index == focus.index)
+            {
+                self.selected = Some(focus.index);
+                write!(
+                    self.detail,
+                    "Recorded temporal match for draw {} | occurrence {} | frame {}..{} ns",
+                    focus.row + 1,
+                    focus.index + 1,
+                    focus.frame.start,
+                    focus.frame.end
+                )
+                .unwrap();
+            } else {
+                self.draw_focus = None;
+                self.detail
+                    .push_str("Exact frame occurrence unavailable in the ready view");
+            }
         }
         self.text.clear();
         write!(self.text, "{} columns", grid.width).unwrap();
@@ -701,6 +747,205 @@ mod tests {
             aggregate_scope
         );
     }
+    #[test]
+    fn inspect_selected_draw_reveals_exact_frame_without_touching_aggregate() {
+        let profile = Arc::new(
+            evp_import::decode_as(
+                evp_import::Format::ChromeTrace,
+                include_bytes!("../../crates/cli/tests/fixtures/presentation.json"),
+                evp_import::Limits::default(),
+            )
+            .unwrap(),
+        );
+        let track = profile.track_ids().next().unwrap();
+        let mut rig = script_viewer(profile.clone(), track);
+        let window = rig.windows()[0];
+        settle(&mut rig, window, false);
+        button(&mut rig, window, "Zoom +");
+        rig.handler_mut()
+            .app_mut()
+            .select_draw(crate::presentation_lane::Action::Select(3, 3..4));
+        settle(&mut rig, window, false);
+        let aggregate = |rig: &Rig| {
+            let app = rig.handler().app();
+            let (axis, scope, row, _) = app.presentation.as_ref().unwrap().alignment_probe();
+            (
+                axis.clone(),
+                scope.clone(),
+                row,
+                app.axis.shown().clone(),
+                app.latest.as_ref().unwrap().current().scope.clone(),
+            )
+        };
+        let old = aggregate(&rig);
+        let focus = rig
+            .handler()
+            .app()
+            .presentation
+            .as_ref()
+            .unwrap()
+            .focus()
+            .unwrap();
+        button(&mut rig, window, "Inspect draw 4 in Chronology");
+        settle(&mut rig, window, true);
+        let view = rig.handler().app().chronology.as_ref().unwrap();
+        assert_eq!(view.axis.shown(), &focus.frame.range());
+        assert_eq!(view.selected, Some(focus.index));
+        assert!(view.detail.contains("Recorded temporal match for draw 4"));
+        assert_eq!(
+            view.painted.as_ref().unwrap().revision,
+            view.wanted.as_ref().unwrap().revision
+        );
+        assert_eq!(aggregate(&rig), old);
+        button(&mut rig, window, "Aggregate");
+        settle(&mut rig, window, false);
+        assert_eq!(aggregate(&rig), old);
+        // A successful Inspect owns the mode switch, not a hidden brush.
+        let lane_id = rig.handler().app().presentation.as_ref().unwrap().id();
+        let rect = rig.handler().geometry().rect(lane_id).unwrap();
+        let brush_pointer = |kind, x| {
+            Event::Pointer(
+                Pointer::new(kind, (rect.x + rect.w * x, rect.y + 10.))
+                    .with_button(Button::Left)
+                    .with_clicks(1)
+                    .with_modifiers(ev_ui::host::Modifiers::SHIFT),
+            )
+        };
+        rig.send(window, brush_pointer(PointerKind::Down, 0.25));
+        rig.send(window, brush_pointer(PointerKind::Moved, 0.55));
+        assert!(
+            rig.handler()
+                .app()
+                .presentation
+                .as_ref()
+                .unwrap()
+                .brushing()
+        );
+        rig.handler_mut()
+            .app_mut()
+            .select_draw(crate::presentation_lane::Action::Inspect);
+        assert!(
+            !rig.handler()
+                .app()
+                .presentation
+                .as_ref()
+                .unwrap()
+                .brushing()
+        );
+        assert!(rig.resize(window, (1000., 720.), 2.));
+        settle(&mut rig, window, true);
+        button(&mut rig, window, "Aggregate");
+        settle(&mut rig, window, false);
+        rig.send(window, brush_pointer(PointerKind::Up, 0.55));
+        settle(&mut rig, window, false);
+        assert_eq!(aggregate(&rig), old);
+        // Resize before the first ready result may replace its geometry key,
+        // not its semantic focus. Only the exact new grid authorizes selection.
+        rig.handler_mut()
+            .app_mut()
+            .select_draw(crate::presentation_lane::Action::Inspect);
+        let view = rig.handler_mut().app_mut().chronology.as_mut().unwrap();
+        // Queue a deliberately different geometry before the real resize.
+        // It may finish, but must never authorize a stale painted selection.
+        view.request(Viewport {
+            track,
+            clock: focus.frame.range(),
+            rows: 0..1,
+            columns: 1,
+        });
+        let old_revision = view.wanted.as_ref().unwrap().revision;
+        assert!(rig.resize(window, (900., 680.), 1.));
+        let view = rig.handler().app().chronology.as_ref().unwrap();
+        assert!(view.wanted.as_ref().unwrap().revision > old_revision);
+        if let Some(painted) = &view.painted {
+            assert_eq!(painted.revision, view.wanted.as_ref().unwrap().revision);
+        } else {
+            assert!(view.selected.is_none());
+        }
+        settle(&mut rig, window, true);
+        let view = rig.handler().app().chronology.as_ref().unwrap();
+        assert_eq!(view.selected, Some(focus.index));
+        assert_eq!(view.painted.as_ref().unwrap().window, (900., 680.));
+        assert_eq!(view.painted.as_ref().unwrap().scale, 1.);
+        assert_eq!(
+            view.painted.as_ref().unwrap().revision,
+            view.wanted.as_ref().unwrap().revision
+        );
+        assert_eq!(aggregate(&rig), old);
+        button(&mut rig, window, "Aggregate");
+        settle(&mut rig, window, false);
+        // A superseding camera request must not resurrect the requested focus.
+        rig.handler_mut()
+            .app_mut()
+            .select_draw(crate::presentation_lane::Action::Inspect);
+        let view = rig.handler_mut().app_mut().chronology.as_mut().unwrap();
+        assert!(view.draw_focus.is_some());
+        view.zoom(false);
+        assert!(rig.resize(window, (1000., 720.), 1.));
+        settle(&mut rig, window, true);
+        let view = rig.handler().app().chronology.as_ref().unwrap();
+        assert!(view.draw_focus.is_none());
+        assert!(view.selected.is_none());
+        assert_eq!(aggregate(&rig), old);
+        // Negative control: same real writer draw/affine clock, but the
+        // named frame is absent. An Inspect request must be a true no-op.
+        let bytes = include_str!("../../crates/cli/tests/fixtures/presentation.json").replacen(
+            "\"name\":\"frame\",\"ts\":10.000",
+            "\"name\":\"other\",\"ts\":10.000",
+            1,
+        );
+        let profile = Arc::new(
+            evp_import::decode_as(
+                evp_import::Format::ChromeTrace,
+                bytes.as_bytes(),
+                evp_import::Limits::default(),
+            )
+            .unwrap(),
+        );
+        let track = profile.track_ids().next().unwrap();
+        assert!(crate::presentation::frame_match(&profile, track, 0).is_err());
+        let mut rig = script_viewer(profile, track);
+        let window = rig.windows()[0];
+        settle(&mut rig, window, false);
+        rig.handler_mut()
+            .app_mut()
+            .select_draw(crate::presentation_lane::Action::Select(0, 0..1));
+        settle(&mut rig, window, false);
+        let lane_id = rig.handler().app().presentation.as_ref().unwrap().id();
+        let before = aggregate(&rig);
+        let rect = rig.handler().geometry().rect(lane_id).unwrap();
+        rig.send(
+            window,
+            Event::Pointer(
+                Pointer::new(PointerKind::Down, (rect.x + rect.w * 0.25, rect.y + 10.))
+                    .with_button(Button::Left)
+                    .with_clicks(1)
+                    .with_modifiers(ev_ui::host::Modifiers::SHIFT),
+            ),
+        );
+        assert!(
+            rig.handler()
+                .app()
+                .presentation
+                .as_ref()
+                .unwrap()
+                .brushing()
+        );
+        rig.handler_mut()
+            .app_mut()
+            .select_draw(crate::presentation_lane::Action::Inspect);
+        assert!(!rig.handler().app().chronological);
+        assert!(
+            rig.handler()
+                .app()
+                .presentation
+                .as_ref()
+                .unwrap()
+                .brushing()
+        );
+        assert_eq!(aggregate(&rig), before);
+    }
+
     #[test]
     fn passive_observed_draws_follow_exact_camera_without_touching_aggregate() {
         let profile = Arc::new(

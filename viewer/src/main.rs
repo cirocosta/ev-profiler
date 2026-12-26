@@ -276,6 +276,24 @@ impl Viewer {
         }
     }
     fn select_draw(&mut self, action: DrawAction) {
+        if matches!(action, DrawAction::Inspect) {
+            if self.chronological {
+                return;
+            }
+            if let Some(lane) = &mut self.presentation
+                && let Some(focus) = lane.focus()
+                && focus.track == self.wanted
+            {
+                lane.cancel_brush();
+                self.chronological = true;
+                self.chronology_track = focus.track;
+                self.ensure_chronology();
+                if let Some(view) = &mut self.chronology {
+                    view.focus(focus);
+                }
+            }
+            return;
+        }
         let Some(lane) = &mut self.presentation else {
             return;
         };
@@ -448,6 +466,12 @@ impl App for Viewer {
             {
                 self.select_draw(action);
                 ui.request_frame();
+                if self.chronological {
+                    // Next build supplies the chronology chart, not this
+                    // aggregate layout and its old hit geometry.
+                    self.chart = Id::new("pending-chronology-chart");
+                    return;
+                }
             }
             self.chart = ui
                 .reserve(Id::new("flame"), Role::Image, Sizing::GROW, Sizing::GROW)
