@@ -76,6 +76,8 @@ pub enum RecordError {
     /// the program to launch is not a file that can be run, as given
     /// or on `PATH`.
     NoProgram,
+    /// an empty or option-like xctrace template name/path.
+    InvalidTemplate,
     /// the caller asked to stop before the recorder was started.
     Stopped,
     /// the recorder could not be started.
@@ -111,6 +113,7 @@ impl fmt::Display for RecordError {
                 "the program to record was not found as a file that can be run. \
                  One in the working directory is given as ./NAME",
             ),
+            Self::InvalidTemplate => f.write_str("expected an xctrace template name or path"),
             Self::Stopped => f.write_str("the recording was stopped before it began"),
             Self::Start { tool, error } => write!(f, "cannot start {tool} ({error})"),
             Self::Wait { tool, error } => write!(f, "cannot wait for {tool} ({error})"),
@@ -132,7 +135,11 @@ impl std::error::Error for RecordError {
             }
             Self::Script(error) => Some(error),
             Self::Bundle(error) => Some(error),
-            Self::NoProgram | Self::Stopped | Self::NoCapture { .. } | Self::Empty => None,
+            Self::NoProgram
+            | Self::InvalidTemplate
+            | Self::Stopped
+            | Self::NoCapture { .. }
+            | Self::Empty => None,
         }
     }
 }

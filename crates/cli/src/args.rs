@@ -4,7 +4,7 @@ use evp_analysis::Sort;
 use evp_analysis::spans::Choice;
 use evp_import::Format;
 use evp_query::{Anchor, AskedRange, DiffCost, DiffSort, GroupBy, RowLimit, Tracks};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -346,6 +346,8 @@ pub enum Parsed {
         target: RecordTarget,
         /// when to stop, if the target has not ended by then.
         time_limit: Option<Duration>,
+        /// Explicit macOS xctrace template name or path.
+        template: Option<OsString>,
     },
     /// `-h` or `--help` stood somewhere among the arguments.
     Help,
@@ -364,8 +366,8 @@ pub const HELP: &str = "\
 ev-profiler: read, query and compare profiles
 
 Usage: ev-profiler [COMMAND] [OPTIONS] FILE...
-       ev-profiler record DIR [--time-limit TIME] -- PROGRAM [ARG...]
-       ev-profiler record DIR [--time-limit TIME] --attach PID
+       ev-profiler record DIR [--time-limit TIME] [--template NAME] -- PROGRAM [ARG...]
+       ev-profiler record DIR [--time-limit TIME] [--template NAME] --attach PID
 
 Commands:
   summary FILE        the recording, the selection and the hottest functions
@@ -437,6 +439,8 @@ Recording:
                          keep what was recorded
   --attach PID           record: a process that runs already, until it ends,
                          the time limit or Ctrl-C
+  --template NAME        record (macOS): xctrace template name or path;
+                         the default is Time Profiler
 
   -h, --help             this text
   --version              the version
@@ -765,8 +769,24 @@ fn help_or_version(args: &[OsString]) -> Option<Parsed> {
         })
 }
 
-const RECORD: &str = "expected record DIR [--time-limit TIME] -- PROGRAM [ARG...] \
-     or record DIR [--time-limit TIME] --attach PID";
+const RECORD: &str = "expected record DIR [--time-limit TIME] [--template NAME] -- PROGRAM [ARG...] \
+     or record DIR [--time-limit TIME] [--template NAME] --attach PID";
+
+// Preserve a literal Unix path even in the inline template form.
+fn record_option(arg: &OsStr) -> Option<(&str, Option<&OsStr>)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        if let Some(value) = arg.as_bytes().strip_prefix(b"--template=") {
+            return Some(("template", Some(OsStr::from_bytes(value))));
+        }
+    }
+    let option = arg.to_str()?.strip_prefix("--")?;
+    Some(match option.split_once('=') {
+        Some((name, value)) => (name, Some(OsStr::new(value))),
+        None => (option, None),
+    })
+}
 
 /// Read what follows `record`: the directory, the options of the
 /// recording and, after `--`, the program and its arguments. Nothing
@@ -776,10 +796,10 @@ fn parse_record(args: &[OsString]) -> Result<Parsed, UsageError> {
         Some(at) => (&args[..at], Some(&args[at + 1..])),
         None => (args, None),
     };
-    let (mut dir, mut attach, mut time_limit) = (None, None, None);
+    let (mut dir, mut attach, mut time_limit, mut template) = (None, None, None, None);
     let mut ours = ours.iter();
     while let Some(arg) = ours.next() {
-        let Some(option) = arg.to_str().and_then(|text| text.strip_prefix("--")) else {
+        let Some((name, value)) = record_option(arg) else {
             // the one argument that is not an option is the directory.
             if arg.is_empty() || arg.as_encoded_bytes().starts_with(b"-") || dir.is_some() {
                 return usage(RECORD);
@@ -787,20 +807,35 @@ fn parse_record(args: &[OsString]) -> Result<Parsed, UsageError> {
             dir = Some(PathBuf::from(arg));
             continue;
         };
-        let (name, value) = match option.split_once('=') {
-            Some((name, value)) => (name, Some(value)),
-            None => (option, None),
-        };
-        if !matches!(name, "time-limit" | "attach") {
+        if !matches!(name, "time-limit" | "attach" | "template") {
             return usage(format!("record does not take --{name}. {RECORD}"));
         }
         let value = match value {
             Some(value) => value,
             None => ours
                 .next()
-                .and_then(|value| value.to_str())
+                .map(OsString::as_os_str)
                 .ok_or_else(|| UsageError(format!("--{name} needs a value")))?,
         };
+        if name == "template" {
+            if !cfg!(target_os = "macos") {
+                return usage("record --template is supported only on macOS");
+            }
+            if template.is_some() {
+                return usage("record takes --template only once");
+            }
+            if value.is_empty()
+                || value.as_encoded_bytes().starts_with(b"-")
+                || value.to_str().is_some_and(|s| s.trim().is_empty())
+            {
+                return usage("--template needs an xctrace template name or path");
+            }
+            template = Some(value.to_owned());
+            continue;
+        }
+        let value = value
+            .to_str()
+            .ok_or_else(|| UsageError(format!("--{name} needs a value")))?;
         if name == "attach" {
             let pid = value.parse::<u32>().ok().filter(|&pid| pid > 0);
             attach = Some(pid.ok_or_else(|| {
@@ -831,6 +866,7 @@ fn parse_record(args: &[OsString]) -> Result<Parsed, UsageError> {
             dir,
             target,
             time_limit,
+            template,
         }),
         None => usage(RECORD),
     }
@@ -946,6 +982,140 @@ mod tests {
             Ok(Parsed::Run(args)) => Ok(*args),
             Ok(other) => Err(format!("{other:?}")),
             Err(UsageError(message)) => Err(message),
+        }
+    }
+
+    #[test]
+    fn record_template_is_an_explicit_platform_option() {
+        let parsed = |words: &[&str]| parse(words.iter().copied().map(OsString::from));
+        let result = parsed(&["record", "dir", "--time-limit", "5s", "--attach", "42"]).unwrap();
+        assert_eq!(
+            result,
+            Parsed::Record {
+                dir: PathBuf::from("dir"),
+                target: RecordTarget::Attach(42),
+                time_limit: Some(Duration::from_secs(5)),
+                template: None,
+            }
+        );
+        if cfg!(target_os = "macos") {
+            for words in [
+                &[
+                    "record",
+                    "dir",
+                    "--template",
+                    "A Custom Template",
+                    "--attach",
+                    "42",
+                ][..],
+                &[
+                    "record",
+                    "dir",
+                    "--template=A Custom Template",
+                    "--attach",
+                    "42",
+                ][..],
+            ] {
+                assert_eq!(
+                    parsed(words).unwrap(),
+                    Parsed::Record {
+                        dir: PathBuf::from("dir"),
+                        target: RecordTarget::Attach(42),
+                        time_limit: None,
+                        template: Some("A Custom Template".into()),
+                    }
+                );
+            }
+            assert_eq!(
+                parsed(&[
+                    "record",
+                    "dir",
+                    "--template",
+                    "./-name with spaces.tracetemplate",
+                    "--",
+                    "./program",
+                    "--template",
+                    "argument"
+                ])
+                .unwrap(),
+                Parsed::Record {
+                    dir: PathBuf::from("dir"),
+                    target: RecordTarget::Launch {
+                        program: "./program".into(),
+                        args: vec!["--template".into(), "argument".into()]
+                    },
+                    time_limit: None,
+                    template: Some("./-name with spaces.tracetemplate".into()),
+                }
+            );
+            for words in [
+                &["record", "dir", "--template"][..],
+                &["record", "dir", "--template", "", "--attach", "42"][..],
+                &["record", "dir", "--template=   ", "--attach", "42"][..],
+                &[
+                    "record",
+                    "dir",
+                    "--template",
+                    "--all-processes",
+                    "--attach",
+                    "42",
+                ][..],
+                &[
+                    "record",
+                    "dir",
+                    "--template",
+                    "one",
+                    "--template=two",
+                    "--attach",
+                    "42",
+                ][..],
+            ] {
+                assert!(parsed(words).is_err(), "{words:?}");
+            }
+        } else {
+            assert_eq!(
+                parsed(&[
+                    "record",
+                    "dir",
+                    "--template",
+                    "Time Profiler",
+                    "--attach",
+                    "42"
+                ]),
+                Err(UsageError(
+                    "record --template is supported only on macOS".into()
+                ))
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn record_template_preserves_non_utf8_path_in_both_forms() {
+        use std::os::unix::ffi::OsStringExt;
+        let path = OsString::from_vec(b"./template-\xff".to_vec());
+        let mut inline = b"--template=".to_vec();
+        inline.extend_from_slice(path.as_encoded_bytes());
+        for option in [
+            vec!["--template".into(), path.clone()],
+            vec![OsString::from_vec(inline)],
+        ] {
+            let parsed = parse(
+                ["record", "dir"]
+                    .map(OsString::from)
+                    .into_iter()
+                    .chain(option)
+                    .chain(["--attach", "42"].map(OsString::from)),
+            );
+            if cfg!(target_os = "macos") {
+                assert!(
+                    matches!(parsed,Ok(Parsed::Record {template: Some(ref value), ..}) if value == &path)
+                );
+            } else {
+                assert!(
+                    matches!(parsed,Err(UsageError(ref message)) if message.contains("only on macOS"))
+                );
+            }
         }
     }
 
