@@ -1,5 +1,7 @@
 //! An optional native shell over the standalone profiler's shared model.
 mod canvas;
+mod chronology;
+mod chronology_view;
 #[cfg(all(target_os = "linux", feature = "linux-preview"))]
 mod close_signals;
 mod presentation;
@@ -7,7 +9,7 @@ mod presentation_lane;
 use canvas::{Canvas, Face, Fonts};
 use ev_ui::draw::geom::{Point, Rect};
 use ev_ui::host::{
-    Button, Event, Key, KeyState, Modifiers, PointerKind, Scroll, ScrollPhase, ScrollUnit,
+    Button, Event, Key, KeyState, Modifiers, PointerKind, Scroll, ScrollPhase, ScrollUnit, Waker,
 };
 use ev_ui::{App, Context, EventCx, Id, PaintCx, Role, Sizing, Style, Ui, WindowConfig};
 use evp_chart::{
@@ -128,6 +130,11 @@ struct Viewer {
     depth: Depth,
     selection: Option<Bar>,
     presentation: Option<Lane>,
+    chronological: bool,
+    chronology_track: TrackId,
+    chronology: Option<chronology_view::View>,
+    chronology_error: Option<String>,
+    waker: Waker,
     chart: Id,
     drawn: Vec<Drawn>,
     hits: Vec<(Rect, Bar)>,
@@ -153,6 +160,11 @@ impl Viewer {
         };
         Self {
             presentation: projection.map(|p| Lane::new(p, profile.duration(), track)),
+            chronological: false,
+            chronology_track: track,
+            chronology: None,
+            chronology_error: None,
+            waker: cx.waker.clone(),
             profile,
             wanted: track,
             latest,
@@ -169,6 +181,14 @@ impl Viewer {
         }
     }
     fn update(&mut self) -> bool {
+        let aggregate = self.update_aggregate();
+        let chronology = self
+            .chronology
+            .as_mut()
+            .is_some_and(chronology_view::View::update);
+        aggregate || (self.chronological && chronology)
+    }
+    fn update_aggregate(&mut self) -> bool {
         let Some(work) = self.latest.as_mut() else {
             return false;
         };
@@ -188,16 +208,59 @@ impl Viewer {
             None => false,
         }
     }
-    fn move_track(&mut self, right: bool) {
-        let next = if right {
-            self.wanted.index().saturating_add(1)
+    fn ensure_chronology(&mut self) {
+        if self.chronology.is_none() && chronology::eligible(&self.profile, self.chronology_track) {
+            match chronology_view::View::new(self.profile.clone(), self.waker.clone()) {
+                Ok(view) => {
+                    self.chronology = Some(view);
+                    self.chronology_error = None;
+                }
+                Err(error) => self.chronology_error = Some(format!("Chronology worker: {error}")),
+            }
+        }
+    }
+    fn toggle_chronology(&mut self) {
+        if self.chronological {
+            if let Some(view) = &mut self.chronology {
+                view.stop();
+            }
+            self.chronological = false;
         } else {
-            self.wanted.index().saturating_sub(1)
+            self.chronological = true;
+            self.chronology_track = self.wanted;
+            if let Some(lane) = &mut self.presentation {
+                lane.cancel_brush();
+            }
+            if let Some(view) = &mut self.chronology {
+                view.fit();
+            }
+            self.ensure_chronology();
+        }
+    }
+    fn move_track(&mut self, right: bool) {
+        let current = if self.chronological {
+            self.chronology_track
+        } else {
+            self.wanted
+        };
+        let next = if right {
+            current.index().saturating_add(1)
+        } else {
+            current.index().saturating_sub(1)
         };
         let Some(next) = self.profile.track_ids().nth(next) else {
             return;
         };
-        if next == self.wanted {
+        if next == current {
+            return;
+        }
+        if self.chronological {
+            self.chronology_track = next;
+            if let Some(view) = &mut self.chronology {
+                view.stop();
+                view.fit();
+            }
+            self.ensure_chronology();
             return;
         }
         self.wanted = next;
@@ -237,7 +300,11 @@ impl App for Viewer {
         ui.container(Id::new("page"), &page, |ui| {
             ui.label(
                 Id::new("title"),
-                "EV Profiler — Flame graph (weight, not time)",
+                if self.chronological {
+                    "EV Profiler — Chronological spans (time)"
+                } else {
+                    "EV Profiler — Flame graph (weight, not time)"
+                },
                 &heading,
                 false,
             );
@@ -251,12 +318,51 @@ impl App for Viewer {
                     ui.request_frame();
                 }
                 if ui.button(Id::new("fit"), "Fit").clicked {
-                    self.axis.show(self.axis.full().clone());
-                    self.depth = Depth::default();
-                    self.selection = None;
+                    if self.chronological {
+                        if let Some(view) = &mut self.chronology {
+                            view.fit();
+                        }
+                    } else {
+                        self.axis.show(self.axis.full().clone());
+                        self.depth = Depth::default();
+                        self.selection = None;
+                    }
                     ui.request_frame();
                 }
-                if let Some(work) = &self.latest {
+                if ui
+                    .button(
+                        Id::new("chronology-mode"),
+                        if self.chronological {
+                            "Aggregate"
+                        } else {
+                            "Chronology"
+                        },
+                    )
+                    .clicked
+                {
+                    self.toggle_chronology();
+                    ui.request_frame();
+                }
+                if self.chronological {
+                    if chronology::eligible(&self.profile, self.chronology_track)
+                        && let Some(view) = &mut self.chronology
+                    {
+                        for (id, label, inward) in [
+                            ("chronology-zoom-in", "Zoom +", true),
+                            ("chronology-zoom-out", "Zoom -", false),
+                        ] {
+                            if ui.button(Id::new(id), label).clicked {
+                                view.zoom(inward);
+                                ui.request_frame();
+                            }
+                        }
+                    }
+                    ui.label_truncated(
+                        Id::new("chronology-track"),
+                        &bounded_label(self.profile.track(self.chronology_track).name()),
+                        &caption,
+                    );
+                } else if let Some(work) = &self.latest {
                     let scene = work.current();
                     let shown = scene.scope.as_ref().and_then(|s| s.tracks.first()).copied();
                     let unit = shown.map_or("", |t| unit_label(self.profile.track(t).unit()));
@@ -275,6 +381,32 @@ impl App for Viewer {
                     ui.label_truncated(Id::new("track"), &status, &caption);
                 }
             });
+            if self.chronological {
+                if !chronology::eligible(&self.profile, self.chronology_track) {
+                    ui.label_truncated(
+                        Id::new("chronology-unavailable"),
+                        "Unavailable: this track has no explicit timed spans",
+                        &caption,
+                    );
+                } else if let Some(error) = &self.chronology_error {
+                    ui.label_truncated(Id::new("chronology-error"), error, &caption);
+                } else {
+                    ui.label_truncated(
+                        Id::new("chronology-hint"),
+                        "Click one occurrence; scroll for depth or pan horizontally",
+                        &caption,
+                    );
+                }
+                self.chart = ui
+                    .reserve(
+                        Id::new("chronology-chart"),
+                        Role::Image,
+                        Sizing::GROW,
+                        Sizing::GROW,
+                    )
+                    .id();
+                return;
+            }
             let details = self.selection.map_or_else(
                 || {
                     Cow::Borrowed(
@@ -322,6 +454,34 @@ impl App for Viewer {
         self.update()
     }
     fn pre_input(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
+        if self.chronological {
+            if target == Some(self.chart)
+                && chronology::eligible(&self.profile, self.chronology_track)
+                && let Some(view) = &mut self.chronology
+                && let Some(area) = cx.geometry().rect(self.chart)
+            {
+                let changed = match event {
+                    Event::Pointer(p)
+                        if p.kind == PointerKind::Down && p.button == Some(Button::Left) =>
+                    {
+                        view.click(
+                            cx,
+                            area,
+                            Point::new(p.position.0, p.position.1),
+                            self.chronology_track,
+                            &self.profile,
+                        )
+                    }
+                    Event::Scroll(scroll) => view.pan(self.chronology_track, scroll, area.w),
+                    _ => return,
+                };
+                cx.handled();
+                if changed {
+                    cx.request_frame();
+                }
+            }
+            return;
+        }
         // The app owns this gesture, including its release outside the
         // hit node. There is no additional pointer capture in the toolkit.
         if let Some(lane) = &mut self.presentation
@@ -430,6 +590,21 @@ impl App for Viewer {
     }
 
     fn paint(&mut self, cx: &mut PaintCx) {
+        if self.chronological {
+            if chronology::eligible(&self.profile, self.chronology_track)
+                && let Some(view) = &mut self.chronology
+                && let Some(area) = cx.rect(self.chart)
+            {
+                view.paint(
+                    cx,
+                    &mut self.fonts,
+                    area,
+                    self.chronology_track,
+                    &self.profile,
+                );
+            }
+            return;
+        }
         self.hits.clear();
         if let Some(lane) = &mut self.presentation {
             lane.paint(cx, &mut self.fonts, self.profile.draws());
@@ -566,8 +741,10 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn brush_refuses_unpainted_window_resize_and_scale_change() {
+    pub(crate) fn script_viewer(
+        profile: Arc<Profile>,
+        track: TrackId,
+    ) -> ev_ui::host::Script<ev_ui::Driver<Viewer, ev_ui::NullPresenter>> {
         use ev_draw::{
             arena::{Arena, HeapBlocks},
             atlas::Atlas,
@@ -576,19 +753,10 @@ mod tests {
         };
         use ev_ui::{
             Driver, NullPresenter, Theme,
-            host::{Appearance, Pointer, Script, WindowOptions},
+            host::{Appearance, Script, WindowOptions},
             surface::Pool,
         };
-        let profile = Arc::new(
-            evp_import::decode_as(
-                evp_import::Format::ChromeTrace,
-                include_bytes!("../../crates/cli/tests/fixtures/presentation.json"),
-                evp_import::Limits::default(),
-            )
-            .unwrap(),
-        );
-        let track = evp_query::default_track(&profile, false).unwrap();
-        let mut script = Script::with_waker(|waker| {
+        Script::with_waker(|waker| {
             let heap = Arc::new(HeapBlocks::new());
             let arena = Arena::new(heap.clone(), 1 << 14);
             let atlas = Atlas::default();
@@ -625,7 +793,22 @@ mod tests {
                 },
                 theme,
             )
-        });
+        })
+    }
+
+    #[test]
+    fn brush_refuses_unpainted_window_resize_and_scale_change() {
+        use ev_ui::host::Pointer;
+        let profile = Arc::new(
+            evp_import::decode_as(
+                evp_import::Format::ChromeTrace,
+                include_bytes!("../../crates/cli/tests/fixtures/presentation.json"),
+                evp_import::Limits::default(),
+            )
+            .unwrap(),
+        );
+        let track = evp_query::default_track(&profile, false).unwrap();
+        let mut script = script_viewer(profile, track);
         let window = script.windows()[0];
         for _ in 0..1000 {
             script.wake_pending();
