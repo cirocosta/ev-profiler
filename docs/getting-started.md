@@ -51,7 +51,7 @@ $EVP presentation "$PRESENTATION" --json
 
 Window 1 has no observed overlap; Window 2 has one receiving draw with two milliseconds of overlap from an earlier other-window work interval on the same UI thread. This describes the observed work envelope, not exclusive CPU time or causality. A missing or incomplete observation is unknown, not zero. See [the presentation output contract](json.md) for the exact rules.
 
-For an interactive single-window example, open `crates/cli/tests/fixtures/presentation.json` in the [optional native viewer](../viewer/README.md), rather than the multi-window fixture. The Observed draws lane uses its own nanosecond ruler, distinct from the aggregate flame’s weight axis.
+For an interactive single-window example, open `crates/cli/tests/fixtures/presentation.json` in the [optional native viewer](../viewer/README.md), rather than the multi-window fixture. The Observed draws lane uses its own nanosecond ruler, distinct from the aggregate flame’s weight axis. Select the matching UI-thread interval track, then Shift-drag across the lane to preview a time range. Release to query its aggregate flame. Compare the selected result with the CLI using the exact range shown in the viewer; neither represents exclusive frame CPU time.
 
 ## Capture your own program
 

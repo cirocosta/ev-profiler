@@ -38,7 +38,7 @@ worker; a host wake delivers the result rather than continuously polling.
 
 This is a deliberately small first slice, not full legacy Explorer parity.
 It does not yet have the time-order stack chart, the call-tree/function
-tables, range and span brushes, multi-track selection, or screenshot/report
+tables, a general chronological stack or span brush, multi-track selection, or screenshot/report
 exports; use the headless CLI for equivalent query/report functionality
 where available.
 
@@ -52,8 +52,11 @@ Select a time-unit interval track with the trace’s explicit, nonzero PID
 and TID. A valid dispatch-to-render-end interval within the recording then
 filters the aggregate flame through the existing range query. Point and
 aggregate tracks cannot supply this range. It is not exclusive
-frame CPU cost; overlapping draws may appear in the selection. Clear draw
-restores the whole track. Missing source/timing keeps the feedback visible
+frame CPU cost; overlapping draws may appear in the selection. Shift-drag on
+the observed-draw lane to preview a time range, then release to query the
+aggregate flame for that exact half-open range. Motion does not submit a query.
+Escape, leaving the lane, or a stale window geometry cancels the preview.
+Clear draw restores the whole track. Missing source/timing keeps the feedback visible
 without guessing a range. The lane shows observed draws, not a reconstructed
 refresh grid; it does not infer GPU presentation, synthesize due wake cells,
 or support the separate multi-window capture yet. Use the toolkit's
