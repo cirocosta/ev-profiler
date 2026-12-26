@@ -1,6 +1,6 @@
 # Optional native profile viewer
 
-A first native frontend over the same profiler used by the CLI. The root
+A native frontend over the same profiler used by the CLI. The root
 workspace still builds and tests independently, without EV UI or platform
 windowing dependencies. This nested workspace has its own lockfile and pins
 EV UI to a tested Git revision.
@@ -27,20 +27,59 @@ SDL policy.
 
 The optional viewer opens a file supported by evp-import. For an Instruments
 bundle or a native recorder directory, give it the exported samples file.
+
+## Aggregate flame (default)
+
 It begins on the CLI's default track. Previous/Next select another track,
 click a bar to zoom to its weight range and see its weight, unit and name,
 scroll vertically to change stack depth, scroll horizontally to pan a zoomed
 weight range, and Fit resets the view. Flame widths represent accumulated
 weight, not chronological duration. Panning only changes the visible range;
 it reuses the existing scene without rebuilding its costs or layout. Labels
-and quads are emitted only for visible, pixel-wide bars. Scene analysis runs on the standalone latest-only
-worker; a host wake delivers the result rather than continuously polling.
+and quads are emitted only for visible, pixel-wide bars. Scene analysis runs
+on the standalone latest-only worker; a host wake delivers the result rather
+than continuously polling.
 
-This is a deliberately small first slice, not full legacy Explorer parity.
-It does not yet have the time-order stack chart, the call-tree/function
-tables, a general chronological stack or span brush, multi-track selection, or screenshot/report
-exports; use the headless CLI for equivalent query/report functionality
-where available.
+## Chronological spans
+
+Open the shipped explicit-span trace instead of `viewer/example.folded`:
+
+    cargo run --locked --manifest-path viewer/Cargo.toml --release -- crates/cli/tests/fixtures/presentation.json
+
+On Linux, add `--features linux-preview` before `--` as in the example above.
+Choose the UI-thread track, then select **Chronology**. This view uses the
+recording's normalized nanosecond clock and the actual open intervals, not
+summed or inferred stack weights. The rows are recorded nesting depths.
+**Zoom +** and **Zoom -** change the time range around its center; horizontal
+scroll pans it,
+vertical scroll moves through depths, and Fit resets the camera. Click a
+unique occurrence for its one-based span number on that track, depth, start, end, duration,
+and name. A span continuing into the left edge remains visible. Returning to
+**Aggregate** restores the previous aggregate track and scope; track selection
+and camera changes in Chronology do not recompute the aggregate flame.
+
+Each displayed cell describes the span(s) it overlaps:
+
+- Color: a single identified occurrence.
+- Gray: multiple occurrences. Zoom to distinguish them; clicking a mixed cell
+  never selects one by guesswork.
+- Thin color or gray: some time in that cell is uncovered. Its thickness is
+  a marker, not a measurement of the uncovered fraction.
+- Blank: no recorded span in that cell.
+
+The header reports the effective number of columns, including when the view
+is downsampled. A coarsened multi-occurrence cell does not imply a continuous
+span. The chart supports only time-unit interval tracks containing explicit
+spans. Sampled points, aggregate weights (including folded stacks) and direct
+exclusive intervals without recorded ancestor spans cannot establish a true
+chronological stack. The viewer reports these as unavailable rather than
+inventing a timeline.
+
+See the [native Linux example after zooming to a unique occurrence](https://github.com/cirocosta/ev-profiler/blob/e678e44ade691b4e0e202e2b657834e2f4780e30/v3-synthetic-selected.png).
+It is a synthetic trace rendered in a private X11 window, not physical
+presentation or frame-rate evidence.
+
+## Observed draws (aggregate mode)
 
 For a legacy single-window toolkit trace with complete dispatch arguments,
 the optional **Observed draws** lane uses an independent nanosecond ruler.
@@ -64,6 +103,12 @@ controlled recording example and CLI `presentation` for its complete
 summary. This viewer does not replay the old
 inspector's private self-benchmark JSONL or implement live self-recording.
 
+The observed-draw lane is hidden in Chronology; there is not yet a synchronized
+observed-draw and chronological stack view. Multiple-track timelines, a general
+chronological brush, call-tree/function tables, and screenshot/report exports
+are also outside the current viewer. Use the headless CLI for the queries and
+reports it supports.
+
 ## Verify
 
 The root CLI remains unchanged:
@@ -84,8 +129,9 @@ bundled fonts, a 1280x900 private display at scale 1, and the debug viewer:
       xvfb-run -a -s '-noreset -screen 0 1280x900x24' \
       python3 viewer/tests/smoke_x11.py /tmp/ev-profiler-viewer-smoke
 
-The smoke uses actual XTest clicks and screen readback: it asserts the
-expected shared-model count, changed chart pixels after zoom and horizontal
+The smoke exercises the default aggregate view using actual XTest clicks and
+screen readback: it asserts the expected shared-model count, changed chart
+pixels after zoom and horizontal
 wheel panning, restoration after reversing that pan, then Fit. Never run it
 on a user's ordinary display. This is software OpenGL correctness evidence,
 not physical display timing or FPS.
