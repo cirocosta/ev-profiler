@@ -1,0 +1,1 @@
+Actual private X11 writer-fixture screenshots and scratch-only proof harnesses for the shared recording-time context lane. See associated PR for the exact base, candidate, commands, profiling and physical-display limits.
