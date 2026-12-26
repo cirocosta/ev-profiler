@@ -610,20 +610,23 @@ fn compare(args: &Args, before: &Loaded, after: &Loaded) -> Result<String, Failu
 fn recorder(
     request: &evp_record::record::Request<'_>,
     template: Option<&std::ffi::OsStr>,
+    instrument: Option<&std::ffi::OsStr>,
 ) -> Result<evp_record::record::Recorded, Failure> {
     use evp_record::record::RecordError::{Bundle, Empty};
     let xctrace = xctrace::Xctrace::locate().map_err(|error| at(request.dir, error))?;
-    match template {
-        Some(template) => xctrace.record_with_template(request, template),
-        None => xctrace.record(request),
-    }
-    .map_err(|error| {
-        if matches!(error, Bundle(_) | Empty) {
-            record_import_failure(request.dir, &error, template.is_some())
-        } else {
-            failed(request.dir, &error)
-        }
-    })
+    xctrace
+        .record_with_options(request, template, instrument)
+        .map_err(|error| {
+            if matches!(error, Bundle(_) | Empty) {
+                record_import_failure(
+                    request.dir,
+                    &error,
+                    template.is_some() || instrument.is_some(),
+                )
+            } else {
+                failed(request.dir, &error)
+            }
+        })
 }
 #[cfg(target_os = "macos")]
 const RECORDER: (Format, &str, &str) = (
@@ -636,6 +639,7 @@ const RECORDER: (Format, &str, &str) = (
 fn recorder(
     request: &evp_record::record::Request<'_>,
     _template: Option<&std::ffi::OsStr>,
+    _instrument: Option<&std::ffi::OsStr>,
 ) -> Result<evp_record::record::Recorded, Failure> {
     let perf = evp_record::perf::Perf::default();
     perf.record(request)
@@ -671,13 +675,13 @@ fn lost(dir: &Path, error: &dyn std::fmt::Display) -> Failure {
 fn record_import_failure(
     dir: &Path,
     error: &dyn std::fmt::Display,
-    custom_template: bool,
+    custom_recording: bool,
 ) -> Failure {
-    if custom_template {
+    if custom_recording {
         lost(
             dir,
             &format!(
-                "{error}; the selected template must contain a readable Time Profiler table with CPU samples"
+                "{error}; the selected template and instrument configuration must contain a readable Time Profiler table with CPU samples"
             ),
         )
     } else {
@@ -690,10 +694,12 @@ fn record_samples(
     dir: &Path,
     format: Format,
     export: &[u8],
-    custom_template: bool,
+    template: Option<&std::ffi::OsStr>,
+    instrument: Option<&std::ffi::OsStr>,
 ) -> Result<usize, Failure> {
+    let custom_recording = template.is_some() || instrument.is_some();
     let profile = evp_import::decode_as(format, export, evp_import::Limits::default())
-        .map_err(|error| record_import_failure(dir, &error, custom_template))?;
+        .map_err(|error| record_import_failure(dir, &error, custom_recording))?;
     let samples = profile
         .tracks()
         .iter()
@@ -701,8 +707,8 @@ fn record_samples(
         .sum();
     // Instruments imports real Time Profiler samples as timed points;
     // signpost intervals also have derived samples, but cannot stand in
-    // for a custom template's missing CPU profile.
-    let has_cpu = !custom_template
+    // for an explicit recorder configuration's missing CPU profile.
+    let has_cpu = !custom_recording
         || profile.tracks().iter().any(|track| {
             track.kind() == evp_model::Kind::Points
                 && track.unit() == evp_model::Unit::Time
@@ -712,7 +718,7 @@ fn record_samples(
         return Err(record_import_failure(
             dir,
             &evp_record::record::RecordError::Empty,
-            custom_template,
+            custom_recording,
         ));
     }
     Ok(samples)
@@ -726,6 +732,7 @@ fn record(
     target: &RecordTarget,
     time_limit: Option<Duration>,
     template: Option<&std::ffi::OsStr>,
+    instrument: Option<&std::ffi::OsStr>,
 ) -> Result<Vec<u8>, Failure> {
     use evp_record::record::{Request, Target};
     use signal_hook::consts::{SIGINT, SIGTERM};
@@ -755,7 +762,7 @@ fn record(
         stop: &stop,
     };
     let (format, _, export) = RECORDER;
-    let recorded = recorder(&request, template)?;
+    let recorded = recorder(&request, template, instrument)?;
     for warning in &recorded.warnings {
         eprintln!("ev-profiler: warning: {}", text::sanitize(warning));
     }
@@ -767,7 +774,7 @@ fn record(
     }
     // an export that does not read, or that holds nothing, is not kept
     // as one: the capture is what there is.
-    let samples = record_samples(dir, format, &recorded.export, template.is_some())?;
+    let samples = record_samples(dir, format, &recorded.export, template, instrument)?;
     let export = dir.join(export);
     let mut file = std::fs::File::create_new(&export)
         .map_err(|error| lost(dir, &format!("cannot write the export ({error})")))?;
@@ -807,6 +814,7 @@ fn record(
     _: &RecordTarget,
     _: Option<Duration>,
     _: Option<&std::ffi::OsStr>,
+    _: Option<&std::ffi::OsStr>,
 ) -> Result<Vec<u8>, Failure> {
     Err(Failure(
         "record needs xctrace on macOS or perf on Linux".to_owned(),
@@ -830,7 +838,14 @@ fn main() -> ExitCode {
             target,
             time_limit,
             template,
-        } => record(&dir, &target, time_limit, template.as_deref()),
+            instrument,
+        } => record(
+            &dir,
+            &target,
+            time_limit,
+            template.as_deref(),
+            instrument.as_deref(),
+        ),
     };
     match out {
         Ok(bytes) => {
@@ -859,7 +874,7 @@ mod recorder_tests {
     use super::*;
 
     #[test]
-    fn custom_template_cannot_count_signpost_intervals_as_cpu_samples() {
+    fn explicit_recording_cannot_count_signpost_intervals_as_cpu_samples() {
         let dir = Path::new("capture");
         let table = |schema, rows: &str| {
             format!(
@@ -876,19 +891,24 @@ mod recorder_tests {
             &format!("{}{}", post(100, "Begin"), post(200, "End")),
         );
         let empty = format!("{}{events}", table("time-profile", ""));
-        let existing = record_samples(dir, Format::Instruments, empty.as_bytes(), false)
+        let existing = record_samples(dir, Format::Instruments, empty.as_bytes(), None, None)
             .unwrap_or_else(|f| panic!("{}", f.0));
         assert!(existing > 0); // proves old default accepts derived interval samples
-        for bad in [b"<broken>".as_slice(), empty.as_bytes()] {
-            let custom = record_samples(dir, Format::Instruments, bad, true)
-                .unwrap_err()
-                .0;
-            assert!(custom.contains(
-                "selected template must contain a readable Time Profiler table with CPU samples"
-            ));
-            assert!(custom.contains("The capture stays in"));
+        let template = Some(std::ffi::OsStr::new("Blank"));
+        let instrument = Some(std::ffi::OsStr::new("Time Profiler"));
+        let explicit = [(template, None), (None, instrument), (template, instrument)];
+        for (template, instrument) in explicit {
+            for bad in [b"<broken>".as_slice(), empty.as_bytes()] {
+                let custom = record_samples(dir, Format::Instruments, bad, template, instrument)
+                    .unwrap_err()
+                    .0;
+                assert!(custom.contains(
+                    "selected template and instrument configuration must contain a readable Time Profiler table with CPU samples"
+                ));
+                assert!(custom.contains("The capture stays in"));
+            }
         }
-        let default = record_samples(dir, Format::Instruments, b"<broken>", false)
+        let default = record_samples(dir, Format::Instruments, b"<broken>", None, None)
             .unwrap_err()
             .0;
         assert!(!default.contains("selected template"));
@@ -897,10 +917,18 @@ mod recorder_tests {
             r#"<row><sample-time>150</sample-time><thread fmt="Main"><tid>1</tid><process fmt="demo (6)"><pid>6</pid></process></thread><weight>7</weight><backtrace><frame name="f"/></backtrace></row>"#,
         );
         let complete = format!("{cpu}{events}");
-        assert!(
-            record_samples(dir, Format::Instruments, complete.as_bytes(), true)
+        for (template, instrument) in explicit {
+            assert!(
+                record_samples(
+                    dir,
+                    Format::Instruments,
+                    complete.as_bytes(),
+                    template,
+                    instrument
+                )
                 .unwrap_or_else(|f| panic!("{}", f.0))
-                > existing
-        );
+                    > existing
+            );
+        }
     }
 }

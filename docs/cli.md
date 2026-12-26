@@ -4,8 +4,8 @@ Run `ev-profiler help` for the executable's option list. Start with the [guided 
 
 ```text
 ev-profiler [COMMAND] [OPTIONS] FILE...
-ev-profiler record DIR [--time-limit TIME] [--template NAME] -- PROGRAM [ARG...]
-ev-profiler record DIR [--time-limit TIME] [--template NAME] --attach PID
+ev-profiler record DIR [--time-limit TIME] [--template NAME] [--instrument NAME] -- PROGRAM [ARG...]
+ev-profiler record DIR [--time-limit TIME] [--template NAME] [--instrument NAME] --attach PID
 ```
 
 | Command | Operands | Result |
@@ -41,12 +41,16 @@ A capture directory must not exist. `record` invokes the operating system record
 
 On macOS, `--template NAME` selects one explicit xctrace template name or
 path (quote names containing spaces); omitting it preserves Time Profiler.
-A custom template must produce a readable Time Profiler table with CPU
-samples; optional signposts alone cannot stand in for a CPU profile. A template with other instruments may save a raw trace
+`--instrument NAME` adds one explicitly named instrument, if given. No
+instrument is added by default; neither option is repeatable. With an
+installed Blank template, `--template Blank --instrument 'Time Profiler'`
+selects only that intended profiler. The explicit template/instrument
+configuration must produce a readable Time Profiler table with CPU samples;
+optional signposts alone cannot stand in for a CPU profile. A template with other instruments may save a raw trace
 but fail the CPU export; the raw capture is retained. This does not decode
 GPU or other instrument tables, or guarantee that a custom template limits
 all of its instruments to the target process. Choose the template deliberately.
-Linux does not accept `--template`.
+Linux does not accept `--template` or `--instrument`.
 
 A capture ends on program exit, positive `--time-limit` (e.g. `250ms`, `5s`, unitless milliseconds), or first Ctrl-C/termination signal. The first signal requests a graceful recorder stop and export; a second exits immediately, leaving any saved capture sans export. On macOS the recorded process runs in a separate group and `xctrace` kills a launched target on stop, with no cleanup opportunity. On Linux terminal interrupts reach the target as well as `perf`. A time limit stops a launched program, not an attached process. A successful export returns 0 even if the program exited unsuccessfully or hit a limit; inspect the recorder-status diagnostic rather than interpreting the exit code as the program's status.
 

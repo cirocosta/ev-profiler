@@ -330,23 +330,30 @@ impl Xctrace {
         &self,
         request: &crate::record::Request<'_>,
     ) -> Result<crate::record::Recorded, crate::record::RecordError> {
-        self.record_with_template(request, std::ffi::OsStr::new("Time Profiler"))
+        self.record_with_options(request, None, None)
     }
 
-    /// Record with one explicit xctrace template name or path. The same
-    /// export pipeline requires a readable time-profile table, regardless
-    /// of any additional instruments in the template.
-    pub fn record_with_template(
+    /// Record with an optional explicit template and one optional additional
+    /// instrument. Without a template, keep Time Profiler; without an
+    /// instrument, do not add one. The same export pipeline requires a
+    /// readable time-profile table.
+    pub fn record_with_options(
         &self,
         request: &crate::record::Request<'_>,
-        template: &std::ffi::OsStr,
+        template: Option<&std::ffi::OsStr>,
+        instrument: Option<&std::ffi::OsStr>,
     ) -> Result<crate::record::Recorded, crate::record::RecordError> {
         use crate::record::{self, RecordError, Recorded, Target};
-        if template.is_empty()
-            || template.as_encoded_bytes().starts_with(b"-")
-            || template.to_str().is_some_and(|s| s.trim().is_empty())
-        {
+        let invalid = |value: &std::ffi::OsStr| {
+            value.is_empty()
+                || value.as_encoded_bytes().starts_with(b"-")
+                || value.to_str().is_some_and(|s| s.trim().is_empty())
+        };
+        if template.is_some_and(invalid) {
             return Err(RecordError::InvalidTemplate);
+        }
+        if instrument.is_some_and(invalid) {
+            return Err(RecordError::InvalidInstrument);
         }
         // the tool takes a program that is not there for the name of
         // an application, fails, and leaves a bundle that holds nothing.
@@ -366,9 +373,11 @@ impl Xctrace {
         // those of the program.
         command
             .args(["record", "--quiet", "--template"])
-            .arg(template)
-            .arg("--output")
-            .arg(&raw);
+            .arg(template.unwrap_or(std::ffi::OsStr::new("Time Profiler")));
+        if let Some(instrument) = instrument {
+            command.arg("--instrument").arg(instrument);
+        }
+        command.arg("--output").arg(&raw);
         // the tool stops itself at a limit and saves what it has.
         if let Some(limit) = request.time_limit {
             let limit = format!("{}ms", limit.as_millis().max(1));

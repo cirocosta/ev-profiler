@@ -559,7 +559,7 @@ fn xctrace_explicit_template_is_one_literal_argument() {
         };
         let recorded = stage
             .xctrace(XCTRACE)
-            .record_with_template(&request, OsStr::new(template))
+            .record_with_options(&request, Some(OsStr::new(template)), None)
             .unwrap();
         assert!(recorded.raw.is_dir());
         let raw = recorded.raw.display().to_string();
@@ -583,9 +583,10 @@ fn xctrace_explicit_template_is_one_literal_argument() {
     let given = args(&["--template", "target argument"]);
     let recorded = stage
         .xctrace(XCTRACE)
-        .record_with_template(
+        .record_with_options(
             &launch(&out, "/bin/sh", &given),
-            OsStr::new("Named Template"),
+            Some(OsStr::new("Named Template")),
+            None,
         )
         .unwrap();
     let asked = stage.asked("record");
@@ -599,7 +600,7 @@ fn xctrace_explicit_template_is_one_literal_argument() {
     let template = OsStr::from_bytes(b"./template-\xff");
     stage
         .xctrace(XCTRACE)
-        .record_with_template(&launch(&out, "/bin/sh", &[]), template)
+        .record_with_options(&launch(&out, "/bin/sh", &[]), Some(template), None)
         .unwrap();
     let argv = fs::read(stage.dir.join("record")).unwrap();
     assert_eq!(
@@ -609,9 +610,11 @@ fn xctrace_explicit_template_is_one_literal_argument() {
     for template in ["", "   ", "--all-processes", "-other"] {
         let out = stage.dir.join("rejected");
         assert!(matches!(
-            stage
-                .xctrace(XCTRACE)
-                .record_with_template(&launch(&out, "/bin/sh", &[]), OsStr::new(template)),
+            stage.xctrace(XCTRACE).record_with_options(
+                &launch(&out, "/bin/sh", &[]),
+                Some(OsStr::new(template)),
+                None
+            ),
             Err(RecordError::InvalidTemplate)
         ));
         assert!(!out.exists());
@@ -619,9 +622,91 @@ fn xctrace_explicit_template_is_one_literal_argument() {
 }
 
 #[test]
+fn xctrace_additional_instrument_is_one_literal_argument() {
+    use std::os::unix::ffi::OsStrExt;
+    let stage = Stage::new("xctrace-instrument");
+    for (label, template, expected) in [
+        ("blank", Some(OsStr::new("Blank")), "Blank"),
+        ("default", None, "Time Profiler"),
+    ] {
+        let out = stage.dir.join(label);
+        let request = Request {
+            dir: &out,
+            target: Target::Attach(42),
+            time_limit: Some(Duration::from_millis(750)),
+            stop: &NEVER,
+        };
+        let recorded = stage
+            .xctrace(XCTRACE)
+            .record_with_options(&request, template, Some(OsStr::new("Time Profiler")))
+            .unwrap();
+        let raw = recorded.raw.display().to_string();
+        assert_eq!(
+            stage.asked("record"),
+            [
+                "record",
+                "--quiet",
+                "--template",
+                expected,
+                "--instrument",
+                "Time Profiler",
+                "--output",
+                &raw,
+                "--time-limit",
+                "750ms",
+                "--attach",
+                "42",
+            ]
+        );
+    }
+    let out = stage.dir.join("launch");
+    let given = args(&["--instrument", "target argument"]);
+    let raw = stage
+        .xctrace(XCTRACE)
+        .record_with_options(
+            &launch(&out, "/bin/sh", &given),
+            Some(OsStr::new("Named Template")),
+            Some(OsStr::from_bytes(b"name with spaces \xff")),
+        )
+        .unwrap()
+        .raw;
+    let argv = fs::read(stage.dir.join("record")).unwrap();
+    let words: Vec<_> = argv.split(|&b| b == b'\n').collect();
+    assert_eq!(
+        &words[..7],
+        &[
+            b"record".as_slice(),
+            b"--quiet",
+            b"--template",
+            b"Named Template",
+            b"--instrument",
+            b"name with spaces \xff",
+            b"--output"
+        ]
+    );
+    assert_eq!(
+        &words[words.len() - 3..words.len() - 1],
+        &[b"--instrument".as_slice(), b"target argument"]
+    );
+    assert!(raw.is_dir());
+    for invalid in ["", "   ", "--all-processes", "-other"] {
+        let out = stage.dir.join("rejected");
+        let error = stage
+            .xctrace(XCTRACE)
+            .record_with_options(
+                &launch(&out, "/bin/sh", &[]),
+                None,
+                Some(OsStr::new(invalid)),
+            )
+            .unwrap_err();
+        assert!(matches!(error, RecordError::InvalidInstrument));
+        assert!(!out.exists());
+    }
+}
+
+#[test]
 fn incompatible_template_retains_raw_bundle_without_cpu_export() {
     let stage = Stage::new("xctrace-template-no-profile");
-    let out = stage.out();
     let script = r#"
 if [ "$1" = record ]; then
     while [ "$1" != --output ]; do shift; done
@@ -633,13 +718,19 @@ case "$*" in
 esac
 printf '<trace-query-result><node xpath="//trace-toc[1]/run[1]/data[1]/table[1]"></node></trace-query-result>'
 "#;
-    let error = stage
-        .xctrace(script)
-        .record_with_template(&launch(&out, "/bin/sh", &[]), OsStr::new("Signposts only"))
-        .unwrap_err();
-    assert!(matches!(error, RecordError::Empty));
-    assert!(out.join("recording.trace").is_dir());
-    assert!(!out.join("samples.xml").exists());
+    for (label, template, instrument) in [
+        ("template", Some(OsStr::new("Signposts only")), None),
+        ("instrument", None, Some(OsStr::new("Signposts only"))),
+    ] {
+        let out = stage.dir.join(label);
+        let error = stage
+            .xctrace(script)
+            .record_with_options(&launch(&out, "/bin/sh", &[]), template, instrument)
+            .unwrap_err();
+        assert!(matches!(error, RecordError::Empty));
+        assert!(out.join("recording.trace").is_dir());
+        assert!(!out.join("samples.xml").exists());
+    }
 }
 
 #[test]
@@ -652,7 +743,6 @@ fn explicit_template_with_malformed_or_empty_time_table_keeps_raw() {
             "<trace-query-result><node xpath='//trace-toc[1]/run[1]/data[1]/table[1]'><schema name='time-profile'/></node></trace-query-result>",
         ),
     ] {
-        let out = stage.dir.join(name);
         let script = format!(
             r#"
 if [ "$1" = record ]; then
@@ -668,13 +758,19 @@ cat <<'EOF'
 EOF
 "#
         );
-        let recorded = stage
-            .xctrace(&script)
-            .record_with_template(&launch(&out, "/bin/sh", &[]), OsStr::new("A template"))
-            .unwrap();
-        assert_eq!(recorded.export, format!("{xml}\n").as_bytes());
-        assert!(out.join("recording.trace").is_dir());
-        assert!(!out.join("samples.xml").exists());
+        for (label, template, instrument) in [
+            ("template", Some(OsStr::new("A template")), None),
+            ("instrument", None, Some(OsStr::new("An instrument"))),
+        ] {
+            let out = stage.dir.join(format!("{name}-{label}"));
+            let recorded = stage
+                .xctrace(&script)
+                .record_with_options(&launch(&out, "/bin/sh", &[]), template, instrument)
+                .unwrap();
+            assert_eq!(recorded.export, format!("{xml}\n").as_bytes());
+            assert!(out.join("recording.trace").is_dir());
+            assert!(!out.join("samples.xml").exists());
+        }
     }
 }
 
