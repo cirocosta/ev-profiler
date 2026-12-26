@@ -330,7 +330,24 @@ impl Xctrace {
         &self,
         request: &crate::record::Request<'_>,
     ) -> Result<crate::record::Recorded, crate::record::RecordError> {
+        self.record_with_template(request, std::ffi::OsStr::new("Time Profiler"))
+    }
+
+    /// Record with one explicit xctrace template name or path. The same
+    /// export pipeline requires a readable time-profile table, regardless
+    /// of any additional instruments in the template.
+    pub fn record_with_template(
+        &self,
+        request: &crate::record::Request<'_>,
+        template: &std::ffi::OsStr,
+    ) -> Result<crate::record::Recorded, crate::record::RecordError> {
         use crate::record::{self, RecordError, Recorded, Target};
+        if template.is_empty()
+            || template.as_encoded_bytes().starts_with(b"-")
+            || template.to_str().is_some_and(|s| s.trim().is_empty())
+        {
+            return Err(RecordError::InvalidTemplate);
+        }
         // the tool takes a program that is not there for the name of
         // an application, fails, and leaves a bundle that holds nothing.
         let target = match request.target {
@@ -348,7 +365,8 @@ impl Xctrace {
         // without `--quiet` the tool writes lines of its own between
         // those of the program.
         command
-            .args(["record", "--quiet", "--template", "Time Profiler"])
+            .args(["record", "--quiet", "--template"])
+            .arg(template)
             .arg("--output")
             .arg(&raw);
         // the tool stops itself at a limit and saves what it has.

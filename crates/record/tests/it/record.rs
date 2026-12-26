@@ -543,6 +543,142 @@ fn xctrace_is_asked_to_attach_to_a_process() {
 }
 
 #[test]
+fn xctrace_explicit_template_is_one_literal_argument() {
+    use std::os::unix::ffi::OsStrExt;
+    let stage = Stage::new("xctrace-template");
+    for (i, template) in ["A Custom Template", "./-path with spaces.tracetemplate"]
+        .into_iter()
+        .enumerate()
+    {
+        let out = stage.dir.join(format!("explicit-{i}"));
+        let request = Request {
+            dir: &out,
+            target: Target::Attach(42),
+            time_limit: Some(Duration::from_millis(750)),
+            stop: &NEVER,
+        };
+        let recorded = stage
+            .xctrace(XCTRACE)
+            .record_with_template(&request, OsStr::new(template))
+            .unwrap();
+        assert!(recorded.raw.is_dir());
+        let raw = recorded.raw.display().to_string();
+        assert_eq!(
+            stage.asked("record"),
+            [
+                "record",
+                "--quiet",
+                "--template",
+                template,
+                "--output",
+                &raw,
+                "--time-limit",
+                "750ms",
+                "--attach",
+                "42",
+            ]
+        );
+    }
+    let out = stage.dir.join("launch-explicit");
+    let given = args(&["--template", "target argument"]);
+    let recorded = stage
+        .xctrace(XCTRACE)
+        .record_with_template(
+            &launch(&out, "/bin/sh", &given),
+            OsStr::new("Named Template"),
+        )
+        .unwrap();
+    let asked = stage.asked("record");
+    assert_eq!(
+        &asked[..4],
+        ["record", "--quiet", "--template", "Named Template"]
+    );
+    assert_eq!(&asked[asked.len() - 2..], ["--template", "target argument"]);
+    assert!(recorded.raw.is_dir());
+    let out = stage.dir.join("non-utf8");
+    let template = OsStr::from_bytes(b"./template-\xff");
+    stage
+        .xctrace(XCTRACE)
+        .record_with_template(&launch(&out, "/bin/sh", &[]), template)
+        .unwrap();
+    let argv = fs::read(stage.dir.join("record")).unwrap();
+    assert_eq!(
+        argv.split(|&b| b == b'\n').nth(3),
+        Some(template.as_bytes())
+    );
+    for template in ["", "   ", "--all-processes", "-other"] {
+        let out = stage.dir.join("rejected");
+        assert!(matches!(
+            stage
+                .xctrace(XCTRACE)
+                .record_with_template(&launch(&out, "/bin/sh", &[]), OsStr::new(template)),
+            Err(RecordError::InvalidTemplate)
+        ));
+        assert!(!out.exists());
+    }
+}
+
+#[test]
+fn incompatible_template_retains_raw_bundle_without_cpu_export() {
+    let stage = Stage::new("xctrace-template-no-profile");
+    let out = stage.out();
+    let script = r#"
+if [ "$1" = record ]; then
+    while [ "$1" != --output ]; do shift; done
+    mkdir "$2"
+    exit
+fi
+case "$*" in
+    *time-profile*) echo 'error: the query did not match anything' >&2; exit 10 ;;
+esac
+printf '<trace-query-result><node xpath="//trace-toc[1]/run[1]/data[1]/table[1]"></node></trace-query-result>'
+"#;
+    let error = stage
+        .xctrace(script)
+        .record_with_template(&launch(&out, "/bin/sh", &[]), OsStr::new("Signposts only"))
+        .unwrap_err();
+    assert!(matches!(error, RecordError::Empty));
+    assert!(out.join("recording.trace").is_dir());
+    assert!(!out.join("samples.xml").exists());
+}
+
+#[test]
+fn explicit_template_with_malformed_or_empty_time_table_keeps_raw() {
+    let stage = Stage::new("xctrace-template-malformed-table");
+    for (name, xml) in [
+        ("malformed", "<broken>"),
+        (
+            "empty",
+            "<trace-query-result><node xpath='//trace-toc[1]/run[1]/data[1]/table[1]'><schema name='time-profile'/></node></trace-query-result>",
+        ),
+    ] {
+        let out = stage.dir.join(name);
+        let script = format!(
+            r#"
+if [ "$1" = record ]; then
+    while [ "$1" != --output ]; do shift; done
+    mkdir "$2"
+    exit
+fi
+case "$*" in
+    *os-signpost*) echo 'error: the query did not match anything' >&2; exit 10 ;;
+esac
+cat <<'EOF'
+{xml}
+EOF
+"#
+        );
+        let recorded = stage
+            .xctrace(&script)
+            .record_with_template(&launch(&out, "/bin/sh", &[]), OsStr::new("A template"))
+            .unwrap();
+        assert_eq!(recorded.export, format!("{xml}\n").as_bytes());
+        assert!(out.join("recording.trace").is_dir());
+        assert!(!out.join("samples.xml").exists());
+    }
+}
+
+#[test]
 fn xctrace_a_bundle_is_the_recording_whatever_the_status_was() {
     let stage = Stage::new("xctrace-status");
     // the status of a target that failed, of an interrupt and of a

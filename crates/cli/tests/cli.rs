@@ -1281,11 +1281,33 @@ fn record_needs_a_directory_and_one_target() {
     }
     assert_eq!(
         run(&["record", "dir", "--json", "--", "program"]).err,
-        "ev-profiler: record does not take --json. expected record DIR [--time-limit TIME] \
-         -- PROGRAM [ARG...] or record DIR [--time-limit TIME] --attach PID\n\
+        "ev-profiler: record does not take --json. expected record DIR [--time-limit TIME] [--template NAME] \
+         -- PROGRAM [ARG...] or record DIR [--time-limit TIME] [--template NAME] --attach PID\n\
          Try: ev-profiler help\n"
     );
     assert_eq!(run(&["record", "--help"]).out, run(&["help"]).out);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn template_on_non_macos_is_rejected_before_capture() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("no-template-{}", std::process::id()));
+    assert!(!dir.exists());
+    let ran = run(&[
+        "record",
+        dir.to_str().unwrap(),
+        "--template",
+        "Time Profiler",
+        "--",
+        "/usr/bin/true",
+    ]);
+    assert_eq!(ran.status, 2);
+    assert!(
+        ran.err
+            .contains("record --template is supported only on macOS")
+    );
+    assert!(!dir.exists());
 }
 
 #[test]
