@@ -79,6 +79,17 @@ See the [native Linux example after zooming to a unique occurrence](https://gith
 It is a synthetic trace rendered in a private X11 window, not physical
 presentation or frame-rate evidence.
 
+When the same recording has a valid legacy dispatch table, a passive
+**Observed draws** strip uses the chronology's exact time range and ruler.
+The source PID/TID label distinguishes a matching source thread from another
+recorded thread or unknown provenance. This is time context only, not evidence
+that a draw caused or exclusively owns any span. The strip shows the existing
+presentation verdict colors; mixed pixels retain their stripe. Marker
+positions are rounded to draw columns, and the span view may use coarser
+cells; a shared time range is not exact pixel or occurrence correspondence. A short view
+may hide the strip to preserve stack space. Zoom and pan move both together;
+clicking the passive strip does not select a draw or modify the aggregate scope.
+
 ## Observed draws (aggregate mode)
 
 For a legacy single-window toolkit trace with complete dispatch arguments,
@@ -103,10 +114,10 @@ controlled recording example and CLI `presentation` for its complete
 summary. This viewer does not replay the old
 inspector's private self-benchmark JSONL or implement live self-recording.
 
-The observed-draw lane is hidden in Chronology; there is not yet a synchronized
-observed-draw and chronological stack view. Multiple-track timelines, a general
-chronological brush, call-tree/function tables, and screenshot/report exports
-are also outside the current viewer. Use the headless CLI for the queries and
+Interactive draw selection and brushing remain aggregate-mode operations.
+Multi-window presentation, multiple-track timelines, a general chronological
+brush, call-tree/function tables, and screenshot/report exports are outside
+the current viewer. Use the headless CLI for the queries and
 reports it supports.
 
 ## Verify

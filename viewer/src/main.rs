@@ -159,7 +159,7 @@ impl Viewer {
             Err(error) => (None, Some(error.to_string())),
         };
         Self {
-            presentation: projection.map(|p| Lane::new(p, profile.duration(), track)),
+            presentation: projection.map(|p| Lane::new(p, Arc::clone(&profile), track)),
             chronological: false,
             chronology_track: track,
             chronology: None,
@@ -210,7 +210,11 @@ impl Viewer {
     }
     fn ensure_chronology(&mut self) {
         if self.chronology.is_none() && chronology::eligible(&self.profile, self.chronology_track) {
-            match chronology_view::View::new(self.profile.clone(), self.waker.clone()) {
+            match chronology_view::View::new(
+                self.profile.clone(),
+                self.waker.clone(),
+                self.presentation.is_some(),
+            ) {
                 Ok(view) => {
                     self.chronology = Some(view);
                     self.chronology_error = None;
@@ -601,13 +605,14 @@ impl App for Viewer {
                     area,
                     self.chronology_track,
                     &self.profile,
+                    self.presentation.as_mut(),
                 );
             }
             return;
         }
         self.hits.clear();
         if let Some(lane) = &mut self.presentation {
-            lane.paint(cx, &mut self.fonts, self.profile.draws());
+            lane.paint(cx, &mut self.fonts);
         }
         let Some(area) = cx.rect(self.chart) else {
             return;
