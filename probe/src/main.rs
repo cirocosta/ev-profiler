@@ -1,0 +1,9 @@
+#![allow(dead_code)]
+#[path="presentation.rs"] mod p;
+use std::{alloc::{GlobalAlloc,Layout,System},sync::atomic::{AtomicUsize,Ordering::Relaxed},time::Instant};
+struct Count; static ALLOCS:AtomicUsize=AtomicUsize::new(0);static BYTES:AtomicUsize=AtomicUsize::new(0);
+unsafe impl GlobalAlloc for Count{unsafe fn alloc(&self,l:Layout)->*mut u8{ALLOCS.fetch_add(1,Relaxed);BYTES.fetch_add(l.size(),Relaxed);unsafe{System.alloc(l)}}unsafe fn realloc(&self,p:*mut u8,l:Layout,n:usize)->*mut u8{ALLOCS.fetch_add(1,Relaxed);BYTES.fetch_add(n,Relaxed);unsafe{System.realloc(p,l,n)}}unsafe fn alloc_zeroed(&self,l:Layout)->*mut u8{ALLOCS.fetch_add(1,Relaxed);BYTES.fetch_add(l.size(),Relaxed);unsafe{System.alloc_zeroed(l)}}unsafe fn dealloc(&self,p:*mut u8,l:Layout){unsafe{System.dealloc(p,l)}}}
+#[global_allocator]static A:Count=Count;
+fn reset(){ALLOCS.store(0,Relaxed);BYTES.store(0,Relaxed);}
+#[path="variant.rs"] mod variant;
+fn main(){let args:Vec<_>=std::env::args().collect();let f=std::fs::read(&args[1]).unwrap();let profile=evp_import::decode_as(evp_import::Format::ChromeTrace,&f,evp_import::Limits::default()).unwrap();let rows=profile.draws();let shown=0..profile.duration();let width=976;let times:usize=args[2].parse().unwrap();let mode=&args[3];let p=p::Projection::new(rows).unwrap();let mut out=Vec::with_capacity(width as usize);let mut run=|i:usize|{p.project(rows,&shown,width,&mut out);variant::overlay(&shown,width,i,mode);std::hint::black_box(&out);};for i in 0..200 {run(i)} let mut durations=Vec::with_capacity(times);let start=Instant::now();reset();for i in 0..times{let t=Instant::now();run(i);durations.push(t.elapsed().as_nanos());}let ns=start.elapsed().as_nanos();let alloc=ALLOCS.load(Relaxed);let bytes=BYTES.load(Relaxed);durations.sort_unstable();println!("{mode} rows={} iterations={} total_ns={} p50={} p95={} p99={} alloc={} bytes={}",rows.len(),times,ns,durations[times/2],durations[times*95/100],durations[times*99/100],alloc,bytes);}

@@ -1,0 +1,11 @@
+[package]
+name="dot-projection68"
+version="0.1.0"
+edition="2024"
+[dependencies]
+evp-model={path="../../ev-profiler/crates/model"}
+evp-chart={path="../../ev-profiler/crates/chart"}
+evp-query={path="../../ev-profiler/crates/query"}
+evp-import={path="../../ev-profiler/crates/import"}
+[profile.release]
+debug="line-tables-only"
