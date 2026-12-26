@@ -187,6 +187,24 @@ impl Projection {
     }
 }
 
+/// The clock span of the inclusive pixel columns between two endpoints.
+/// A stationary pointer is not a brush. Include the last rounded column's
+/// final ticks, and reject columns with no time between them.
+pub fn brushed_range(shown: &Range<u64>, width: u32, first: u32, last: u32) -> Option<Range<u64>> {
+    let width = width.min(MAX_COLUMNS);
+    if width == 0 || shown.is_empty() || first >= width || last >= width || first == last {
+        return None;
+    }
+    let start = unit_of(shown, width, first.min(last));
+    let last = first.max(last);
+    let end = if last + 1 == width {
+        shown.end
+    } else {
+        unit_of(shown, width, last + 1)
+    };
+    (start < end).then_some(start..end)
+}
+
 /// The same half-open bucket used by projection, computed from current
 /// geometry/clock for input rather than trusting stale painted hit rows.
 pub fn rows_at(draws: &[Draw], shown: &Range<u64>, width: u32, column: u32) -> Range<usize> {
@@ -254,10 +272,8 @@ fn direct(
     }
 }
 
-/// A filtered aggregate range, never an exclusive draw's CPU costs.
-/// Preserve the user's exact track; never join several source lanes.
-pub fn interval(profile: &Profile, track: TrackId, row: usize) -> Result<Range<u64>, &'static str> {
-    let draw = profile.draws().get(row).ok_or("draw unavailable")?;
+/// Select only the explicit timed UI source for presentation-derived ranges.
+pub fn source_track(profile: &Profile, track: TrackId) -> Result<(), &'static str> {
     let (pid, tid) = profile
         .presentation_source()
         .ok_or("explicit source thread unavailable")?;
@@ -270,6 +286,14 @@ pub fn interval(profile: &Profile, track: TrackId, row: usize) -> Result<Range<u
     {
         return Err("select a timed interval track of the recorded UI thread");
     }
+    Ok(())
+}
+
+/// A filtered aggregate range, never an exclusive draw's CPU costs.
+/// Preserve the user's exact track; never join several source lanes.
+pub fn interval(profile: &Profile, track: TrackId, row: usize) -> Result<Range<u64>, &'static str> {
+    let draw = profile.draws().get(row).ok_or("draw unavailable")?;
+    source_track(profile, track)?;
     let end = draw
         .render_end
         .and_then(|n| u64::try_from(n).ok())
@@ -300,6 +324,41 @@ mod tests {
             next: None,
         }
     }
+    #[test]
+    fn brush_columns_match_half_open_bucket_oracle() {
+        for shown in [0..100, 10..13, (1_u64 << 53)..((1_u64 << 53) + 100), 0..1] {
+            for width in [1, 3, 7, 16] {
+                for a in 0..width {
+                    for b in 0..width {
+                        let expected = (a != b)
+                            .then(|| {
+                                let pixels = a.min(b)..=a.max(b);
+                                let selected: Vec<_> = shown
+                                    .clone()
+                                    .filter(|&at| {
+                                        pixels.contains(&edge(&shown, width, at).min(width - 1))
+                                    })
+                                    .collect();
+                                selected
+                                    .first()
+                                    .zip(selected.last())
+                                    .map(|(&start, &end)| start..end + 1)
+                            })
+                            .flatten();
+                        assert_eq!(
+                            brushed_range(&shown, width, a, b),
+                            expected,
+                            "{shown:?}, {width}, {a}..{b}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(brushed_range(&(0..100), 0, 0, 1).is_none());
+        assert!(brushed_range(&(10..10), 10, 0, 1).is_none());
+        assert!(brushed_range(&(0..100), 10, 0, 10).is_none());
+    }
+
     #[test]
     fn dense_and_sparse_projection_match_direct_oracle() {
         let draws: Vec<_> = (0..100_000)

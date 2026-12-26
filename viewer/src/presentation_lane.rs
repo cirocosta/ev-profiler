@@ -3,7 +3,7 @@ use crate::Depth;
 use crate::canvas::{Canvas, Face, Fonts};
 use crate::presentation::{self as p, Bucket, Projection};
 use ev_ui::draw::geom::Rect;
-use ev_ui::host::Scroll;
+use ev_ui::host::{Pointer, Scroll};
 use ev_ui::{EventCx, Id, PaintCx, Role, Sizing, Style, Ui};
 use evp_chart::{
     axis::{self, Axis, Ruler},
@@ -30,6 +30,7 @@ const CLASSES: [(u8, u32, &str); 6] = [
 
 pub enum Action {
     Select(usize, Range<usize>),
+    Brush(Range<u64>),
     Clear,
 }
 
@@ -44,7 +45,50 @@ pub struct Lane {
     label: String,
     range_status: String,
     scope: Scope,
-    painted: Option<(Rect, Range<u64>, u32)>,
+    painted: Option<Painted>,
+    brush: Option<Brush>,
+}
+
+#[derive(Clone, PartialEq)]
+struct Painted {
+    area: Rect,
+    shown: Range<u64>,
+    width: u32,
+    window_size: (f32, f32),
+    scale: f32,
+}
+
+impl Painted {
+    fn column(&self, x: f32) -> u32 {
+        (((x - self.area.x) / self.area.w * self.width as f32).floor() as u32).min(self.width - 1)
+    }
+
+    fn matches_window(&self, cx: &mut EventCx) -> bool {
+        cx.native_window()
+            .is_some_and(|window| window.size() == self.window_size && window.scale() == self.scale)
+    }
+
+    fn contains_y(&self, y: f32) -> bool {
+        y >= self.area.y && y < self.area.y + self.area.h
+    }
+}
+
+struct Brush {
+    painted: Painted,
+    track: TrackId,
+    first: u32,
+    last: u32,
+}
+
+impl Brush {
+    fn range(&self) -> Option<Range<u64>> {
+        p::brushed_range(
+            &self.painted.shown,
+            self.painted.width,
+            self.first,
+            self.last,
+        )
+    }
 }
 
 struct Optional<T>(Option<T>);
@@ -75,6 +119,7 @@ impl Lane {
             range_status: String::with_capacity(160),
             scope: Scope::of([track]),
             painted: None,
+            brush: None,
         };
         lane.clear();
         lane
@@ -87,20 +132,45 @@ impl Lane {
         self.clear();
     }
     fn clear(&mut self) {
+        self.cancel_brush();
         self.selected = None;
         self.detail.clear();
-        self.detail.push_str("Click an observed draw. Left/Right steps individual rows; a mixed pixel can hold several draws.");
+        self.detail.push_str(
+            "Click a draw. Left/Right steps rows; Shift+drag brushes a matching timed UI track.",
+        );
         self.scope.range = None;
     }
 
-    pub fn select(&mut self, action: Action, profile: &Profile, track: TrackId) -> Scope {
-        let Action::Select(row, bucket) = action else {
-            self.clear();
-            return self.scope.clone();
+    pub fn select(&mut self, action: Action, profile: &Profile, track: TrackId) -> Option<Scope> {
+        self.cancel_brush();
+        let (row, bucket) = match action {
+            Action::Select(row, bucket) => (row, bucket),
+            Action::Clear => {
+                self.clear();
+                return Some(self.scope.clone());
+            }
+            Action::Brush(range) => {
+                if p::source_track(profile, track).is_err()
+                    || range.is_empty()
+                    || range.end > profile.duration()
+                {
+                    return None;
+                }
+                self.selected = None;
+                self.detail.clear();
+                write!(
+                    self.detail,
+                    "Aggregate flame of brushed time range {}..{} ns (not exclusive frame cost)",
+                    range.start, range.end
+                )
+                .unwrap();
+                self.scope.range = Some(range);
+                return Some(self.scope.clone());
+            }
         };
         let Some(draw) = profile.draws().get(row) else {
             self.clear();
-            return self.scope.clone();
+            return Some(self.scope.clone());
         };
         self.selected = Some(row);
         self.detail.clear();
@@ -170,7 +240,7 @@ impl Lane {
                 .min(self.axis.full().end.saturating_sub(span));
             self.axis.show(start..start.saturating_add(span));
         }
-        self.scope.clone()
+        Some(self.scope.clone())
     }
 
     pub fn advance(&self, draws: &[Draw], right: bool) -> Option<Action> {
@@ -185,25 +255,112 @@ impl Lane {
         (self.selected != Some(row)).then_some(Action::Select(row, row..row + 1))
     }
 
-    pub fn click(&self, cx: &EventCx, draws: &[Draw], x: f32, y: f32) -> Option<Action> {
+    fn current_painted(&self, cx: &EventCx) -> Option<&Painted> {
         let area = cx.geometry().rect(self.id)?;
+        let painted = self.painted.as_ref()?;
+        // Input uses the actual painted geometry and time axis.
+        (painted.area == area && &painted.shown == self.axis.shown() && painted.width != 0)
+            .then_some(painted)
+    }
+
+    pub fn click(&self, cx: &EventCx, draws: &[Draw], x: f32, y: f32) -> Option<Action> {
+        let painted = self.current_painted(cx)?;
+        let area = painted.area;
         if x < area.x || x >= area.x + area.w || y < area.y || y >= area.y + HEIGHT - 18.0 {
             return None;
         }
-        // Use the actually painted geometry/axis width, not a future
-        // layout or hit list after an unpresented zoom/pan.
-        let (painted, shown, width) = self.painted.as_ref()?;
-        if *painted != area || shown != self.axis.shown() {
-            return None;
-        }
-        let width = *width;
-        if width == 0 {
-            return None;
-        }
-        let column = (((x - area.x) / area.w * width as f32).floor() as u32).min(width - 1);
+        let width = painted.width;
+        let column = painted.column(x);
         let radius = (3.0 * width as f32 / area.w).ceil() as u32;
-        let rows = p::rows_near(draws, self.axis.shown(), width, column, radius);
+        let rows = p::rows_near(draws, &painted.shown, width, column, radius);
         (!rows.is_empty()).then_some(Action::Select(rows.start, rows))
+    }
+
+    pub fn brushing(&self) -> bool {
+        self.brush.is_some()
+    }
+
+    pub fn cancel_brush(&mut self) -> bool {
+        self.brush.take().is_some()
+    }
+
+    pub fn begin_brush(
+        &mut self,
+        cx: &mut EventCx,
+        profile: &Profile,
+        track: TrackId,
+        p: &Pointer,
+    ) -> bool {
+        if p::source_track(profile, track).is_err() {
+            return false;
+        }
+        let Some(painted) = self.current_painted(cx) else {
+            return false;
+        };
+        if !painted.matches_window(cx)
+            || !painted
+                .area
+                .contains(ev_ui::draw::geom::Point::new(p.position.0, p.position.1))
+        {
+            return false;
+        }
+        let first = painted.column(p.position.0);
+        self.brush = Some(Brush {
+            painted: painted.clone(),
+            track,
+            first,
+            last: first,
+        });
+        true
+    }
+
+    /// Return a frame request separately from the optional committed action.
+    /// No analysis job is requested by motion. The old query stays intact
+    /// if the gesture is canceled or did not cover a range.
+    pub fn brush_pointer(
+        &mut self,
+        cx: &mut EventCx,
+        track: TrackId,
+        p: &Pointer,
+        release: bool,
+    ) -> (bool, Option<Action>) {
+        let current = self
+            .current_painted(cx)
+            .filter(|painted| {
+                // A native resize can precede the next painted tree. Fence at
+                // both endpoints without querying the native window on motion.
+                !release || painted.matches_window(cx)
+            })
+            .cloned();
+        self.update_brush(current.as_ref(), track, p.position, release)
+    }
+
+    fn update_brush(
+        &mut self,
+        current: Option<&Painted>,
+        track: TrackId,
+        position: (f32, f32),
+        release: bool,
+    ) -> (bool, Option<Action>) {
+        let valid = self.brush.as_ref().is_some_and(|brush| {
+            current == Some(&brush.painted)
+                && track == brush.track
+                && brush.painted.contains_y(position.1)
+                && position.0.is_finite()
+        });
+        if !valid {
+            return (self.cancel_brush(), None);
+        }
+        let brush = self.brush.as_mut().expect("validated brush");
+        let last = brush.painted.column(position.0);
+        let changed = brush.last != last;
+        brush.last = last;
+        if release {
+            let brush = self.brush.take().expect("validated brush");
+            (true, brush.range().map(Action::Brush))
+        } else {
+            (changed, None)
+        }
     }
 
     pub fn build(
@@ -230,11 +387,13 @@ impl Lane {
                     ("timeline-out", "Zoom −", 2.0),
                 ] {
                     if ui.button(Id::new(id), label).clicked {
+                        self.cancel_brush();
                         self.axis.move_by(0.5, zoom, 0.0);
                         ui.request_frame();
                     }
                 }
                 if ui.button(Id::new("timeline-fit"), "Fit time").clicked {
+                    self.cancel_brush();
                     self.axis.show(self.axis.full().clone());
                     ui.request_frame();
                 }
@@ -281,22 +440,42 @@ impl Lane {
     pub fn pan(&mut self, scroll: &Scroll, width: f32) -> bool {
         // Same residual/cancellation policy as the aggregate viewport;
         // the lane has no vertical rows, so only its horizontal axis moves.
-        self.pan_state.scroll(scroll, 0, &mut self.axis, width)
+        let canceled = self.cancel_brush();
+        self.pan_state.scroll(scroll, 0, &mut self.axis, width) || canceled
     }
 
     pub fn paint(&mut self, cx: &mut PaintCx, fonts: &mut Fonts, draws: &[Draw]) {
         let Some(area) = cx.rect(self.id) else {
+            self.painted = None;
+            self.cancel_brush();
             return;
         };
         let width = columns(area, cx.scale().0);
         if width == 0 {
+            self.painted = None;
+            self.cancel_brush();
             return;
         }
         let scale = area.w / width as f32;
         self.buckets
             .reserve((width as usize).saturating_sub(self.buckets.len()));
+        let window_size = cx.frame().size();
+        let painted = Painted {
+            area,
+            shown: self.axis.shown().clone(),
+            width,
+            window_size: (window_size.w, window_size.h),
+            scale: cx.scale().0,
+        };
+        if self
+            .brush
+            .as_ref()
+            .is_some_and(|brush| brush.painted != painted)
+        {
+            self.cancel_brush();
+        }
+        self.painted = Some(painted);
         let shown = self.axis.shown();
-        self.painted = Some((area, shown.clone(), width));
         self.projection
             .project(draws, shown, width, &mut self.buckets);
         let mut canvas = Canvas::new(cx, fonts, area);
@@ -332,6 +511,22 @@ impl Lane {
                     0xd6dde8
                 };
                 canvas.fill(Rect::new(rect.x, rect.y + 14.0, rect.w, 4.0), mixed, 0.0);
+            }
+        }
+        let range = self.brush.as_ref().and_then(Brush::range).or_else(|| {
+            self.selected
+                .is_none()
+                .then(|| self.scope.range.clone())
+                .flatten()
+        });
+        if let Some(range) = range {
+            let left = axis::edge(shown, width, range.start);
+            let right = axis::edge(shown, width, range.end);
+            if left < right {
+                let x = area.x + left as f32 * scale;
+                let w = (right - left) as f32 * scale;
+                // A band below the verdict cells leaves every color visible.
+                canvas.fill(Rect::new(x, area.y + 22., w, 2.), 0x72d0f3, 0.0);
             }
         }
         if let Some(draw) = self.selected.and_then(|i| draws.get(i)) {
@@ -371,6 +566,140 @@ impl Lane {
 mod tests {
     use super::*;
     use ev_ui::host::{ScrollPhase::*, ScrollUnit::Pixels};
+    fn fixture() -> (Profile, TrackId, Lane) {
+        let profile = evp_import::decode_as(
+            evp_import::Format::ChromeTrace,
+            include_bytes!("../../crates/cli/tests/fixtures/presentation.json"),
+            evp_import::Limits::default(),
+        )
+        .unwrap();
+        let track = profile
+            .track_ids()
+            .find(|&id| p::source_track(&profile, id).is_ok())
+            .unwrap();
+        let lane = Lane::new(
+            Projection::new(profile.draws()).unwrap(),
+            profile.duration(),
+            track,
+        );
+        (profile, track, lane)
+    }
+
+    #[test]
+    fn brush_motion_does_not_commit_and_release_commits_exactly_once() {
+        let (profile, track, mut lane) = fixture();
+        let painted = Painted {
+            area: Rect::new(10., 20., 100., 44.),
+            shown: 0..1000,
+            width: 100,
+            window_size: (120., 80.),
+            scale: 1.,
+        };
+        let first = painted.column(30.);
+        lane.brush = Some(Brush {
+            painted: painted.clone(),
+            track,
+            first,
+            last: first,
+        });
+        let old = lane.scope.clone();
+        assert!(
+            lane.update_brush(Some(&painted), track, (50., 25.), false)
+                .1
+                .is_none()
+        );
+        assert_eq!(lane.scope, old);
+        assert_eq!(
+            lane.brush.as_ref().unwrap().range(),
+            p::brushed_range(&painted.shown, 100, 20, 40)
+        );
+        let (changed, action) = lane.update_brush(Some(&painted), track, (110., 25.), true);
+        assert!(changed);
+        let scope = lane.select(action.unwrap(), &profile, track).unwrap();
+        assert_eq!(scope.range, p::brushed_range(&painted.shown, 100, 20, 99));
+        assert!(
+            lane.update_brush(Some(&painted), track, (110., 25.), true)
+                .1
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn changed_geometry_or_track_and_cancel_cannot_commit() {
+        let (profile, track, mut lane) = fixture();
+        let painted = Painted {
+            area: Rect::new(10., 20., 100., 44.),
+            shown: 0..1000,
+            width: 100,
+            window_size: (120., 80.),
+            scale: 1.,
+        };
+        let other = profile.track_ids().find(|&id| id != track).unwrap();
+        let begin = |lane: &mut Lane| {
+            lane.brush = Some(Brush {
+                painted: painted.clone(),
+                track,
+                first: 20,
+                last: 40,
+            })
+        };
+        let old = lane.scope.clone();
+        begin(&mut lane);
+        let resized = Painted {
+            width: 101,
+            ..painted.clone()
+        };
+        assert!(
+            lane.update_brush(Some(&resized), track, (60., 25.), true)
+                .1
+                .is_none()
+        );
+        begin(&mut lane);
+        assert!(
+            lane.update_brush(Some(&painted), other, (60., 25.), true)
+                .1
+                .is_none()
+        );
+        begin(&mut lane);
+        assert!(lane.cancel_brush());
+        assert!(
+            lane.update_brush(Some(&painted), track, (60., 25.), true)
+                .1
+                .is_none()
+        );
+        begin(&mut lane);
+        assert!(
+            lane.update_brush(Some(&painted), track, (60., 65.), true)
+                .1
+                .is_none()
+        );
+        assert_eq!(lane.scope, old);
+        assert!(
+            lane.select(Action::Brush(10..20), &profile, other)
+                .is_none()
+        );
+        assert_eq!(lane.scope, old);
+    }
+
+    #[test]
+    fn actual_writer_brush_scope_matches_existing_range_query_and_valid_gap() {
+        let (profile, track, mut lane) = fixture();
+        // Covers the first two complete writer frames and the gap between.
+        let range = 0..17_000_000;
+        let scope = lane
+            .select(Action::Brush(range.clone()), &profile, track)
+            .unwrap();
+        let selection = scope.select(&profile).unwrap();
+        let t = profile.track(track);
+        let weight: u64 = t.samples().iter().map(|&s| t.weight_in(s, &range)).sum();
+        assert_eq!(selection.coverage().weight, weight);
+
+        assert!(weight > 0);
+        let gap = 2_000_000..3_000_000;
+        let scope = lane.select(Action::Brush(gap), &profile, track).unwrap();
+        assert_eq!(scope.select(&profile).unwrap().coverage().weight, 0);
+    }
+
     #[test]
     fn cancelled_momentum_cannot_pan_the_observed_clock() {
         let profile = evp_import::decode_as(

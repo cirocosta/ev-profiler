@@ -6,7 +6,9 @@ mod presentation;
 mod presentation_lane;
 use canvas::{Canvas, Face, Fonts};
 use ev_ui::draw::geom::{Point, Rect};
-use ev_ui::host::{Button, Event, Key, KeyState, PointerKind, Scroll, ScrollPhase, ScrollUnit};
+use ev_ui::host::{
+    Button, Event, Key, KeyState, Modifiers, PointerKind, Scroll, ScrollPhase, ScrollUnit,
+};
 use ev_ui::{App, Context, EventCx, Id, PaintCx, Role, Sizing, Style, Ui, WindowConfig};
 use evp_chart::{
     axis::Axis,
@@ -210,8 +212,9 @@ impl Viewer {
         let Some(lane) = &mut self.presentation else {
             return;
         };
-        let scope = lane.select(action, &self.profile, self.wanted);
-        if let Some(work) = &mut self.latest {
+        if let Some(scope) = lane.select(action, &self.profile, self.wanted)
+            && let Some(work) = &mut self.latest
+        {
             work.replace(scope);
         }
     }
@@ -319,6 +322,42 @@ impl App for Viewer {
         self.update()
     }
     fn pre_input(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
+        // The app owns this gesture, including its release outside the
+        // hit node. There is no additional pointer capture in the toolkit.
+        if let Some(lane) = &mut self.presentation
+            && lane.brushing()
+        {
+            match event {
+                Event::Pointer(p)
+                    if matches!(p.kind, PointerKind::Moved | PointerKind::Up)
+                        && p.button == Some(Button::Left) =>
+                {
+                    let (changed, action) =
+                        lane.brush_pointer(cx, self.wanted, p, p.kind == PointerKind::Up);
+                    cx.handled();
+                    if let Some(action) = action {
+                        self.select_draw(action);
+                    }
+                    if changed {
+                        cx.request_frame();
+                    }
+                    return;
+                }
+                Event::Key(k) if k.state == KeyState::Down && k.key == Key::Escape => {
+                    lane.cancel_brush();
+                    cx.handled();
+                    cx.request_frame();
+                    return;
+                }
+                // Focus loss, window leave, another button or camera
+                // input cancels the gesture without changing its query.
+                Event::Focus(false) | Event::Pointer(_) | Event::Scroll(_) | Event::Magnify(_) => {
+                    lane.cancel_brush();
+                    cx.request_frame();
+                }
+                _ => {}
+            }
+        }
         if let Some(lane) = &mut self.presentation
             && target == Some(lane.id())
         {
@@ -326,8 +365,16 @@ impl App for Viewer {
                 Event::Pointer(p)
                     if p.kind == PointerKind::Down && p.button == Some(Button::Left) =>
                 {
-                    cx.focus(lane.id());
-                    lane.click(cx, self.profile.draws(), p.position.0, p.position.1)
+                    if p.modifiers == Modifiers::SHIFT {
+                        if lane.begin_brush(cx, &self.profile, self.wanted, p) {
+                            cx.focus(lane.id());
+                            cx.request_frame();
+                        }
+                        None
+                    } else {
+                        cx.focus(lane.id());
+                        lane.click(cx, self.profile.draws(), p.position.0, p.position.1)
+                    }
                 }
                 Event::Key(k)
                     if k.state == KeyState::Down
@@ -376,6 +423,12 @@ impl App for Viewer {
             _ => {}
         }
     }
+    fn pointer_gesture_canceled(&mut self, cx: &mut EventCx) {
+        if self.presentation.as_mut().is_some_and(Lane::cancel_brush) {
+            cx.request_frame();
+        }
+    }
+
     fn paint(&mut self, cx: &mut PaintCx) {
         self.hits.clear();
         if let Some(lane) = &mut self.presentation {
@@ -513,6 +566,149 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn brush_refuses_unpainted_window_resize_and_scale_change() {
+        use ev_draw::{
+            arena::{Arena, HeapBlocks},
+            atlas::Atlas,
+            render::NullRenderer,
+            text::{FixedShaper, ShapeCache, Shaper},
+        };
+        use ev_ui::{
+            Driver, NullPresenter, Theme,
+            host::{Appearance, Pointer, Script, WindowOptions},
+            surface::Pool,
+        };
+        let profile = Arc::new(
+            evp_import::decode_as(
+                evp_import::Format::ChromeTrace,
+                include_bytes!("../../crates/cli/tests/fixtures/presentation.json"),
+                evp_import::Limits::default(),
+            )
+            .unwrap(),
+        );
+        let track = evp_query::default_track(&profile, false).unwrap();
+        let mut script = Script::with_waker(|waker| {
+            let heap = Arc::new(HeapBlocks::new());
+            let arena = Arena::new(heap.clone(), 1 << 14);
+            let atlas = Atlas::default();
+            let shaper: Arc<dyn Shaper> = Arc::new(FixedShaper);
+            let cx = Context {
+                shaper: shaper.clone(),
+                shapes: Arc::new(ShapeCache::new(0)),
+                atlas: atlas.clone(),
+                arena: arena.clone(),
+                scale: 1.,
+                waker,
+                appearance: Appearance::Dark,
+                pool: Arc::new(Pool::new(
+                    1,
+                    shaper.clone(),
+                    atlas.clone(),
+                    arena.clone(),
+                    Arc::new(|| {}),
+                )),
+            };
+            let projection = Projection::new(profile.draws());
+            let viewer = Viewer::new(profile, track, projection, &cx, false);
+            let renderer = NullRenderer::new(arena.clone(), heap, atlas.clone());
+            let theme = Theme::dark(&*shaper);
+            Driver::new(
+                viewer,
+                NullPresenter(renderer),
+                shaper,
+                atlas,
+                arena,
+                WindowOptions {
+                    size: (1000., 720.),
+                    ..WindowOptions::default()
+                },
+                theme,
+            )
+        });
+        let window = script.windows()[0];
+        for _ in 0..1000 {
+            script.wake_pending();
+            script.frame_now(window);
+            if !script.handler().app().latest.as_ref().unwrap().busy() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(!script.handler().app().latest.as_ref().unwrap().busy());
+        let lane = script.handler().app().presentation.as_ref().unwrap().id();
+        let rect = script.handler().geometry().rect(lane).unwrap();
+        let start = (rect.x + rect.w * 0.25, rect.y + 10.);
+        let end = (rect.x + rect.w * 0.55, rect.y + 10.);
+        let pointer = |kind, position| {
+            Event::Pointer(
+                Pointer::new(kind, position)
+                    .with_button(Button::Left)
+                    .with_clicks(1)
+                    .with_modifiers(Modifiers::SHIFT),
+            )
+        };
+        for (size, scale) in [((900., 720.), 1.), ((1000., 720.), 2.)] {
+            script.send(window, pointer(PointerKind::Down, start));
+            assert!(
+                script
+                    .handler()
+                    .app()
+                    .presentation
+                    .as_ref()
+                    .unwrap()
+                    .brushing()
+            );
+            script.send(window, pointer(PointerKind::Moved, end));
+            assert!(!script.handler().app().latest.as_ref().unwrap().busy());
+            let frames = script.frames_delivered(window);
+            script.send(window, Event::Resized { size, scale });
+            assert_eq!(script.frames_delivered(window), frames);
+            script.send(window, pointer(PointerKind::Up, end));
+            assert!(
+                !script
+                    .handler()
+                    .app()
+                    .presentation
+                    .as_ref()
+                    .unwrap()
+                    .brushing()
+            );
+            assert!(
+                !script.handler().app().latest.as_ref().unwrap().busy(),
+                "unpainted resize committed stale query"
+            );
+            script.send(window, pointer(PointerKind::Down, start));
+            assert!(
+                !script
+                    .handler()
+                    .app()
+                    .presentation
+                    .as_ref()
+                    .unwrap()
+                    .brushing(),
+                "unpainted resize began stale brush"
+            );
+            script.send(window, pointer(PointerKind::Up, end));
+            script.send(
+                window,
+                Event::Resized {
+                    size: (1000., 720.),
+                    scale: 1.,
+                },
+            );
+            script.frame_now(window);
+        }
+        script.send(window, pointer(PointerKind::Down, start));
+        script.send(window, pointer(PointerKind::Moved, end));
+        assert!(!script.handler().app().latest.as_ref().unwrap().busy());
+        script.send(window, pointer(PointerKind::Up, end));
+        assert!(
+            script.handler().app().latest.as_ref().unwrap().busy(),
+            "valid release must request range"
+        );
+    }
+
     #[test]
     fn external_names_are_bounded_before_paint() {
         assert!(matches!(bounded_label("crate::function"), Cow::Borrowed(_)));
