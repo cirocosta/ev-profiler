@@ -1,0 +1,1 @@
+Task-scoped CPU-only recorder proof: build owned-cpu.rs and place the exact profiler Release binary named head-cli beside it. The script starts and cleans only its own bounded child. combined-options.json is xctrace no-recording options metadata, not a Metal capture. See PR for results and exact hashes.
