@@ -14,6 +14,7 @@ use evp_query::{Verdict, verdict};
 use std::{
     fmt::{self, Write},
     ops::Range,
+    sync::Arc,
 };
 
 const HEIGHT: f32 = 44.0;
@@ -36,6 +37,10 @@ pub enum Action {
 
 pub struct Lane {
     projection: Projection,
+    source: Arc<Profile>,
+    projected: Option<(Range<u64>, u32)>,
+    #[cfg(test)]
+    projection_calls: usize,
     axis: Axis,
     pan_state: Depth,
     id: Id,
@@ -106,10 +111,14 @@ fn columns(area: Rect, scale: f32) -> u32 {
 }
 
 impl Lane {
-    pub fn new(projection: Projection, duration: u64, track: TrackId) -> Self {
+    pub fn new(projection: Projection, source: Arc<Profile>, track: TrackId) -> Self {
         let mut lane = Self {
             projection,
-            axis: Axis::new(0..duration),
+            axis: Axis::new(0..source.duration()),
+            source,
+            projected: None,
+            #[cfg(test)]
+            projection_calls: 0,
             pan_state: Depth::default(),
             id: Id::new("presentation-lane"),
             buckets: Vec::new(),
@@ -444,42 +453,41 @@ impl Lane {
         self.pan_state.scroll(scroll, 0, &mut self.axis, width) || canceled
     }
 
-    pub fn paint(&mut self, cx: &mut PaintCx, fonts: &mut Fonts, draws: &[Draw]) {
-        let Some(area) = cx.rect(self.id) else {
-            self.painted = None;
-            self.cancel_brush();
+    fn project_buckets(&mut self, shown: &Range<u64>, width: u32) {
+        if self
+            .projected
+            .as_ref()
+            .is_some_and(|(range, cols)| range == shown && *cols == width)
+        {
             return;
-        };
-        let width = columns(area, cx.scale().0);
+        }
+        self.buckets
+            .reserve((width as usize).saturating_sub(self.buckets.len()));
+        self.projection
+            .project(self.source.draws(), shown, width, &mut self.buckets);
+        self.projected = Some((shown.clone(), width));
+        #[cfg(test)]
+        {
+            self.projection_calls += 1;
+        }
+    }
+
+    /// Passive dispatch marks for a caller's clock and horizontal extent.
+    /// Only the immutable source's cached buckets change: no aggregate camera, brush, selected
+    /// draw, scope, or hit geometry is borrowed by the chronology view.
+    pub fn paint_verdicts(
+        &mut self,
+        canvas: &mut Canvas,
+        area: Rect,
+        shown: &Range<u64>,
+        device_width: u32,
+    ) {
+        let width = device_width.min(p::MAX_COLUMNS);
         if width == 0 {
-            self.painted = None;
-            self.cancel_brush();
             return;
         }
         let scale = area.w / width as f32;
-        self.buckets
-            .reserve((width as usize).saturating_sub(self.buckets.len()));
-        let window_size = cx.frame().size();
-        let painted = Painted {
-            area,
-            shown: self.axis.shown().clone(),
-            width,
-            window_size: (window_size.w, window_size.h),
-            scale: cx.scale().0,
-        };
-        if self
-            .brush
-            .as_ref()
-            .is_some_and(|brush| brush.painted != painted)
-        {
-            self.cancel_brush();
-        }
-        self.painted = Some(painted);
-        let shown = self.axis.shown();
-        self.projection
-            .project(draws, shown, width, &mut self.buckets);
-        let mut canvas = Canvas::new(cx, fonts, area);
-        canvas.fill(area, BACK, 0.0);
+        self.project_buckets(shown, width);
         let mut i = 0;
         while i < self.buckets.len() {
             let first = self.buckets[i];
@@ -513,6 +521,47 @@ impl Lane {
                 canvas.fill(Rect::new(rect.x, rect.y + 14.0, rect.w, 4.0), mixed, 0.0);
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn alignment_probe(&self) -> (&Range<u64>, &Scope, Option<usize>, &[Bucket]) {
+        (self.axis.shown(), &self.scope, self.selected, &self.buckets)
+    }
+
+    pub fn paint(&mut self, cx: &mut PaintCx, fonts: &mut Fonts) {
+        let Some(area) = cx.rect(self.id) else {
+            self.painted = None;
+            self.cancel_brush();
+            return;
+        };
+        let width = columns(area, cx.scale().0);
+        if width == 0 {
+            self.painted = None;
+            self.cancel_brush();
+            return;
+        }
+        let scale = area.w / width as f32;
+        let window_size = cx.frame().size();
+        let painted = Painted {
+            area,
+            shown: self.axis.shown().clone(),
+            width,
+            window_size: (window_size.w, window_size.h),
+            scale: cx.scale().0,
+        };
+        if self
+            .brush
+            .as_ref()
+            .is_some_and(|brush| brush.painted != painted)
+        {
+            self.cancel_brush();
+        }
+        self.painted = Some(painted);
+        let shown = self.axis.shown().clone();
+        let shown = &shown;
+        let mut canvas = Canvas::new(cx, fonts, area);
+        canvas.fill(area, BACK, 0.0);
+        self.paint_verdicts(&mut canvas, area, shown, width);
         let range = self.brush.as_ref().and_then(Brush::range).or_else(|| {
             self.selected
                 .is_none()
@@ -529,7 +578,7 @@ impl Lane {
                 canvas.fill(Rect::new(x, area.y + 22., w, 2.), 0x72d0f3, 0.0);
             }
         }
-        if let Some(draw) = self.selected.and_then(|i| draws.get(i)) {
+        if let Some(draw) = self.selected.and_then(|i| self.source.draws().get(i)) {
             for (at, color, y, h) in [
                 (Some(draw.dispatch), 0xffffff, area.y + 1., 22.),
                 (Some(draw.target), 0x72d0f3, area.y + 22., 10.),
@@ -566,7 +615,38 @@ impl Lane {
 mod tests {
     use super::*;
     use ev_ui::host::{ScrollPhase::*, ScrollUnit::Pixels};
-    fn fixture() -> (Profile, TrackId, Lane) {
+    #[test]
+    fn projection_reuses_only_exact_clock_and_columns() {
+        let (profile, track, mut lane) = fixture();
+        let clock = 0..profile.duration();
+        let expected = |shown: &Range<u64>, width| {
+            let mut out = Vec::new();
+            Projection::new(profile.draws()).unwrap().project(
+                profile.draws(),
+                shown,
+                width,
+                &mut out,
+            );
+            out
+        };
+        lane.project_buckets(&clock, 80);
+        assert_eq!(lane.buckets, expected(&clock, 80));
+        lane.project_buckets(&clock, 80);
+        lane.track(track);
+        lane.project_buckets(&clock, 80);
+        assert_eq!(lane.projection_calls, 1);
+        lane.project_buckets(&clock, 81);
+        assert_eq!(lane.projection_calls, 2);
+        assert_eq!(lane.buckets, expected(&clock, 81));
+        let shifted = 1..clock.end;
+        lane.project_buckets(&shifted, 81);
+        assert_eq!(lane.projection_calls, 3);
+        assert_eq!(lane.buckets, expected(&shifted, 81));
+        lane.project_buckets(&clock, 81);
+        assert_eq!(lane.projection_calls, 4);
+        assert_eq!(lane.buckets, expected(&clock, 81));
+    }
+    fn fixture() -> (Arc<Profile>, TrackId, Lane) {
         let profile = evp_import::decode_as(
             evp_import::Format::ChromeTrace,
             include_bytes!("../../crates/cli/tests/fixtures/presentation.json"),
@@ -577,9 +657,10 @@ mod tests {
             .track_ids()
             .find(|&id| p::source_track(&profile, id).is_ok())
             .unwrap();
+        let profile = Arc::new(profile);
         let lane = Lane::new(
             Projection::new(profile.draws()).unwrap(),
-            profile.duration(),
+            Arc::clone(&profile),
             track,
         );
         (profile, track, lane)
@@ -708,11 +789,13 @@ mod tests {
             evp_import::Limits::default(),
         )
         .unwrap();
+        let track = profile.track_ids().next().unwrap();
         let mut lane = Lane::new(
             Projection::new(profile.draws()).unwrap(),
-            1000,
-            profile.track_ids().next().unwrap(),
+            Arc::new(profile),
+            track,
         );
+        lane.axis = Axis::new(0..1000);
         lane.axis.show(100..200);
         let wheel = |dx, phase| Scroll::new((dx, 0.0), Pixels).with_phase(phase);
         assert!(lane.pan(&wheel(-10.0, Began), 100.0));

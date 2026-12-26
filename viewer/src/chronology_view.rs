@@ -3,6 +3,7 @@ use crate::{
     BAND, COLORS, Depth, bar_name, bounded_label,
     canvas::{Canvas, Face, Fonts},
     chronology::{self, Cell, Chronologies, Key, Request, Viewport},
+    presentation_lane::Lane,
 };
 use ev_ui::{
     EventCx, PaintCx,
@@ -17,12 +18,52 @@ use evp_model::{Profile, TrackId};
 use std::{fmt::Write, sync::Arc};
 
 const HEADER: f32 = 66.;
+const OBSERVED: f32 = 52.;
 const LABELS: usize = 256;
 const BACK: u32 = 0x131820;
 const MIXED: u32 = 0x788491;
 
-fn plot(area: Rect) -> Rect {
-    Rect::new(area.x, area.y + HEADER, area.w, (area.h - HEADER).max(0.))
+fn observed_visible(area: Rect, available: bool) -> bool {
+    available && area.h >= HEADER + OBSERVED + BAND
+}
+
+fn plot(area: Rect, observed: bool) -> Rect {
+    let header = HEADER
+        + if observed_visible(area, observed) {
+            OBSERVED
+        } else {
+            0.
+        };
+    Rect::new(area.x, area.y + header, area.w, (area.h - header).max(0.))
+}
+
+/// The source thread is provenance of the legacy draw table, not a claim
+/// that any span on the same clock was caused by (or billed to) a draw.
+fn observed_context(out: &mut String, profile: &Profile, track: TrackId) {
+    out.clear();
+    let Some((pid, tid)) = profile
+        .presentation_source()
+        .filter(|(p, t)| *p != 0 && *t != 0)
+    else {
+        out.push_str("Observed draws | source thread unknown; time context only");
+        return;
+    };
+    let thread = profile.track(track).thread();
+    let relationship = match (thread.pid, thread.tid) {
+        (Some(p), Some(t)) if p != 0 && t != 0 => {
+            if (p, t) == (pid, tid) {
+                "matching source thread; observed timing only"
+            } else {
+                "other recorded thread; time context only"
+            }
+        }
+        _ => "selected thread unproven; time context only",
+    };
+    write!(
+        out,
+        "Observed draws | source PID {pid} TID {tid} | {relationship}"
+    )
+    .unwrap();
 }
 
 struct Painted {
@@ -42,6 +83,7 @@ pub struct View {
     work: Latest<Chronologies>,
     axis: Axis,
     depth: Depth,
+    observed: bool,
     revision: u64,
     wanted: Option<Key>,
     painted: Option<Painted>,
@@ -50,13 +92,14 @@ pub struct View {
     text: String,
 }
 impl View {
-    pub fn new(profile: Arc<Profile>, waker: Waker) -> std::io::Result<Self> {
+    pub fn new(profile: Arc<Profile>, waker: Waker, observed: bool) -> std::io::Result<Self> {
         let axis = Axis::new(0..profile.duration());
         let work = chronology::start(profile, Arc::new(move || waker.wake()))?;
         Ok(Self {
             work,
             axis,
             depth: Depth::default(),
+            observed,
             revision: 0,
             wanted: None,
             painted: None,
@@ -156,7 +199,7 @@ impl View {
             return false;
         };
         let scene = self.work.current();
-        let plot = plot(area);
+        let plot = plot(area, self.observed);
         if self.work.lost()
             || painted.area != area
             || painted.revision != key.revision
@@ -225,14 +268,16 @@ impl View {
         area: Rect,
         track: TrackId,
         profile: &Profile,
+        observed: Option<&mut Lane>,
     ) {
+        debug_assert_eq!(self.observed, observed.is_some());
         // No stale temporal identity, even if current paint is skipped or the
         // host changed geometry since the last tree was presented.
         self.painted = None;
         let scale = cx.scale().0;
         let device_width = (area.w * scale).round() as u32;
         let width = device_width as usize;
-        let plot = plot(area);
+        let plot = plot(area, self.observed);
         let rows = (plot.h / BAND).floor() as usize;
         if width == 0 || rows == 0 || !area.w.is_finite() || !area.h.is_finite() {
             return;
@@ -277,6 +322,9 @@ impl View {
         if grid.width < width {
             write!(self.text, " (downsampled from {width} device pixels)").unwrap();
         }
+        if self.observed && !observed_visible(area, self.observed) {
+            self.text.push_str(" | observed strip hidden: short view");
+        }
         write!(
             self.text,
             " | Time {}..{} ns | depths {}..{} / {}",
@@ -309,13 +357,14 @@ impl View {
             detail,
         );
         let ruler = Ruler::new(&key.viewport.clock, 5);
+        let ruler_y = area.y + HEADER;
         let column_width = plot.w / grid.width as f32;
         for tick in ruler.ticks() {
             let x = plot.x
                 + edge(&key.viewport.clock, device_width, tick) as f32 * plot.w
                     / device_width as f32;
             canvas.fill(
-                Rect::new(x, plot.y - 4., (1. / scale).max(0.5), 4.),
+                Rect::new(x, ruler_y - 4., (1. / scale).max(0.5), 4.),
                 0x9099a5,
                 0.,
             );
@@ -323,12 +372,40 @@ impl View {
             write!(self.text, "{}", ruler.label(tick)).unwrap();
             canvas.fit(
                 x + 2.,
-                plot.y - 8.,
+                ruler_y - 8.,
                 (plot.x + plot.w - x - 2.).min(plot.w / 5.).max(0.),
                 Face::Normal,
                 0xbac5d3,
                 &self.text,
             );
+        }
+        if observed_visible(area, self.observed)
+            && let Some(lane) = observed
+        {
+            // Both views paint from this exact ready key. Device-column
+            // marks need not have the same resolution as adaptive span cells.
+            observed_context(&mut self.text, profile, track);
+            write!(
+                self.text,
+                " | {} rounded mark columns",
+                device_width.min(crate::presentation::MAX_COLUMNS)
+            )
+            .unwrap();
+            canvas.fit(
+                area.x + 4.,
+                ruler_y + 14.,
+                area.w - 8.,
+                Face::Normal,
+                0xbac5d3,
+                &self.text,
+            );
+            lane.paint_verdicts(
+                &mut canvas,
+                Rect::new(area.x, ruler_y + 16., area.w, 22.),
+                &key.viewport.clock,
+                device_width,
+            );
+            canvas.fit(area.x+4.,ruler_y+46.,area.w-8.,Face::Normal,0xbac5d3,"Green on time | amber late | red dropped | purple missing | gray unsubmitted | blue no interval | stripe mixed");
         }
         let mut labels = 0;
         let spans = profile.track(track).spans();
@@ -439,7 +516,7 @@ mod tests {
     }
     fn point_of(rig: &Rig, f: impl Fn(Cell) -> bool) -> ((f32, f32), Cell) {
         let view = rig.handler().app().chronology.as_ref().unwrap();
-        let plot = plot(view.painted.as_ref().unwrap().area);
+        let plot = plot(view.painted.as_ref().unwrap().area, view.observed);
         let grid = &view.work.current().grid;
         let (i, &cell) = grid
             .cells
@@ -624,6 +701,279 @@ mod tests {
             aggregate_scope
         );
     }
+    #[test]
+    fn passive_observed_draws_follow_exact_camera_without_touching_aggregate() {
+        let profile = Arc::new(
+            evp_import::decode_as(
+                evp_import::Format::ChromeTrace,
+                include_bytes!("../../crates/cli/tests/fixtures/presentation.json"),
+                evp_import::Limits::default(),
+            )
+            .unwrap(),
+        );
+        let ui = profile.track_ids().next().unwrap();
+        let display = profile.track_ids().nth(1).unwrap();
+        assert_eq!(profile.presentation_source(), Some((1, 1)));
+        assert_eq!(profile.track(display).thread().tid, Some(2));
+        let mut label = String::new();
+        observed_context(&mut label, &profile, ui);
+        assert_eq!(
+            label,
+            "Observed draws | source PID 1 TID 1 | matching source thread; observed timing only"
+        );
+        observed_context(&mut label, &profile, display);
+        assert_eq!(
+            label,
+            "Observed draws | source PID 1 TID 1 | other recorded thread; time context only"
+        );
+        let marker = crate::presentation::tick(&profile.draws()[3]);
+        assert_eq!(marker, 50_000_001);
+        assert!(
+            profile
+                .track(ui)
+                .spans()
+                .iter()
+                .any(|span| span.start == 50_010_001 && span.end == 67_666_668)
+        );
+        assert!(
+            profile
+                .track(display)
+                .spans()
+                .iter()
+                .any(|span| span.start == marker && span.end == 66_666_668)
+        );
+        let mut rig = script_viewer(profile.clone(), ui);
+        let window = rig.windows()[0];
+        settle(&mut rig, window, false);
+        button(&mut rig, window, "Zoom +"); // independent aggregate lane camera
+        rig.handler_mut()
+            .app_mut()
+            .select_draw(crate::presentation_lane::Action::Select(3, 3..4));
+        settle(&mut rig, window, false);
+        let state = |rig: &Rig| {
+            let app = rig.handler().app();
+            let (axis, scope, selected, _) = app.presentation.as_ref().unwrap().alignment_probe();
+            (axis.clone(), scope.clone(), selected)
+        };
+        let aggregate = state(&rig);
+        assert_eq!(aggregate.2, Some(3));
+        assert_eq!(aggregate.1.range, Some(marker..67_666_668));
+        button(&mut rig, window, "Chronology");
+        settle(&mut rig, window, true);
+        let check = |rig: &Rig, track: TrackId| {
+            let app = rig.handler().app();
+            let view = app.chronology.as_ref().unwrap();
+            let key = view.wanted.as_ref().unwrap();
+            assert_eq!(key.viewport.track, track);
+            assert_eq!(view.work.current().key.as_ref(), Some(key));
+            let painted = view.painted.as_ref().unwrap();
+            assert_eq!(painted.revision, key.revision);
+            assert!(observed_visible(painted.area, view.observed));
+            let (_, _, _, buckets) = app.presentation.as_ref().unwrap().alignment_probe();
+            let width = (painted.area.w * painted.scale).round() as u32;
+            let mut expected = Vec::new();
+            crate::presentation::Projection::new(profile.draws())
+                .unwrap()
+                .project(profile.draws(), &key.viewport.clock, width, &mut expected);
+            assert_eq!(buckets, expected); // actual displayed projection is keyed to the stack clock
+            for bucket in buckets {
+                for draw in &profile.draws()[bucket.first..bucket.end] {
+                    let tick = crate::presentation::tick(draw);
+                    assert!(key.viewport.clock.contains(&tick));
+                    assert_eq!(
+                        bucket.column,
+                        edge(&key.viewport.clock, width, tick).min(width - 1)
+                    );
+                }
+            }
+            assert_eq!(state(rig), aggregate);
+            assert_eq!(
+                app.latest.as_ref().unwrap().current().scope.as_ref(),
+                Some(&aggregate.1)
+            );
+        };
+        check(&rig, ui);
+        let view = rig.handler().app().chronology.as_ref().unwrap();
+        assert_eq!(*view.axis.shown(), 0..profile.duration());
+        let area = view.painted.as_ref().unwrap().area;
+        let marker_x = area.x
+            + edge(view.axis.shown(), area.w.round() as u32, marker) as f32 * area.w
+                / area.w.round();
+        click(&mut rig, window, (marker_x, area.y + HEADER + 25.)); // passive strip, never a stack hit
+        assert!(
+            rig.handler()
+                .app()
+                .chronology
+                .as_ref()
+                .unwrap()
+                .selected
+                .is_none()
+        );
+        let camera = |rig: &Rig| {
+            rig.handler()
+                .app()
+                .chronology
+                .as_ref()
+                .unwrap()
+                .axis
+                .shown()
+                .clone()
+        };
+        let pan = |rig: &mut Rig| {
+            let area = rig
+                .handler()
+                .app()
+                .chronology
+                .as_ref()
+                .unwrap()
+                .painted
+                .as_ref()
+                .unwrap()
+                .area;
+            let previous = rig
+                .handler()
+                .app()
+                .presentation
+                .as_ref()
+                .unwrap()
+                .alignment_probe()
+                .3
+                .to_vec();
+            rig.send(
+                window,
+                Event::Scroll(
+                    Scroll::new((200., 0.), ev_ui::host::ScrollUnit::Pixels)
+                        .with_position((area.x + area.w / 2., area.y + HEADER + 25.)),
+                ),
+            );
+            rig.frame_now(window);
+            // The first paint requests the new camera, not a separately
+            // projected passive lane while the exact stack scene is pending.
+            assert!(
+                rig.handler()
+                    .app()
+                    .chronology
+                    .as_ref()
+                    .unwrap()
+                    .painted
+                    .is_none()
+            );
+            assert_eq!(
+                rig.handler()
+                    .app()
+                    .presentation
+                    .as_ref()
+                    .unwrap()
+                    .alignment_probe()
+                    .3,
+                previous
+            );
+            settle(rig, window, true);
+        };
+        button(&mut rig, window, "Zoom +");
+        settle(&mut rig, window, true);
+        check(&rig, ui);
+        let zoomed = camera(&rig);
+        pan(&mut rig);
+        let matched = camera(&rig);
+        assert!(matched.start < zoomed.start);
+        assert_eq!(matched.end - matched.start, zoomed.end - zoomed.start);
+        check(&rig, ui);
+        button(&mut rig, window, "Next track");
+        settle(&mut rig, window, true);
+        check(&rig, display);
+        // Existing track switch fits the clock. Reproduce the same explicit
+        // camera changes, so other-thread context is evaluated at equal time.
+        button(&mut rig, window, "Zoom +");
+        settle(&mut rig, window, true);
+        pan(&mut rig);
+        assert_eq!(camera(&rig), matched);
+        check(&rig, display);
+        // The passive strip can be hidden on a short view, leaving a real
+        // stack row. No old strip hit is legal before the resized paint.
+        rig.send(
+            window,
+            Event::Resized {
+                size: (1000., 200.),
+                scale: 1.,
+            },
+        );
+        click(&mut rig, window, (marker_x, area.y + HEADER + 25.));
+        assert!(
+            rig.handler()
+                .app()
+                .chronology
+                .as_ref()
+                .unwrap()
+                .selected
+                .is_none()
+        );
+        settle(&mut rig, window, true);
+        let view = rig.handler().app().chronology.as_ref().unwrap();
+        assert!(!observed_visible(
+            view.painted.as_ref().unwrap().area,
+            view.observed
+        ));
+        assert!(!view.work.current().grid.rows.is_empty());
+        rig.send(
+            window,
+            Event::Resized {
+                size: (1000., 720.),
+                scale: 1.,
+            },
+        );
+        settle(&mut rig, window, true);
+        check(&rig, display);
+        button(&mut rig, window, "Aggregate");
+        settle(&mut rig, window, false);
+        assert_eq!(state(&rig), aggregate);
+    }
+
+    #[test]
+    fn shared_normalization_does_not_invent_source_identity() {
+        use evp_model::Draw;
+        let mut b = Builder::new("offset");
+        let origin = (1_u64 << 54) + 173;
+        b.clock(origin);
+        let track = b
+            .track(TrackSpec::new("span", Kind::Intervals, Unit::Time))
+            .unwrap();
+        let symbol = b.symbol(SymbolRef::new("frame")).unwrap();
+        b.span(track, origin + 10..origin + 100, symbol, None)
+            .unwrap();
+        b.presentation(
+            vec![Draw {
+                dispatch: (origin + 5) as i64,
+                target: (origin + 20) as i64,
+                interval: 15,
+                serial: Some(1),
+                presented: None,
+                render_end: Some((origin + 100) as i64),
+                skipped: false,
+                repeats: None,
+                dropped: false,
+                next: None,
+            }],
+            None,
+        )
+        .unwrap();
+        let p = b.finish().unwrap();
+        assert_eq!(p.origin(), i128::from(origin));
+        assert_eq!(p.draws()[0].dispatch, 5);
+        assert_eq!(p.track(track).spans()[0].range(), 10..100);
+        let mut label = String::new();
+        observed_context(&mut label, &p, track);
+        assert_eq!(
+            label,
+            "Observed draws | source thread unknown; time context only"
+        );
+        let mut out = Vec::new();
+        crate::presentation::Projection::new(p.draws())
+            .unwrap()
+            .project(p.draws(), &(0..100), 100, &mut out);
+        assert_eq!(out[0].column, 5);
+    }
+
     #[test]
     fn unsupported_track_does_not_start_worker_or_modify_aggregate() {
         let mut b = Builder::new("test");
