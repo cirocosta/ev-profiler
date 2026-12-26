@@ -1,8 +1,8 @@
 ev-profiler: read, query and compare profiles
 
 Usage: ev-profiler [COMMAND] [OPTIONS] FILE...
-       ev-profiler record DIR [--time-limit TIME] [--template NAME] -- PROGRAM [ARG...]
-       ev-profiler record DIR [--time-limit TIME] [--template NAME] --attach PID
+       ev-profiler record DIR [--time-limit TIME] [--template NAME] [--instrument NAME] -- PROGRAM [ARG...]
+       ev-profiler record DIR [--time-limit TIME] [--template NAME] [--instrument NAME] --attach PID
 
 Commands:
   summary FILE        the recording, the selection and the hottest functions
@@ -76,6 +76,7 @@ Recording:
                          the time limit or Ctrl-C
   --template NAME        record (macOS): xctrace template name or path;
                          the default is Time Profiler
+  --instrument NAME      record (macOS): one additional xctrace instrument
 
   -h, --help             this text
   --version              the version

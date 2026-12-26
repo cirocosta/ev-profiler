@@ -348,6 +348,8 @@ pub enum Parsed {
         time_limit: Option<Duration>,
         /// Explicit macOS xctrace template name or path.
         template: Option<OsString>,
+        /// Explicit additional macOS xctrace instrument, if any.
+        instrument: Option<OsString>,
     },
     /// `-h` or `--help` stood somewhere among the arguments.
     Help,
@@ -366,8 +368,8 @@ pub const HELP: &str = "\
 ev-profiler: read, query and compare profiles
 
 Usage: ev-profiler [COMMAND] [OPTIONS] FILE...
-       ev-profiler record DIR [--time-limit TIME] [--template NAME] -- PROGRAM [ARG...]
-       ev-profiler record DIR [--time-limit TIME] [--template NAME] --attach PID
+       ev-profiler record DIR [--time-limit TIME] [--template NAME] [--instrument NAME] -- PROGRAM [ARG...]
+       ev-profiler record DIR [--time-limit TIME] [--template NAME] [--instrument NAME] --attach PID
 
 Commands:
   summary FILE        the recording, the selection and the hottest functions
@@ -441,6 +443,7 @@ Recording:
                          the time limit or Ctrl-C
   --template NAME        record (macOS): xctrace template name or path;
                          the default is Time Profiler
+  --instrument NAME      record (macOS): one additional xctrace instrument
 
   -h, --help             this text
   --version              the version
@@ -769,16 +772,21 @@ fn help_or_version(args: &[OsString]) -> Option<Parsed> {
         })
 }
 
-const RECORD: &str = "expected record DIR [--time-limit TIME] [--template NAME] -- PROGRAM [ARG...] \
-     or record DIR [--time-limit TIME] [--template NAME] --attach PID";
+const RECORD: &str = "expected record DIR [--time-limit TIME] [--template NAME] [--instrument NAME] -- PROGRAM [ARG...] \
+     or record DIR [--time-limit TIME] [--template NAME] [--instrument NAME] --attach PID";
 
-// Preserve a literal Unix path even in the inline template form.
+// Preserve literal Unix bytes even in inline recorder options.
 fn record_option(arg: &OsStr) -> Option<(&str, Option<&OsStr>)> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
-        if let Some(value) = arg.as_bytes().strip_prefix(b"--template=") {
-            return Some(("template", Some(OsStr::from_bytes(value))));
+        for (name, prefix) in [
+            ("template", b"--template=".as_slice()),
+            ("instrument", b"--instrument=".as_slice()),
+        ] {
+            if let Some(value) = arg.as_bytes().strip_prefix(prefix) {
+                return Some((name, Some(OsStr::from_bytes(value))));
+            }
         }
     }
     let option = arg.to_str()?.strip_prefix("--")?;
@@ -796,7 +804,8 @@ fn parse_record(args: &[OsString]) -> Result<Parsed, UsageError> {
         Some(at) => (&args[..at], Some(&args[at + 1..])),
         None => (args, None),
     };
-    let (mut dir, mut attach, mut time_limit, mut template) = (None, None, None, None);
+    let (mut dir, mut attach, mut time_limit, mut template, mut instrument) =
+        (None, None, None, None, None);
     let mut ours = ours.iter();
     while let Some(arg) = ours.next() {
         let Some((name, value)) = record_option(arg) else {
@@ -807,7 +816,7 @@ fn parse_record(args: &[OsString]) -> Result<Parsed, UsageError> {
             dir = Some(PathBuf::from(arg));
             continue;
         };
-        if !matches!(name, "time-limit" | "attach" | "template") {
+        if !matches!(name, "time-limit" | "attach" | "template" | "instrument") {
             return usage(format!("record does not take --{name}. {RECORD}"));
         }
         let value = match value {
@@ -817,20 +826,25 @@ fn parse_record(args: &[OsString]) -> Result<Parsed, UsageError> {
                 .map(OsString::as_os_str)
                 .ok_or_else(|| UsageError(format!("--{name} needs a value")))?,
         };
-        if name == "template" {
+        if matches!(name, "template" | "instrument") {
             if !cfg!(target_os = "macos") {
-                return usage("record --template is supported only on macOS");
+                return usage(format!("record --{name} is supported only on macOS"));
             }
-            if template.is_some() {
-                return usage("record takes --template only once");
+            let (slot, description) = if name == "template" {
+                (&mut template, "template name or path")
+            } else {
+                (&mut instrument, "instrument name")
+            };
+            if slot.is_some() {
+                return usage(format!("record takes --{name} only once"));
             }
             if value.is_empty()
                 || value.as_encoded_bytes().starts_with(b"-")
                 || value.to_str().is_some_and(|s| s.trim().is_empty())
             {
-                return usage("--template needs an xctrace template name or path");
+                return usage(format!("--{name} needs an xctrace {description}"));
             }
-            template = Some(value.to_owned());
+            *slot = Some(value.to_owned());
             continue;
         }
         let value = value
@@ -867,6 +881,7 @@ fn parse_record(args: &[OsString]) -> Result<Parsed, UsageError> {
             target,
             time_limit,
             template,
+            instrument,
         }),
         None => usage(RECORD),
     }
@@ -986,135 +1001,152 @@ mod tests {
     }
 
     #[test]
-    fn record_template_is_an_explicit_platform_option() {
+    fn recording_options_are_explicit_literal_platform_options() {
         let parsed = |words: &[&str]| parse(words.iter().copied().map(OsString::from));
         let result = parsed(&["record", "dir", "--time-limit", "5s", "--attach", "42"]).unwrap();
         assert_eq!(
             result,
             Parsed::Record {
-                dir: PathBuf::from("dir"),
+                dir: "dir".into(),
                 target: RecordTarget::Attach(42),
                 time_limit: Some(Duration::from_secs(5)),
                 template: None,
+                instrument: None,
             }
         );
-        if cfg!(target_os = "macos") {
+        for (flag, value) in [
+            ("--template", "A Custom Template"),
+            ("--instrument", "Time Profiler"),
+        ] {
+            let inline = format!("{flag}={value}");
             for words in [
-                &[
-                    "record",
-                    "dir",
-                    "--template",
-                    "A Custom Template",
-                    "--attach",
-                    "42",
-                ][..],
-                &[
-                    "record",
-                    "dir",
-                    "--template=A Custom Template",
-                    "--attach",
-                    "42",
-                ][..],
+                vec!["record", "dir", flag, value, "--attach", "42"],
+                vec!["record", "dir", &inline, "--attach", "42"],
             ] {
-                assert_eq!(
-                    parsed(words).unwrap(),
-                    Parsed::Record {
-                        dir: PathBuf::from("dir"),
-                        target: RecordTarget::Attach(42),
-                        time_limit: None,
-                        template: Some("A Custom Template".into()),
-                    }
-                );
+                if cfg!(target_os = "macos") {
+                    let (template, instrument) = if flag == "--template" {
+                        (Some(value.into()), None)
+                    } else {
+                        (None, Some(value.into()))
+                    };
+                    assert_eq!(
+                        parsed(&words).unwrap(),
+                        Parsed::Record {
+                            dir: "dir".into(),
+                            target: RecordTarget::Attach(42),
+                            time_limit: None,
+                            template,
+                            instrument,
+                        }
+                    );
+                } else {
+                    assert_eq!(
+                        parsed(&words),
+                        Err(UsageError(format!(
+                            "record {flag} is supported only on macOS"
+                        )))
+                    );
+                }
             }
+        }
+        if cfg!(target_os = "macos") {
             assert_eq!(
                 parsed(&[
                     "record",
                     "dir",
                     "--template",
                     "./-name with spaces.tracetemplate",
+                    "--instrument=Time Profiler",
+                    "--time-limit",
+                    "1200ms",
                     "--",
-                    "./program",
+                    "./child",
+                    "--instrument",
+                    "target argument",
                     "--template",
-                    "argument"
+                    "another argument",
                 ])
                 .unwrap(),
                 Parsed::Record {
-                    dir: PathBuf::from("dir"),
+                    dir: "dir".into(),
                     target: RecordTarget::Launch {
-                        program: "./program".into(),
-                        args: vec!["--template".into(), "argument".into()]
+                        program: "./child".into(),
+                        args: vec![
+                            "--instrument".into(),
+                            "target argument".into(),
+                            "--template".into(),
+                            "another argument".into()
+                        ],
                     },
-                    time_limit: None,
+                    time_limit: Some(Duration::from_millis(1200)),
                     template: Some("./-name with spaces.tracetemplate".into()),
+                    instrument: Some("Time Profiler".into()),
                 }
             );
+        }
+    }
+
+    #[test]
+    fn recording_literal_options_reject_invalid_or_duplicate_values() {
+        let parsed = |words: &[&str]| parse(words.iter().copied().map(OsString::from));
+        for flag in ["--template", "--instrument"] {
+            let blank = format!("{flag}=   ");
+            let option_like = format!("{flag}=--all-processes");
+            let duplicate = format!("{flag}=two");
             for words in [
-                &["record", "dir", "--template"][..],
-                &["record", "dir", "--template", "", "--attach", "42"][..],
-                &["record", "dir", "--template=   ", "--attach", "42"][..],
-                &[
-                    "record",
-                    "dir",
-                    "--template",
-                    "--all-processes",
-                    "--attach",
-                    "42",
-                ][..],
-                &[
-                    "record",
-                    "dir",
-                    "--template",
-                    "one",
-                    "--template=two",
-                    "--attach",
-                    "42",
-                ][..],
+                vec!["record", "dir", flag],
+                vec!["record", "dir", flag, "", "--attach", "42"],
+                vec!["record", "dir", &blank, "--attach", "42"],
+                vec!["record", "dir", &option_like, "--attach", "42"],
+                vec!["record", "dir", flag, "--all-processes", "--attach", "42"],
+                vec!["record", "dir", flag, "one", &duplicate, "--attach", "42"],
             ] {
-                assert!(parsed(words).is_err(), "{words:?}");
+                assert!(parsed(&words).is_err(), "{words:?}");
             }
-        } else {
-            assert_eq!(
-                parsed(&[
-                    "record",
-                    "dir",
-                    "--template",
-                    "Time Profiler",
-                    "--attach",
-                    "42"
-                ]),
-                Err(UsageError(
-                    "record --template is supported only on macOS".into()
-                ))
-            );
         }
     }
 
     #[cfg(unix)]
     #[test]
-    fn record_template_preserves_non_utf8_path_in_both_forms() {
+    fn explicit_recording_options_preserve_non_utf8_bytes_in_both_forms() {
         use std::os::unix::ffi::OsStringExt;
-        let path = OsString::from_vec(b"./template-\xff".to_vec());
-        let mut inline = b"--template=".to_vec();
-        inline.extend_from_slice(path.as_encoded_bytes());
-        for option in [
-            vec!["--template".into(), path.clone()],
-            vec![OsString::from_vec(inline)],
-        ] {
-            let parsed = parse(
-                ["record", "dir"]
-                    .map(OsString::from)
-                    .into_iter()
-                    .chain(option)
-                    .chain(["--attach", "42"].map(OsString::from)),
-            );
-            if cfg!(target_os = "macos") {
-                assert!(
-                    matches!(parsed,Ok(Parsed::Record {template: Some(ref value), ..}) if value == &path)
+        let literal = OsString::from_vec(b"./name-\xff".to_vec());
+        for name in ["template", "instrument"] {
+            let flag = format!("--{name}");
+            let mut inline = format!("{flag}=").into_bytes();
+            inline.extend_from_slice(literal.as_encoded_bytes());
+            for option in [
+                vec![flag.into(), literal.clone()],
+                vec![OsString::from_vec(inline)],
+            ] {
+                let parsed = parse(
+                    ["record", "dir"]
+                        .map(OsString::from)
+                        .into_iter()
+                        .chain(option)
+                        .chain(["--attach", "42"].map(OsString::from)),
                 );
-            } else {
-                assert!(
-                    matches!(parsed,Err(UsageError(ref message)) if message.contains("only on macOS"))
-                );
+                if cfg!(target_os = "macos") {
+                    let Parsed::Record {
+                        template,
+                        instrument,
+                        ..
+                    } = parsed.unwrap()
+                    else {
+                        panic!("expected record")
+                    };
+                    let (expected, other) = if name == "template" {
+                        (template, instrument)
+                    } else {
+                        (instrument, template)
+                    };
+                    assert_eq!(expected, Some(literal.clone()));
+                    assert!(other.is_none());
+                } else {
+                    assert!(
+                        matches!(parsed,Err(UsageError(ref message)) if message.contains("only on macOS"))
+                    );
+                }
             }
         }
     }
