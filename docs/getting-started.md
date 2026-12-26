@@ -17,6 +17,30 @@ The header lists tracks and identifies the selected one. A track is a set of mea
 
 `top` ranks functions. **Own** cost belongs to the function at the end of a sampled stack. **Total** includes stacks passing through that function; rows may overlap, so adding total costs is generally not meaningful. `tree` shows how callers lead to the work instead of flattening all contexts into one row. Use `callers` to go in the opposite direction, or `stacks` for entire sampled stacks.
 
+## Investigate allocation volume versus retained memory
+
+The shipped Go allocation profile records four measurements of the same
+workload. First inspect its tracks, then compare allocation count with
+bytes still in use:
+
+```sh
+ALLOCS=crates/import/tests/fixtures/pprof/allocs.pprof
+$EVP summary "$ALLOCS" --limit 3
+$EVP top "$ALLOCS" --track 1 --limit 3
+$EVP top "$ALLOCS" --track 4 --limit 3
+```
+
+The default track (2, `alloc_space`) records 193.31 MiB of allocated bytes;
+`main.order` accounts for 183.28 MiB. Track 1 (`alloc_objects`) records
+3,866 allocations, of which `main.allocate` accounts for 1,995. Track 4
+(`inuse_space`) records 7.87 MiB still in use, of which `main.allocate`
+accounts for 7.83 MiB.
+
+These are sampled, estimated allocation measurements, not process RSS.
+In-use bytes at the capture point do not establish a memory leak. Choose
+the track that answers your question: reducing allocation churn and
+reducing retained memory may require different changes.
+
 ## Investigate only expensive paint intervals
 
 A second recording contains CPU samples and named intervals from a small drawing workload. Inspect the intervals, then select only paints lasting at least four milliseconds:
@@ -38,6 +62,24 @@ flowchart LR
 ```
 
 See [the model](model.md) for selection, overlap and weighting rules, including what changes for recordings that contain aggregate stacks rather than timestamps.
+
+## Compare two time ranges
+
+To investigate changes within one recording, use the same file twice and
+give the first selection its own range:
+
+```sh
+$EVP diff "$FRAMES" "$FRAMES" --before-range 0ms..400ms --range 400ms..800ms --sort share --limit 3
+$EVP diff "$FRAMES" "$FRAMES" --before-range 0ms..400ms --range 400ms..800ms --sort weight --limit 3
+```
+
+The selections have equal clock duration but different sampled weights
+(101 ms and 99 ms). The own cost of `spin` decreases from 94 ms to 93 ms,
+yet its share increases by 0.87 percentage points. Sorting by share
+highlights changes in the composition of the selection; sorting by weight
+highlights changes in measured cost. This compares phases of the same
+recording, not two builds, and does not establish an elapsed-time speedup.
+See [comparison options](cli.md#comparing-two-recordings).
 
 ## Inspect observed presentation feedback
 
