@@ -97,7 +97,17 @@ the optional **Observed draws** lane uses an independent nanosecond ruler.
 Its colors are the CLI's presentation verdicts; a mixed pixel retains every
 class and the number of colliding rows. Click a marker (or use Left/Right
 while the lane is focused) to inspect the concrete draw, including target,
-dispatch, render end and receipt. Zoom and Fit time affect the lane only.
+dispatch, render end and receipt, including signed host-clock target deltas.
+When a unique explicit frame and direct render span match the selected
+draw's source thread and work interval, measured direct build/layout/hash/
+paint/render durations are shown (unknown if omitted or ambiguous).
+**Inspect draw N in Chronology** focuses that exact recorded frame occurrence
+on the independent time camera. This is a recorded temporal match, not a
+serial-to-frame association, causal attribution, or physical-presentation
+proof. The focus survives geometry-only refinement but cannot select a stale
+worker result; changing time, depth, track or mode clears it. Missing or
+ambiguous evidence leaves the timing facts available without a frame jump.
+Zoom and Fit time affect the lane only.
 Select a time-unit interval track with the trace’s explicit, nonzero PID
 and TID. A valid dispatch-to-render-end interval within the recording then
 filters the aggregate flame through the existing range query. Point and

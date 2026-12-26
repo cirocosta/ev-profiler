@@ -33,6 +33,7 @@ pub enum Action {
     Select(usize, Range<usize>),
     Brush(Range<u64>),
     Clear,
+    Inspect,
 }
 
 pub struct Lane {
@@ -46,6 +47,8 @@ pub struct Lane {
     id: Id,
     buckets: Vec<Bucket>,
     selected: Option<usize>,
+    focus: Option<p::FrameFocus>,
+    inspect_label: String,
     detail: String,
     label: String,
     range_status: String,
@@ -123,6 +126,8 @@ impl Lane {
             id: Id::new("presentation-lane"),
             buckets: Vec::new(),
             selected: None,
+            focus: None,
+            inspect_label: String::with_capacity(48),
             detail: String::with_capacity(512),
             label: String::with_capacity(64),
             range_status: String::with_capacity(160),
@@ -143,6 +148,7 @@ impl Lane {
     fn clear(&mut self) {
         self.cancel_brush();
         self.selected = None;
+        self.focus = None;
         self.detail.clear();
         self.detail.push_str(
             "Click a draw. Left/Right steps rows; Shift+drag brushes a matching timed UI track.",
@@ -154,6 +160,7 @@ impl Lane {
         self.cancel_brush();
         let (row, bucket) = match action {
             Action::Select(row, bucket) => (row, bucket),
+            Action::Inspect => return None,
             Action::Clear => {
                 self.clear();
                 return Some(self.scope.clone());
@@ -166,6 +173,7 @@ impl Lane {
                     return None;
                 }
                 self.selected = None;
+                self.focus = None;
                 self.detail.clear();
                 write!(
                     self.detail,
@@ -182,6 +190,7 @@ impl Lane {
             return Some(self.scope.clone());
         };
         self.selected = Some(row);
+        self.focus = None;
         self.detail.clear();
         write!(self.detail, "Draw {}/{}: ", row + 1, profile.draws().len()).unwrap();
         match verdict(draw) {
@@ -210,6 +219,32 @@ impl Lane {
             Optional(draw.presented)
         )
         .unwrap();
+        let delta = |at: Option<i64>, from| at.map(|at| i128::from(at) - i128::from(from));
+        write!(
+            self.detail,
+            " | host timing: render−target {} ns, receipt−target {} ns, dispatch→render {} ns, dispatch→receipt {} ns; refresh interval {} ns",
+            Optional(delta(draw.render_end, draw.target)),
+            Optional(delta(draw.presented, draw.target)),
+            Optional(delta(draw.render_end, draw.dispatch)),
+            Optional(delta(draw.presented, draw.dispatch)),
+            Optional((draw.interval != 0).then_some(draw.interval))
+        ).unwrap();
+        match p::frame_match(profile, track, row) {
+            Ok(matched) => {
+                self.focus = Some(matched.focus);
+                self.inspect_label.clear();
+                write!(self.inspect_label, "Inspect draw {} in Chronology", row + 1).unwrap();
+                self.detail
+                    .push_str(" | Recorded temporal match (not serial association): ");
+                for (i, (phase, duration)) in p::PHASES.iter().zip(matched.phases).enumerate() {
+                    if i != 0 {
+                        self.detail.push_str(", ");
+                    }
+                    write!(self.detail, "{phase} {} ns", Optional(duration)).unwrap();
+                }
+            }
+            Err(reason) => write!(self.detail, " | No temporal frame match: {reason}").unwrap(),
+        }
         if bucket.len() > 1 {
             let mask = self.projection.mask(profile.draws(), bucket.clone());
             write!(self.detail, " | selected pixel: {} draws (", bucket.len()).unwrap();
@@ -250,6 +285,10 @@ impl Lane {
             self.axis.show(start..start.saturating_add(span));
         }
         Some(self.scope.clone())
+    }
+
+    pub fn focus(&self) -> Option<p::FrameFocus> {
+        self.focus
     }
 
     pub fn advance(&self, draws: &[Draw], right: bool) -> Option<Action> {
@@ -434,6 +473,18 @@ impl Lane {
         }
         ui.label_truncated(Id::new("presentation-range"), &self.range_status, &caption);
         ui.label(Id::new("presentation-detail"), &self.detail, &caption, true);
+        if let Some(focus) = self.focus
+            && ui
+                .button(
+                    Id::new("inspect-draw")
+                        .with(focus.track.index() as u64)
+                        .with(focus.row as u64),
+                    &self.inspect_label,
+                )
+                .clicked
+        {
+            action = Some(Action::Inspect);
+        }
         ui.label_truncated(Id::new("presentation-legend"), "Green on time · Amber late · Red dropped · Purple missing · Gray unsubmitted · Blue no interval · Stripe mixed", &caption);
         self.id = ui
             .reserve(
@@ -615,6 +666,42 @@ impl Lane {
 mod tests {
     use super::*;
     use ev_ui::host::{ScrollPhase::*, ScrollUnit::Pixels};
+    #[test]
+    fn selected_draw_facts_and_temporal_focus_do_not_conflate_feedback() {
+        let (profile, track, mut lane) = fixture();
+        lane.select(Action::Select(0, 0..1), &profile, track)
+            .unwrap();
+        assert!(lane.detail.contains("render−target -16366667 ns"));
+        assert!(lane.detail.contains("Recorded temporal match"));
+        lane.select(Action::Select(3, 3..4), &profile, track)
+            .unwrap();
+        assert!(
+            lane.detail
+                .contains("render−target 1000000 ns, receipt−target 33333334 ns")
+        );
+        assert!(lane.detail.contains(
+            "build 20000 ns, layout 10000 ns, hash 5000 ns, paint 30000 ns, render 17566667 ns"
+        ));
+        assert_eq!(lane.focus().unwrap().row, 3);
+        lane.select(Action::Select(4, 4..5), &profile, track)
+            .unwrap();
+        assert!(lane.detail.contains("receipt−target unknown ns"));
+        assert!(lane.focus().is_some());
+        let other = profile.track_ids().nth(1).unwrap();
+        lane.track(other);
+        lane.select(Action::Select(3, 3..4), &profile, other)
+            .unwrap();
+        assert!(lane.detail.contains("render−target 1000000 ns"));
+        assert!(lane.detail.contains("No temporal frame match"));
+        assert!(lane.focus().is_none());
+        assert!(lane.scope.range.is_none());
+        lane.track(track);
+        lane.select(Action::Select(3, 3..4), &profile, track)
+            .unwrap();
+        lane.select(Action::Brush(10..20), &profile, track).unwrap();
+        assert!(lane.focus().is_none());
+    }
+
     #[test]
     fn projection_reuses_only_exact_clock_and_columns() {
         let (profile, track, mut lane) = fixture();

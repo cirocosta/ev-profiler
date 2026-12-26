@@ -1,7 +1,7 @@
 //! Observed dispatch rows on an integer clock, not reconstructed refreshes.
 //! Dense projections preserve every verdict with a compact range-OR index.
 use evp_chart::axis::{edge, unit_of};
-use evp_model::{Draw, Kind, Profile, TrackId, Unit};
+use evp_model::{Draw, Kind, Profile, Span, TrackId, Unit};
 use evp_query::{Verdict, verdict};
 use std::ops::Range;
 
@@ -305,6 +305,108 @@ pub fn interval(profile: &Profile, track: TrackId, row: usize) -> Result<Range<u
     Ok(start..end)
 }
 
+pub const PHASES: [&str; 5] = ["build", "layout", "hash", "paint", "render"];
+const MAX_MATCH_SPANS: usize = 4096;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameFocus {
+    pub track: TrackId,
+    pub row: usize,
+    pub index: u32,
+    pub frame: Span,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct FrameMatch {
+    pub focus: FrameFocus,
+    pub phases: [Option<u64>; 5],
+}
+
+/// A bounded recorded temporal match, not a serial-to-frame association.
+/// Legacy writers emit frame and render with the same end, only when
+/// measured phases fit the host clock. Do not invent missing phase spans.
+pub fn frame_match(
+    profile: &Profile,
+    track: TrackId,
+    row: usize,
+) -> Result<FrameMatch, &'static str> {
+    source_track(profile, track)?;
+    if !profile
+        .presentation_source()
+        .is_some_and(|(p, t)| p != 0 && t != 0)
+    {
+        return Err("explicit source thread unavailable");
+    }
+    let draws = profile.draws();
+    let draw = draws.get(row).ok_or("draw unavailable")?;
+    let start = u64::try_from(draw.dispatch).map_err(|_| "dispatch unavailable")?;
+    let end = draw
+        .render_end
+        .and_then(|n| u64::try_from(n).ok())
+        .filter(|&end| start < end && end <= profile.duration())
+        .ok_or("render end unavailable or incompatible")?;
+    let next = draws.get(row + 1);
+    if row
+        .checked_sub(1)
+        .and_then(|i| draws.get(i))
+        .is_some_and(|d| d.dispatch == draw.dispatch)
+        || next.is_some_and(|d| d.dispatch <= draw.dispatch)
+    {
+        return Err("ambiguous dispatch clock");
+    }
+    let next_start = next
+        .and_then(|d| u64::try_from(d.dispatch).ok())
+        .unwrap_or(end)
+        .min(end);
+    let spans = profile.track(track).spans();
+    let first = spans.partition_point(|s| s.start < start);
+    let last = spans.partition_point(|s| s.start < end);
+    if last - first > MAX_MATCH_SPANS {
+        return Err("too many spans in observed work interval");
+    }
+    let mut focus = None;
+    let mut phases = [None; 5];
+    let mut seen: [Option<Span>; 5] = [None; 5];
+    for (offset, &span) in spans[first..last].iter().enumerate() {
+        let name = &*profile.symbol(span.symbol).name;
+        if name == "frame" && span.start < next_start && span.end == end {
+            if focus.is_some() {
+                return Err("ambiguous frame occurrence");
+            }
+            focus = Some(FrameFocus {
+                track,
+                row,
+                index: u32::try_from(first + offset).map_err(|_| "span index unavailable")?,
+                frame: span,
+            });
+            continue;
+        }
+        let Some(focus) = focus else { continue };
+        if span.start < focus.frame.start || span.end > focus.frame.end {
+            continue;
+        }
+        let Some(i) = PHASES.iter().position(|&phase| phase == name) else {
+            continue;
+        };
+        // Equal-range duplicate events become nested during model import.
+        // They are still ambiguous, not a second measured duration.
+        let duplicate = seen[i].is_some_and(|prior| prior.range() == span.range());
+        if span.depth != focus.frame.depth + 1 && !duplicate {
+            continue;
+        }
+        if i == PHASES.len() - 1 && (seen[i].is_some() || span.end != end) {
+            return Err("ambiguous or incompatible render span");
+        }
+        phases[i] = seen[i].is_none().then_some(span.ticks());
+        seen[i].get_or_insert(span);
+    }
+    let focus = focus.ok_or("no compatible frame occurrence")?;
+    if phases[PHASES.len() - 1].is_none() {
+        return Err("no compatible direct render span");
+    }
+    Ok(FrameMatch { focus, phases })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,6 +426,135 @@ mod tests {
             next: None,
         }
     }
+    #[test]
+    fn frame_match_actual_writer_late_and_dropped_draws() {
+        let profile = evp_import::decode_as(
+            evp_import::Format::ChromeTrace,
+            include_bytes!("../../crates/cli/tests/fixtures/presentation.json"),
+            evp_import::Limits::default(),
+        )
+        .unwrap();
+        let track = profile.track_ids().next().unwrap();
+        let display = profile.track_ids().nth(1).unwrap();
+        let late = frame_match(&profile, track, 3).unwrap();
+        assert_eq!(late.focus.frame.range(), 50_010_001..67_666_668);
+        assert_eq!(
+            late.phases,
+            [
+                Some(20_000),
+                Some(10_000),
+                Some(5_000),
+                Some(30_000),
+                Some(17_566_667)
+            ]
+        );
+        assert_eq!(
+            profile.track(track).spans()[late.focus.index as usize],
+            late.focus.frame
+        );
+        let draw = profile.draws()[3];
+        assert_eq!(draw.render_end.unwrap() - draw.target, 1_000_000);
+        assert_eq!(draw.presented.unwrap() - draw.target, 33_333_334);
+        assert!(profile.draws()[4].dispatch < late.focus.frame.end as i64);
+        let on_time = frame_match(&profile, track, 0).unwrap();
+        assert_eq!(on_time.focus.frame.range(), 10_000..300_000);
+        assert_eq!(on_time.phases[4], Some(200_000));
+        let dropped = frame_match(&profile, track, 4).unwrap();
+        assert_eq!(dropped.focus.frame.range(), 66_676_668..66_966_668);
+        assert!(profile.draws()[4].dropped && profile.draws()[4].presented.is_none());
+        assert!(frame_match(&profile, display, 3).is_err());
+        let no_interval = profile
+            .draws()
+            .iter()
+            .position(|d| d.interval == 0)
+            .unwrap();
+        assert!(frame_match(&profile, track, no_interval).is_ok());
+    }
+
+    #[test]
+    fn frame_match_fails_closed_for_ambiguous_or_unbounded_input() {
+        use evp_model::{Builder, SymbolRef, TrackSpec};
+        let make = |source, draws: Vec<Draw>, events: &[(&str, Range<u64>)]| {
+            let mut b = Builder::new("temporal match");
+            b.clock(0);
+            let track = b
+                .track(TrackSpec::new("UI", Kind::Intervals, Unit::Time).thread(Some(1), Some(1)))
+                .unwrap();
+            b.clock(1 << 55);
+            for (name, span) in events {
+                let symbol = b.symbol(SymbolRef::new(name)).unwrap();
+                b.span(track, span.clone(), symbol, None).unwrap();
+            }
+            b.presentation(draws, source).unwrap();
+            (b.finish().unwrap(), track)
+        };
+        let start = 1_u64 << 54;
+        let dispatch = start as i64;
+        let draw = Draw {
+            render_end: Some(dispatch + 100),
+            ..base(dispatch)
+        };
+        let valid = [
+            ("frame", start + 1..start + 100),
+            ("build", start + 1..start + 5),
+            ("render", start + 10..start + 100),
+        ];
+        let (p, t) = make(Some((1, 1)), vec![draw], &valid);
+        let found = frame_match(&p, t, 0).unwrap();
+        assert_eq!(found.focus.frame.range(), start + 1..start + 100);
+        assert_eq!(found.phases, [Some(4), None, None, None, Some(90)]);
+        for source in [None, Some((0, 1)), Some((1, 0)), Some((2, 1))] {
+            let (p, t) = make(source, vec![draw], &valid);
+            assert!(frame_match(&p, t, 0).is_err());
+        }
+        for end in [None, Some(-1), Some(dispatch), Some(i64::MAX)] {
+            let (p, t) = make(
+                Some((1, 1)),
+                vec![Draw {
+                    render_end: end,
+                    ..draw
+                }],
+                &valid,
+            );
+            assert!(frame_match(&p, t, 0).is_err());
+        }
+        let (p, t) = make(Some((1, 1)), vec![draw, draw], &valid);
+        assert!(frame_match(&p, t, 0).is_err());
+        assert!(frame_match(&p, t, 1).is_err());
+        let mut ambiguous = valid.to_vec();
+        ambiguous.push(valid[0].clone()); // equal range is nested by importer
+        let (p, t) = make(Some((1, 1)), vec![draw], &ambiguous);
+        assert!(frame_match(&p, t, 0).is_err());
+        ambiguous.pop();
+        ambiguous.push(valid[2].clone());
+        let (p, t) = make(Some((1, 1)), vec![draw], &ambiguous);
+        assert!(frame_match(&p, t, 0).is_err());
+        ambiguous.pop();
+        ambiguous.push(valid[1].clone());
+        let (p, t) = make(Some((1, 1)), vec![draw], &ambiguous);
+        assert_eq!(frame_match(&p, t, 0).unwrap().phases[0], None);
+        let (p, t) = make(Some((1, 1)), vec![draw], &valid[1..]);
+        assert!(frame_match(&p, t, 0).is_err());
+        let (p, t) = make(Some((1, 1)), vec![draw], &valid[..2]);
+        assert!(frame_match(&p, t, 0).is_err());
+        let count = MAX_MATCH_SPANS as u64 + 1;
+        let dense: Vec<_> = (0..count)
+            .map(|i| ("work", start + i..start + i + 1))
+            .collect();
+        let (p, t) = make(
+            Some((1, 1)),
+            vec![Draw {
+                render_end: Some(dispatch + count as i64),
+                ..draw
+            }],
+            &dense,
+        );
+        assert_eq!(
+            frame_match(&p, t, 0),
+            Err("too many spans in observed work interval")
+        );
+    }
+
     #[test]
     fn brush_columns_match_half_open_bucket_oracle() {
         for shown in [0..100, 10..13, (1_u64 << 53)..((1_u64 << 53) + 100), 0..1] {
