@@ -70,6 +70,37 @@ fn golden(name: &str, args: &[&str], stdin: &[u8]) {
     );
 }
 
+#[test]
+fn instruments_frame_address_origin() {
+    let ran = run(&[
+        "top",
+        "../instruments/address-origin.xml",
+        "--track",
+        "all",
+        "--json",
+    ]);
+    assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+    let top: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!(top["schema"], 2);
+    assert_eq!(top["selection"]["samples"], 5);
+    assert_eq!(top["selection"]["weight"], 5);
+    let rows = top["functions"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    for (name, address, weight) in [
+        ("0x1234", Some("absolute"), 3), // addr-only, its ref, and empty name
+        ("0x1234", None, 1),
+        ("resolved", None, 1),
+    ] {
+        let row = rows
+            .iter()
+            .find(|r| r["name"] == name && r.get("address").map(|v| v.as_str().unwrap()) == address)
+            .unwrap();
+        assert_eq!(row["module"], "unit");
+        assert_eq!(row["own"], weight);
+        assert_eq!(row["total"], weight);
+    }
+}
+
 /// Recursive call sites on a line must not double count the sample.
 /// Physical sites retain attribution while function answers use logical IDs.
 #[test]
