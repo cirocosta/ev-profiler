@@ -23,6 +23,8 @@ pub(crate) const FORMAT: &str = "pprof";
 // largest file that is read would take gigabytes.
 const MAX_ROWS: usize = 2_000_000;
 const MAX_LINES: usize = 4_000_000;
+// the exclusive end of every resolved frame range must fit in u32.
+const _: () = assert!(matches!(MAX_ROWS.checked_add(MAX_LINES), Some(n) if n <= u32::MAX as usize));
 const MAX_STRINGS: usize = 4_000_000;
 /// the longest build id that goes into a name.
 const MAX_BUILD_ID: usize = 96;

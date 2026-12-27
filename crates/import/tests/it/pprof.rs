@@ -422,6 +422,32 @@ fn address_fallback_counts_each_used_location_once() {
 }
 
 #[test]
+fn cached_first_fallback_and_adjacent_inline_frames_stay_distinct() {
+    let m = Message::default()
+        .message(1, &value_type(1, 2))
+        // resolve 0..1 then 1..3; reuse both under different callers.
+        .message(2, &sample(&[2, 1], &[1]))
+        .message(2, &sample(&[1, 2], &[1]))
+        .message(4, &location(1, 0, 0x10, &[]))
+        .message(4, &location(2, 0, 0, &[2, 1]))
+        .message(5, &function(1, 6, 0, 0))
+        .message(5, &function(2, 7, 0, 0));
+    let p = read(&strings(m)).unwrap();
+    let [first, second] = p.tracks()[0].samples() else {
+        panic!()
+    };
+    assert_eq!(names(&p, first.path), ["0x10", "main.work", "main.inlined"]);
+    assert_eq!(
+        names(&p, second.path),
+        ["main.work", "main.inlined", "0x10"]
+    );
+    assert_eq!(
+        p.notes(),
+        ["Locations using addresses for missing function names: 1."]
+    );
+}
+
+#[test]
 fn ids_need_not_be_dense_but_must_be_defined_once() {
     let sparse = Message::default()
         .message(1, &value_type(1, 2))
