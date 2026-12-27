@@ -95,6 +95,8 @@ impl<T> Table<T> {
             }
             self.index = Some(index);
         }
+        // lookups now use the row count or the index.
+        self.ids = Vec::new();
         Ok(())
     }
 
