@@ -12,8 +12,8 @@ use crate::demangle::demangle;
 use crate::error::Flaw;
 use crate::text::{count, file_name};
 use evp_model::{
-    BuildError, Builder, Limit, Limits, PathId, Profile, SymbolId, SymbolRef, TrackId, TrackSpec,
-    Unit,
+    BuildError, Builder, Limit, Limits, PathId, Profile, SymbolId, SymbolOrigin, SymbolRef,
+    TrackId, TrackSpec, Unit,
 };
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -702,6 +702,7 @@ enum Element {
         extra: bool,
     },
     Frame {
+        origin: SymbolOrigin,
         binary: Option<u32>,
         source: Option<u32>,
     },
@@ -713,7 +714,7 @@ enum Element {
 }
 
 impl Element {
-    fn new(kind: ElementKind) -> Self {
+    fn new(kind: ElementKind, frame_origin: SymbolOrigin) -> Self {
         match kind {
             ElementKind::Process => Self::Process { pid: None },
             ElementKind::Thread => Self::Thread {
@@ -725,6 +726,7 @@ impl Element {
                 extra: false,
             },
             ElementKind::Frame => Self::Frame {
+                origin: frame_origin,
                 binary: None,
                 source: None,
             },
@@ -1312,6 +1314,11 @@ impl<'a> Decoder<'a> {
                 _ => {}
             }
         }
+        // Preserve the choice of attribute, not the spelling of its value.
+        let (label, frame_origin) = match label.filter(|name| !name.raw.is_empty()) {
+            None if addr.is_some() => (addr, SymbolOrigin::Absolute),
+            name => (name, SymbolOrigin::Named),
+        };
         let mark = self.scratch.len();
         let role = match reference {
             // `ref` is the only attribute.
@@ -1320,8 +1327,6 @@ impl<'a> Decoder<'a> {
                 Role::Reference(self.ids.get(target).filter(|value| value.kind() == kind))
             }
             None => {
-                // a frame without a name goes by its address.
-                let label = label.filter(|name| !name.raw.is_empty()).or(addr);
                 if let Some(Attribute { raw, at, .. }) = label {
                     xml::unescape(raw, &mut self.scratch)
                         .map_err(|offset| self.reader.flaw(ENTITY, at + offset))?;
@@ -1330,7 +1335,7 @@ impl<'a> Decoder<'a> {
             }
         };
         self.open.push(OpenElement {
-            element: Element::new(kind),
+            element: Element::new(kind, frame_origin),
             at,
             id,
             role,
@@ -1420,7 +1425,11 @@ impl<'a> Decoder<'a> {
                 Some(path) if !extra => ElementValue::Source(path),
                 _ => return Err(flaw("a source that does not hold exactly one path")),
             },
-            Element::Frame { binary, source } => self.define_frame(open, binary, source)?,
+            Element::Frame {
+                origin,
+                binary,
+                source,
+            } => self.define_frame(open, origin, binary, source)?,
             Element::Backtrace => {
                 ElementValue::Backtrace(stack(&mut self.builder, frames).map_err(refused)?)
             }
@@ -1592,6 +1601,7 @@ impl<'a> Decoder<'a> {
     fn define_frame(
         &mut self,
         open: &OpenElement,
+        origin: SymbolOrigin,
         binary: Option<u32>,
         source: Option<u32>,
     ) -> Result<ElementValue, Flaw> {
@@ -1609,10 +1619,17 @@ impl<'a> Decoder<'a> {
         // print the same are one symbol. the line is 0: the export has
         // the line that was running, not the line of the function, and
         // it would split one function into many symbols.
-        let name = demangle(text);
-        let symbol = SymbolRef::new(&name)
-            .module(module)
-            .file(file.map_or("", |(file, _)| file), 0);
+        let name = if origin == SymbolOrigin::Named {
+            demangle(text)
+        } else {
+            text.into()
+        };
+        let symbol = SymbolRef {
+            origin,
+            ..SymbolRef::new(&name)
+                .module(module)
+                .file(file.map_or("", |(file, _)| file), 0)
+        };
         let slot = file.map(|(_, slot)| slot);
         let frame = self.builder.symbol_in(symbol, slot);
         Ok(ElementValue::Frame(

@@ -1,0 +1,7 @@
+<trace-query-result><node><schema name="time-profile"/>
+<row><sample-time>1</sample-time><thread fmt="t"/><weight>1</weight><backtrace><frame id="1" addr="0x1234"><binary name="unit"/></frame></backtrace></row>
+<row><sample-time>2</sample-time><thread fmt="t"/><weight>1</weight><backtrace><frame name="resolved" addr="0x1234"><binary name="unit"/></frame></backtrace></row>
+<row><sample-time>3</sample-time><thread fmt="t"/><weight>1</weight><backtrace><frame name="0x1234"><binary name="unit"/></frame></backtrace></row>
+<row><sample-time>4</sample-time><thread fmt="t"/><weight>1</weight><backtrace><frame ref="1"/></backtrace></row>
+<row><sample-time>5</sample-time><thread fmt="t"/><weight>1</weight><backtrace><frame name="" addr="0x1234"><binary name="unit"/></frame></backtrace></row>
+</node></trace-query-result>
