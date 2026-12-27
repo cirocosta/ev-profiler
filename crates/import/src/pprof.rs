@@ -358,7 +358,8 @@ struct Reader<'a> {
     tables: Tables<'a>,
     builder: Builder,
     // per location row: its frames in `frames`, outermost first.
-    resolved: Vec<Option<Range<usize>>>,
+    // an empty range is unresolved: even a location without lines adds a frame.
+    resolved: Vec<Range<u32>>,
     frames: Vec<SymbolId>,
     /// Where a location of several frames leads from a path, by the
     /// path and the row of the location. A sample names such a location
@@ -381,8 +382,12 @@ impl Reader<'_> {
             .locations
             .find(id)
             .ok_or_else(|| format!("location {id} is not defined"))?;
-        if let Some(range) = &self.resolved[at] {
-            return Ok((at, range.clone()));
+        let range = &self.resolved[at];
+        if !range.is_empty() {
+            // both endpoints came from indices into `frames`.
+            let start = usize::try_from(range.start).expect("frame index fits usize");
+            let end = usize::try_from(range.end).expect("frame index fits usize");
+            return Ok((at, start..end));
         }
         let location = &tables.locations.rows[at];
         let mapping = tables.mappings.find(location.mapping);
@@ -436,7 +441,10 @@ impl Reader<'_> {
             self.unnamed_locations += 1;
         }
         let range = start..self.frames.len();
-        self.resolved[at] = Some(range.clone());
+        // each row resolves once: at most MAX_LINES inline frames plus
+        // MAX_ROWS fallbacks for locations without lines.
+        self.resolved[at] = u32::try_from(range.start).expect("bounded frame index")
+            ..u32::try_from(range.end).expect("bounded frame index");
         Ok((at, range))
     }
 
@@ -556,7 +564,7 @@ pub(crate) fn read(bytes: &[u8], limits: Limits) -> Result<Profile, Flaw> {
         return Err("the string table does not start with an empty string".into());
     }
     let mut reader = Reader {
-        resolved: vec![None; tables.locations.rows.len()],
+        resolved: vec![0..0; tables.locations.rows.len()],
         tables,
         builder: Builder::with_limits(FORMAT, limits),
         frames: Vec::new(),
