@@ -214,7 +214,7 @@ Occurrences in order of start (2 of 2)
    60      2  758.06 ms  10.01 ms       10  10.00 ms  serial=60
   110      2     1.41 s  10.01 ms       10  10.00 ms  serial=110
 ```
-`folded` emits one line per physical call path with own cost, root-to-leaf names joined by semicolons, a space and exact weight. In a frame, semicolons become colons, whitespace runs become one space and unsafe characters become replacement characters. There is no header: output can be imported again as folded stacks (without original metadata).
+`folded` emits one line per physical call path with own cost, root-to-leaf names joined by semicolons, a space and exact weight. In a frame, semicolons become colons, whitespace runs become one space and unsafe characters become replacement characters. There is no header. Output streams through a bounded buffer after input and selection validation; the complete encoded output is not retained in memory. It can be imported again as folded stacks (without original metadata) if it fits the 256 MiB input budget. Large exports can exceed that budget.
 
 ## Comparing two recordings
 
@@ -268,7 +268,7 @@ The top 2 functions account for **100.00%** of it.
 ```
 ## Exit status and errors
 
-For queries: 0 = answer printed; 1 = read, selection, comparison or write failure; 2 = invalid usage. A consumer closing a pipe early is not an output failure. Read/select/compare failures leave stdout empty and print a contextual `ev-profiler: MESSAGE` on stderr; usage errors add a help hint. An empty valid selection in summary/top/tree/callers/stacks prints a no-samples message and returns 0. Recording exit codes have the separate meaning documented above.
+For queries: 0 = answer printed; 1 = read, selection, comparison or write failure; 2 = invalid usage. A consumer closing a pipe early is not an output failure. A successful early-closed pipe (for example, `head`) does not mean the complete answer was consumed. A write or flush failure can leave partial output: when saving a complete answer, write to a fresh temporary file and only use it after the command succeeds without a short-circuiting consumer. Read/select/compare failures leave stdout empty and print a contextual `ev-profiler: MESSAGE` on stderr; usage errors add a help hint. An empty valid selection in summary/top/tree/callers/stacks prints a no-samples message and returns 0. Recording exit codes have the separate meaning documented above.
 
 ```
 $ ev-profiler top nope.pprof
