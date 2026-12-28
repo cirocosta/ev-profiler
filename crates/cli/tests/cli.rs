@@ -1266,6 +1266,82 @@ fn folded_stacks_go_out_and_come_back_in() {
 }
 
 #[test]
+fn folded_streams_exactly_and_validates_before_output() {
+    let mut input = String::new();
+    for i in 0..4096 {
+        writeln!(input, "root;leaf{i:04} {}", 1 + i % 19).unwrap();
+    }
+    let args = ["folded", "-", "--format", "folded"];
+    let ran = run_with(&args, input.as_bytes());
+    assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+    assert_eq!(ran.out, input);
+
+    let empty = run_with(
+        &["folded", "-", "--format", "folded", "--focus", "absent"],
+        input.as_bytes(),
+    );
+    assert_eq!(
+        (empty.status, empty.out.as_str(), empty.err.as_str()),
+        (0, "", "")
+    );
+
+    let refused = run_with(
+        &["folded", "-", "--format", "folded", "--track", "99"],
+        input.as_bytes(),
+    );
+    assert_eq!(refused.status, 1);
+    assert!(refused.out.is_empty() && !refused.err.is_empty());
+
+    input.push_str("not a valid stack\n");
+    let malformed = run_with(&args, input.as_bytes());
+    assert_eq!(malformed.status, 1);
+    assert!(malformed.out.is_empty() && !malformed.err.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn folded_closed_pipe_is_success() {
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../import/tests/fixtures/pprof");
+    let (read, write) = std::io::pipe().unwrap();
+    drop(read);
+    let result = Command::new(env!("CARGO_BIN_EXE_ev-profiler"))
+        .args(["folded", "cpu.pprof"])
+        .current_dir(fixtures)
+        .stdout(write)
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(result.stderr.is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn folded_output_failure_is_not_success() {
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../import/tests/fixtures/pprof");
+    // This recording's output fits in a BufWriter; flushing it must still
+    // report failure rather than silently succeeding.
+    let result = Command::new(env!("CARGO_BIN_EXE_ev-profiler"))
+        .args(["folded", "cpu.pprof"])
+        .current_dir(fixtures)
+        .stdout(
+            std::fs::File::options()
+                .write(true)
+                .open("/dev/full")
+                .unwrap(),
+        )
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(
+        String::from_utf8(result.stderr)
+            .unwrap()
+            .starts_with("ev-profiler: cannot write the answer (")
+    );
+}
+
+#[test]
 fn a_clocked_recording_from_standard_input() {
     golden("summary-perf.txt", &["-"], PERF.as_bytes());
     golden("summary-perf.json", &["-", "--json"], PERF.as_bytes());
