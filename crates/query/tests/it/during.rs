@@ -287,6 +287,91 @@ fn a_choice_keeps_by_number_length_label_and_rank() {
 }
 
 #[test]
+fn numbered_choices_match_linear_membership_and_keep_the_request() {
+    let mut b = Builder::new("numbered");
+    let frame = b.symbol(SymbolRef::new("frame")).unwrap();
+    let track = b
+        .track(TrackSpec::new("frames", Kind::Intervals, Unit::Time))
+        .unwrap();
+    for i in 0..64 {
+        let label = if i % 3 == 0 { "keep" } else { "other" };
+        b.span(track, i * 20..i * 20 + 1 + i % 9, frame, Some(label))
+            .unwrap();
+    }
+    let p = b.finish().unwrap();
+    let all = occurrences(&p, &[track], "frame");
+    // exercise both sides of the linear threshold, sorted, reversed and
+    // permuted requests with duplicates. The independent oracle always
+    // uses ordinary linear membership and a complete sort.
+    for count in [0, 1, 16, 17, 64, 128] {
+        let mut sorted: Vec<_> = (0..count).map(|i| 1 + (i * 17) % 64).collect();
+        sorted.sort_unstable();
+        let mut reversed = sorted.clone();
+        reversed.reverse();
+        let permuted: Vec<_> = (0..count).map(|i| 1 + (i * 17) % 64).collect();
+        for numbers in [sorted, reversed, permuted] {
+            for (label, longer, slowest) in [(None, None, None), (Some("keep"), Some(3), Some(4))] {
+                let choice = Choice {
+                    numbers: Some(numbers.clone()),
+                    longer,
+                    label: label.map(str::to_owned),
+                    slowest,
+                };
+                let mut expected: Vec<_> = all
+                    .iter()
+                    .filter(|o| {
+                        numbers.contains(&o.number)
+                            && longer.is_none_or(|len| o.ticks() >= len)
+                            && label
+                                .is_none_or(|label| o.label.is_some_and(|id| p.label(id) == label))
+                    })
+                    .cloned()
+                    .collect();
+                if let Some(count) = slowest {
+                    expected.sort_by_key(|o| (std::cmp::Reverse(o.ticks()), o.number));
+                    expected.truncate(count);
+                    expected.sort_by_key(|o| o.number);
+                }
+                assert_eq!(choice.of(&p, all.clone()), expected);
+                assert_eq!(choice.numbers.as_deref(), Some(numbers.as_slice()));
+            }
+        }
+    }
+
+    let numbers: Vec<_> = (0..20).map(|i| 64 - i % 8).collect();
+    let asked = during(
+        "frame",
+        Tracks::Default,
+        Choice {
+            numbers: Some(numbers.clone()),
+            ..Choice::default()
+        },
+    );
+    let picked = pick(&p, &asked).unwrap();
+    let summary = SelectionSummary::of(&picked, &asked, &Costs::of(&picked.selection));
+    assert_eq!(summary.during.unwrap().numbers, Some(numbers));
+    let mut invalid: Vec<_> = (1..=20).collect();
+    invalid[3] = 99;
+    invalid[5] = 65; // sorting the request would change the reported first error.
+    let asked = during(
+        "frame",
+        Tracks::Default,
+        Choice {
+            numbers: Some(invalid),
+            ..Choice::default()
+        },
+    );
+    assert_eq!(
+        pick(&p, &asked).unwrap_err(),
+        PickError::NoSuchOccurrence {
+            name: "frame".into(),
+            number: 99,
+            found: 64,
+        }
+    );
+}
+
+#[test]
 fn the_slowest_are_those_a_full_sort_would_keep() {
     let mut b = Builder::new("paints");
     let paint = b.symbol(SymbolRef::new("paint")).unwrap();
