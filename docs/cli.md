@@ -214,7 +214,7 @@ Occurrences in order of start (2 of 2)
    60      2  758.06 ms  10.01 ms       10  10.00 ms  serial=60
   110      2     1.41 s  10.01 ms       10  10.00 ms  serial=110
 ```
-`folded` emits one line per physical call path with own cost, root-to-leaf names joined by semicolons, a space and exact weight. In a frame, semicolons become colons, whitespace runs become one space and unsafe characters become replacement characters. A leading `#` at the start of a stack also becomes a replacement character, so reimport does not treat the line as a comment. There is no header. Output streams through a bounded buffer after input and selection validation; the complete encoded output is not retained in memory. Nonempty output can be imported again as folded stacks (without original metadata), subject to normal input and model limits, including the 256 MiB input budget. Large exports can exceed that budget.
+`folded` emits one line per physical call path with own cost, root-to-leaf names joined by semicolons, a space and exact weight. In a frame, semicolons become colons, whitespace runs become one space and unsafe characters become replacement characters. A leading `#` at the start of a stack also becomes a replacement character, so reimport does not treat the line as a comment. Normalized names can coincide; this format preserves weights, not original symbol identities. There is no header. Output streams through a bounded buffer after input and selection validation; the complete encoded output is not retained in memory. Nonempty output can be imported again as folded stacks (without original metadata), subject to normal input and model limits, including the 256 MiB input budget. Large exports can exceed that budget.
 
 ## Comparing two recordings
 
