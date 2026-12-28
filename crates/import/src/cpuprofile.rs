@@ -28,6 +28,7 @@ const CHUNK: &str = "CPU profile chunk";
 
 /// What one profile may hold, over all its chunks.
 const MAX_NODES: usize = 2_000_000;
+const _: () = assert!(MAX_NODES <= u32::MAX as usize);
 const MAX_LINKS: usize = 2_000_000;
 const MAX_SAMPLES: usize = 4_000_000;
 
@@ -182,39 +183,31 @@ struct Node {
     idle: bool,
 }
 
-/// An insertion-ordered sequence of IDs from 1 needs no map.
-/// Keep it implicit until a distinct ID breaks the sequence.
-enum Positions {
-    Dense(u32),
-    Sparse(HashMap<u32, u32>),
+/// Keep the insertion-ordered prefix of IDs from 1 implicit. Once
+/// that prefix ends, store only the remaining IDs in the map.
+#[derive(Default)]
+struct Positions {
+    prefix: u32,
+    extra: HashMap<u32, u32>,
 }
 
 impl Positions {
     fn insert(&mut self, id: u32, position: u32) -> bool {
-        match self {
-            Self::Sparse(positions) => positions.insert(id, position).is_none(),
-            Self::Dense(count) => {
-                debug_assert_eq!(*count, position);
-                if id == position + 1 {
-                    *count += 1;
-                    true
-                } else if (1..=position).contains(&id) {
-                    false
-                } else {
-                    let mut positions = HashMap::with_capacity(position as usize + 1);
-                    positions.extend((1..=position).map(|id| (id, id - 1)));
-                    positions.insert(id, position);
-                    *self = Self::Sparse(positions);
-                    true
-                }
-            }
+        if self.prefix == position && id == position + 1 {
+            self.prefix += 1;
+            true
+        } else if (1..=self.prefix).contains(&id) {
+            false
+        } else {
+            self.extra.insert(id, position).is_none()
         }
     }
 
     fn get(&self, id: u32) -> Option<u32> {
-        match self {
-            Self::Dense(count) => id.checked_sub(1).filter(|&position| position < *count),
-            Self::Sparse(positions) => positions.get(&id).copied(),
+        if (1..=self.prefix).contains(&id) {
+            Some(id - 1)
+        } else {
+            self.extra.get(&id).copied()
         }
     }
 }
@@ -256,7 +249,7 @@ impl CpuProfile {
             link_budget: Budget::new(MAX_LINKS, "CPU node links"),
             sample_budget: Budget::new(MAX_SAMPLES, "CPU profile samples"),
             nodes: Vec::new(),
-            positions: Positions::Dense(0),
+            positions: Positions::default(),
             child_links: Vec::new(),
             parent_links: Vec::new(),
             samples: Vec::new(),
@@ -672,18 +665,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dense_positions_fall_back_without_losing_ids() {
-        let mut positions = Positions::Dense(0);
+    fn dense_prefix_remains_implicit_after_sparse_ids() {
+        let mut positions = Positions::default();
         for id in 1..=1024 {
             assert!(positions.insert(id, id - 1));
         }
-        assert!(matches!(positions, Positions::Dense(1024)));
+        assert_eq!(positions.prefix, 1024);
+        assert!(positions.extra.is_empty());
         assert_eq!(positions.get(0), None);
         assert_eq!(positions.get(1025), None);
         assert!(!positions.insert(42, 1024));
-        assert!(matches!(positions, Positions::Dense(1024)));
+        assert_eq!(positions.prefix, 1024);
+        assert!(positions.extra.is_empty());
         assert!(positions.insert(0, 1024));
-        assert!(matches!(positions, Positions::Sparse(_)));
+        assert_eq!(positions.prefix, 1024);
+        assert_eq!(positions.extra.len(), 1);
         assert!(positions.insert(u32::MAX, 1025));
         assert!(positions.insert(1025, 1026));
         for id in 1..=1024 {
@@ -693,7 +689,25 @@ mod tests {
         assert_eq!(positions.get(u32::MAX), Some(1025));
         assert_eq!(positions.get(1025), Some(1026));
         assert_eq!(positions.get(1026), None);
+        assert_eq!(positions.prefix, 1024);
+        assert_eq!(positions.extra.len(), 3);
         assert!(!positions.insert(42, 1027));
+        assert!(!positions.insert(0, 1027));
+    }
+
+    #[test]
+    fn sparse_first_id_keeps_the_prefix_empty() {
+        for id in [0, u32::MAX] {
+            let mut positions = Positions::default();
+            assert!(positions.insert(id, 0));
+            assert!(positions.insert(1, 1));
+            assert_eq!(positions.prefix, 0);
+            assert_eq!(positions.extra.len(), 2);
+            assert_eq!(positions.get(id), Some(0));
+            assert_eq!(positions.get(1), Some(1));
+            assert_eq!(positions.get(2), None);
+            assert!(!positions.insert(id, 2));
+        }
     }
 
     #[test]
