@@ -75,9 +75,8 @@ exclusive intervals without recorded ancestor spans cannot establish a true
 chronological stack. The viewer reports these as unavailable rather than
 inventing a timeline.
 
-See the [native Linux example after zooming to a unique occurrence](https://github.com/cirocosta/ev-profiler/blob/e678e44ade691b4e0e202e2b657834e2f4780e30/v3-synthetic-selected.png).
-It is a synthetic trace rendered in a private X11 window, not physical
-presentation or frame-rate evidence.
+The bundled example is a synthetic trace. Its recorded spans illustrate
+Chronology; they do not establish physical presentation or frame-rate evidence.
 
 When the same recording has a valid legacy dispatch table, a passive
 **Observed draws** strip uses the chronology's exact time range and ruler.
