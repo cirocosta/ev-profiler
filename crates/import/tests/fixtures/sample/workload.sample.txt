@@ -1,12 +1,11 @@
 Analysis of sampling workload (pid 3026) every 1 millisecond
 Process:         workload [3026]
-Path:            /private/tmp/*/workload
+Path:            /work/workload
 Load Address:    0x1004e4000
 Identifier:      workload
 Version:         0
 Code Type:       ARM64
 Platform:        macOS
-Parent Process:  bash [3025]
 Target Type:     live task
 
 Date/Time:       2026-01-01 00:00:00.000 +0000
@@ -81,7 +80,7 @@ Sort by top of stack, same collapsed (when >= 5):
         mach_absolute_time  (in libsystem_kernel.dylib)        5
 
 Binary Images:
-       0x1004e4000 -        0x1004e488f +workload (0) <BAD79F53-22D5-3A4A-93C9-19A4ED747996> /tmp/*/workload
+       0x1004e4000 -        0x1004e488f +workload (0) <BAD79F53-22D5-3A4A-93C9-19A4ED747996> /work/workload
        0x19cd7a000 -        0x19ce3519b  dyld (1.0.0 - 27104) <CCB18673-AC70-3323-9B11-731D4EA8BFFA> /usr/lib/dyld
        0x19ce36000 -        0x19ce7452b  libsystem_kernel.dylib (13432.41.4) <5AD2F1AF-1D87-3E25-AD3F-54D4BBAEA06C> /usr/lib/system/libsystem_kernel.dylib
        0x19ce75000 -        0x19ce8158b  libsystem_pthread.dylib (553.40.2) <46D14083-4977-39C6-A8FE-88F89B532856> /usr/lib/system/libsystem_pthread.dylib

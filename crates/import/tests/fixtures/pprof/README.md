@@ -25,5 +25,7 @@ The `.top` files are that output without its `File`, `Time` and
 `Duration` lines. Units: `ns` for time, `B` for bytes, `count` for the
 rest.
 
-`-trimpath` keeps source paths relative to their module. The mapping in
-each profile still names the temporary directory the binary ran in.
+`-trimpath` keeps source paths relative to their module. In each profile
+we replaced the executable path in the protobuf string table with
+`/work/workload` before recompressing it. This keeps the binary name
+used by the importer and leaves the samples and `.top` results unchanged.
