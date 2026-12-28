@@ -509,7 +509,7 @@ fn staggered_track_extents_agree_with_all_sample_and_window_intersections() {
             vec![100..150, 200..250, 300..350],
             vec![100..150, 150..200, 200..201],
             vec![0..20, 410..480], // entirely outside all track extents
-            vec![0..500],          // single window fast path
+            only(0..500),          // single window fast path
             vec![0..100, 100..350, 350..500],
         ] {
             for focus in [None, Some("f".to_owned())] {
@@ -544,7 +544,7 @@ fn extra_empty_windows_do_not_change_cancellation_work() {
     }
     let p = b.finish().unwrap();
     let selected = Selection::new(&p, &[track], None).unwrap();
-    let alone = selected.clone().within(&[10_000..18_192]).unwrap();
+    let alone = selected.clone().within(&only(10_000..18_192)).unwrap();
     let mut many: Vec<_> = (0..10_000).step_by(2).map(|i| i..i + 1).collect();
     many.push(10_000..18_192);
     many.extend((18_192..30_000).step_by(2).map(|i| i..i + 1));
