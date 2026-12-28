@@ -100,10 +100,12 @@ fn folded_paths(
             }
             append_name(&mut line, &profile.symbol(symbol).name);
         }
-        // A folded reader skips lines beginning with '#', even after
-        // trimming whitespace. Keep that stack's weight in the export.
+        // A folded reader skips comments and strips a file-leading BOM.
+        // Keep a root name from being mistaken for either marker.
         if line.starts_with('#') {
             line.replace_range(..1, "\u{FFFD}");
+        } else if line.starts_with('\u{FEFF}') {
+            line.replace_range(..'\u{FEFF}'.len_utf8(), "\u{FFFD}");
         }
         writeln!(out, "{line} {own}")?;
     }

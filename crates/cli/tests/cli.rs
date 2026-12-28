@@ -1342,6 +1342,50 @@ fn folded_root_hash_preserves_stack_weights() {
 }
 
 #[test]
+fn folded_root_bom_preserves_stack_weights() {
+    let cases = [
+        ("\u{FEFF}#render", "�#render"),
+        ("\u{FEFF} #render", "� #render"),
+        ("\u{FEFF}\u{FEFF}#render", "�\u{FEFF}#render"),
+        ("\u{FEFF}render", "�render"),
+    ];
+    for (root, normalized) in cases {
+        for first in [true, false] {
+            let (samples, weights) = if first {
+                (vec![vec![0, 1], vec![2]], vec![3, 2])
+            } else {
+                (vec![vec![2], vec![0, 1]], vec![2, 3])
+            };
+            let input = serde_json::json!({
+                "shared": {"frames": [{"name": root}, {"name": "paint"}, {"name": "main"}]},
+                "profiles": [{"type": "sampled", "name": "rendering", "unit": "none",
+                    "startValue": 0, "endValue": 5, "samples": samples, "weights": weights}]
+            })
+            .to_string();
+            let folded = run_with(&["folded", "-", "--format", "speedscope"], input.as_bytes());
+            assert_eq!((folded.status, folded.err.as_str()), (0, ""));
+            let expected = if first {
+                format!("{normalized};paint 3\nmain 2\n")
+            } else {
+                format!("main 2\n{normalized};paint 3\n")
+            };
+            assert_eq!(folded.out, expected, "{root:?}, first={first}");
+            let top = ["top", "-", "--format", "folded", "--json", "--limit", "0"];
+            let reimport = run_with(&top, folded.out.as_bytes());
+            assert_eq!((reimport.status, reimport.err.as_str()), (0, ""));
+            let answer: serde_json::Value = serde_json::from_str(&reimport.out).unwrap();
+            assert_eq!(answer["selection"]["weight"], 5);
+        }
+    }
+    // An actual input BOM and comment are still skipped. A U+FEFF inside
+    // a later frame is a literal name, not a file marker.
+    let input = "\u{FEFF}# comment 42\nmain;\u{FEFF}#paint 3\nmain 2\n";
+    let folded = run_with(&["folded", "-", "--format", "folded"], input.as_bytes());
+    assert_eq!((folded.status, folded.err.as_str()), (0, ""));
+    assert_eq!(folded.out, "main 2\nmain;\u{FEFF}#paint 3\n");
+}
+
+#[test]
 fn folded_streams_exactly_and_validates_before_output() {
     let mut input = String::new();
     for i in 0..4096 {
