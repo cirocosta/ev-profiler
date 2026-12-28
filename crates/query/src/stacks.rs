@@ -100,6 +100,11 @@ fn folded_paths(
             }
             append_name(&mut line, &profile.symbol(symbol).name);
         }
+        // A folded reader skips lines beginning with '#', even after
+        // trimming whitespace. Keep that stack's weight in the export.
+        if line.starts_with('#') {
+            line.replace_range(..1, "\u{FFFD}");
+        }
         writeln!(out, "{line} {own}")?;
     }
     Ok(())
