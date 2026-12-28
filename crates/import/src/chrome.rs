@@ -748,6 +748,8 @@ impl<'a> Trace<'a> {
         for lane in &mut lanes {
             zero.clear();
             self.unpaired += pair(lane, &mut open, &mut zero);
+            // Pairing consumed the edges; do not retain them while writing spans.
+            lane.edges = Vec::new();
             // a thread with nothing to show has no track.
             if lane.spans.is_empty() && lane.marks.is_empty() && zero.is_empty() {
                 continue;
