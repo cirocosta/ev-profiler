@@ -466,7 +466,7 @@ fn load_all(args: &Args) -> Result<Vec<Loaded>, Failure> {
     Ok(loaded)
 }
 
-fn run(args: &Args) -> Result<Vec<u8>, Failure> {
+fn run(args: &Args) -> Result<io::Result<()>, Failure> {
     let loaded = load_all(args)?;
     // the recording that has the spans, and the instant that
     // lines it up with the one that is asked.
@@ -494,10 +494,14 @@ fn run(args: &Args) -> Result<Vec<u8>, Failure> {
         (Command::Report, _) => markdown::report(&one()?.part(args)),
         (Command::Folded, _) => {
             let asked = one()?;
-            let mut bytes = Vec::new();
-            query::folded(&asked.loaded.profile, &asked.costs, &mut bytes)
-                .expect("writing to memory");
-            return Ok(bytes);
+            // all input and selection validation has finished. Keep only a
+            // bounded output buffer, even for an unbounded stack listing.
+            let mut out = io::BufWriter::new(io::stdout().lock());
+            let result = query::folded(&asked.loaded.profile, &asked.costs, &mut out)
+                .and_then(|()| out.flush());
+            // on error, do not retry buffered bytes when dropping the writer.
+            let _ = out.into_parts();
+            return Ok(result);
         }
         (Command::Spans, [recording, ..]) if args.during.is_none() => span_names(args, recording),
         (Command::Spans, _) => one()?.reply(args, View::Occurrences),
@@ -511,7 +515,15 @@ fn run(args: &Args) -> Result<Vec<u8>, Failure> {
             unreachable!("the parser counts the files")
         }
     };
-    Ok(text.into_bytes())
+    // buffered commands release their inputs before writing, as before.
+    drop(source);
+    drop(loaded);
+    Ok(write_answer(text.as_bytes()))
+}
+
+fn write_answer(bytes: &[u8]) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(bytes).and_then(|()| stdout.flush())
 }
 
 /// Presentation feedback belongs to the whole recording, not a track
@@ -830,8 +842,10 @@ fn main() -> ExitCode {
         }
     };
     let out = match parsed {
-        Parsed::Help => Ok(args::HELP.as_bytes().to_vec()),
-        Parsed::Version => Ok(format!("ev-profiler {}\n", env!("CARGO_PKG_VERSION")).into_bytes()),
+        Parsed::Help => Ok(write_answer(args::HELP.as_bytes())),
+        Parsed::Version => Ok(write_answer(
+            format!("ev-profiler {}\n", env!("CARGO_PKG_VERSION")).as_bytes(),
+        )),
         Parsed::Run(args) => run(&args),
         Parsed::Record {
             dir,
@@ -845,12 +859,12 @@ fn main() -> ExitCode {
             time_limit,
             template.as_deref(),
             instrument.as_deref(),
-        ),
+        )
+        .map(|bytes| write_answer(&bytes)),
     };
     match out {
-        Ok(bytes) => {
-            let mut stdout = io::stdout().lock();
-            match stdout.write_all(&bytes).and_then(|()| stdout.flush()) {
+        Ok(result) => {
+            match result {
                 Ok(()) => ExitCode::SUCCESS,
                 // a reader that went away, such as `head`, is not a failure.
                 Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
