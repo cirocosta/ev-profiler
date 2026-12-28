@@ -182,6 +182,43 @@ struct Node {
     idle: bool,
 }
 
+/// An insertion-ordered sequence of IDs from 1 needs no map.
+/// Keep it implicit until a distinct ID breaks the sequence.
+enum Positions {
+    Dense(u32),
+    Sparse(HashMap<u32, u32>),
+}
+
+impl Positions {
+    fn insert(&mut self, id: u32, position: u32) -> bool {
+        match self {
+            Self::Sparse(positions) => positions.insert(id, position).is_none(),
+            Self::Dense(count) => {
+                debug_assert_eq!(*count, position);
+                if id == position + 1 {
+                    *count += 1;
+                    true
+                } else if (1..=position).contains(&id) {
+                    false
+                } else {
+                    let mut positions = HashMap::with_capacity(position as usize + 1);
+                    positions.extend((1..=position).map(|id| (id, id - 1)));
+                    positions.insert(id, position);
+                    *self = Self::Sparse(positions);
+                    true
+                }
+            }
+        }
+    }
+
+    fn get(&self, id: u32) -> Option<u32> {
+        match self {
+            Self::Dense(count) => id.checked_sub(1).filter(|&position| position < *count),
+            Self::Sparse(positions) => positions.get(&id).copied(),
+        }
+    }
+}
+
 /// The nodes and samples of one profile, from one file or from the
 /// chunks of a trace in the order they apply.
 pub(crate) struct CpuProfile {
@@ -190,8 +227,8 @@ pub(crate) struct CpuProfile {
     link_budget: Budget,
     sample_budget: Budget,
     nodes: Vec<Node>,
-    /// node id to position in `nodes`. ids are sparse.
-    positions: HashMap<u32, u32>,
+    /// Node ID to position in `nodes`, including sparse IDs.
+    positions: Positions,
     /// `children`: the position of the parent and the id of the child.
     child_links: Vec<(u32, u32)>,
     /// `parent`: the position of the child and the id of the parent.
@@ -219,7 +256,7 @@ impl CpuProfile {
             link_budget: Budget::new(MAX_LINKS, "CPU node links"),
             sample_budget: Budget::new(MAX_SAMPLES, "CPU profile samples"),
             nodes: Vec::new(),
-            positions: HashMap::new(),
+            positions: Positions::Dense(0),
             child_links: Vec::new(),
             parent_links: Vec::new(),
             samples: Vec::new(),
@@ -312,11 +349,7 @@ impl CpuProfile {
             let (Some(mut node), Some(mut frame)) = (node, frame) else {
                 return Err(json.invalid_at(at));
             };
-            if self
-                .positions
-                .insert(node_id(&mut node)?, position)
-                .is_some()
-            {
+            if !self.positions.insert(node_id(&mut node)?, position) {
                 return Err("duplicate CPU node id".into());
             }
             let (symbol, idle) = Self::call_frame(builder, &mut frame)?;
@@ -463,7 +496,7 @@ impl CpuProfile {
             walk,
             ..
         } = self;
-        let find = |id: u32| positions.get(&id).copied().ok_or(Flaw::from(MISSING));
+        let find = |id: u32| positions.get(id).ok_or(Flaw::from(MISSING));
         let mut attach = |child: u32, parent: u32| {
             let slot = &mut nodes[child as usize].parent;
             let parent = Index::new(parent);
@@ -551,7 +584,7 @@ impl CpuProfile {
         self.link_nodes()?;
         // a sample that names no node is refused in every mode.
         for sample in &mut self.samples {
-            *sample = *self.positions.get(sample).ok_or(MISSING)?;
+            *sample = self.positions.get(*sample).ok_or(MISSING)?;
         }
         // timed: with deltas every sample is a point of weight 1, and the
         // hit counts are not read.
@@ -637,6 +670,31 @@ fn decode(json: Json<'_>, limits: Limits, max_nodes: usize) -> Result<Profile, F
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dense_positions_fall_back_without_losing_ids() {
+        let mut positions = Positions::Dense(0);
+        for id in 1..=1024 {
+            assert!(positions.insert(id, id - 1));
+        }
+        assert!(matches!(positions, Positions::Dense(1024)));
+        assert_eq!(positions.get(0), None);
+        assert_eq!(positions.get(1025), None);
+        assert!(!positions.insert(42, 1024));
+        assert!(matches!(positions, Positions::Dense(1024)));
+        assert!(positions.insert(0, 1024));
+        assert!(matches!(positions, Positions::Sparse(_)));
+        assert!(positions.insert(u32::MAX, 1025));
+        assert!(positions.insert(1025, 1026));
+        for id in 1..=1024 {
+            assert_eq!(positions.get(id), Some(id - 1));
+        }
+        assert_eq!(positions.get(0), Some(1024));
+        assert_eq!(positions.get(u32::MAX), Some(1025));
+        assert_eq!(positions.get(1025), Some(1026));
+        assert_eq!(positions.get(1026), None);
+        assert!(!positions.insert(42, 1027));
+    }
 
     #[test]
     fn the_node_budget_is_checked_before_a_node_is_kept() {
