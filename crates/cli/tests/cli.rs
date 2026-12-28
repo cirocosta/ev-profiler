@@ -1312,7 +1312,7 @@ fn folded_closed_pipe_is_success() {
         .output()
         .unwrap();
     assert!(result.status.success(), "{result:?}");
-    assert!(result.stderr.is_empty());
+    assert_eq!(result.stderr, [] as [u8; 0]);
 }
 
 #[cfg(target_os = "linux")]
@@ -1322,7 +1322,7 @@ fn folded_output_failure_is_not_success() {
     // This recording's output fits in a BufWriter; flushing it must still
     // report failure rather than silently succeeding.
     let result = Command::new(env!("CARGO_BIN_EXE_ev-profiler"))
-        .args(["folded", "cpu.pprof"])
+        .args(["folded", "block.pprof"])
         .current_dir(fixtures)
         .stdout(
             std::fs::File::options()
