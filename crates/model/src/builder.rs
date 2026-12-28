@@ -743,6 +743,7 @@ fn sort(track: &mut Track) -> Result<(), BuildError> {
     if track.samples.is_sorted_by_key(|s| s.at) {
         return Ok(());
     }
+    // Release the input capacities before sorting and unzipping.
     let samples = std::mem::take(&mut track.samples);
     let deltas = std::mem::take(&mut cpu.deltas_ns);
     let mut rows: Vec<_> = samples.into_iter().zip(deltas).collect();
