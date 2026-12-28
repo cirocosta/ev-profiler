@@ -1436,7 +1436,9 @@ impl Decoder {
                 }
             }
             // the first row has no sample before it.
-            used.deltas_ns.push(delta.filter(|_| row > 0));
+            if cpu.is_some() {
+                used.deltas_ns.push(delta.filter(|_| row > 0));
+            }
             if !stacks.class.is_empty() {
                 self.classified += 1;
                 self.idle += u64::from(idle);
