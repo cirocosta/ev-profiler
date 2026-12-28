@@ -5,6 +5,7 @@ use evp_analysis::Costs;
 use evp_model::{PathId, Profile};
 use serde::Serialize;
 use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::io;
 
 /// What `stacks` answers: the call paths with the largest own cost.
@@ -33,15 +34,20 @@ pub fn stacks<'a>(
     limit: RowLimit,
     depth: usize,
 ) -> Stacks<'a> {
-    let mut leaves: Vec<_> = costs.leaves().collect();
-    let order = |path: &evp_model::PathId| (Reverse(costs.path(*path).own), *path);
-    let count = leaves.len();
-    if limit.rows() < count {
-        // only the rows that are shown need to be in order.
-        leaves.select_nth_unstable_by_key(limit.rows(), order);
-        leaves.truncate(limit.rows());
-    }
-    leaves.sort_unstable_by_key(order);
+    let (count, leaves) = if limit.rows() <= 64 && costs.path_count() >= 8192 {
+        short_leaves(costs, limit.rows())
+    } else {
+        let mut leaves: Vec<_> = costs.leaves().collect();
+        let order = |path: &PathId| (Reverse(costs.path(*path).own), *path);
+        let count = leaves.len();
+        if limit.rows() < count {
+            // only the rows that are shown need to be in order.
+            leaves.select_nth_unstable_by_key(limit.rows(), order);
+            leaves.truncate(limit.rows());
+        }
+        leaves.sort_unstable_by_key(order);
+        (count, leaves)
+    };
     Stacks {
         count,
         rows: leaves
@@ -59,6 +65,34 @@ pub fn stacks<'a>(
             })
             .collect(),
     }
+}
+
+/// A short answer over many paths needs no buffer for every leaf.
+#[inline(never)] // Keep the existing small and full ranking code separate.
+fn short_leaves(costs: &Costs, limit: usize) -> (usize, Vec<PathId>) {
+    let mut count = 0;
+    let mut best = BinaryHeap::with_capacity(limit);
+    for path in costs.active_paths() {
+        let own = costs.path(path).own;
+        if own == 0 {
+            continue;
+        }
+        count += 1;
+        let rank = (Reverse(own), path);
+        if best.len() < limit {
+            best.push(rank);
+        } else if let Some(mut worst) = best.peek_mut()
+            && rank < *worst
+        {
+            *worst = rank;
+        }
+    }
+    let leaves = best
+        .into_sorted_vec()
+        .into_iter()
+        .map(|(_, path)| path)
+        .collect();
+    (count, leaves)
 }
 
 /// the selection as folded stacks, one line per call path
@@ -141,6 +175,51 @@ fn append_name(line: &mut String, name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_stack_ranking_keeps_count_and_id_ties() {
+        use evp_analysis::Selection;
+        use evp_model::{Builder, Kind, SymbolRef, TrackSpec, Unit};
+
+        let mut builder = Builder::new("stacks");
+        let track = builder
+            .track(TrackSpec::new("work", Kind::Aggregate, Unit::Samples))
+            .unwrap();
+        let root = builder.symbol(SymbolRef::new("root")).unwrap();
+        let parent = builder.push(PathId::ROOT, root).unwrap();
+        for index in 0..9000u64 {
+            let symbol = builder
+                .symbol(SymbolRef::new(&format!("leaf{index}")))
+                .unwrap();
+            let path = builder.push(parent, symbol).unwrap();
+            builder.add(track, 1 + index % 11, path).unwrap();
+        }
+        let profile = builder.finish().unwrap();
+        let costs = Costs::of(&Selection::new(&profile, &[track], None).unwrap());
+        let mut expected: Vec<_> = costs.leaves().collect();
+        expected.sort_unstable_by_key(|&path| (Reverse(costs.path(path).own), path));
+        assert_eq!(expected.len(), 9000);
+        for limit in [1, 10, 64] {
+            assert_eq!(
+                short_leaves(&costs, limit),
+                (expected.len(), expected[..limit].to_vec())
+            );
+            let answer = stacks(&profile, &costs, RowLimit::new(limit), 0);
+            assert_eq!((answer.count, answer.rows.len()), (expected.len(), limit));
+            assert!(
+                answer
+                    .rows
+                    .iter()
+                    .all(|row| row.frames.is_empty() && row.omitted == 2)
+            );
+        }
+        let full = stacks(&profile, &costs, RowLimit::NONE, 0);
+        assert_eq!(
+            (full.count, full.rows.len()),
+            (expected.len(), expected.len())
+        );
+        assert_eq!(short_leaves(&Costs::default(), 10), (0, Vec::new()));
+    }
 
     #[test]
     fn folded_name_fast_path_preserves_all_ascii_and_unicode_fallback() {
