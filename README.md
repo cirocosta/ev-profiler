@@ -29,3 +29,7 @@ For an optional graphical aggregate flame and chronological span explorer, see t
 - [Contributing](CONTRIBUTING.md)
 
 The project is evolving; use the source and documentation for the same revision.
+
+## License
+
+EV Profiler and its native viewer are available under the [MIT License](LICENSE).
