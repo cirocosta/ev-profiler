@@ -5,7 +5,6 @@ use evp_analysis::Costs;
 use evp_model::{PathId, Profile};
 use serde::Serialize;
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
 use std::io;
 
 /// What `stacks` answers: the call paths with the largest own cost.
@@ -70,8 +69,13 @@ pub fn stacks<'a>(
 /// A short answer over many paths needs no buffer for every leaf.
 #[inline(never)] // Keep the existing small and full ranking code separate.
 fn short_leaves(costs: &Costs, limit: usize) -> (usize, Vec<PathId>) {
+    debug_assert!((1..=64).contains(&limit));
     let mut count = 0;
-    let mut best = BinaryHeap::with_capacity(limit);
+    // Batch selection avoids a heap replacement per leaf in rising order.
+    // This size amortizes selection while retaining at most 1024 ranks.
+    let capacity = (16 * limit).max(256);
+    let mut best = Vec::with_capacity(capacity);
+    let mut cutoff = None;
     for path in costs.active_paths() {
         let own = costs.path(path).own;
         if own == 0 {
@@ -79,19 +83,22 @@ fn short_leaves(costs: &Costs, limit: usize) -> (usize, Vec<PathId>) {
         }
         count += 1;
         let rank = (Reverse(own), path);
-        if best.len() < limit {
-            best.push(rank);
-        } else if let Some(mut worst) = best.peek_mut()
-            && rank < *worst
-        {
-            *worst = rank;
+        if cutoff.is_some_and(|worst| rank >= worst) {
+            continue;
+        }
+        best.push(rank);
+        if best.len() == capacity {
+            let (_, worst, _) = best.select_nth_unstable(limit - 1);
+            cutoff = Some(*worst);
+            best.truncate(limit);
         }
     }
-    let leaves = best
-        .into_sorted_vec()
-        .into_iter()
-        .map(|(_, path)| path)
-        .collect();
+    if best.len() > limit {
+        best.select_nth_unstable(limit);
+        best.truncate(limit);
+    }
+    best.sort_unstable();
+    let leaves = best.into_iter().map(|(_, path)| path).collect();
     (count, leaves)
 }
 
@@ -219,6 +226,44 @@ mod tests {
             (expected.len(), expected.len())
         );
         assert_eq!(short_leaves(&Costs::default(), 10), (0, Vec::new()));
+    }
+
+    #[test]
+    fn short_stack_ranking_replaces_batches_in_rising_order() {
+        use evp_analysis::Selection;
+        use evp_model::{Builder, Kind, SymbolRef, TrackSpec, Unit};
+
+        let mut builder = Builder::new("stacks");
+        let track = builder
+            .track(TrackSpec::new("work", Kind::Aggregate, Unit::Samples))
+            .unwrap();
+        let leaf = builder.symbol(SymbolRef::new("leaf")).unwrap();
+        // One own-cost leaf per parent, so the active child table visits
+        // those leaves in increasing ID (and increasing weight) order.
+        for index in 1..=9000u64 {
+            let symbol = builder
+                .symbol(SymbolRef::new(&format!("parent{index}")))
+                .unwrap();
+            let parent = builder.push(PathId::ROOT, symbol).unwrap();
+            let path = builder.push(parent, leaf).unwrap();
+            builder.add(track, index, path).unwrap();
+        }
+        let profile = builder.finish().unwrap();
+        let costs = Costs::of(&Selection::new(&profile, &[track], None).unwrap());
+        let mut expected: Vec<_> = costs.leaves().collect();
+        assert_eq!(expected.len(), 9000);
+        assert!(
+            expected
+                .windows(2)
+                .all(|pair| { costs.path(pair[0]).own < costs.path(pair[1]).own })
+        );
+        expected.reverse();
+        for limit in [1, 10, 64] {
+            assert_eq!(
+                short_leaves(&costs, limit),
+                (expected.len(), expected[..limit].to_vec())
+            );
+        }
     }
 
     #[test]
