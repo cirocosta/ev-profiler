@@ -125,23 +125,38 @@ fn count(recording: &Recording, asked: &Asked) -> Counted {
     };
     let inside = |at: u64| asked.windows.iter().any(|window| window.contains(&at));
     for &track in &asked.tracks {
-        let marks = profile.track(track).marks();
-        counted.marks += marks.iter().filter(|mark| inside(mark.at)).count();
-        for sample in profile.track(track).samples() {
-            if !inside(sample.at) {
+        let track = profile.track(track);
+        counted.marks += track.marks().iter().filter(|mark| inside(mark.at)).count();
+        for sample in track.samples() {
+            // count every sample against all requested windows, without
+            // using the optimized extent or sample-range searches.
+            let weight = if track.kind() == Kind::Points {
+                if inside(sample.at) { sample.weight } else { 0 }
+            } else {
+                asked
+                    .windows
+                    .iter()
+                    .map(|window| {
+                        (sample.at + sample.weight)
+                            .min(window.end)
+                            .saturating_sub(sample.at.max(window.start))
+                    })
+                    .sum()
+            };
+            if weight == 0 {
                 continue;
             }
             // a filter says which stacks are asked about, not what the
             // windows hold.
             counted.unfiltered.0 += 1;
-            counted.unfiltered.1 += sample.weight;
+            counted.unfiltered.1 += weight;
             if let Some(name) = &asked.focus
                 && !has_frame(profile, sample.path, name)
             {
                 continue;
             }
             counted.samples += 1;
-            counted.paths[sample.path.index()].own += sample.weight;
+            counted.paths[sample.path.index()].own += weight;
         }
     }
     // a total is the own cost and the totals of the callees.
@@ -432,6 +447,123 @@ fn point_windows_cross_the_dense_cutoff_and_back() {
     costs.rebuild(&first);
     assert_eq!((costs.samples(), costs.total(), costs.marks()), (2, 8, 0));
     assert_eq!(costs.children(caller), [right, left]);
+}
+
+#[test]
+fn staggered_track_extents_agree_with_all_sample_and_window_intersections() {
+    for kind in [Kind::Points, Kind::Intervals] {
+        let mut b = Builder::new("extent");
+        b.clock(0);
+        let f = b.symbol(SymbolRef::new("f")).unwrap();
+        let g = b.symbol(SymbolRef::new("g")).unwrap();
+        let fp = b.path(&[f]).unwrap();
+        let gp = b.path(&[g]).unwrap();
+        let [before, first, cross, after, marks, _empty] =
+            ["before", "first", "cross", "after", "marks", "empty"]
+                .map(|name| b.track(TrackSpec::new(name, kind, Unit::Time)).unwrap());
+        if kind == Kind::Points {
+            for (track, tick, path) in [
+                (before, 99, fp),
+                (first, 100, fp),
+                (first, 149, gp),
+                (first, 150, fp),
+                (first, 200, gp),
+                (cross, 249, gp),
+                (cross, 250, fp),
+                (cross, 300, fp),
+                (cross, 349, gp),
+                (cross, 350, fp),
+                (after, 400, gp),
+            ] {
+                b.point(track, tick, 5, path).unwrap();
+            }
+        } else {
+            for (track, range, symbol) in [
+                (before, 50..100, f),
+                (first, 100..150, f),
+                (first, 150..200, g),
+                (first, 200..250, g),
+                (cross, 120..310, f), // one interval reaches three windows
+                (cross, 310..350, g),
+                (after, 350..400, f),
+            ] {
+                b.span(track, range, symbol, None).unwrap();
+            }
+        }
+        for tick in [99, 100, 149, 150, 200, 249, 250, 300, 349, 350] {
+            b.mark(marks, tick, f).unwrap();
+        }
+        // a mark after the last sample extends a track's extent.
+        b.mark(first, 301, g).unwrap();
+        b.clock(500);
+        let profile = b.finish().unwrap();
+        let recording = Recording {
+            tracks: profile.track_ids().collect(),
+            paths: profile.path_ids().collect(),
+            ticks: profile.duration(),
+            profile,
+        };
+        assert_eq!(recording.tracks.len(), 5); // empty input track was dropped.
+        let mut costs = Costs::default();
+        for windows in [
+            vec![100..150, 200..250, 300..350],
+            vec![100..150, 150..200, 200..201],
+            vec![0..20, 410..480], // entirely outside all track extents
+            vec![0..500],          // single window fast path
+            vec![0..100, 100..350, 350..500],
+        ] {
+            for focus in [None, Some("f".to_owned())] {
+                let asked = Asked {
+                    tracks: recording.tracks.clone(),
+                    windows: windows.clone(),
+                    focus,
+                };
+                costs.rebuild(&select(&recording, &asked));
+                assert_eq!(
+                    read(&recording, &costs),
+                    count(&recording, &asked),
+                    "{kind:?} {asked:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn extra_empty_windows_do_not_change_cancellation_work() {
+    let mut b = Builder::new("cancel extent");
+    b.clock(0);
+    b.clock(30_000);
+    let f = b.symbol(SymbolRef::new("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let track = b
+        .track(TrackSpec::new("worker", Kind::Points, Unit::Time))
+        .unwrap();
+    for tick in 10_000..18_192 {
+        b.point(track, tick, 1, path).unwrap();
+    }
+    let p = b.finish().unwrap();
+    let selected = Selection::new(&p, &[track], None).unwrap();
+    let alone = selected.clone().within(&[10_000..18_192]).unwrap();
+    let mut many: Vec<_> = (0..10_000).step_by(2).map(|i| i..i + 1).collect();
+    many.push(10_000..18_192);
+    many.extend((18_192..30_000).step_by(2).map(|i| i..i + 1));
+    let many = selected.within(&many).unwrap();
+    let mut calls = Vec::new();
+    for selection in [&alone, &many] {
+        let checks = std::cell::Cell::new(0);
+        let mut costs = Costs::default();
+        assert!(costs.rebuild_unless(selection, || {
+            checks.set(checks.get() + 1);
+            false
+        }));
+        assert_eq!(costs.total(), 8192);
+        calls.push(checks.get());
+        assert!(!costs.rebuild_unless(selection, || true));
+        assert_never_built(&costs);
+    }
+    assert!(calls[0] >= 2);
+    assert_eq!(calls[0], calls[1]);
 }
 
 /// what costs that were never built answer.
