@@ -180,7 +180,18 @@ impl Costs {
             // the windows are in order and apart, so each is looked for
             // from where the one before it was found.
             let (mut marks_from, mut samples_from) = (0, 0);
-            for window in selection.windows() {
+            let windows = selection.windows();
+            // outside the track's extent (including marks), no window can
+            // contribute work. Keep the original bounds of those that meet it.
+            let windows = if windows.len() > 1 {
+                let extent = track.extent();
+                let first = windows.partition_point(|window| window.end <= extent.start);
+                let end = windows[first..].partition_point(|window| window.start < extent.end);
+                &windows[first..first + end]
+            } else {
+                windows
+            };
+            for window in windows {
                 let marks = track.marks_from(marks_from, window);
                 marks_from = marks.end;
                 self.marks += marks.len();
