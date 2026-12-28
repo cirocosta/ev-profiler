@@ -1266,6 +1266,61 @@ fn folded_stacks_go_out_and_come_back_in() {
 }
 
 #[test]
+fn folded_root_hash_preserves_stack_weights() {
+    let cases = [
+        ("#render", true, "�render;paint 3\nmain 2\n"),
+        ("#render", false, "�render;paint 3\n"),
+        ("  #render", true, "�render;paint 3\nmain 2\n"),
+        ("\u{2003}#render", true, "�render;paint 3\nmain 2\n"),
+        ("#", true, "�;paint 3\nmain 2\n"),
+        ("render", true, "render;paint 3\nmain 2\n"),
+    ];
+    let weight = |ran: Ran| {
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        let answer: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+        answer["selection"]["weight"].as_u64().unwrap()
+    };
+    for (root, mixed, expected) in cases {
+        let (samples, weights, total) = if mixed {
+            (vec![vec![0, 1], vec![2]], vec![3, 2], 5)
+        } else {
+            (vec![vec![0, 1]], vec![3], 3)
+        };
+        let input = serde_json::json!({
+            "shared": {"frames": [{"name": root}, {"name": "paint"}, {"name": "main"}]},
+            "profiles": [{"type": "sampled", "name": "rendering", "unit": "none",
+                "startValue": 0, "endValue": total, "samples": samples, "weights": weights}]
+        })
+        .to_string();
+        let top = [
+            "top",
+            "-",
+            "--format",
+            "speedscope",
+            "--json",
+            "--limit",
+            "0",
+        ];
+        assert_eq!(weight(run_with(&top, input.as_bytes())), total);
+        let folded = run_with(&["folded", "-", "--format", "speedscope"], input.as_bytes());
+        assert_eq!((folded.status, folded.err.as_str()), (0, ""));
+        assert_eq!(folded.out, expected, "{root:?}");
+        let top = ["top", "-", "--format", "folded", "--json", "--limit", "0"];
+        assert_eq!(weight(run_with(&top, folded.out.as_bytes())), total);
+    }
+
+    // The reader still interprets '#' at the start of a trimmed line as a
+    // comment, even without a space. A '#' in a later frame is literal.
+    let comments =
+        b"# comment 12\n#no-space;name 99\n  # indented comment\nmain;#render 3\nmain 2\n";
+    let folded = run_with(&["folded", "-", "--format", "folded"], comments);
+    assert_eq!((folded.status, folded.err.as_str()), (0, ""));
+    assert_eq!(folded.out, "main 2\nmain;#render 3\n");
+    let top = ["top", "-", "--format", "folded", "--json", "--limit", "0"];
+    assert_eq!(weight(run_with(&top, folded.out.as_bytes())), 5);
+}
+
+#[test]
 fn folded_streams_exactly_and_validates_before_output() {
     let mut input = String::new();
     for i in 0..4096 {
