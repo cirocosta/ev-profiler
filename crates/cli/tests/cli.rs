@@ -1309,6 +1309,27 @@ fn folded_root_hash_preserves_stack_weights() {
         assert_eq!(weight(run_with(&top, folded.out.as_bytes())), total);
     }
 
+    // A one-frame stack also survives, and already-lossy normalization
+    // can combine two literal names without losing either stack's weight.
+    let input = serde_json::json!({
+        "shared": {"frames": [{"name": "#"}, {"name": "�"}]},
+        "profiles": [{"type": "sampled", "name": "rendering", "unit": "none",
+            "startValue": 0, "endValue": 5, "samples": [[0], [1]], "weights": [3, 2]}]
+    })
+    .to_string();
+    let folded = run_with(&["folded", "-", "--format", "speedscope"], input.as_bytes());
+    assert_eq!((folded.status, folded.err.as_str()), (0, ""));
+    assert_eq!(folded.out, "� 3\n� 2\n");
+    let top = ["top", "-", "--format", "folded", "--json", "--limit", "0"];
+    let merged = run_with(&top, folded.out.as_bytes());
+    assert_eq!((merged.status, merged.err.as_str()), (0, ""));
+    let answer: serde_json::Value = serde_json::from_str(&merged.out).unwrap();
+    assert_eq!(answer["selection"]["weight"], 5);
+    let rows = answer["functions"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["name"], "�");
+    assert_eq!(rows[0]["own"], 5);
+
     // The reader still interprets '#' at the start of a trimmed line as a
     // comment, even without a space. A '#' in a later frame is literal.
     let comments =
