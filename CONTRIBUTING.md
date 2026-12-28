@@ -11,7 +11,7 @@ make scale
 
 ## Verify a change
 
-- Write a test that demonstrates the old failure. Use a small deterministic fixture for semantics and real recorder output for format behavior. Never publish private process names, paths or credentials in new fixtures.
+- Write a test that demonstrates the old failure. Use a small deterministic fixture for semantics and real recorder output for format behavior. Document [fixture provenance](docs/fixtures.md) and check decompressed data for private process names, paths and credentials before committing it.
 - Keep import, model, analysis and output responsibilities separate. Text, JSON and Markdown should describe the same selection; use the existing golden tests to catch unintended output changes.
 - Verify selection, unit, ordering, overflow and resource limits, especially for adversarial or truncated input. Avoid unnecessary copies, unbounded scratch space and expensive work for results that will not be returned.
 - For a performance change, run matched release builds with representative sparse and dense workloads. Report both timing distributions and memory or instruction counts when appropriate. Verify identical answers for equivalent input; identify intentional schema changes explicitly. Use EV Profiler itself to explain the hot path, not merely to produce a headline speedup.
