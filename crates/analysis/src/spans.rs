@@ -3,6 +3,7 @@
 //! ran during X".
 
 use evp_model::{LabelId, Profile, TrackId};
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -140,11 +141,26 @@ impl Choice {
     /// the occurrences that the choice keeps. `all` is in order of
     /// number, as [`occurrences`] returns it, and so is the answer.
     pub fn of(&self, profile: &Profile, mut all: Vec<Occurrence>) -> Vec<Occurrence> {
+        // small choices need no setup. For large ones, search a sorted
+        // view without changing the request's order or duplicates.
+        const LINEAR_LIMIT: usize = 16;
+        let numbers = self.numbers.as_deref().map(|numbers| {
+            if numbers.len() <= LINEAR_LIMIT || numbers.is_sorted() {
+                Cow::Borrowed(numbers)
+            } else {
+                let mut sorted = numbers.to_vec();
+                sorted.sort_unstable();
+                Cow::Owned(sorted)
+            }
+        });
         all.retain(|occurrence| {
-            let numbered = self
-                .numbers
-                .as_ref()
-                .is_none_or(|numbers| numbers.contains(&occurrence.number));
+            let numbered = numbers.as_ref().is_none_or(|numbers| {
+                if numbers.len() <= LINEAR_LIMIT {
+                    numbers.contains(&occurrence.number)
+                } else {
+                    numbers.binary_search(&occurrence.number).is_ok()
+                }
+            });
             let long = self.longer.is_none_or(|ticks| occurrence.ticks() >= ticks);
             let labelled = self.label.as_ref().is_none_or(|text| {
                 occurrence
