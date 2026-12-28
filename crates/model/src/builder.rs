@@ -743,8 +743,9 @@ fn sort(track: &mut Track) -> Result<(), BuildError> {
     if track.samples.is_sorted_by_key(|s| s.at) {
         return Ok(());
     }
-    let mut rows: Vec<_> =
-        std::iter::zip(track.samples.drain(..), cpu.deltas_ns.drain(..)).collect();
+    let samples = std::mem::take(&mut track.samples);
+    let deltas = std::mem::take(&mut cpu.deltas_ns);
+    let mut rows: Vec<_> = samples.into_iter().zip(deltas).collect();
     rows.sort_by_key(|(sample, _)| sample.at);
     (track.samples, cpu.deltas_ns) = rows.into_iter().unzip();
     Ok(())
