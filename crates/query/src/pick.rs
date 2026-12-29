@@ -210,12 +210,12 @@ pub struct Picked<'p> {
     /// no track was named: the selection is of the default track.
     pub default: bool,
     /// the occurrences that the selection was narrowed to.
-    pub during: Option<Narrowed>,
+    pub during: Option<Narrowed<'p>>,
 }
 
 /// where the windows of a selection came from.
 #[derive(Clone, Debug)]
-pub struct Narrowed {
+pub struct Narrowed<'p> {
     /// the numbers of the tracks whose occurrences were used, in the
     /// recording that has the spans.
     pub tracks: Vec<usize>,
@@ -229,17 +229,18 @@ pub struct Narrowed {
     pub outside: usize,
     /// the chosen that are on the clock of the selection, in order of
     /// start. one that ends before the clock begins is not among them.
-    pub on_clock: Vec<PlacedOccurrence>,
+    pub on_clock: Vec<PlacedOccurrence<'p>>,
 }
 
 /// One occurrence on the clock of the selection.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PlacedOccurrence {
+pub struct PlacedOccurrence<'p> {
     pub number: usize,
     /// the number of its track, in the recording that has the spans.
     pub track: usize,
     pub range: Range<u64>,
-    pub label: Option<Box<str>>,
+    /// interned text from the recording that has the spans.
+    pub label: Option<&'p str>,
 }
 
 /// Whether two tracks state the same thread.
@@ -285,10 +286,10 @@ fn span_tracks(profile: &Profile, name: &str) -> Result<Vec<TrackId>, PickError>
 /// of the spans (`pick.spans`, or the selection's own).
 fn narrow<'p>(
     selection: Selection<'p>,
-    pick: &Pick<'_>,
+    pick: &Pick<'p>,
     name: &str,
     span_tracks: Vec<TrackId>,
-) -> Result<(Selection<'p>, Narrowed), PickError> {
+) -> Result<(Selection<'p>, Narrowed<'p>), PickError> {
     let profile = selection.profile();
     let span_profile = pick.spans.map_or(profile, |source| source.profile);
     // when a selected track is on a thread that has the span,
@@ -330,21 +331,19 @@ fn narrow<'p>(
         (span_profile.origin() - i128::from(there_ns)) + (i128::from(here_ns) - profile.origin())
     });
     let moved = |tick: u64| u64::try_from((i128::from(tick) + shift).max(0)).unwrap_or(u64::MAX);
-    let on_clock: Vec<PlacedOccurrence> = chosen
+    let on_clock: Vec<PlacedOccurrence<'p>> = chosen
         .iter()
         .map(|occurrence| PlacedOccurrence {
             number: occurrence.number,
             track: occurrence.track.number(),
             range: moved(occurrence.range.start)..moved(occurrence.range.end),
-            label: occurrence
-                .label
-                .map(|label| span_profile.label(label).into()),
+            label: occurrence.label.map(|label| span_profile.label(label)),
         })
         .filter(|placed| !placed.range.is_empty())
         .collect();
     // occurrences are counted one by one, also where two of
     // them would be one window.
-    let reaches = |placed: &&PlacedOccurrence| {
+    let reaches = |placed: &&PlacedOccurrence<'_>| {
         let windows = selection.windows();
         let next = windows.partition_point(|window| window.end <= placed.range.start);
         windows
@@ -368,7 +367,7 @@ fn narrow<'p>(
 /// the default one, chosen among the samples of a thread that has the
 /// span when one is asked for. Then come the range, the occurrences
 /// of the span, and the filter.
-pub fn pick<'p>(profile: &'p Profile, pick: &Pick<'_>) -> Result<Picked<'p>, PickError> {
+pub fn pick<'p>(profile: &'p Profile, pick: &Pick<'p>) -> Result<Picked<'p>, PickError> {
     let count = profile.tracks().len();
     let clocked = pick.range.is_some() || pick.during.is_some();
     let all: Vec<TrackId> = profile.track_ids().collect();
