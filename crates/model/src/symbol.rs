@@ -77,11 +77,19 @@ impl<'a> SymbolRef<'a> {
 impl Symbol {
     fn is(&self, other: &SymbolRef<'_>) -> bool {
         *self.name == *other.name
-            && *self.module == *other.module
-            && *self.file == *other.file
+            && same(&self.module, other.module)
+            && same(&self.file, other.file)
             && self.line == other.line
             && self.origin == other.origin
     }
+}
+
+/// Whether two texts that are often empty are equal. An empty `Box<str>`
+/// has no memory behind it, and points at address 1. The `memcmp` that
+/// glibc picks for AVX-512 loads from there even for no bytes: the mask
+/// hides the fault, but a processor can take 90 ns to find that out.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && (a.is_empty() || a == b)
 }
 
 const END: u32 = u32::MAX;
@@ -151,5 +159,41 @@ impl Interner {
         self.discriminators.push(discriminator);
         self.next.push(self.heads.insert(hash, id).unwrap_or(END));
         SymbolId(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_field_equals_only_an_empty_field() {
+        let texts = ["", "a", "b", "ab"];
+        for module in texts {
+            for file in texts {
+                let mut interner = Interner::new();
+                let symbol = SymbolRef {
+                    module,
+                    file,
+                    ..SymbolRef::new("f")
+                };
+                let hash = interner.find(&symbol, None).unwrap_err();
+                interner.insert(hash, &symbol, None);
+                assert_eq!(interner.find(&symbol, None), Ok(SymbolId(0)));
+                for other_module in texts {
+                    for other_file in texts {
+                        let other = SymbolRef {
+                            module: other_module,
+                            file: other_file,
+                            ..symbol
+                        };
+                        assert_eq!(
+                            interner.symbols[0].is(&other),
+                            (module, file) == (other_module, other_file),
+                        );
+                    }
+                }
+            }
+        }
     }
 }
