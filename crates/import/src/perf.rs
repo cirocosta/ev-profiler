@@ -853,6 +853,82 @@ mod tests {
         assert_ne!(one.unwrap(), two.unwrap());
     }
 
+    /// Reads `text` in blocks of about `size` bytes, as a file is read: a
+    /// block that holds no whole sample grows by a line.
+    fn in_blocks(text: &str, size: usize) -> Profile {
+        let mut reader = Reader::new(Limits::default());
+        let mut from = 0;
+        while from < text.len() {
+            let mut end = from;
+            let mut read = 0;
+            while read == 0 {
+                let start = (end + 1).max(from + size).min(text.len());
+                end = text[start - 1..].find('\n').unwrap() + start;
+                let last = end == text.len();
+                read = reader.block(&text[from..end], last).unwrap();
+            }
+            from += read;
+        }
+        reader.finish().unwrap()
+    }
+
+    /// Six symbols of every kind that all want one place, so that each
+    /// takes it from the one before. The last two kinds are one name each
+    /// once they are demangled.
+    fn rivals() -> Vec<String> {
+        let names = Names::new(1 << 20);
+        assert_eq!(names.places.len(), 1 << Names::MAX_BITS);
+        let kinds: [fn(u64) -> String; 4] = [
+            |n| format!("_ZN4llvm12SomePassNameEv{n}"),
+            |n| format!("some::plain<name, {n}>::run"),
+            |n| format!("_ZN3app4work17h{n:016x}E"),
+            |n| format!("_RNvCs{n}_3app4rest"),
+        ];
+        let wanted = names.place(&kinds[0](0));
+        let same = |symbol: &String| names.place(symbol) == wanted;
+        kinds
+            .iter()
+            .flat_map(|kind| (0..).map(kind).filter(same).take(6))
+            .collect()
+    }
+
+    #[test]
+    fn names_that_want_one_place_read_as_if_none_was_kept() {
+        use std::fmt::Write;
+        let symbols = rivals();
+        for located in [false, true] {
+            let mut text = String::new();
+            for sample in 0..200 {
+                writeln!(text, "task 1 {sample}.5: cycles:").unwrap();
+                for depth in 0..symbols.len() {
+                    // a stride that 24 has no factor of asks for every
+                    // name once in a sample, in another order each time.
+                    let n = (depth * [1, 5, 7, 11][sample % 4] + sample) % symbols.len();
+                    // the images are told apart, and what is inlined takes
+                    // that of its caller, which changes with the order.
+                    let image = ["(/bin/app)", "(inlined)", "(/lib/b.so)", "(inlined)"]
+                        [(depth + sample / 3) % 4];
+                    writeln!(text, "    {sample:x}{depth:x} {}+0x1 {image}", symbols[n]).unwrap();
+                    if located && !n.is_multiple_of(3) {
+                        writeln!(text, "  /src/{}.rs:{}", n % 5, 1 + sample % 7).unwrap();
+                    }
+                }
+                // an address is told from another in the same place.
+                writeln!(text, "    {:x} [unknown] (/bin/app)\n", sample % 9 + 1).unwrap();
+            }
+            // a block of one sample asks for no name twice.
+            let expected = in_blocks(&text, 1);
+            // a symbol is a name in an image: 12 and two demangled ones in
+            // two images each, and the nine addresses.
+            assert_eq!(expected.symbols().len(), (12 + 2) * 2 + 9);
+            assert_eq!(expected.site_count() > expected.symbols().len(), located);
+            for size in [1000, 9000, 70_000, text.len()] {
+                let read = in_blocks(&text, size);
+                assert_eq!(format!("{read:?}"), format!("{expected:?}"), "{size} bytes");
+            }
+        }
+    }
+
     #[test]
     fn named_frames_reuse_the_prefix_across_instruction_addresses() {
         let caller = frame("1 outer+0x1 (app)").unwrap();
