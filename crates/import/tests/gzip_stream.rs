@@ -1,5 +1,5 @@
-use evp_import::{Options, decode, read_from};
-use std::io::Write;
+use evp_import::{ImportError, Options, decode, read_from};
+use std::io::{Read, Write};
 #[test]
 fn gzip_named_perf_stream_matches_slice() {
     let text = b"app 1 1.0: cpu:\n 1 main (app)\n\n";
@@ -57,4 +57,28 @@ fn a_long_perf_text_reads_as_it_does_whole() {
     let (whole, blocks) = read(&[text.as_bytes(), b"\xff\n"].concat());
     assert!(whole.is_err());
     assert!(blocks.unwrap_err().contains("perf-script is a text format"));
+}
+
+#[test]
+fn uncompressed_pprof_content_precedes_a_perf_extension() {
+    let compressed = include_bytes!("fixtures/pprof/cpu.pprof");
+    let mut bytes = Vec::new();
+    flate2::read::GzDecoder::new(&compressed[..])
+        .read_to_end(&mut bytes)
+        .unwrap();
+    let options = Options::default();
+    for name in ["capture.perf", "capture.perf-script", "capture.pprof"] {
+        let whole = decode(name, &bytes, &options).unwrap();
+        let stream = read_from(name, &bytes[..], &options).unwrap();
+        assert_eq!(format!("{whole:?}"), format!("{stream:?}"));
+        let limit = bytes.len() as u64 - 1;
+        let bounded = Options {
+            max_bytes: limit,
+            ..options
+        };
+        assert!(matches!(
+            read_from(name, &bytes[..], &bounded),
+            Err(ImportError::TooLarge { limit: got }) if got == limit
+        ));
+    }
 }

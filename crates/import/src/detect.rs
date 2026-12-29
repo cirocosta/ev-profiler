@@ -20,23 +20,33 @@ pub(crate) fn strip_bom(bytes: &[u8]) -> &[u8] {
 }
 
 /// Whether [`detect`] says perf script of a file that starts with `head`:
-/// whole lines without a gzip layer and a byte order mark. `false` where
-/// that depends on what follows.
-pub(crate) fn starts_perf(name: &str, head: &[u8]) -> bool {
+/// without a gzip layer and a byte order mark. `false` where
+/// that depends on what follows. An incomplete binary-looking prefix
+/// must use the ordinary bound and whole-file detector.
+pub(crate) fn starts_perf(name: &str, head: &[u8], complete: bool) -> bool {
+    let extension = extension(name);
+    if matches!(
+        extension.as_deref(),
+        Some("pprof" | "prof" | "pb" | "folded" | "collapsed")
+    ) {
+        return false;
+    }
+    if has_controls(head) && (!complete || pprof::looks_like(head)) {
+        return false;
+    }
+    let head = if complete {
+        head
+    } else {
+        crate::source::whole_lines(head)
+    };
     let payload = head.trim_ascii_start();
-    match extension(name).as_deref() {
-        Some("pprof" | "prof" | "pb" | "folded" | "collapsed") => return false,
-        // a raw capture and an empty file have errors of their own.
-        Some("perf" | "perf-script") => {
-            return !payload.is_empty() && !is_raw_perf(payload);
-        }
-        _ => {}
+    // a raw capture and an empty file have errors of their own.
+    if matches!(extension.as_deref(), Some("perf" | "perf-script")) {
+        return !payload.is_empty() && !is_raw_perf(payload);
     }
     // XML, JSON and folded stacks that look like them start with one of
     // these.
-    if matches!(payload.first(), None | Some(b'<' | b'[' | b'{'))
-        || (has_controls(head) && pprof::looks_like(head))
-    {
+    if matches!(payload.first(), None | Some(b'<' | b'[' | b'{')) {
         return false;
     }
     std::str::from_utf8(payload)
@@ -350,6 +360,7 @@ mod tests {
     fn perf_is_told_by_its_start_as_by_the_whole() {
         let sample = b"app 1 1.0: cpu:\n 1 main (app)\n";
         let report = b"Call graph:\n    1 Thread_1\n";
+        let profile = [0x0a, 4, 8, 1, 16, 2, 0x32, 0, 0x32, 1, b'a', 0x32, 1, b'b'];
         for name in [
             "",
             "a.perf",
@@ -360,6 +371,7 @@ mod tests {
         ] {
             for content in [
                 &sample[..],
+                &profile[..],
                 b"# comment\n\napp 1 1.0: cpu:\n",
                 b" \n[worker] 1 1.0: cpu:\n",
                 b"<app> 1 1.0: cpu:\n",
@@ -376,8 +388,13 @@ mod tests {
             ] {
                 let whole = matches!(detect(name, content), Ok(Format::PerfScript));
                 let text = String::from_utf8_lossy(content);
-                assert_eq!(starts_perf(name, content), whole, "{name}: {text}");
+                assert_eq!(starts_perf(name, content, true), whole, "{name}: {text}");
             }
         }
+        assert!(!starts_perf(
+            "profile.perf",
+            &profile[..profile.len() - 1],
+            false
+        ));
     }
 }
