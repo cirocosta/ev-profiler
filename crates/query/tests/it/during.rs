@@ -1178,14 +1178,12 @@ fn placed_labels_borrow_the_span_recording_until_rows_are_owned() {
         );
         // Repeated occurrences share the interned text even after clock clipping.
         let model_label = source.track(track).spans()[0].label.unwrap();
-        assert_eq!(
-            placed[0].label.unwrap().as_ptr(),
-            source.label(model_label).as_ptr()
-        );
-        assert_eq!(
-            placed[3].label.unwrap().as_ptr(),
-            source.label(model_label).as_ptr()
-        );
+        for index in [0, 3] {
+            assert_eq!(
+                placed[index].label.unwrap().as_ptr(),
+                source.label(model_label).as_ptr()
+            );
+        }
         let limited = span_rows(&picked, RowLimit::new(1));
         assert_eq!((limited.rows.len(), limited.total), (1, 5));
         let filtered = pick(
