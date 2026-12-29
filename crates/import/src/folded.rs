@@ -1,10 +1,14 @@
 //! Folded stacks: one call path and a weight per line. The frames of a
 //! path run root first, with a `;` between them.
 
-use crate::demangle::demangle;
+use crate::demangle::{candidate, demangle};
 use crate::error::{AtLine, Flaw};
 use crate::text::{count, lines};
-use evp_model::{Builder, Kind, Limits, PathId, Profile, SymbolRef, TrackSpec, Unit};
+use evp_model::{
+    BuildError, Builder, Kind, Limits, PathId, Profile, SymbolId, SymbolRef, TrackSpec, Unit,
+};
+use std::borrow::Cow;
+use std::collections::HashMap;
 
 pub(crate) const FORMAT: &str = "folded";
 
@@ -29,6 +33,49 @@ pub(crate) fn starts_with_a_stack(text: &str) -> bool {
     stack.len() < line.len() && stack.ends_with(char::is_whitespace) && stack.contains(';')
 }
 
+/// Reuse successful demangles by raw spelling, not by caller.
+/// The keys borrow the import text and never escape this reader.
+#[derive(Default)]
+struct Names<'a> {
+    ids: HashMap<&'a str, SymbolId>,
+    misses: usize,
+    pause: usize,
+}
+
+impl<'a> Names<'a> {
+    const MAX_CACHED: usize = 4096;
+    const PAUSE: usize = Self::MAX_CACHED * 4;
+
+    fn intern(&mut self, builder: &mut Builder, raw: &'a str) -> Result<SymbolId, BuildError> {
+        if !candidate(raw) {
+            return builder.symbol(SymbolRef::new(raw));
+        }
+        if self.pause != 0 {
+            self.pause -= 1;
+            return builder.symbol(SymbolRef::new(&demangle(raw)));
+        }
+        if let Some(&id) = self.ids.get(raw) {
+            self.misses = 0;
+            return Ok(id);
+        }
+        let decoded = demangle(raw);
+        let id = builder.symbol(SymbolRef::new(&decoded))?;
+        if matches!(decoded, Cow::Owned(_)) {
+            self.misses += 1;
+            // Stop probing a full cache that has stopped finding names.
+            // Retry after a bounded pause: a recording can change phases.
+            if self.ids.len() == Self::MAX_CACHED && self.misses >= Self::MAX_CACHED {
+                self.ids.clear();
+                self.misses = 0;
+                self.pause = Self::PAUSE;
+            } else if self.ids.len() < Self::MAX_CACHED {
+                self.ids.insert(raw, id);
+            }
+        }
+        Ok(id)
+    }
+}
+
 pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     let mut builder = Builder::with_limits(FORMAT, limits);
     // the format does not say what the weight measures.
@@ -37,6 +84,7 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     // that follow one another share their outer frames, more so in a
     // sorted file, and a shared frame needs no lookup.
     let mut last: Vec<(&str, PathId)> = Vec::new();
+    let mut names = Names::default();
     for (line_number, line) in lines(text) {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -62,9 +110,7 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
                 Some(&(same, known)) if same == frame => path = known,
                 _ => {
                     last.truncate(depth);
-                    let symbol = builder
-                        .symbol(SymbolRef::new(&demangle(frame)))
-                        .at(line_number)?;
+                    let symbol = names.intern(&mut builder, frame).at(line_number)?;
                     path = builder.push(path, symbol).at(line_number)?;
                     last.push((frame, path));
                 }
@@ -75,4 +121,92 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
         builder.add(track, weight, path).at(line_number)?;
     }
     Ok(builder.finish()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fmt::Write as _;
+
+    fn legacy(index: usize) -> String {
+        format!("_ZN7f{index:06}17h0123456789abcdefE")
+    }
+
+    #[test]
+    fn cache_is_bounded_and_recovers_after_unique_names() {
+        let raw: Vec<_> = (0..Names::MAX_CACHED + Names::PAUSE + 2)
+            .map(legacy)
+            .collect();
+        let mut builder = Builder::new(FORMAT);
+        let mut names = Names::default();
+        for literal in ["main", "R", "_ZN", "_RNv", "foo::bar", "函数"] {
+            names.intern(&mut builder, literal).unwrap();
+        }
+        assert!(names.ids.is_empty());
+        for name in &raw[..=Names::MAX_CACHED] {
+            assert!(matches!(demangle(name), Cow::Owned(_)));
+            names.intern(&mut builder, name).unwrap();
+            assert!(names.ids.len() <= Names::MAX_CACHED);
+        }
+        assert!(names.ids.is_empty());
+        assert_eq!(names.pause, Names::PAUSE);
+        for name in &raw[Names::MAX_CACHED + 1..][..Names::PAUSE] {
+            names.intern(&mut builder, name).unwrap();
+            assert!(names.ids.is_empty());
+        }
+        assert_eq!(names.pause, 0);
+        let late = raw.last().unwrap();
+        let id = names.intern(&mut builder, late).unwrap();
+        assert_eq!(names.ids.get(late.as_str()), Some(&id));
+        assert_eq!(names.intern(&mut builder, late).unwrap(), id);
+        assert_eq!(names.misses, 0);
+        // A previously useful cache can stop being useful in another phase.
+        for name in &raw[..Names::MAX_CACHED] {
+            names.intern(&mut builder, name).unwrap();
+            assert!(names.ids.len() <= Names::MAX_CACHED);
+        }
+        assert!(names.ids.is_empty());
+        assert_eq!(names.pause, Names::PAUSE);
+    }
+
+    #[test]
+    fn every_cached_symbol_still_extends_its_current_parent() {
+        let mut text = String::new();
+        let mut oracle = Builder::new(FORMAT);
+        let track = oracle
+            .track(TrackSpec::new("All stacks", Kind::Aggregate, Unit::Count))
+            .unwrap();
+        let raw = (0..Names::MAX_CACHED + 5).map(legacy).collect::<Vec<_>>();
+        // The alias spellings intern the same symbol but every parent path
+        // is distinct; include malformed and non-Rust-looking names.
+        let aliases = [
+            "_ZN3foo3bar17h0123456789abcdefE",
+            "_ZN3foo3bar17hfedcba9876543210E",
+            "_RNvCs1234_3foo3bar",
+            "foo::bar",
+            "_ZN",
+            "R",
+            "函数",
+        ];
+        for (index, name) in raw.iter().enumerate() {
+            let frames = [
+                if index % 2 == 0 { "a" } else { "b" },
+                name.as_str(),
+                aliases[index % aliases.len()],
+            ];
+            let weight = u64::try_from(index % 5 + 1).unwrap();
+            writeln!(text, "{} {weight}", frames.join(";")).unwrap();
+            let mut path = PathId::ROOT;
+            for frame in frames {
+                let symbol = oracle.symbol(SymbolRef::new(&demangle(frame))).unwrap();
+                path = oracle.push(path, symbol).unwrap();
+            }
+            oracle.add(track, weight, path).unwrap();
+        }
+        let expected = oracle.finish().unwrap();
+        let actual = read(&text, Limits::default()).unwrap();
+        // Both models include all symbols, path nodes, sample order/weights,
+        // and aggregate track metadata. The oracle avoids all reuse.
+        assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
+    }
 }
