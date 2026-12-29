@@ -7,16 +7,18 @@ mod text;
 
 use args::{Args, Command, Parsed, RecordTarget, UsageError};
 use evp_analysis::{Costs, Sort};
-use evp_import::{Format, MAX_BYTES, Options};
+use evp_import::{Format, Options};
 use evp_model::Profile;
 use evp_query as query;
 use evp_query::{
     AskedRange, CallerRows, Cut, Diff, Functions, Pick, Recording, RowLimit, SCHEMA,
     SelectionSummary, Side, SpanNames, SpanRows, SpanSource, Stacks, Tracks, Tree,
 };
+#[cfg(unix)]
+use evp_record::record::Export;
 use evp_record::xctrace::{self, Signposts};
 use serde::Serialize;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -80,14 +82,7 @@ fn load(path: &Path, format: Option<Format>, run: Option<u32>) -> Result<Profile
     };
     let export = if path.is_dir() { export_of(path) } else { None };
     if path.as_os_str() == "-" {
-        let mut bytes = Vec::new();
-        // one byte past the limit, so that too much is seen as too much.
-        io::stdin()
-            .lock()
-            .take(MAX_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|error| at(path, error))?;
-        evp_import::decode("", &bytes, &options)
+        evp_import::read_from("", io::stdin().lock(), &options)
     } else if path.is_dir() && export.is_none() {
         if let Some(why) = unexported(path) {
             return Err(at(path, why));
@@ -668,8 +663,8 @@ const RECORDER: (Format, &str, &str) = (
 /// directory is not this recording's to speak of.
 #[cfg(unix)]
 fn failed(dir: &Path, error: &evp_record::record::RecordError) -> Failure {
-    use evp_record::record::RecordError::{Bundle, Empty, Script};
-    if matches!(error, Script(_) | Bundle(_) | Empty) {
+    use evp_record::record::RecordError::{Bundle, Empty, Export, Script};
+    if matches!(error, Script(_) | Export(_) | Bundle(_) | Empty) {
         lost(dir, error)
     } else {
         at(dir, error)
@@ -705,13 +700,26 @@ fn record_import_failure(
 fn record_samples(
     dir: &Path,
     format: Format,
-    export: &[u8],
+    export: &Export,
     template: Option<&std::ffi::OsStr>,
     instrument: Option<&std::ffi::OsStr>,
 ) -> Result<usize, Failure> {
+    use evp_import::MAX_BYTES;
+
     let custom_recording = template.is_some() || instrument.is_some();
-    let profile = evp_import::decode_as(format, export, evp_import::Limits::default())
-        .map_err(|error| record_import_failure(dir, &error, custom_recording))?;
+    // with the bounds of a later command, which reads it as a file.
+    let options = Options {
+        format: Some(format),
+        ..Options::default()
+    };
+    let profile = match export {
+        Export::Bytes(bytes) if bytes.len() as u64 > MAX_BYTES => {
+            Err(evp_import::ImportError::TooLarge { limit: MAX_BYTES })
+        }
+        Export::Bytes(bytes) => evp_import::decode_as(format, bytes, options.limits),
+        Export::File(path) => evp_import::open(path, &options),
+    }
+    .map_err(|error| record_import_failure(dir, &error, custom_recording))?;
     let samples = profile
         .tracks()
         .iter()
@@ -734,6 +742,21 @@ fn record_samples(
         ));
     }
     Ok(samples)
+}
+
+/// Keeps an export that was read as the new file `to`.
+#[cfg(unix)]
+fn keep(export: &Export, to: &Path) -> io::Result<()> {
+    let bytes = match export {
+        Export::Bytes(bytes) => bytes,
+        // it is on the disk already, under another name.
+        Export::File(path) => return std::fs::rename(path, to),
+    };
+    let mut file = std::fs::File::create_new(to)?;
+    file.write_all(bytes)
+        .and_then(|()| file.sync_all())
+        // half an export would be read as a shorter recording.
+        .inspect_err(|_| drop(std::fs::remove_file(to)))
 }
 
 /// Record a program into the new directory `dir` and say on standard
@@ -778,27 +801,19 @@ fn record(
     for warning in &recorded.warnings {
         eprintln!("ev-profiler: warning: {}", text::sanitize(warning));
     }
-    // what is kept as the export is what a later command reads, with
-    // the bound of any file.
-    if recorded.export.len() as u64 > MAX_BYTES {
-        let limit = MAX_BYTES;
-        return Err(lost(dir, &evp_import::ImportError::TooLarge { limit }));
-    }
     // an export that does not read, or that holds nothing, is not kept
     // as one: the capture is what there is.
-    let samples = record_samples(dir, format, &recorded.export, template, instrument)?;
-    let export = dir.join(export);
-    let mut file = std::fs::File::create_new(&export)
-        .map_err(|error| lost(dir, &format!("cannot write the export ({error})")))?;
-    if let Err(error) = file
-        .write_all(&recorded.export)
-        .and_then(|()| file.sync_all())
-    {
-        // half an export would be read as a shorter recording.
-        drop(file);
-        let _ = std::fs::remove_file(&export);
-        return Err(lost(dir, &format!("cannot write the export ({error})")));
-    }
+    let samples = record_samples(dir, format, &recorded.export, template, instrument)
+        .and_then(|samples| {
+            keep(&recorded.export, &dir.join(export))
+                .map_err(|error| lost(dir, &format!("cannot write the export ({error})")))?;
+            Ok(samples)
+        })
+        .inspect_err(|_| {
+            if let Export::File(path) = &recorded.export {
+                let _ = std::fs::remove_file(path);
+            }
+        })?;
     // the recorder ends as its target does, and with a status of its
     // own when it is stopped. neither is a failure to record.
     if !recorded.status.success() {
@@ -890,6 +905,7 @@ mod recorder_tests {
     #[test]
     fn explicit_recording_cannot_count_signpost_intervals_as_cpu_samples() {
         let dir = Path::new("capture");
+        let bytes = |text: &str| Export::Bytes(text.into());
         let table = |schema, rows: &str| {
             format!(
                 "<trace-query-result><node xpath=\"//trace-toc[1]/run[1]/data[1]/table[1]\"><schema name=\"{schema}\"><col><mnemonic>time</mnemonic><name>Sample Time</name></col></schema>{rows}</node></trace-query-result>"
@@ -905,24 +921,25 @@ mod recorder_tests {
             &format!("{}{}", post(100, "Begin"), post(200, "End")),
         );
         let empty = format!("{}{events}", table("time-profile", ""));
-        let existing = record_samples(dir, Format::Instruments, empty.as_bytes(), None, None)
+        let existing = record_samples(dir, Format::Instruments, &bytes(&empty), None, None)
             .unwrap_or_else(|f| panic!("{}", f.0));
         assert!(existing > 0); // proves old default accepts derived interval samples
         let template = Some(std::ffi::OsStr::new("Blank"));
         let instrument = Some(std::ffi::OsStr::new("Time Profiler"));
         let explicit = [(template, None), (None, instrument), (template, instrument)];
         for (template, instrument) in explicit {
-            for bad in [b"<broken>".as_slice(), empty.as_bytes()] {
-                let custom = record_samples(dir, Format::Instruments, bad, template, instrument)
-                    .unwrap_err()
-                    .0;
+            for bad in ["<broken>", &empty] {
+                let custom =
+                    record_samples(dir, Format::Instruments, &bytes(bad), template, instrument)
+                        .unwrap_err()
+                        .0;
                 assert!(custom.contains(
                     "selected template and instrument configuration must contain a readable Time Profiler table with CPU samples"
                 ));
                 assert!(custom.contains("The capture stays in"));
             }
         }
-        let default = record_samples(dir, Format::Instruments, b"<broken>", None, None)
+        let default = record_samples(dir, Format::Instruments, &bytes("<broken>"), None, None)
             .unwrap_err()
             .0;
         assert!(!default.contains("selected template"));
@@ -936,7 +953,7 @@ mod recorder_tests {
                 record_samples(
                     dir,
                     Format::Instruments,
-                    complete.as_bytes(),
+                    &bytes(&complete),
                     template,
                     instrument
                 )

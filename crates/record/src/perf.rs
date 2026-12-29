@@ -5,14 +5,20 @@
 //! the caller's streams for as long as its target does, or until the
 //! time limit of the request.
 
-use crate::record::{self, RecordError, Recorded, Request, Target};
+use crate::record::{self, Export, RecordError, Recorded, Request, Target};
 use crate::run::{Bounds, last_lines, run};
-use std::path::PathBuf;
+use std::fs::{File, remove_file};
+use std::io::{self, BufRead, BufReader};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 /// the capture as `perf record` writes it.
 pub const RAW: &str = crate::PERF_RAW;
+
+/// the export until it was read. It is not the name of an export: one
+/// that was cut short would be read as a shorter recording.
+const PARTIAL: &str = "samples.perf.partial";
 
 /// the tool, and what one export may take.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,7 +42,7 @@ impl Perf {
     /// the bounds of the export unless the caller changes them.
     pub const BOUNDS: Bounds = Bounds {
         timeout: Duration::from_secs(120),
-        max_bytes: 256 * 1024 * 1024,
+        max_bytes: 4 * 1024 * 1024 * 1024,
     };
 
     /// Record the target of `request` into a new directory and export
@@ -79,7 +85,7 @@ impl Perf {
             // sample. one that holds nothing is not a capture, and
             // would keep the directory from being given again.
             if raw.metadata().is_ok_and(|file| file.is_file()) {
-                let _ = std::fs::remove_file(&raw);
+                let _ = remove_file(&raw);
             }
             record::abandon(&dir);
             return Err(RecordError::NoCapture {
@@ -94,23 +100,44 @@ impl Perf {
             .args(["script", "--ns", "--no-inline", "--no-demangle", "-F"])
             .args(["comm,pid,tid,cpu,time,event,ip,sym,dso", "-i"])
             .arg(&raw);
-        let output = run(&mut script, self.bounds, true).map_err(RecordError::Script)?;
-        let blank = |line: &[u8]| {
-            let line = line.trim_ascii_start();
-            line.is_empty() || line.starts_with(b"#")
-        };
-        if output.stdout.split(|&byte| byte == b'\n').all(blank) {
-            return Err(RecordError::Empty);
-        }
-        let warnings = match output.stderr {
-            Some(said) => last_lines(&said, 5),
-            None => vec!["what perf script said beside its output was not read".to_owned()],
-        };
+        let partial = dir.join(PARTIAL);
+        let warnings = self
+            .export(&mut script, &partial)
+            .inspect_err(|_| drop(remove_file(&partial)))?;
         Ok(Recorded {
             raw,
             status,
-            export: output.stdout,
+            export: Export::File(partial),
             warnings,
         })
     }
+
+    /// Runs `script` with its output in the new file `partial`, and
+    /// gives its warnings.
+    fn export(&self, script: &mut Command, partial: &Path) -> Result<Vec<String>, RecordError> {
+        let file = File::create_new(partial).map_err(RecordError::Export)?;
+        let output = run(script, self.bounds, true, file).map_err(RecordError::Script)?;
+        output.stdout.sync_all().map_err(RecordError::Export)?;
+        if !holds_a_line(partial).map_err(RecordError::Export)? {
+            return Err(RecordError::Empty);
+        }
+        Ok(match output.stderr {
+            Some(said) => last_lines(&said, 5),
+            None => vec!["what perf script said beside its output was not read".to_owned()],
+        })
+    }
+}
+
+/// Whether a line of the file is neither blank nor a comment.
+fn holds_a_line(path: &Path) -> io::Result<bool> {
+    let mut lines = BufReader::new(File::open(path)?);
+    let mut line = Vec::new();
+    while lines.read_until(b'\n', &mut line)? > 0 {
+        let text = line.trim_ascii_start();
+        if !text.is_empty() && !text.starts_with(b"#") {
+            return Ok(true);
+        }
+        line.clear();
+    }
+    Ok(false)
 }

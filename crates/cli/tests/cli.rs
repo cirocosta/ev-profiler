@@ -1612,6 +1612,7 @@ case "$*" in
 esac
 [ "$MODE" = damaged ] && { echo 'the document is damaged' >&2; exit 3; }
 [ "$MODE" = empty ] && { echo '<trace-query-result></trace-query-result>'; exit 0; }
+[ "$MODE" = unreadable ] && { echo '<broken>'; exit 0; }
 gunzip -c "$FIXTURES/instruments/workload.time-profile.xml.gz"
 "#,
     );
@@ -1640,6 +1641,7 @@ if [ "$1" = record ]; then
 fi
 [ "$MODE" = damaged ] && { echo 'the document is damaged' >&2; exit 3; }
 [ "$MODE" = empty ] && exit 0
+[ "$MODE" = unreadable ] && { echo 'one 1/2 1.0: cpu-clock:u: not a frame'; exit 0; }
 printf 'one 1/2 [000] 1.0: cpu-clock:u:\n  1 a (/bin/app)\n\ntwo 1/3 [001] 2.0: cpu-clock:u:\n  2 b (/bin/app)\n'
 "#,
     );
@@ -1745,6 +1747,7 @@ fn record_told_to_stop_by_a_signal_of_its_own_stops_the_recorder_and_exports() {
         );
         let dir = stage.dir.join("out");
         assert!(dir.join(raw).exists() && dir.join(export).is_file());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
         // whatever the signal was, the recorder is interrupted, once.
         assert_eq!(
             std::fs::read_to_string(stage.dir.join("signals")).unwrap(),
@@ -1833,6 +1836,15 @@ fn record_keeps_the_capture_and_the_export_and_says_what_it_recorded() {
         )) && !err.contains("capture"),
         "{err}"
     );
+}
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn record_leaves_only_what_was_captured_when_it_fails() {
+    let stage = Recorder::new("recorder-fails");
+    let (raw, _) = Recorder::FILES;
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+    let launch = ["--", "/bin/sh", "-c", "exit 3"];
 
     // nothing was captured: nothing stays, and the command can be
     // given again.
@@ -1855,8 +1867,9 @@ fn record_keeps_the_capture_and_the_export_and_says_what_it_recorded() {
     // an export that would read as a recording.
     for (mode, reason) in [
         ("damaged", "the document is damaged"),
-        // each recorder has its own words for an export without samples.
+        // each recorder has its own words for these.
         ("empty", ""),
+        ("unreadable", ""),
     ] {
         let ran = stage.record(mode, mode, &launch);
         let err = text(ran.stderr);
@@ -1867,7 +1880,8 @@ fn record_keeps_the_capture_and_the_export_and_says_what_it_recorded() {
                 && err.ends_with(&format!(". The capture stays in {mode}/{raw}\n")),
             "{err}"
         );
-        assert!(dir.join(raw).exists() && !dir.join(export).exists());
+        assert!(dir.join(raw).exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "{mode}");
         // such a directory is not read as a bundle of its own, and
         // says what there is in it.
         let path = dir.to_str().unwrap();

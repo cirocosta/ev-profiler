@@ -1,8 +1,8 @@
 //! Read a recording in any supported format into a profile.
 //!
-//! [`open`] reads a path and [`decode`] reads bytes. Both remove one
-//! layer of gzip, find the format and run its decoder. A caller that
-//! knows the format can name it in [`Options`].
+//! [`open`] reads a path, [`read_from`] a stream and [`decode`] bytes.
+//! All remove one layer of gzip, find the format and run its decoder. A
+//! caller that knows the format can name it in [`Options`].
 
 mod budget;
 mod chrome;
@@ -26,10 +26,12 @@ mod text;
 
 pub use error::{ImportError, PERF_EXPORT};
 pub use evp_model::Limits;
-pub use source::MAX_BYTES;
+pub use source::{MAX_BYTES, MAX_PERF_BYTES};
 
 use evp_model::Profile;
 use json::Json;
+use source::{BLOCK, Blocks};
+use std::io::Read;
 use std::path::Path;
 
 /// The formats that can be read.
@@ -99,6 +101,10 @@ pub struct Options {
     /// the bound on input bytes, before and after
     /// decompression.
     pub max_bytes: u64,
+    /// the bound on the text of `perf script` that is not compressed.
+    /// A long recording has much of it. [`open`] and [`read_from`] read
+    /// it in blocks, so that memory does not grow with it.
+    pub max_perf_bytes: u64,
     /// read the input as this format, whatever it looks like.
     pub format: Option<Format>,
 }
@@ -108,6 +114,7 @@ impl Default for Options {
         Self {
             limits: Limits::default(),
             max_bytes: MAX_BYTES,
+            max_perf_bytes: MAX_PERF_BYTES,
             format: None,
         }
     }
@@ -115,9 +122,75 @@ impl Default for Options {
 
 /// Read the recording at `path`.
 pub fn open(path: &Path, options: &Options) -> Result<Profile, ImportError> {
-    let bytes = source::read_path(path, options.max_bytes)?;
+    let meta = path.metadata()?;
+    let size = meta.is_file().then_some(meta.len());
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    payload(&name, &bytes, options)
+    stream(&name, std::fs::File::open(path)?, size, options)
+}
+
+/// Read a recording from a stream to its end, or to a limit. `name` is
+/// as for [`decode`].
+pub fn read_from(name: &str, input: impl Read, options: &Options) -> Result<Profile, ImportError> {
+    stream(name, input, None, options)
+}
+
+fn stream(
+    name: &str,
+    mut input: impl Read,
+    size: Option<u64>,
+    options: &Options,
+) -> Result<Profile, ImportError> {
+    let head = source::start(&mut input, size, BLOCK)?;
+    let perf = match options.format {
+        Some(format) => format == Format::PerfScript && matches!(source::is_gzip(&head), Ok(false)),
+        None => detect::starts_perf(name, detect::strip_bom(source::whole_lines(&head))),
+    };
+    let limit = if perf {
+        options.max_perf_bytes
+    } else {
+        options.max_bytes
+    };
+    if size.is_some_and(|size| size > limit) {
+        return Err(ImportError::TooLarge { limit });
+    }
+    if perf {
+        return perf_blocks(head, input, BLOCK, options);
+    }
+    let bytes = source::rest(head, input, options.max_bytes)?;
+    payload(name, &bytes, options)
+}
+
+/// The text of `perf script` that starts with `head`, a block of `size`
+/// bytes at a time.
+fn perf_blocks(
+    head: Vec<u8>,
+    input: impl Read,
+    size: usize,
+    options: &Options,
+) -> Result<Profile, ImportError> {
+    let format = Format::PerfScript.name();
+    let mut reader = perf::Reader::new(options.limits);
+    let mut mark = head.len() - detect::strip_bom(&head).len();
+    let blocks = Blocks {
+        size,
+        held: options.max_bytes,
+        limit: options.max_perf_bytes,
+    };
+    blocks.read(head, input, |block, last| {
+        // the first line is longer than the first block.
+        if block.len() < mark {
+            return Ok(0);
+        }
+        let skipped = std::mem::take(&mut mark);
+        let text = std::str::from_utf8(&block[skipped..]).map_err(|_| ImportError::NotText {
+            format: Some(format),
+        })?;
+        let used = reader
+            .block(text, last)
+            .map_err(|flaw| flaw.in_format(format))?;
+        Ok(skipped + used)
+    })?;
+    reader.finish().map_err(|flaw| flaw.in_format(format))
 }
 
 /// Read a recording that is already in memory. `name` is the file name
@@ -238,5 +311,104 @@ mod tests {
                  of gzip is read"
             );
         }
+    }
+
+    /// Every shape of a sample: with and without an image, a source line,
+    /// a frame in the header, a blank line after it and a stack at all.
+    const PERF: &str = "\u{feff}\
+# comment
+
+one 1/2 [000] 1.000000001: 10 cpu-clock:u:
+\t1 leaf (/lib/a)
+\t2 _RNvCs1234_3foo3bar (inlined)
+\t3 main (/bin/app)
+
+one 1/3 [001] 1.000000002: cpu-clock:u:
+
+swapper 0 [001] 1.000000003: cpu-clock:u:
+\t4 idle ([kernel.kallsyms])
+  file.c:7
+\t5 inlined
+  other.c:8 (inlined)
+\t6 [unknown] ([unknown])
+# comment
+one 1/2 [000] 1.000000004: cpu-clock:u: 3 main (/bin/app)
+one 1/2 [000] 1.000000005: cpu-clock:u: 3 main (/bin/app)\r
+
+
+swapper 0 [000] 1.000000006: cpu-clock:u:
+\t9 idle ([kernel.kallsyms])";
+
+    #[test]
+    fn perf_reads_the_same_in_blocks_of_any_size() {
+        let options = Options::default();
+        let read = |text: &str, size| {
+            let mut input = text.as_bytes();
+            let head = source::start(&mut input, None, size).unwrap();
+            match perf_blocks(head, input, size, &options) {
+                Ok(profile) => format!("{profile:?}"),
+                Err(error) => error.to_string(),
+            }
+        };
+        let whole = |text: &str| match decode("a.perf", text.as_bytes(), &options) {
+            Ok(profile) => format!("{profile:?}"),
+            Err(error) => error.to_string(),
+        };
+        // the whole of it, and cut after every character: an error is at
+        // the same line, and a cut that reads gives the same profile. a
+        // block has room for the byte order mark.
+        for cut in (3..PERF.len()).filter(|&cut| PERF.is_char_boundary(cut)) {
+            let text = &PERF[..=cut];
+            let expected = whole(text);
+            for size in [3, 4, 7, 40, 41, 100, 300, cut, cut + 1, cut + 2] {
+                assert_eq!(read(text, size), expected, "{cut} {size}");
+            }
+        }
+        assert!(whole(PERF).starts_with("Profile {"));
+        for size in 3..PERF.len() {
+            assert_eq!(read(PERF, size), whole(PERF), "{size}");
+        }
+    }
+
+    #[test]
+    fn only_perf_text_may_be_longer_than_what_is_held() {
+        let dir = std::env::temp_dir().join(format!("ev-profile-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let options = Options {
+            max_bytes: 64,
+            max_perf_bytes: 128,
+            ..Options::default()
+        };
+        let sample = "app 1 1.0: cpu:\n 1 main (app)\n\n";
+        for (name, text, limit) in [
+            // told by its content or by its name.
+            ("export", sample.repeat(4), None),
+            ("a.perf", sample.repeat(4), None),
+            ("export", sample.repeat(5), Some(128)),
+            ("export", "main;work 3\n".repeat(5), None),
+            ("export", "main;work 3\n".repeat(6), Some(64)),
+            // the name says what the content does not.
+            ("a.folded", sample.repeat(4), Some(64)),
+        ] {
+            let path = dir.join(name);
+            std::fs::write(&path, &text).unwrap();
+            for read in [
+                open(&path, &options),
+                read_from(name, text.as_bytes(), &options),
+            ] {
+                match (read, limit) {
+                    (Ok(_), None) => {}
+                    (Err(ImportError::TooLarge { limit }), Some(expected)) => {
+                        assert_eq!(limit, expected, "{name}");
+                    }
+                    (read, _) => panic!("{name}: {:?}", read.err()),
+                }
+            }
+        }
+        assert!(matches!(
+            open(&dir.join("missing"), &options),
+            Err(ImportError::Io(_))
+        ));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

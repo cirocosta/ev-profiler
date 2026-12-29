@@ -343,7 +343,7 @@ impl Xctrace {
         template: Option<&std::ffi::OsStr>,
         instrument: Option<&std::ffi::OsStr>,
     ) -> Result<crate::record::Recorded, crate::record::RecordError> {
-        use crate::record::{self, RecordError, Recorded, Target};
+        use crate::record::{self, Export, RecordError, Recorded, Target};
         let invalid = |value: &std::ffi::OsStr| {
             value.is_empty()
                 || value.as_encoded_bytes().starts_with(b"-")
@@ -422,7 +422,7 @@ impl Xctrace {
         Ok(Recorded {
             raw,
             status,
-            export: exported.xml,
+            export: Export::Bytes(exported.xml),
             warnings,
         })
     }

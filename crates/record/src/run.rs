@@ -6,7 +6,7 @@
 //! tool itself and not a program that finds it.
 
 use std::fmt;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -39,6 +39,8 @@ pub enum RunError {
     Start(io::Error),
     /// its output could not be read, or its exit could not be asked for.
     Read(io::Error),
+    /// what it printed could not be kept.
+    Write(io::Error),
     /// it printed more than the bound, which is given.
     TooMuch(u64),
     /// it did not finish within the bound, which is given.
@@ -56,6 +58,7 @@ impl fmt::Display for RunError {
         match self {
             Self::Start(error) => write!(f, "cannot be started ({error})"),
             Self::Read(error) => write!(f, "cannot be read ({error})"),
+            Self::Write(error) => write!(f, "output cannot be written ({error})"),
             Self::TooMuch(bytes) => write!(f, "printed more than {bytes} bytes"),
             // whole seconds read best, and a bound below a second is
             // not "0 seconds".
@@ -76,7 +79,7 @@ impl fmt::Display for RunError {
 impl std::error::Error for RunError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Start(error) | Self::Read(error) => Some(error),
+            Self::Start(error) | Self::Read(error) | Self::Write(error) => Some(error),
             Self::TooMuch(_) | Self::TooLong(_) | Self::Failed { .. } => None,
         }
     }
@@ -93,20 +96,23 @@ impl Drop for KillOnDrop {
     }
 }
 
-/// What a tool printed, up to a bound.
-struct Output {
-    bytes: Vec<u8>,
-    /// there was more than the bound.
-    truncated: bool,
-}
-
-/// Read up to `max` bytes and say whether there were more.
-fn read(mut from: impl Read, max: u64) -> io::Result<Output> {
-    let mut bytes = Vec::new();
-    from.by_ref().take(max).read_to_end(&mut bytes)?;
-    // one more byte tells the end of the output from the bound.
-    let truncated = from.read(&mut [0])? != 0;
-    Ok(Output { bytes, truncated })
+/// Copies up to `max` bytes, and refuses more.
+fn copy(mut from: impl Read, max: u64, to: &mut impl Write) -> Result<(), RunError> {
+    // what a pipe holds.
+    let mut chunk = vec![0; 64 * 1024];
+    let mut left = max;
+    loop {
+        let read = match from.read(&mut chunk) {
+            Ok(0) => return to.flush().map_err(RunError::Write),
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(RunError::Read(error)),
+        };
+        left = left
+            .checked_sub(read as u64)
+            .ok_or(RunError::TooMuch(max))?;
+        to.write_all(&chunk[..read]).map_err(RunError::Write)?;
+    }
 }
 
 /// The last lines of what a tool wrote to standard error that are not
@@ -149,23 +155,26 @@ fn tail(mut stream: impl Read) -> Vec<u8> {
 /// Run `command` with no standard input and give its standard output.
 /// The child is killed and reaped on every way out but success.
 pub fn capture(command: &mut Command, bounds: Bounds) -> Result<Vec<u8>, RunError> {
-    run(command, bounds, false).map(|output| output.stdout)
+    run(command, bounds, false, Vec::new()).map(|output| output.stdout)
 }
 
-/// Standard output and the optional tail of standard error.
+/// Where standard output went, and the optional tail of standard error.
 #[derive(Debug)]
-pub struct Captured {
-    pub stdout: Vec<u8>,
+pub(crate) struct Captured<W> {
+    pub stdout: W,
     /// absent when the diagnostic stream did not close in time or
     /// when the caller requested only standard output.
     pub stderr: Option<Vec<u8>>,
 }
 
-pub(crate) fn run(
+/// Runs `command` as [`capture`] does, with its standard output written
+/// to `to`. After an error, `to` may have a part of it.
+pub(crate) fn run<W: Write + Send + 'static>(
     command: &mut Command,
     bounds: Bounds,
     diagnostics_requested: bool,
-) -> Result<Captured, RunError> {
+    mut to: W,
+) -> Result<Captured<W>, RunError> {
     let deadline = Instant::now() + bounds.timeout;
     let child = command
         .stdin(Stdio::null())
@@ -181,7 +190,7 @@ pub(crate) fn run(
     // which killing it does.
     let (sent, output) = mpsc::channel();
     thread::spawn(move || {
-        let _ = sent.send(read(stdout, bounds.max_bytes));
+        let _ = sent.send(copy(stdout, bounds.max_bytes, &mut to).map(|()| to));
     });
     let (said, complaint) = mpsc::channel();
     thread::spawn(move || {
@@ -191,10 +200,7 @@ pub(crate) fn run(
     let Ok(output) = output.recv_timeout(left()) else {
         return Err(RunError::TooLong(bounds.timeout));
     };
-    let output = output.map_err(RunError::Read)?;
-    if output.truncated {
-        return Err(RunError::TooMuch(bounds.max_bytes));
-    }
+    let stdout = output?;
     // the output has ended. the exit follows at once, or never.
     let status = loop {
         if let Some(status) = child.0.try_wait().map_err(RunError::Read)? {
@@ -210,7 +216,7 @@ pub(crate) fn run(
     let diagnostics = || complaint.recv_timeout(COMPLAINT_WAIT.min(left())).ok();
     if status.success() {
         return Ok(Captured {
-            stdout: output.bytes,
+            stdout,
             stderr: if diagnostics_requested {
                 diagnostics()
             } else {
@@ -348,7 +354,7 @@ mod tests {
             timeout: LONG,
             max_bytes: 2,
         };
-        let output = run(&mut command, bounds, true).unwrap();
+        let output = run(&mut command, bounds, true, Vec::new()).unwrap();
         assert_eq!(output.stdout, b"ok");
         let tail = output.stderr.unwrap();
         assert_eq!(tail.len(), MAX_COMPLAINT);
