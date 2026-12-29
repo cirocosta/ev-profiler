@@ -147,12 +147,7 @@ fn stream(
         } else {
             // A short first block has reached EOF, including its final
             // line even if there is no trailing newline.
-            let complete = if head.len() < BLOCK {
-                &head[..]
-            } else {
-                source::whole_lines(&head)
-            };
-            detect::starts_perf(name, detect::strip_bom(complete))
+            detect::starts_perf(name, detect::strip_bom(&head), head.len() < BLOCK)
         };
     let limit = if perf {
         options.max_perf_bytes
