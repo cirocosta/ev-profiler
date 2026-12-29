@@ -38,13 +38,30 @@ pub(crate) fn starts_with_a_stack(text: &str) -> bool {
 #[derive(Default)]
 struct Names<'a> {
     ids: HashMap<&'a str, SymbolId>,
-    misses: usize,
+    probes: usize,
+    hits: usize,
     pause: usize,
 }
 
 impl<'a> Names<'a> {
     const MAX_CACHED: usize = 4096;
     const PAUSE: usize = Self::MAX_CACHED * 4;
+    const MIN_HITS: usize = Self::MAX_CACHED / 8;
+
+    fn observe(&mut self, hit: bool) {
+        self.probes += 1;
+        self.hits += usize::from(hit);
+        if self.probes == Self::MAX_CACHED {
+            // An occasional old-name hit can hide a changed workload.
+            // Pause only when a full cache had few hits over this window.
+            if self.ids.len() == Self::MAX_CACHED && self.hits < Self::MIN_HITS {
+                self.ids.clear();
+                self.pause = Self::PAUSE;
+            }
+            self.probes = 0;
+            self.hits = 0;
+        }
+    }
 
     fn intern(&mut self, builder: &mut Builder, raw: &'a str) -> Result<SymbolId, BuildError> {
         if !candidate(raw) {
@@ -55,22 +72,16 @@ impl<'a> Names<'a> {
             return builder.symbol(SymbolRef::new(&demangle(raw)));
         }
         if let Some(&id) = self.ids.get(raw) {
-            self.misses = 0;
+            self.observe(true);
             return Ok(id);
         }
         let decoded = demangle(raw);
         let id = builder.symbol(SymbolRef::new(&decoded))?;
         if matches!(decoded, Cow::Owned(_)) {
-            self.misses += 1;
-            // Stop probing a full cache that has stopped finding names.
-            // Retry after a bounded pause: a recording can change phases.
-            if self.ids.len() == Self::MAX_CACHED && self.misses >= Self::MAX_CACHED {
-                self.ids.clear();
-                self.misses = 0;
-                self.pause = Self::PAUSE;
-            } else if self.ids.len() < Self::MAX_CACHED {
+            if self.ids.len() < Self::MAX_CACHED {
                 self.ids.insert(raw, id);
             }
+            self.observe(false);
         }
         Ok(id)
     }
@@ -143,14 +154,14 @@ mod tests {
             names.intern(&mut builder, literal).unwrap();
         }
         assert!(names.ids.is_empty());
-        for name in &raw[..=Names::MAX_CACHED] {
+        for name in &raw[..Names::MAX_CACHED] {
             assert!(matches!(demangle(name), Cow::Owned(_)));
             names.intern(&mut builder, name).unwrap();
             assert!(names.ids.len() <= Names::MAX_CACHED);
         }
         assert!(names.ids.is_empty());
         assert_eq!(names.pause, Names::PAUSE);
-        for name in &raw[Names::MAX_CACHED + 1..][..Names::PAUSE] {
+        for name in &raw[Names::MAX_CACHED..][..Names::PAUSE] {
             names.intern(&mut builder, name).unwrap();
             assert!(names.ids.is_empty());
         }
@@ -159,11 +170,31 @@ mod tests {
         let id = names.intern(&mut builder, late).unwrap();
         assert_eq!(names.ids.get(late.as_str()), Some(&id));
         assert_eq!(names.intern(&mut builder, late).unwrap(), id);
-        assert_eq!(names.misses, 0);
+        assert_eq!((names.probes, names.hits), (2, 1));
         // A previously useful cache can stop being useful in another phase.
-        for name in &raw[..Names::MAX_CACHED] {
+        for name in &raw[..Names::MAX_CACHED * 2 - 2] {
             names.intern(&mut builder, name).unwrap();
             assert!(names.ids.len() <= Names::MAX_CACHED);
+        }
+        assert!(names.ids.is_empty());
+        assert_eq!(names.pause, Names::PAUSE);
+    }
+
+    #[test]
+    fn rare_old_hits_do_not_hide_a_changed_workload() {
+        let raw: Vec<_> = (0..Names::MAX_CACHED * 2).map(legacy).collect();
+        let mut builder = Builder::new(FORMAT);
+        let mut names = Names::default();
+        for name in &raw[..Names::MAX_CACHED] {
+            for _ in 0..4 {
+                names.intern(&mut builder, name).unwrap();
+            }
+        }
+        assert_eq!(names.ids.len(), Names::MAX_CACHED);
+        assert_eq!(names.pause, 0);
+        for (index, name) in raw[Names::MAX_CACHED..].iter().enumerate() {
+            let raw = if index % 16 == 0 { &raw[0] } else { name };
+            names.intern(&mut builder, raw).unwrap();
         }
         assert!(names.ids.is_empty());
         assert_eq!(names.pause, Names::PAUSE);
