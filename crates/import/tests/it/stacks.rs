@@ -772,6 +772,66 @@ task 44 0.000: cpu-clock:u: 5 c (lib)
 }
 
 #[test]
+fn perf_a_sample_without_a_stack_keeps_its_weight() {
+    // perf could not read the stack of the second sample. the first and
+    // the third share a caller, which it does not come between.
+    let text = "\
+task 1/2 1.000000001: cpu-clock:u: 
+\t1 leaf (lib)
+\t2 main (app)
+
+task 1/2 1.000000002: cpu-clock:u: 
+
+task 1/2 1.000000003: cpu-clock:u: 
+\t3 other (lib)
+\t2 main (app)
+
+task 1/3 1.000000004: cpu-clock:u: 
+
+";
+    let p = read("capture", text).unwrap();
+    let [first, second] = p.tracks() else {
+        panic!()
+    };
+    assert_eq!(
+        rows(&p, first),
+        [
+            (0, vec!["main", "leaf"], 1),
+            (1, vec!["[no stack]"], 1),
+            (2, vec!["main", "other"], 1),
+        ]
+    );
+    assert_eq!(rows(&p, second), [(3, vec!["[no stack]"], 1)]);
+    assert_eq!(
+        p.notes(),
+        ["Samples without a stack appear as [no stack] (2)."]
+    );
+    // the name is one function, and it is in no module.
+    let none: Vec<_> = p
+        .symbols()
+        .iter()
+        .filter(|symbol| &*symbol.name == "[no stack]")
+        .map(|symbol| &*symbol.module)
+        .collect();
+    assert_eq!(none, [""]);
+
+    // an export without `ip,sym` has no stack at all: the cause is said.
+    let bare = "task 1 1.0: cycles:\n\ntask 1 2.0: cycles:\n\n";
+    let message = flaw(forced(Format::PerfScript, bare));
+    assert!(message.contains("on line 1. Export with"), "{message}");
+    // perf ends a sample with a blank line. without one the export was
+    // cut, or holds what is not a call chain.
+    for cut in [
+        "task 1 1.0: cycles:\n1 a (lib)\n\ntask 1 2.0: cycles:",
+        "task 1 1.0: cycles:\n1 a (lib)\n\ntask 1 2.0: cycles:\ntask 1 3.0: cycles:\n1 a (lib)\n",
+        "task 1 1.0: cycles:\n1 a (lib)\n\ntask 1 2.0: cycles:\n# comment\n",
+    ] {
+        let message = flaw(forced(Format::PerfScript, cut));
+        assert!(message.contains("on line 4. Export with"), "{message}");
+    }
+}
+
+#[test]
 fn perf_structural_failures_name_the_line_and_the_export() {
     for (text, line) in [
         ("task 1 cycles:\n1 a (lib)", 1),
