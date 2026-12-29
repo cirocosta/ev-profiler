@@ -744,19 +744,19 @@ fn record_samples(
     Ok(samples)
 }
 
-/// Keeps an export that was read as the new file `to`.
+/// Keeps an export that was read as the new file `to`. A file that is
+/// there already stays as it is.
 #[cfg(unix)]
 fn keep(export: &Export, to: &Path) -> io::Result<()> {
-    let bytes = match export {
-        Export::Bytes(bytes) => bytes,
-        // it is on the disk already, under another name.
-        Export::File(path) => return std::fs::rename(path, to),
-    };
     let mut file = std::fs::File::create_new(to)?;
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
-        // half an export would be read as a shorter recording.
-        .inspect_err(|_| drop(std::fs::remove_file(to)))
+    match export {
+        Export::Bytes(bytes) => file.write_all(bytes).and_then(|()| file.sync_all()),
+        // it is on the disk already. a rename replaces what has the name,
+        // and that is the empty file that was just made.
+        Export::File(path) => std::fs::rename(path, to),
+    }
+    // half an export would be read as a shorter recording.
+    .inspect_err(|_| drop(std::fs::remove_file(to)))
 }
 
 /// Record a program into the new directory `dir` and say on standard
@@ -901,6 +901,34 @@ fn main() -> ExitCode {
 #[cfg(all(test, unix))]
 mod recorder_tests {
     use super::*;
+
+    #[test]
+    fn an_export_is_kept_under_a_name_that_nothing_has() {
+        let dir = std::env::temp_dir().join(format!("ev-keep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (partial, to) = (dir.join("partial"), dir.join("samples"));
+        for export in [
+            Export::Bytes(b"text".to_vec()),
+            Export::File(partial.clone()),
+        ] {
+            std::fs::write(&partial, "text").unwrap();
+            keep(&export, &to).unwrap();
+            assert_eq!(std::fs::read(&to).unwrap(), b"text");
+            // what has the name stays, and so does the export.
+            std::fs::write(&partial, "text").unwrap();
+            std::fs::write(&to, "another").unwrap();
+            let error = keep(&export, &to).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(std::fs::read(&to).unwrap(), b"another");
+            assert_eq!(std::fs::read(&partial).unwrap(), b"text");
+            std::fs::remove_file(&to).unwrap();
+        }
+        // an export that is gone leaves no empty one.
+        std::fs::remove_file(&partial).unwrap();
+        assert!(keep(&Export::File(partial), &to).is_err());
+        assert!(!to.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn explicit_recording_cannot_count_signpost_intervals_as_cpu_samples() {

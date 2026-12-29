@@ -480,6 +480,25 @@ fi
     );
 }
 
+#[test]
+fn a_file_with_the_name_of_the_partial_export_is_left_alone() {
+    let stage = Stage::new("perf-partial");
+    let out = stage.out();
+    // the program that is recorded can write where it likes.
+    let given = args(&["-c", "echo mine > out/samples.perf.partial"]);
+    let script = format!("cd \"$stage\"\n{PERF}");
+    let error = stage
+        .perf(&script)
+        .record(&launch(&out, "/bin/sh", &given))
+        .unwrap_err();
+    assert!(matches!(error, RecordError::Export(_)), "{error}");
+    assert_eq!(
+        fs::read(out.join("samples.perf.partial")).unwrap(),
+        b"mine\n"
+    );
+    assert_eq!(fs::read(out.join("perf.data")).unwrap(), b"raw");
+}
+
 /// `xctrace record` that makes a bundle and ends as `$status` says,
 /// and `xctrace export` that has a time profile and no signposts.
 const XCTRACE: &str = r#"
