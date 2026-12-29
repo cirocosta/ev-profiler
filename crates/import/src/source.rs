@@ -115,7 +115,15 @@ impl Blocks {
             }
             // what is left is read again with what follows. where that is
             // much, much more follows, so that no byte is read often.
-            let count = left.max(self.size);
+            // Read at most one byte beyond the retained-block limit to
+            // distinguish EOF from more input, even on the final block.
+            let count = if left == 0 {
+                self.size
+            } else {
+                let room = self.held.saturating_sub(left as u64).saturating_add(1);
+                left.max(self.size)
+                    .min(usize::try_from(room).unwrap_or(usize::MAX))
+            };
             block.reserve_exact(count);
             goes_on = more(&mut block, &mut input, count)?;
             total += (block.len() - left) as u64;
@@ -393,6 +401,21 @@ mod tests {
         // a line without an end is not looked for in all of the input.
         assert!(matches!(
             read(&[b'x'; 1000], 100, 10_000),
+            Err(ImportError::TooLarge { limit: 100 })
+        ));
+    }
+    #[test]
+    fn review_incomplete_line_is_bounded_at_eof() {
+        let text = [b'x'; 110];
+        let mut input = &text[..];
+        let head = start(&mut input, None, 4).unwrap();
+        let blocks = Blocks {
+            size: 4,
+            held: 100,
+            limit: 1000,
+        };
+        assert!(matches!(
+            blocks.read(head, input, |block, _| Ok(block.len())),
             Err(ImportError::TooLarge { limit: 100 })
         ));
     }
