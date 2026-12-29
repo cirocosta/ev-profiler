@@ -1123,3 +1123,110 @@ fn coverage_summary_retains_unfiltered_totals_across_split_intervals_and_gaps() 
         (9, 2, 5)
     );
 }
+
+#[test]
+fn placed_labels_borrow_the_span_recording_until_rows_are_owned() {
+    let rows = {
+        let p = frames();
+        let mut builder = Builder::new("external labels");
+        let frame = builder.symbol(SymbolRef::new("frame")).unwrap();
+        let track = builder
+            .track(TrackSpec::new("ui", Kind::Intervals, Unit::Time).thread(Some(7), Some(70)))
+            .unwrap();
+        let repeated = "é frame";
+        for (range, label) in [
+            (0..10, Some(repeated)),
+            (10..30, Some(repeated)),
+            (40..50, Some("")),
+            (60..70, None),
+            (80..90, Some(repeated)),
+            (100..110, Some("another")),
+        ] {
+            builder.span(track, range, frame, label).unwrap();
+        }
+        let source = builder.finish().unwrap();
+        let asked = || Pick {
+            spans: Some(SpanSource {
+                profile: &source,
+                path: "external",
+                anchor: Anchor {
+                    there_ns: 20,
+                    here_ns: 0,
+                },
+            }),
+            ..during("frame", Tracks::Default, Choice::default())
+        };
+        let picked = pick(&p, &asked()).unwrap();
+        let narrowed = picked.during.as_ref().unwrap();
+        assert_eq!(
+            (narrowed.found, narrowed.chosen, narrowed.outside),
+            (6, 6, 1)
+        );
+        let placed = &narrowed.on_clock;
+        assert_eq!(
+            placed
+                .iter()
+                .map(|row| (row.number, row.range.clone(), row.label))
+                .collect::<Vec<_>>(),
+            [
+                (2, 0..10, Some(repeated)),
+                (3, 20..30, Some("")),
+                (4, 40..50, None),
+                (5, 60..70, Some(repeated)),
+                (6, 80..90, Some("another"))
+            ]
+        );
+        // Repeated occurrences share the interned text even after clock clipping.
+        let model_label = source.track(track).spans()[0].label.unwrap();
+        assert_eq!(
+            placed[0].label.unwrap().as_ptr(),
+            source.label(model_label).as_ptr()
+        );
+        assert_eq!(
+            placed[3].label.unwrap().as_ptr(),
+            source.label(model_label).as_ptr()
+        );
+        let limited = span_rows(&picked, RowLimit::new(1));
+        assert_eq!((limited.rows.len(), limited.total), (1, 5));
+        let filtered = pick(
+            &p,
+            &Pick {
+                choice: Choice {
+                    label: Some(repeated.into()),
+                    ..Choice::default()
+                },
+                ..asked()
+            },
+        )
+        .unwrap();
+        let filtered = span_rows(&filtered, RowLimit::NONE);
+        assert_eq!(
+            filtered
+                .rows
+                .iter()
+                .map(|row| row.number)
+                .collect::<Vec<_>>(),
+            [2, 5]
+        );
+        // Emitted rows remain independent of both profiles and the pick.
+        span_rows(&picked, RowLimit::NONE)
+    };
+    assert_eq!(rows.total, 5);
+    assert_eq!(
+        rows.rows
+            .iter()
+            .map(|row| row.label.as_deref())
+            .collect::<Vec<_>>(),
+        [
+            Some("é frame"),
+            Some(""),
+            None,
+            Some("é frame"),
+            Some("another")
+        ]
+    );
+    assert_eq!(
+        serde_json::to_value(rows).unwrap()["rows"][0]["label"],
+        "é frame"
+    );
+}

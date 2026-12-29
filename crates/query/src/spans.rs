@@ -101,7 +101,7 @@ pub fn span_rows(picked: &Picked<'_>, limit: RowLimit) -> SpanRows {
                 number: occurrence.number,
                 track: occurrence.track,
                 range_ns: [range.start, range.end],
-                label: occurrence.label.clone(),
+                label: occurrence.label.map(Into::into),
                 samples: held.samples,
                 weight: held.weight,
             }
