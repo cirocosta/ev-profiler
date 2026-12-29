@@ -497,108 +497,180 @@ impl Stackless {
     }
 }
 
-pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
-    let mut builder = Builder::with_limits(FORMAT, limits);
-    // a track is one command, id, idle CPU and event, compared as
-    // written: `52` and `51/52` are two tracks.
-    let mut tracks = HashMap::<(&str, &str, Option<u64>, &str), TrackId>::new();
-    let mut frames = Vec::new();
-    let mut seen = Seen::new();
-    let mut rust = RustSymbols::default();
-    let mut site_cache = SiteCache::new();
-    // like folded stacks, reuse a common caller prefix. store the raw
-    // frames so even Rust formatting is skipped on a hit. a changed
-    // caller invalidates its whole suffix, including inherited images.
-    let mut chain = Vec::new();
-    let mut periods = false;
-    let mut stackless = Stackless::default();
-    let mut samples = 0u64;
-    let mut sources = false;
-    let mut rows = lines(text).peekable();
-    while let Some((line_number, line)) = rows.next() {
-        let line = line.trim();
-        // blank lines and comments are passed over between samples.
-        // inside a sample they end its call chain.
-        if line.is_empty() || line.starts_with('#') {
-            continue;
+/// One command, id, idle CPU and event, compared as written: `52` and
+/// `51/52` are two tracks.
+type TrackKey<S> = (S, S, Option<u64>, S);
+
+/// Reads an export in blocks, so that a long one is never held whole.
+/// What is kept between two blocks is the profile that is being built
+/// and the name of every track. The caches borrow from the text and are
+/// filled again in every block.
+pub(crate) struct Reader {
+    builder: Builder,
+    tracks: HashMap<TrackKey<String>, TrackId>,
+    /// the lines of the blocks before.
+    lines: usize,
+    samples: u64,
+    stackless: Stackless,
+    periods: bool,
+    sources: bool,
+}
+
+impl Reader {
+    pub fn new(limits: Limits) -> Self {
+        Self {
+            builder: Builder::with_limits(FORMAT, limits),
+            tracks: HashMap::new(),
+            lines: 0,
+            samples: 0,
+            stackless: Stackless::default(),
+            periods: false,
+            sources: false,
         }
-        let head = header(line).ok_or_else(|| not_an_event(line_number))?;
-        periods |= head.period;
-        sources |= call_chain(&mut rows, &head, line_number, &mut frames, &mut seen)?;
-        // perf prints the leaf first. an inlined frame belongs
-        // to the image of the frame it was inlined into, its caller.
-        let mut path = if frames.is_empty() {
-            let below = rows.peek().map(|&(_, line)| line);
-            stackless.path(&mut builder, line_number, below)?
-        } else {
-            PathId::ROOT
-        };
-        let mut image = "";
-        for (depth, &frame) in frames.iter().rev().enumerate() {
-            image = frame.image.map_or(image, module);
-            if let Some(&(previous, known)) = chain.get(depth)
-                && previous == frame
-            {
-                path = known;
+    }
+
+    /// Reads the samples in `text`, which are whole lines, and gives how
+    /// many bytes they are. Unless this is the `last` block, a sample
+    /// that `text` ends in may go on after it: it is left, and the next
+    /// block has to begin with it.
+    pub fn block(&mut self, text: &str, last: bool) -> Result<usize, Flaw> {
+        let Self {
+            builder,
+            tracks: known,
+            lines: before,
+            samples,
+            stackless,
+            periods,
+            sources,
+        } = self;
+        let mut tracks: HashMap<TrackKey<&str>, TrackId> = known
+            .iter()
+            .map(|((comm, id, idle, event), &track)| ((&**comm, &**id, *idle, &**event), track))
+            .collect();
+        let mut added = Vec::new();
+        let mut read = text.len();
+        let mut frames = Vec::new();
+        let mut seen = Seen::new();
+        let mut rust = RustSymbols::default();
+        let mut site_cache = SiteCache::new();
+        // like folded stacks, reuse a common caller prefix. store the raw
+        // frames so even Rust formatting is skipped on a hit. a changed
+        // caller invalidates its whole suffix, including inherited images.
+        let mut chain = Vec::new();
+        let first = *before;
+        let mut rows = lines(text).map(|(i, line)| (first + i, line)).peekable();
+        while let Some((line_number, raw)) = rows.next() {
+            let line = raw.trim();
+            // blank lines and comments are passed over between samples.
+            // inside a sample they end its call chain.
+            if line.is_empty() || line.starts_with('#') {
+                *before = line_number;
                 continue;
             }
-            chain.truncate(depth);
-            let (file, line) = frame.source.unwrap_or_default();
-            if !file.is_empty() {
-                builder.sampled_sites();
+            let head = header(line).ok_or_else(|| not_an_event(line_number))?;
+            let chained = call_chain(&mut rows, &head, line_number, &mut frames, &mut seen);
+            if !last && rows.peek().is_none() {
+                *before = line_number - 1;
+                read = raw.as_ptr() as usize - text.as_ptr() as usize;
+                break;
             }
-            let key = (!file.is_empty() && site_cache.enabled && !frame.uses_address())
-                .then(|| SymbolRef::new(frame.symbol).module(image).file(file, line));
-            if let Some(id) = key.as_ref().and_then(|key| site_cache.get(key)) {
-                path = builder.push_frame(path, id).at(line_number)?;
+            *sources |= chained?;
+            *periods |= head.period;
+            // perf prints the leaf first. an inlined frame belongs
+            // to the image of the frame it was inlined into, its caller.
+            let mut path = if frames.is_empty() {
+                let below = rows.peek().map(|&(_, line)| line);
+                stackless.path(builder, line_number, below)?
             } else {
-                let symbol = frame
-                    .intern(&mut builder, image, &mut rust)
-                    .at(line_number)?;
-                if file.is_empty() {
-                    path = builder.push(path, symbol).at(line_number)?;
-                } else {
-                    let id = builder.frame_id(symbol, file, line).at(line_number)?;
-                    if let Some(key) = key {
-                        site_cache.put(key, id);
-                    }
-                    path = builder.push_frame(path, id).at(line_number)?;
-                }
-            }
-            chain.push((frame, path));
-        }
-        // the idle threads share tid 0, one per CPU.
-        let idle = head.cpu.filter(|_| head.tid == 0);
-        let key = (head.comm, head.id, idle, head.event);
-        let track = if let Some(&track) = tracks.get(&key) {
-            track
-        } else {
-            let name = match idle {
-                Some(cpu) => format!("{} {} [CPU {cpu}]  {}", head.comm, head.id, head.event),
-                None => format!("{} {}  {}", head.comm, head.id, head.event),
+                PathId::ROOT
             };
-            let spec = TrackSpec::new(&name, Kind::Points, Unit::Samples)
-                .event(head.event)
-                .thread(head.pid, Some(head.tid));
-            let track = builder.track(spec).at(line_number)?;
-            tracks.insert(key, track);
-            track
-        };
-        // every sample weighs 1, whatever its period.
-        builder.point(track, head.time, 1, path).at(line_number)?;
-        samples += 1;
+            let mut image = "";
+            for (depth, &frame) in frames.iter().rev().enumerate() {
+                image = frame.image.map_or(image, module);
+                if let Some(&(previous, known)) = chain.get(depth)
+                    && previous == frame
+                {
+                    path = known;
+                    continue;
+                }
+                chain.truncate(depth);
+                let (file, line) = frame.source.unwrap_or_default();
+                if !file.is_empty() {
+                    builder.sampled_sites();
+                }
+                let key = (!file.is_empty() && site_cache.enabled && !frame.uses_address())
+                    .then(|| SymbolRef::new(frame.symbol).module(image).file(file, line));
+                if let Some(id) = key.as_ref().and_then(|key| site_cache.get(key)) {
+                    path = builder.push_frame(path, id).at(line_number)?;
+                } else {
+                    let symbol = frame.intern(builder, image, &mut rust).at(line_number)?;
+                    if file.is_empty() {
+                        path = builder.push(path, symbol).at(line_number)?;
+                    } else {
+                        let id = builder.frame_id(symbol, file, line).at(line_number)?;
+                        if let Some(key) = key {
+                            site_cache.put(key, id);
+                        }
+                        path = builder.push_frame(path, id).at(line_number)?;
+                    }
+                }
+                chain.push((frame, path));
+            }
+            // the idle threads share tid 0, one per CPU.
+            let idle = head.cpu.filter(|_| head.tid == 0);
+            let key = (head.comm, head.id, idle, head.event);
+            let track = if let Some(&track) = tracks.get(&key) {
+                track
+            } else {
+                let track = add_track(builder, &head, idle).at(line_number)?;
+                tracks.insert(key, track);
+                let (comm, id, idle, event) = key;
+                added.push(((comm.into(), id.into(), idle, event.into()), track));
+                track
+            };
+            // every sample weighs 1, whatever its period.
+            builder.point(track, head.time, 1, path).at(line_number)?;
+            *samples += 1;
+        }
+        known.extend(added);
+        Ok(read)
     }
-    if samples == 0 {
-        return Err(format!("no perf samples. Export with: {PERF_EXPORT}").into());
+
+    pub fn finish(mut self) -> Result<Profile, Flaw> {
+        if self.samples == 0 {
+            return Err(format!("no perf samples. Export with: {PERF_EXPORT}").into());
+        }
+        self.stackless.note(&mut self.builder, self.samples)?;
+        if self.sources {
+            self.builder.note("Perf source lines identify sampled instructions and call sites, not function definitions.");
+        }
+        if self.periods {
+            self.builder
+                .note("Each perf observation counts once. Event periods are ignored.");
+        }
+        Ok(self.builder.finish()?)
     }
-    stackless.note(&mut builder, samples)?;
-    if sources {
-        builder.note("Perf source lines identify sampled instructions and call sites, not function definitions.");
-    }
-    if periods {
-        builder.note("Each perf observation counts once. Event periods are ignored.");
-    }
-    Ok(builder.finish()?)
+}
+
+fn add_track(
+    builder: &mut Builder,
+    head: &Header<'_>,
+    idle: Option<u64>,
+) -> Result<TrackId, BuildError> {
+    let name = match idle {
+        Some(cpu) => format!("{} {} [CPU {cpu}]  {}", head.comm, head.id, head.event),
+        None => format!("{} {}  {}", head.comm, head.id, head.event),
+    };
+    let spec = TrackSpec::new(&name, Kind::Points, Unit::Samples)
+        .event(head.event)
+        .thread(head.pid, Some(head.tid));
+    builder.track(spec)
+}
+
+pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
+    let mut reader = Reader::new(limits);
+    reader.block(text, true)?;
+    reader.finish()
 }
 
 #[cfg(test)]

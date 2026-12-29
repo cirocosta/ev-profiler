@@ -63,10 +63,20 @@ pub struct Recorded {
     /// that it was stopped: neither is a failure to record.
     pub status: ExitStatus,
     /// the export, to decode and to keep.
-    pub export: Vec<u8>,
+    pub export: Export,
     /// what the export said beside its output, a line each. A quiet
     /// export does not show that every event was captured.
     pub warnings: Vec<String>,
+}
+
+/// What a recorder's own tool exported.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Export {
+    /// the bytes of it.
+    Bytes(Vec<u8>),
+    /// a file in the directory of the recording, under a name that is
+    /// not that of an export: the caller gives it one after reading it.
+    File(PathBuf),
 }
 
 #[derive(Debug)]
@@ -99,6 +109,8 @@ pub enum RecordError {
     },
     /// `perf script` failed, took too long or printed too much.
     Script(RunError),
+    /// the export of `perf script` could not be made or read back.
+    Export(io::Error),
     /// the bundle that `xctrace` wrote could not be exported.
     Bundle(ExportError),
     /// the export holds no sample.
@@ -124,6 +136,7 @@ impl fmt::Display for RecordError {
                 write!(f, "{tool} left no capture ({status})")
             }
             Self::Script(error) => write!(f, "perf script {error}"),
+            Self::Export(error) => write!(f, "cannot write the export ({error})"),
             Self::Bundle(error) => write!(f, "{error}"),
             Self::Empty => f.write_str("the recorder ran, and its export holds no sample"),
         }
@@ -133,9 +146,10 @@ impl fmt::Display for RecordError {
 impl std::error::Error for RecordError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Directory(error) | Self::Start { error, .. } | Self::Wait { error, .. } => {
-                Some(error)
-            }
+            Self::Directory(error)
+            | Self::Start { error, .. }
+            | Self::Wait { error, .. }
+            | Self::Export(error) => Some(error),
             Self::Script(error) => Some(error),
             Self::Bundle(error) => Some(error),
             Self::NoProgram

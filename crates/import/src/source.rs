@@ -5,21 +5,19 @@
 use crate::ImportError;
 use flate2::bufread::GzDecoder;
 use std::borrow::Cow;
-use std::io::{BufRead, BufReader, ErrorKind, Read};
-use std::path::Path;
+use std::io::{BufRead, BufReader, Cursor, ErrorKind, Read};
 
 /// the default bound on input bytes, compressed
 /// and expanded.
 pub const MAX_BYTES: u64 = 256 * 1024 * 1024;
 
-/// read anything that is not a directory, up to the limit.
-pub(crate) fn read_path(path: &Path, limit: u64) -> Result<Vec<u8>, ImportError> {
-    let meta = path.metadata()?;
-    if meta.is_file() && meta.len() > limit {
-        return Err(ImportError::TooLarge { limit });
-    }
-    read(std::fs::File::open(path)?, limit)
-}
+/// the default bound on the text of `perf script`, which is read in
+/// blocks and not held in memory.
+pub const MAX_PERF_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+/// How much of an input is read before its format is looked for, and at
+/// a time where it is read in blocks.
+pub(crate) const BLOCK: usize = 8 * 1024 * 1024;
 
 /// Borrow input already in memory unless one layer of gzip must be removed.
 pub(crate) fn from_slice(bytes: &[u8], limit: u64) -> Result<Cow<'_, [u8]>, ImportError> {
@@ -32,33 +30,100 @@ pub(crate) fn from_slice(bytes: &[u8], limit: u64) -> Result<Cow<'_, [u8]>, Impo
     }
 }
 
-/// the longest of the magics that `is_gzip` knows.
-const MAGIC: usize = 6;
+/// The first block of an input, or all of a shorter one. `size` is that
+/// of a file, where it is known.
+pub(crate) fn start(
+    input: &mut impl Read,
+    size: Option<u64>,
+    block: usize,
+) -> std::io::Result<Vec<u8>> {
+    let size = size.map_or(0, |size| usize::try_from(size).unwrap_or(block));
+    // one byte more than the file has, to see its end without growing.
+    let mut head = Vec::with_capacity(size.saturating_add(1).min(block));
+    more(&mut head, input, block)?;
+    Ok(head)
+}
 
-/// the content, with one layer of gzip removed.
-pub(crate) fn read(mut source: impl Read, limit: u64) -> Result<Vec<u8>, ImportError> {
-    // a pipe may hand over one byte, then the rest: the start is read
-    // until it can hold a magic, or the input ends.
-    let mut head = [0; MAGIC];
-    let mut filled = 0;
-    while filled < MAGIC {
-        match source.read(&mut head[filled..]) {
-            Ok(0) => break,
-            Ok(count) => filled += count,
-            Err(error) if error.kind() == ErrorKind::Interrupted => {}
-            Err(error) => return Err(error.into()),
-        }
+/// Up to `count` bytes more. Says whether the input went on that far.
+fn more(bytes: &mut Vec<u8>, input: &mut impl Read, count: usize) -> std::io::Result<bool> {
+    let read = input.by_ref().take(count as u64).read_to_end(bytes)?;
+    Ok(read == count)
+}
+
+/// the content that starts with `head`, with one layer of gzip removed.
+pub(crate) fn rest(
+    head: Vec<u8>,
+    mut input: impl Read,
+    limit: u64,
+) -> Result<Vec<u8>, ImportError> {
+    if is_gzip(&head)? {
+        return inflate(Cursor::new(head).chain(input), limit);
     }
-    let head = &head[..filled];
-    let whole = head.chain(source);
-    if is_gzip(head)? {
-        inflate(whole, limit)
-    } else {
-        bounded(whole, limit)?.ok_or(ImportError::TooLarge { limit })
+    let mut bytes = head;
+    let room = limit.saturating_add(1).saturating_sub(bytes.len() as u64);
+    input.by_ref().take(room).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(ImportError::TooLarge { limit });
+    }
+    Ok(bytes)
+}
+
+/// The whole lines at the start of `bytes`.
+pub(crate) fn whole_lines(bytes: &[u8]) -> &[u8] {
+    let end = bytes.iter().rposition(|&byte| byte == b'\n');
+    &bytes[..end.map_or(0, |at| at + 1)]
+}
+
+/// How an input is read in blocks.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Blocks {
+    /// the bytes that are read at a time.
+    pub size: usize,
+    /// the most that is held at a time.
+    pub held: u64,
+    /// the most that is read.
+    pub limit: u64,
+}
+
+impl Blocks {
+    /// Hands the input that starts with `head`, its first block, to
+    /// `read`: a block of whole lines at a time, and whether it is the
+    /// last. `read` says how much of it was used, and what it leaves
+    /// starts the next block.
+    pub fn read(
+        self,
+        head: Vec<u8>,
+        mut input: impl Read,
+        mut read: impl FnMut(&[u8], bool) -> Result<usize, ImportError>,
+    ) -> Result<(), ImportError> {
+        let refused = |limit| Err(ImportError::TooLarge { limit });
+        let mut block = head;
+        let mut total = block.len() as u64;
+        let mut goes_on = block.len() >= self.size;
+        loop {
+            if total > self.limit {
+                return refused(self.limit);
+            }
+            if !goes_on {
+                return read(&block, true).map(drop);
+            }
+            let used = read(whole_lines(&block), false)?;
+            block.drain(..used);
+            let left = block.len();
+            if left as u64 > self.held {
+                return refused(self.held);
+            }
+            // what is left is read again with what follows. where that is
+            // much, much more follows, so that no byte is read often.
+            let count = left.max(self.size);
+            block.reserve_exact(count);
+            goes_on = more(&mut block, &mut input, count)?;
+            total += (block.len() - left) as u64;
+        }
     }
 }
 
-fn is_gzip(head: &[u8]) -> Result<bool, ImportError> {
+pub(crate) fn is_gzip(head: &[u8]) -> Result<bool, ImportError> {
     // these are not read. the error names the compression.
     if head.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
         return Err(ImportError::Compressed("zstd"));
@@ -124,19 +189,15 @@ fn members(
     }
 }
 
-/// At most `limit` bytes, or `None` when there are more.
-fn bounded(input: impl Read, limit: u64) -> std::io::Result<Option<Vec<u8>>> {
-    let mut bytes = Vec::new();
-    input
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    Ok((bytes.len() as u64 <= limit).then_some(bytes))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{BufReader, Write};
+
+    fn read(mut input: impl Read, limit: u64) -> Result<Vec<u8>, ImportError> {
+        let head = start(&mut input, None, BLOCK)?;
+        rest(head, input, limit)
+    }
 
     fn gzip(content: &[u8]) -> Vec<u8> {
         let mut writer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
@@ -277,20 +338,62 @@ mod tests {
     }
 
     #[test]
-    fn a_file_over_the_limit_is_refused_before_it_is_read() {
-        let dir = std::env::temp_dir().join(format!("ev-profile-source-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("seven");
-        std::fs::write(&path, b"profile").unwrap();
-        assert_eq!(read_path(&path, 7).unwrap(), b"profile");
+    fn blocks_are_whole_lines_and_start_with_what_was_left() {
+        let text = b"one\ntwo\nthree\nfour";
+        for size in 1..=text.len() + 1 {
+            for take in [0, 1, usize::MAX] {
+                let mut input = &text[..];
+                let head = start(&mut input, None, size).unwrap();
+                let mut seen = Vec::new();
+                let mut ends = 0;
+                let blocks = Blocks {
+                    size,
+                    held: 64,
+                    limit: text.len() as u64,
+                };
+                blocks
+                    .read(head, input, |block, last| {
+                        assert_eq!(ends, 0);
+                        // whatever is not used comes again.
+                        let used = if last {
+                            block.len()
+                        } else {
+                            take.min(block.len())
+                        };
+                        assert!(last || block.is_empty() || block.ends_with(b"\n"));
+                        assert!(text[seen.len()..].starts_with(block));
+                        seen.extend(&block[..used]);
+                        ends += usize::from(last);
+                        Ok(used)
+                    })
+                    .unwrap();
+                assert_eq!((&seen[..], ends), (&text[..], 1), "{size} {take}");
+            }
+        }
+    }
+
+    #[test]
+    fn blocks_are_bounded_in_all_and_in_what_is_held() {
+        let read = |text: &[u8], held, limit| {
+            let mut input = text;
+            let head = start(&mut input, None, 4).unwrap();
+            let blocks = Blocks {
+                size: 4,
+                held,
+                limit,
+            };
+            // the reader takes every whole line.
+            blocks.read(head, input, |block, _| Ok(block.len()))
+        };
+        assert!(read(b"1\n2\n3\n4\n5\n", 4, 10).is_ok());
         assert!(matches!(
-            read_path(&path, 6),
-            Err(ImportError::TooLarge { limit: 6 })
+            read(b"1\n2\n3\n4\n5\n6", 4, 10),
+            Err(ImportError::TooLarge { limit: 10 })
         ));
+        // a line without an end is not looked for in all of the input.
         assert!(matches!(
-            read_path(&dir.join("missing"), 7),
-            Err(ImportError::Io(_))
+            read(&[b'x'; 1000], 100, 10_000),
+            Err(ImportError::TooLarge { limit: 100 })
         ));
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -19,6 +19,47 @@ pub(crate) fn strip_bom(bytes: &[u8]) -> &[u8] {
     bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes)
 }
 
+/// Whether [`detect`] says perf script of a file that starts with `head`:
+/// whole lines without a gzip layer and a byte order mark. `false` where
+/// that depends on what follows.
+pub(crate) fn starts_perf(name: &str, head: &[u8]) -> bool {
+    let payload = head.trim_ascii_start();
+    match extension(name).as_deref() {
+        Some("pprof" | "prof" | "pb" | "folded" | "collapsed") => return false,
+        // a raw capture and an empty file have errors of their own.
+        Some("perf" | "perf-script") => {
+            return !payload.is_empty() && !is_raw_perf(payload);
+        }
+        _ => {}
+    }
+    // XML, JSON and folded stacks that look like them start with one of
+    // these.
+    if matches!(payload.first(), None | Some(b'<' | b'[' | b'{'))
+        || (has_controls(head) && pprof::looks_like(head))
+    {
+        return false;
+    }
+    std::str::from_utf8(payload)
+        .is_ok_and(|text| !sample::looks_like(text) && perf::looks_like(text))
+}
+
+/// Whether there is a byte below a tab, which no text holds. In blocks,
+/// and a block without an early exit: the compiler then takes many bytes
+/// at once, and the whole of a text is read here.
+fn has_controls(bytes: &[u8]) -> bool {
+    bytes
+        .chunks(4096)
+        .any(|block| block.iter().fold(0, |found, &b| found | u8::from(b < 0x09)) != 0)
+}
+
+/// a raw `perf.data` file, by its magic alone: a text export that is
+/// named `perf.data` is read as text.
+fn is_raw_perf(payload: &[u8]) -> bool {
+    [&b"PERFILE2"[..], b"2ELIFREP", b"PERFFILE"]
+        .iter()
+        .any(|magic| payload.starts_with(magic))
+}
+
 /// The decoder for content that has no gzip layer and no byte order
 /// mark. The decoder reads all of `bytes`, with the whitespace they
 /// start with: the lines it counts are the lines of the file.
@@ -27,22 +68,13 @@ pub(crate) fn detect(name: &str, bytes: &[u8]) -> Result<Format, ImportError> {
     let extension = extension.as_deref();
     // pprof is looked for before leading whitespace is removed: a
     // profile message starts with a line feed byte more often than not.
-    // in blocks, and a block without an early exit: the compiler then
-    // takes many bytes at once, and the whole of a text is read here.
-    let binary = bytes
-        .chunks(4096)
-        .any(|block| block.iter().fold(0, |found, &b| found | u8::from(b < 0x09)) != 0);
+    let binary = has_controls(bytes);
     if matches!(extension, Some("pprof" | "prof" | "pb")) || (binary && pprof::looks_like(bytes)) {
         return Ok(Format::Pprof);
     }
     // leading whitespace is not content: the tests below do not see it.
     let payload = bytes.trim_ascii_start();
-    // a raw `perf.data` file, by its magic alone: a text export that is
-    // named `perf.data` is read as text.
-    if [&b"PERFILE2"[..], b"2ELIFREP", b"PERFFILE"]
-        .iter()
-        .any(|magic| payload.starts_with(magic))
-    {
+    if is_raw_perf(payload) {
         return Err(ImportError::RawPerf);
     }
     // a file of only whitespace is empty too.
@@ -311,6 +343,41 @@ mod tests {
         ] {
             let error = chosen(doc).unwrap_err();
             assert!(error.contains(part), "{doc}: {error}");
+        }
+    }
+
+    #[test]
+    fn perf_is_told_by_its_start_as_by_the_whole() {
+        let sample = b"app 1 1.0: cpu:\n 1 main (app)\n";
+        let report = b"Call graph:\n    1 Thread_1\n";
+        for name in [
+            "",
+            "a.perf",
+            "a.PERF-SCRIPT.gz",
+            "a.folded",
+            "a.pprof",
+            "a.json",
+        ] {
+            for content in [
+                &sample[..],
+                b"# comment\n\napp 1 1.0: cpu:\n",
+                b" \n[worker] 1 1.0: cpu:\n",
+                b"<app> 1 1.0: cpu:\n",
+                b"PERFILE2\n",
+                b"\n \n",
+                b"",
+                b"main;work 3\n",
+                b"app 1 1.0: cpu:\n 1 \xff (app)\n",
+                b"app 1 1.0: cpu:\n 1 \x01 (app)\n",
+                b"[]\n",
+                b"plain\n",
+                &[&sample[..], report].concat(),
+                &[report, &sample[..]].concat(),
+            ] {
+                let whole = matches!(detect(name, content), Ok(Format::PerfScript));
+                let text = String::from_utf8_lossy(content);
+                assert_eq!(starts_perf(name, content), whole, "{name}: {text}");
+            }
         }
     }
 }

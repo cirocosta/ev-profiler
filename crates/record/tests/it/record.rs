@@ -5,7 +5,7 @@
 
 use crate::executable;
 use evp_record::perf::Perf;
-use evp_record::record::{RecordError, Recorded, Request, Target};
+use evp_record::record::{Export, RecordError, Recorded, Request, Target};
 use evp_record::run::{Bounds, RunError};
 use evp_record::xctrace::Xctrace;
 use std::ffi::{OsStr, OsString};
@@ -112,8 +112,15 @@ fn args(list: &[&str]) -> Vec<OsString> {
     list.iter().map(OsString::from).collect()
 }
 
-fn sample(recorded: &Recorded) -> &str {
-    std::str::from_utf8(&recorded.export).unwrap()
+fn exported(recorded: &Recorded) -> Vec<u8> {
+    match &recorded.export {
+        Export::Bytes(bytes) => bytes.clone(),
+        Export::File(path) => fs::read(path).unwrap(),
+    }
+}
+
+fn sample(recorded: &Recorded) -> String {
+    String::from_utf8(exported(recorded)).unwrap()
 }
 
 #[test]
@@ -126,6 +133,11 @@ fn perf_is_asked_to_record_the_command_and_to_export_the_capture() {
     assert_eq!(recorded.raw, out.join("perf.data"));
     assert_eq!(fs::read(&recorded.raw).unwrap(), b"raw");
     assert_eq!(sample(&recorded), SAMPLE);
+    // it is not named as an export before the caller has read it.
+    assert_eq!(
+        recorded.export,
+        Export::File(out.join("samples.perf.partial"))
+    );
     assert_eq!(recorded.status.code(), Some(0));
     assert_eq!(recorded.warnings, ["Warning: 3 events were lost"]);
     let raw = out.join("perf.data").display().to_string();
@@ -459,6 +471,8 @@ fi
             "{name}: {error}"
         );
         assert_eq!(fs::read(out.join("perf.data")).unwrap(), b"raw");
+        // nothing that could be taken for a shorter recording.
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 1, "{name}");
     }
     assert_eq!(
         RecordError::Empty.to_string(),
@@ -493,7 +507,7 @@ fn xctrace_is_asked_to_launch_the_program_on_the_callers_streams() {
     let recorded = stage.xctrace(XCTRACE).record(&request).unwrap();
     assert_eq!(recorded.raw, out.join("recording.trace"));
     assert!(recorded.raw.is_dir());
-    assert!(recorded.export.starts_with(b"<trace-query-result>"));
+    assert!(exported(&recorded).starts_with(b"<trace-query-result>"));
     assert_eq!(recorded.warnings, [] as [String; 0]);
     let raw = recorded.raw.display().to_string();
     let asked = stage.asked("record");
@@ -767,7 +781,7 @@ EOF
                 .xctrace(&script)
                 .record_with_options(&launch(&out, "/bin/sh", &[]), template, instrument)
                 .unwrap();
-            assert_eq!(recorded.export, format!("{xml}\n").as_bytes());
+            assert_eq!(exported(&recorded), format!("{xml}\n").as_bytes());
             assert!(out.join("recording.trace").is_dir());
             assert!(!out.join("samples.xml").exists());
         }
