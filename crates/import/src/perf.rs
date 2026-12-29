@@ -888,7 +888,15 @@ mod tests {
         let same = |symbol: &String| names.place(symbol) == wanted;
         kinds
             .iter()
-            .flat_map(|kind| (0..).map(kind).filter(same).take(6))
+            .flat_map(|kind| {
+                let rivals: Vec<_> = (0..2_000_000).map(kind).filter(same).take(6).collect();
+                assert_eq!(
+                    rivals.len(),
+                    6,
+                    "could not find six names for place {wanted:?}"
+                );
+                rivals
+            })
             .collect()
     }
 
