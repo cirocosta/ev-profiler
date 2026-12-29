@@ -321,10 +321,24 @@ impl<'p> Selection<'p> {
         // whether any track holds a sample in each window.
         let mut holds = vec![false; windows.len()];
         for track in self.tracks() {
+            let Some(sampled) = track.sampled() else {
+                continue;
+            };
+            // Only windows touching this track's sampled clock can
+            // hold samples. Keep the original window bounds and the
+            // corresponding slice of holds; marks do not count here.
+            let (windows, holds) = if windows.len() > 1 {
+                let first = windows.partition_point(|window| window.end <= sampled.start);
+                let count = windows[first..].partition_point(|window| window.start < sampled.end);
+                let inside = first..first + count;
+                (&windows[inside.clone()], &mut holds[inside])
+            } else {
+                (windows, holds.as_mut_slice())
+            };
             let mut counted = 0;
             // forward from window to window, as the costs go.
             let mut from = 0;
-            for (window, holds) in windows.iter().zip(&mut holds) {
+            for (window, holds) in windows.iter().zip(holds) {
                 if totals.is_some() && *holds {
                     continue;
                 }
@@ -448,5 +462,162 @@ mod tests {
         assert!(refined.keeps(outer_only));
         assert!(original.keeps(through_inner));
         assert!(original.keeps(outer_only));
+    }
+
+    /// Deliberately walk each sample against all normalized windows, rather
+    /// than using the track's search helpers or sample de-duplication cursor.
+    fn brute_coverage(selection: &Selection<'_>) -> Coverage {
+        let windows = selection.windows();
+        let mut result = Coverage {
+            windows: windows.len(),
+            ticks: windows.iter().map(|window| window.end - window.start).sum(),
+            outside: selection.outside,
+            ..Coverage::default()
+        };
+        let mut holds = vec![false; windows.len()];
+        let mut recorded = None::<Range<u64>>;
+        for track in selection.tracks() {
+            for sample in track.samples() {
+                let end = sample.at
+                    + if track.kind() == Kind::Points {
+                        1
+                    } else {
+                        sample.weight
+                    };
+                recorded = Some(recorded.map_or(sample.at..end, |old| {
+                    old.start.min(sample.at)..old.end.max(end)
+                }));
+                let mut met = false;
+                for (window, held) in windows.iter().zip(&mut holds) {
+                    if window.is_empty() || sample.at >= window.end || end <= window.start {
+                        continue;
+                    }
+                    met = true;
+                    *held = true;
+                    result.weight += if track.kind() == Kind::Points {
+                        sample.weight
+                    } else {
+                        end.min(window.end) - sample.at.max(window.start)
+                    };
+                }
+                result.samples += usize::from(met);
+            }
+        }
+        for (window, held) in windows.iter().zip(holds) {
+            if held {
+                result.sampled += 1;
+            } else if recorded
+                .as_ref()
+                .is_some_and(|range| window.start < range.end && range.start < window.end)
+            {
+                result.empty += 1;
+            } else {
+                result.unrecorded += 1;
+            }
+        }
+        result
+    }
+
+    fn assert_coverage(selection: &Selection<'_>) {
+        let expected = brute_coverage(selection);
+        for selected in [
+            selection.clone(),
+            selection.clone().focus(|_| false),
+            selection.clone().ignore(|_| false),
+        ] {
+            assert_eq!(selected.coverage(), expected, "{selected:?}");
+            assert_eq!(
+                selected.coverage_with_totals(Some(crate::Costs::of(&selected).unfiltered())),
+                expected,
+                "{selected:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn coverage_agrees_with_sample_oracle_at_track_and_window_boundaries() {
+        let mut builder = Builder::new("coverage");
+        let symbol = builder.symbol(SymbolRef::new("work")).unwrap();
+        let path = builder.path(&[symbol]).unwrap();
+        for kind in [Kind::Points, Kind::Intervals] {
+            let first = builder
+                .track(TrackSpec::new("first", kind, Unit::Time))
+                .unwrap();
+            let second = builder
+                .track(TrackSpec::new("second", kind, Unit::Time))
+                .unwrap();
+            let marks = builder
+                .track(TrackSpec::new("marks", kind, Unit::Time))
+                .unwrap();
+            builder.mark(marks, 0, symbol).unwrap();
+            builder.mark(marks, 199, symbol).unwrap();
+            if kind == Kind::Points {
+                for tick in [20, 20, 25, 40, 70] {
+                    builder.point(first, tick, 3, path).unwrap();
+                }
+                for tick in [95, 100, 101, 140] {
+                    builder.point(second, tick, 7, path).unwrap();
+                }
+            } else {
+                for interval in [20..40, 40..50, 65..75] {
+                    builder.interval(first, interval, path).unwrap();
+                }
+                for interval in [95..110, 120..140] {
+                    builder.interval(second, interval, path).unwrap();
+                }
+            }
+        }
+        let aggregate = builder
+            .track(TrackSpec::new("heap", Kind::Aggregate, Unit::Bytes))
+            .unwrap();
+        let other = builder
+            .track(TrackSpec::new("other heap", Kind::Aggregate, Unit::Bytes))
+            .unwrap();
+        for weight in [10, 20, 30] {
+            builder.add(aggregate, weight, path).unwrap();
+        }
+        builder.add(other, 5, path).unwrap();
+        let profile = builder.finish().unwrap();
+        let ids: Vec<_> = profile.track_ids().collect();
+        for tracks in [&ids[..3], &ids[3..6]] {
+            for chosen in [tracks, &tracks[..1], &tracks[1..2], &tracks[2..]] {
+                for range in [None, Some(15..131), Some(35..100), Some(160..175)] {
+                    let selection = Selection::new(&profile, chosen, range).unwrap();
+                    assert_coverage(&selection);
+                    // All adjacent one-tick windows exercise exact endpoints; larger
+                    // windows overlap samples across gaps or partially clip them.
+                    for width in [1, 3, 11, 47] {
+                        for step in [width, width + 5] {
+                            let windows: Vec<_> = (0..200u64)
+                                .step_by(step)
+                                .map(|start| start..start + u64::try_from(width).unwrap())
+                                .collect();
+                            assert_coverage(&selection.clone().within(&windows).unwrap());
+                        }
+                    }
+                    let sparse = [
+                        0..10,
+                        19..21,
+                        24..26,
+                        38..40,
+                        40..41,
+                        73..95,
+                        95..100,
+                        139..141,
+                        175..200,
+                    ];
+                    if let Ok(narrowed) = selection.within(&sparse) {
+                        assert_coverage(&narrowed);
+                    }
+                }
+            }
+        }
+        // Unclocked whole selections and partial weight ranges, have
+        // no normalized multi-window path.
+        for track in [aggregate, other] {
+            assert_coverage(&Selection::track(&profile, track));
+        }
+        assert_coverage(&Selection::new(&profile, &[aggregate, other], None).unwrap());
+        assert_coverage(&Selection::new(&profile, &[aggregate], Some(5..17)).unwrap());
     }
 }
