@@ -330,6 +330,7 @@ mod tests {
 one 1/2 [000] 1.000000001: 10 cpu-clock:u:
 \t1 leaf (/lib/a)
 \t2 _RNvCs1234_3foo3bar (inlined)
+\t2 café::été (/lib/a)
 \t3 main (/bin/app)
 
 one 1/3 [001] 1.000000002: cpu-clock:u:
@@ -366,10 +367,10 @@ swapper 0 [000] 1.000000006: cpu-clock:u:
         // the whole of it, and cut after every character: an error is at
         // the same line, and a cut that reads gives the same profile. a
         // block has room for the byte order mark.
-        for cut in (3..PERF.len()).filter(|&cut| PERF.is_char_boundary(cut)) {
-            let text = &PERF[..=cut];
+        for cut in (4..=PERF.len()).filter(|&cut| PERF.is_char_boundary(cut)) {
+            let text = &PERF[..cut];
             let expected = whole(text);
-            for size in [3, 4, 7, 40, 41, 100, 300, cut, cut + 1, cut + 2] {
+            for size in [3, 4, 7, 40, 41, 100, 300, cut - 1, cut, cut + 1] {
                 assert_eq!(read(text, size), expected, "{cut} {size}");
             }
         }

@@ -101,8 +101,10 @@ impl Perf {
             .args(["comm,pid,tid,cpu,time,event,ip,sym,dso", "-i"])
             .arg(&raw);
         let partial = dir.join(PARTIAL);
+        // a file that is there already is not this recording's to remove.
+        let file = File::create_new(&partial).map_err(RecordError::Export)?;
         let warnings = self
-            .export(&mut script, &partial)
+            .export(&mut script, file, &partial)
             .inspect_err(|_| drop(remove_file(&partial)))?;
         Ok(Recorded {
             raw,
@@ -112,13 +114,18 @@ impl Perf {
         })
     }
 
-    /// Runs `script` with its output in the new file `partial`, and
+    /// Runs `script` with its output in `file`, which is at `path`, and
     /// gives its warnings.
-    fn export(&self, script: &mut Command, partial: &Path) -> Result<Vec<String>, RecordError> {
-        let file = File::create_new(partial).map_err(RecordError::Export)?;
+    fn export(
+        &self,
+        script: &mut Command,
+        file: File,
+        path: &Path,
+    ) -> Result<Vec<String>, RecordError> {
         let output = run(script, self.bounds, true, file).map_err(RecordError::Script)?;
         output.stdout.sync_all().map_err(RecordError::Export)?;
-        if !holds_a_line(partial).map_err(RecordError::Export)? {
+        let text = File::open(path).map_err(RecordError::Export)?;
+        if !holds_a_line(BufReader::new(text)).map_err(RecordError::Export)? {
             return Err(RecordError::Empty);
         }
         Ok(match output.stderr {
@@ -128,16 +135,49 @@ impl Perf {
     }
 }
 
-/// Whether a line of the file is neither blank nor a comment.
-fn holds_a_line(path: &Path) -> io::Result<bool> {
-    let mut lines = BufReader::new(File::open(path)?);
-    let mut line = Vec::new();
-    while lines.read_until(b'\n', &mut line)? > 0 {
-        let text = line.trim_ascii_start();
-        if !text.is_empty() && !text.starts_with(b"#") {
-            return Ok(true);
+/// Whether a line is neither blank nor a comment. No line is held, since
+/// one can be as long as the export.
+fn holds_a_line(mut text: impl BufRead) -> io::Result<bool> {
+    let mut comment = false;
+    loop {
+        let bytes = text.fill_buf()?;
+        if bytes.is_empty() {
+            return Ok(false);
         }
-        line.clear();
+        for &byte in bytes {
+            match byte {
+                b'\n' => comment = false,
+                b'#' => comment = true,
+                _ if comment || byte.is_ascii_whitespace() => {}
+                _ => return Ok(true),
+            }
+        }
+        let read = bytes.len();
+        text.consume(read);
     }
-    Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_export_holds_a_line_that_is_no_comment() {
+        for (text, holds) in [
+            ("", false),
+            (" \n\t\r\n", false),
+            ("# a comment", false),
+            ("  # no events\n\t", false),
+            ("# a\n\n # b\n", false),
+            ("a", true),
+            ("# a\n  b # c\n", true),
+            ("\n\nb", true),
+        ] {
+            // however the text is cut into reads.
+            for size in [1, 3, 64] {
+                let read = BufReader::with_capacity(size, text.as_bytes());
+                assert_eq!(holds_a_line(read).unwrap(), holds, "{text:?} {size}");
+            }
+        }
+    }
 }
