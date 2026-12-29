@@ -10,6 +10,7 @@ use evp_query::{
     REPLACEMENT, Recording, SelectionSummary, ShareChange, SpanNames, SpanRows, Stacks, Status,
     Tree, share_change, unsafe_to_print,
 };
+use std::cmp::Reverse;
 use std::fmt::Write as _;
 
 /// a name from a recording, made safe to print on one line.
@@ -193,6 +194,9 @@ fn located(function: &Function<'_>, place: Option<String>) -> String {
 }
 
 fn numbers(tracks: &[usize]) -> String {
+    if tracks.len() > FEW {
+        return count(tracks.len(), "track");
+    }
     let list: Vec<String> = tracks.iter().map(ToString::to_string).collect();
     format!(
         "track{} {}",
@@ -201,10 +205,27 @@ fn numbers(tracks: &[usize]) -> String {
     )
 }
 
+/// The most tracks that are listed before an answer. A server or a build
+/// has a track for each of thousands of threads.
+const FEW: usize = 12;
+
+/// The numbers of the selected tracks that are listed, in order: all of
+/// a few, and of more the ones with the most weight.
+pub fn listed(recording: &Recording<'_>, selected: &[usize]) -> Vec<usize> {
+    let mut listed = selected.to_vec();
+    if listed.len() > FEW {
+        listed.sort_by_key(|&number| Reverse(recording.tracks[number - 1].weight));
+        listed.truncate(FEW);
+        listed.sort_unstable();
+    }
+    listed
+}
+
 /// The block that every text output starts with: one line about the
 /// recording, then its tracks, with `>` at the selected ones. The
 /// samples and the weight are of the whole track, whatever the range.
-/// `all` lists every track, however many there are.
+/// `all` lists every track, however many there are, and else a few of
+/// the selected ones are listed when there are many.
 pub fn recording(out: &mut String, recording: &Recording<'_>, selected: &[usize], all: bool) {
     let path = if recording.path == "-" {
         "stdin"
@@ -221,14 +242,15 @@ pub fn recording(out: &mut String, recording: &Recording<'_>, selected: &[usize]
         count(recording.tracks.len(), "track"),
         count(recording.functions, "function")
     );
-    let listed = all || recording.tracks.len() <= 12;
+    let every = all || recording.tracks.len() <= FEW;
+    let listed = listed(recording, selected);
     let mut table = Table::new(
         &[false, true, false, false, true, true],
         &["", "#", "kind", "unit", "samples", "weight", "name"],
     );
     for track in &recording.tracks {
         let chosen = selected.contains(&track.number);
-        if !listed && !chosen {
+        if !every && !listed.contains(&track.number) {
             continue;
         }
         table.row(vec![
@@ -242,11 +264,16 @@ pub fn recording(out: &mut String, recording: &Recording<'_>, selected: &[usize]
         ]);
     }
     table.render(out);
-    let hidden = recording.tracks.len() - selected.len();
-    if !listed && hidden != 0 {
+    let hidden = recording.tracks.len() - listed.len();
+    if !every && hidden != 0 {
+        let of_them = match selected.len() - listed.len() {
+            0 => String::new(),
+            chosen if chosen == hidden => ", also selected".to_owned(),
+            chosen => format!(", {chosen} of them selected"),
+        };
         let _ = writeln!(
             out,
-            "  ({}; ev-profiler summary lists them)",
+            "  ({}{of_them}; ev-profiler summary lists them)",
             count(hidden, "more track")
         );
     }

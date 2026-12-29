@@ -3,8 +3,8 @@
 //! computes nothing itself.
 
 use crate::text::{
-    address_notes, caveats, count, differ_in_weight, group_noun, grouping, narrowed, places,
-    points, record_noun, share, time, totals_overlap, unknown_note, weight,
+    address_notes, caveats, count, differ_in_weight, group_noun, grouping, listed, narrowed,
+    places, points, record_noun, share, time, totals_overlap, unknown_note, weight,
 };
 use evp_model::{SymbolOrigin, Unit};
 use evp_query::{
@@ -69,7 +69,8 @@ fn selection(out: &mut String, label: &str, part: &Part<'_>) {
         let _ = write!(out, ", {} recorded", time(recording.duration_ns));
     }
     out.push('\n');
-    for &number in &selected.tracks {
+    let listed = listed(recording, &selected.tracks);
+    for &number in &listed {
         let track = &recording.tracks[number - 1];
         let _ = writeln!(
             out,
@@ -78,6 +79,10 @@ fn selection(out: &mut String, label: &str, part: &Part<'_>) {
             track.kind,
             track.unit
         );
+    }
+    let more = selected.tracks.len() - listed.len();
+    if more != 0 {
+        let _ = writeln!(out, "  - and {}", count(more, "more track"));
     }
     let noun = record_noun(selected.kind);
     let mut range = if selected.explicit {

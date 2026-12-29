@@ -1108,10 +1108,66 @@ fn tracks_that_are_not_listed_are_counted_with_the_right_noun() {
         "{}",
         ran.out
     );
-    // every track is selected and listed: there is no other to count.
+    // twelve of the selected tracks are listed, and the last is not.
     let ran = run(&["top", path, "--track", "all"]);
     assert_eq!(ran.status, 0, "{}", ran.err);
-    assert!(!ran.out.contains("more track"), "{}", ran.out);
+    for line in [
+        "  >  12  points  samples        1       1  t12 10/112  cycles:u\n",
+        "\n  (1 more track, also selected; ev-profiler summary lists them)\n",
+        "\nSelection: 13 tracks, all of it: 13 samples, weight 13\n",
+    ] {
+        assert!(ran.out.contains(line), "{line}{}", ran.out);
+    }
+    assert!(!ran.out.contains("t13"), "{}", ran.out);
+    // `summary` does list them, and the JSON form has every number.
+    let ran = run(&["summary", path, "--track", "all"]);
+    assert!(ran.out.contains("  >  13  points") && !ran.out.contains("more track"));
+    let ran = run(&["top", path, "--track", "all", "--json"]);
+    let json: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!(json["selection"]["tracks"].as_array().unwrap().len(), 13);
+}
+
+#[test]
+fn of_many_selected_tracks_the_heaviest_are_listed() {
+    // twenty threads, and the last thirteen have the most samples. one
+    // of another event is not selected with them.
+    let mut perf = String::from("t00 10/100 [000] 5.0: cycles:u:\n\t1 f (/bin/app)\n\n");
+    for thread in 1..=20 {
+        for at in 0..thread {
+            let sample = format!(
+                "t{thread:02} 10/{} [000] 6.{at:09}: cpu-clock:u:\n\t1 f (/bin/app)\n\n",
+                100 + thread
+            );
+            perf.push_str(&sample);
+        }
+    }
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("twenty.perf");
+    std::fs::write(&path, perf).unwrap();
+    let path = path.to_str().unwrap();
+    let names = |out: &str| -> Vec<String> {
+        out.lines()
+            .filter_map(|line| Some(line.split_once(" 10/")?.0))
+            .map(|line| line[line.len() - 3..].to_owned())
+            .collect()
+    };
+    let heaviest: Vec<_> = (9..=20).map(|thread| format!("t{thread:02}")).collect();
+    let ran = run(&["top", path, "--track", "all"]);
+    assert_eq!(names(&ran.out), heaviest, "{}", ran.out);
+    assert!(
+        ran.out
+            .contains("\n  (9 more tracks, 8 of them selected; ev-profiler summary lists them)\n")
+            && ran.out.contains("\nSelection: 20 tracks, all of it: 210 "),
+        "{}",
+        ran.out
+    );
+    let ran = run(&["report", path, "--track", "all"]);
+    assert!(
+        ran.out.contains("\n  - track 21 `t20 10/120  cpu-clock:u`"),
+        "{}",
+        ran.out
+    );
+    assert!(ran.out.contains("\n  - and 8 more tracks\n"), "{}", ran.out);
+    assert_eq!(ran.out.matches("\n  - track ").count(), 12);
 }
 
 #[test]
