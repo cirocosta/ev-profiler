@@ -243,16 +243,22 @@ pub fn recording(out: &mut String, recording: &Recording<'_>, selected: &[usize]
         count(recording.functions, "function")
     );
     let every = all || recording.tracks.len() <= FEW;
-    let listed = listed(recording, selected);
+    let listed = if every {
+        Vec::new()
+    } else {
+        listed(recording, selected)
+    };
     let mut table = Table::new(
         &[false, true, false, false, true, true],
         &["", "#", "kind", "unit", "samples", "weight", "name"],
     );
     for track in &recording.tracks {
-        let chosen = selected.contains(&track.number);
         if !every && !listed.contains(&track.number) {
             continue;
         }
+        // Membership is guaranteed for the bounded list. The full table
+        // still marks the selected rows.
+        let chosen = !every || selected.contains(&track.number);
         table.row(vec![
             if chosen { ">" } else { "" }.to_owned(),
             track.number.to_string(),
