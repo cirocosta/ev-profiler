@@ -116,7 +116,7 @@ perf script --ns -i perf.data -F comm,pid,tid,time,event,ip,sym,dso > perf.txt
 
 Tracks are timed observations grouped by command, thread ID and event, each sample weighs one (unit samples). Optional period is ignored with a note. The timestamp is seconds with one to nine decimals. PID appears for PID/TID export. Idle tid 0 is separated by CPU when available: record `--sample-cpu` and include `cpu` after `tid` in the field list. Some captures lack CPU information; requesting it then fails.
 
-Symbols omit `+0xOFFSET`; `[unknown]`, `??` and `???` become absolute PCs. The image is the module minus ` (deleted)`, unknown image means empty module, marked inline frames inherit their caller's module. Headers need comm/tid/time/event and frames need ip/sym/dso; pid/cpu/period optional. Blank and `#` lines are skipped; other unsupported tracepoint text, missing stack, symbol or image fails with a line number and export command.
+Symbols omit `+0xOFFSET`; `[unknown]`, `??` and `???` become absolute PCs. The image is the module minus ` (deleted)`, unknown image means empty module, marked inline frames inherit their caller's module. Headers need comm/tid/time/event and frames need ip/sym/dso; pid/cpu/period optional. Blank and `#` lines are skipped. A sample whose stack perf could not read, a header followed by a blank line, is charged to `[no stack]` with a note. An export where no sample has a stack fails, as do other unsupported tracepoint text and a missing symbol or image, with a line number and export command.
 
 ### Source locations
 

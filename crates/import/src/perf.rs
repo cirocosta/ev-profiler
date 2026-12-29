@@ -1,6 +1,7 @@
 //! The text that `perf script` prints for a capture. A sample is a header
 //! line, `COMM ID [CPU] TIME: [PERIOD] EVENT:`, and below it the frames of
-//! its call chain, the leaf first.
+//! its call chain, the leaf first. A sample whose stack perf could not
+//! read is a header line alone.
 
 use crate::PERF_EXPORT;
 use crate::demangle::{candidate, demangle};
@@ -447,6 +448,55 @@ fn call_chain<'a>(
     }
 }
 
+/// The samples whose stack perf could not read. They were taken, so they
+/// keep their weight, on a path of their own.
+#[derive(Default)]
+struct Stackless {
+    /// the line of the first one.
+    first: usize,
+    samples: u64,
+}
+
+impl Stackless {
+    /// The path of the sample with its header on line `at` and `below`
+    /// under it. perf ends every sample with a blank line. anything else
+    /// is an export that was cut, or a line that is no frame.
+    fn path(
+        &mut self,
+        builder: &mut Builder,
+        at: usize,
+        below: Option<&str>,
+    ) -> Result<PathId, Flaw> {
+        if !below.is_some_and(|line| line.trim().is_empty()) {
+            return Err(not_an_event(at));
+        }
+        if self.samples == 0 {
+            self.first = at;
+        }
+        self.samples += 1;
+        builder
+            .symbol(SymbolRef::new("[no stack]"))
+            .and_then(|symbol| builder.push(PathId::ROOT, symbol))
+            .at(at)
+    }
+
+    /// Says how many of `samples` there are. Where it is every one, the
+    /// export was made without the fields of a frame.
+    fn note(&self, builder: &mut Builder, samples: u64) -> Result<(), Flaw> {
+        if self.samples == 0 {
+            return Ok(());
+        }
+        if self.samples == samples {
+            return Err(not_an_event(self.first));
+        }
+        builder.note(format!(
+            "Samples without a stack appear as [no stack] ({}).",
+            self.samples
+        ));
+        Ok(())
+    }
+}
+
 pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     let mut builder = Builder::with_limits(FORMAT, limits);
     // a track is one command, id, idle CPU and event, compared as
@@ -461,6 +511,7 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     // caller invalidates its whole suffix, including inherited images.
     let mut chain = Vec::new();
     let mut periods = false;
+    let mut stackless = Stackless::default();
     let mut samples = 0u64;
     let mut sources = false;
     let mut rows = lines(text).peekable();
@@ -474,13 +525,14 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
         let head = header(line).ok_or_else(|| not_an_event(line_number))?;
         periods |= head.period;
         sources |= call_chain(&mut rows, &head, line_number, &mut frames, &mut seen)?;
-        // a sample has at least one frame.
-        if frames.is_empty() {
-            return Err(not_an_event(line_number));
-        }
         // perf prints the leaf first. an inlined frame belongs
         // to the image of the frame it was inlined into, its caller.
-        let mut path = PathId::ROOT;
+        let mut path = if frames.is_empty() {
+            let below = rows.peek().map(|&(_, line)| line);
+            stackless.path(&mut builder, line_number, below)?
+        } else {
+            PathId::ROOT
+        };
         let mut image = "";
         for (depth, &frame) in frames.iter().rev().enumerate() {
             image = frame.image.map_or(image, module);
@@ -539,6 +591,7 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     if samples == 0 {
         return Err(format!("no perf samples. Export with: {PERF_EXPORT}").into());
     }
+    stackless.note(&mut builder, samples)?;
     if sources {
         builder.note("Perf source lines identify sampled instructions and call sites, not function definitions.");
     }
