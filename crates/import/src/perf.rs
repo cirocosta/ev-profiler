@@ -4,7 +4,7 @@
 //! read is a header line alone.
 
 use crate::PERF_EXPORT;
-use crate::demangle::{candidate, demangle};
+use crate::demangle::demangle;
 use crate::error::{AtLine, Flaw};
 use crate::text::{count, file_name, lines};
 use evp_model::{
@@ -130,12 +130,47 @@ impl PartialEq for Frame<'_> {
     }
 }
 
-// input slices and ids only. if the table fills without a hit, avoid
-// probing it for every subsequent name in a high-cardinality trace.
-#[derive(Default)]
-struct RustSymbols<'a> {
-    ids: HashMap<SymbolRef<'a>, SymbolId>,
-    reused: bool,
+/// Names that were interned before, by the text of the symbol and its
+/// image. Demangling and hashing a long name costs several times what
+/// comparing it does. A name has one place, and the last one that asked
+/// for it has it.
+struct Names<'a> {
+    places: Vec<Option<(&'a str, &'a str, SymbolId)>>,
+    /// how many bits of a hash are a place.
+    bits: u32,
+}
+
+impl Names<'_> {
+    const MAX_BITS: u32 = 14;
+
+    /// Places for the names in so many bytes of text: a short one has no
+    /// use for all of them.
+    fn new(text: usize) -> Self {
+        let bits = (text / 64).max(2).ilog2().min(Self::MAX_BITS);
+        Self {
+            places: vec![None; 1 << bits],
+            bits,
+        }
+    }
+
+    /// The place of a symbol, from its length and three words of it.
+    /// Mangled names start alike, and those of one crate end alike.
+    /// `None` for a name that is quick to hash.
+    fn place(&self, symbol: &str) -> Option<usize> {
+        let bytes = symbol.as_bytes();
+        let word = |at: usize| Some(u64::from_le_bytes(*bytes.get(at..)?.first_chunk()?));
+        let len = bytes.len();
+        let mixed = word(len.checked_sub(8)?)?
+            ^ word(len / 2)?.rotate_left(23)
+            ^ word(len / 4)?.rotate_left(43)
+            ^ len as u64;
+        usize::try_from(mixed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - self.bits)).ok()
+    }
+
+    fn get(&self, place: usize, symbol: &str, image: &str) -> Option<SymbolId> {
+        let (known, module, id) = self.places[place]?;
+        (known == symbol && module == image).then_some(id)
+    }
 }
 
 /// Experimental source-site cache. A high-cardinality recording that
@@ -171,29 +206,26 @@ impl<'a> SiteCache<'a> {
 }
 
 impl<'a> Frame<'a> {
+    /// The symbol of this frame in `image`. Its logical identity leaves
+    /// out the sampled instruction or call site.
     fn intern(
         &self,
         builder: &mut Builder,
         image: &'a str,
-        rust: &mut RustSymbols<'a>,
+        names: &mut Names<'a>,
     ) -> Result<SymbolId, BuildError> {
-        // cache raw Rust names without keeping a second formatted copy.
-        // Logical identity excludes sampled instruction/call-site location.
-        let raw = SymbolRef::new(self.symbol).module(image);
-        let room = rust.ids.len() < MAX_CACHED;
-        let cacheable = (room || rust.reused) && candidate(self.symbol);
-        if cacheable && let Some(&id) = rust.ids.get(&raw) {
-            rust.reused = true;
+        // an address is a name by itself.
+        let place = names.place(self.symbol).filter(|_| !self.uses_address());
+        if let Some(id) = place.and_then(|place| names.get(place, self.symbol, image)) {
             return Ok(id);
         }
         let (name, origin) = self.name();
         let id = builder.symbol(SymbolRef {
-            name: &name,
             origin,
-            ..raw
+            ..SymbolRef::new(&name).module(image)
         })?;
-        if room && cacheable && matches!(name, Cow::Owned(_)) {
-            rust.ids.insert(raw, id);
+        if let Some(place) = place {
+            names.places[place] = Some((self.symbol, image, id));
         }
         Ok(id)
     }
@@ -303,7 +335,14 @@ fn frame(line: &str) -> Option<Frame<'_>> {
 /// it then waits for the source line that says it is inlined.
 fn row(text: &str, at: usize) -> Result<(Frame<'_>, Option<usize>), Flaw> {
     match frame(text) {
-        Some(frame) => Ok((frame, None)),
+        // of the image only the name counts, and it is found once here.
+        Some(frame) => Ok((
+            Frame {
+                image: frame.image.map(module),
+                ..frame
+            },
+            None,
+        )),
         None => Ok((bare(text).ok_or_else(|| not_an_event(at))?, Some(at))),
     }
 }
@@ -551,7 +590,7 @@ impl Reader {
         let mut read = text.len();
         let mut frames = Vec::new();
         let mut seen = Seen::new();
-        let mut rust = RustSymbols::default();
+        let mut names = Names::new(text.len());
         let mut site_cache = SiteCache::new();
         // like folded stacks, reuse a common caller prefix. store the raw
         // frames so even Rust formatting is skipped on a hit. a changed
@@ -586,7 +625,7 @@ impl Reader {
             };
             let mut image = "";
             for (depth, &frame) in frames.iter().rev().enumerate() {
-                image = frame.image.map_or(image, module);
+                image = frame.image.unwrap_or(image);
                 if let Some(&(previous, known)) = chain.get(depth)
                     && previous == frame
                 {
@@ -603,7 +642,7 @@ impl Reader {
                 if let Some(id) = key.as_ref().and_then(|key| site_cache.get(key)) {
                     path = builder.push_frame(path, id).at(line_number)?;
                 } else {
-                    let symbol = frame.intern(builder, image, &mut rust).at(line_number)?;
+                    let symbol = frame.intern(builder, image, &mut names).at(line_number)?;
                     if file.is_empty() {
                         path = builder.push(path, symbol).at(line_number)?;
                     } else {
@@ -755,40 +794,63 @@ mod tests {
     }
 
     #[test]
-    fn rust_names_survive_a_full_cache_and_keep_their_locations() {
+    fn a_name_is_the_same_symbol_whether_it_was_kept_or_not() {
         let mut builder = Builder::with_limits(FORMAT, Limits::default());
-        let mut rust = RustSymbols::default();
-        let mut frame = frame("1 _RNvCs1234_3foo3bar (app)").unwrap();
-        let first = frame.intern(&mut builder, "app", &mut rust).unwrap();
-        assert_eq!(rust.ids.len(), 1);
-        assert!(!rust.reused);
+        let mut names = Names::new(1 << 12);
+        assert_eq!(names.places.len(), 64);
+        // more names than there are places, in Rust, in C++ and too short
+        // for one, and each in two images.
+        let symbols: Vec<_> = (0..500)
+            .map(|n| match n % 3 {
+                0 => format!("_RNvCs1234_9some_crate{}f{n}", n.to_string().len() + 1),
+                1 => format!("_ZN4llvm12SomePassNameEv{n}"),
+                _ => format!("f{n}"),
+            })
+            .collect();
+        let mut ids = Vec::new();
+        for round in 0..2 {
+            for (n, symbol) in symbols.iter().enumerate() {
+                for (m, image) in ["app", "lib"].into_iter().enumerate() {
+                    let frame = Frame {
+                        symbol,
+                        digits: "1",
+                        image: None,
+                        source: None,
+                    };
+                    let id = frame.intern(&mut builder, image, &mut names).unwrap();
+                    if round == 0 {
+                        assert_eq!(id.index(), 2 * n + m, "{symbol} is new");
+                        ids.push(id);
+                    }
+                    // at once again, and after every other name.
+                    assert_eq!(id, frame.intern(&mut builder, image, &mut names).unwrap());
+                    assert_eq!(id, ids[2 * n + m]);
+                }
+            }
+        }
+        // a location is of the frame and not of its symbol.
+        let mut at = Frame {
+            symbol: &symbols[0],
+            digits: "1",
+            image: None,
+            source: None,
+        };
         builder.sampled_sites();
-        let first_site = builder.frame_id(first, "a.rs", 1).unwrap();
-        for line in 2..=u32::try_from(MAX_CACHED).unwrap() {
-            frame.source = Some(("a.rs", line));
-            assert_eq!(first, frame.intern(&mut builder, "app", &mut rust).unwrap());
-            assert_ne!(first_site, builder.frame_id(first, "a.rs", line).unwrap());
+        for line in 1..3 {
+            at.source = Some(("a.rs", line));
+            assert_eq!(ids[0], at.intern(&mut builder, "app", &mut names).unwrap());
         }
-        // Source sites no longer consume the logical-name cache.
-        assert_eq!(rust.ids.len(), 1);
-        let modules: Vec<_> = (0..MAX_CACHED).map(|n| format!("lib{n}")).collect();
-        for module in &modules {
-            assert_ne!(
-                first,
-                frame.intern(&mut builder, module, &mut rust).unwrap()
-            );
-        }
-        assert_eq!(rust.ids.len(), MAX_CACHED);
-        frame.source = None;
-        assert_eq!(first, frame.intern(&mut builder, "app", &mut rust).unwrap());
-        assert_ne!(first, frame.intern(&mut builder, "lib", &mut rust).unwrap());
-
-        let mut warm = RustSymbols::default();
-        for _ in 0..2 {
-            assert_eq!(first, frame.intern(&mut builder, "app", &mut warm).unwrap());
-        }
-        assert!(warm.reused);
-        assert_ne!(first, frame.intern(&mut builder, "lib", &mut warm).unwrap());
+        // two addresses are told from each other, though perf names them
+        // alike.
+        let unknown = |digits| Frame {
+            symbol: "[unknown]",
+            digits,
+            image: None,
+            source: None,
+        };
+        let one = unknown("1").intern(&mut builder, "app", &mut names);
+        let two = unknown("2").intern(&mut builder, "app", &mut names);
+        assert_ne!(one.unwrap(), two.unwrap());
     }
 
     #[test]
