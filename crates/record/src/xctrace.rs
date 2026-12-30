@@ -318,9 +318,18 @@ pub fn export_hitches_run(
     xctrace: &Xctrace,
 ) -> Result<Vec<u8>, ExportError> {
     let bundle = resolve(bundle)?;
-    // Sequential calls bound the peak export memory and do not run any recorder.
+    export_hitches_resolved(&bundle, run, xctrace)
+}
+
+fn export_hitches_resolved(
+    bundle: &Path,
+    run: u32,
+    xctrace: &Xctrace,
+) -> Result<Vec<u8>, ExportError> {
+    // These are offline queries; the combined output has one budget.
+    // Buffer growth may transiently hold the old and new allocations.
     let mut hitches = xctrace
-        .table(&bundle, Some(run), "hitches")
+        .table(bundle, Some(run), "hitches")
         .map_err(ExportError::Run)?;
     // The pair shares one output budget, including the separator.
     let remaining = xctrace
@@ -332,12 +341,15 @@ pub fn export_hitches_run(
         )))?;
     let mut second = xctrace.clone();
     second.bounds.max_bytes = remaining;
-    let updates = second
-        .table(&bundle, Some(run), "hitches-updates")
-        .map_err(|error| match error {
-            RunError::TooMuch(_) => ExportError::Run(RunError::TooMuch(xctrace.bounds.max_bytes)),
-            other => ExportError::Run(other),
-        })?;
+    let updates =
+        second
+            .table(bundle, Some(run), "hitches-updates")
+            .map_err(|error| match error {
+                RunError::TooMuch(_) => {
+                    ExportError::Run(RunError::TooMuch(xctrace.bounds.max_bytes))
+                }
+                other => ExportError::Run(other),
+            })?;
     hitches.reserve_exact(1 + updates.len());
     hitches.push(b'\n');
     hitches.extend_from_slice(&updates);
@@ -350,7 +362,7 @@ pub fn export_hitches(bundle: &Path, run: u32) -> Result<Vec<u8>, ExportError> {
         return Err(ExportError::NotMac);
     }
     let bundle = resolve(bundle)?;
-    export_hitches_run(&bundle, run, &Xctrace::locate()?)
+    export_hitches_resolved(&bundle, run, &Xctrace::locate()?)
 }
 
 /// the bundle that a recording is written to.
