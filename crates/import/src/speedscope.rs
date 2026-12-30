@@ -626,6 +626,7 @@ impl Reader {
                 self.rounded_away
             ));
         }
+        // decoder buffers must not overlap the builder's sealing allocations.
         drop(self.spans);
         drop(self.frames);
         drop(self.stack);
