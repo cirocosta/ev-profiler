@@ -1239,7 +1239,7 @@ fn wide_thread_profiles(
     let path = cpu.path(&[work]).unwrap();
     let mut spans = Builder::new("spans");
     let paint = spans.symbol(SymbolRef::new("paint")).unwrap();
-    for i in 0..300 {
+    for i in 0..640 {
         let tid = (i % 7 != 0).then_some(i as u64 + 1);
         let pid = (i % 3 != 0).then_some(7);
         let id = cpu
@@ -1288,7 +1288,7 @@ fn wide_thread_profiles(
     for tick in 0..16 {
         cpu.interval(interval, tick..tick + 1, path).unwrap();
     }
-    if span_count == 300 && !all_mismatch {
+    if span_count >= 600 && !all_mismatch {
         // Many-to-one thread identity must retain both original span IDs.
         let extra = spans
             .track(
@@ -1308,12 +1308,12 @@ fn large_thread_matching_preserves_identity_order_preference_and_no_match_fallba
         a.tid.is_some() && a.tid == b.tid && a.pid == b.pid
     };
     for (preferred, all_mismatch, span_count) in [
-        (4, false, 300),
-        (5, false, 300),
-        (4, true, 300),
+        (4, false, 640),
+        (5, false, 600),
+        (4, true, 640),
         (5, false, 16),
-        (5, false, 255),
-        (5, false, 256),
+        (5, false, 511),
+        (5, false, 512),
     ] {
         let (cpu, spans) = wide_thread_profiles(preferred, all_mismatch, span_count);
         let span_profile = SpanSource {
