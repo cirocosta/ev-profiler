@@ -3149,7 +3149,34 @@ fn hitch_update_span_selects_same_clock_cpu_samples_not_hitch_time() {
             .unwrap()
             .contains("1 unmatched")
     );
+    let overlap = directory.join("hitched-overlap.xml");
+    write_overlap_hitch_export(&overlap, HITCHES, UPDATES);
+    let over = query("top", &overlap);
+    assert_eq!(over["selection"]["samples"], 4);
+    assert_eq!(over["selection"]["weight"], 4);
+    let spans = run(&["spans", overlap.to_str().unwrap(), "--json"]);
+    let spans: serde_json::Value = serde_json::from_str(&spans.out).unwrap();
+    assert_eq!(spans["spans"]["names"][0]["occurrences"], 2);
+    assert_eq!(
+        spans["spans"]["names"][0]["tracks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
     let info = run(&["summary", combined.to_str().unwrap()]);
     assert_eq!(info.status, 0);
     assert!(info.out.contains("1 unmatched"));
+}
+
+fn write_overlap_hitch_export(path: &std::path::Path, hitches: &str, updates: &str) {
+    let row = r#"<row><start-time>3735000000</start-time><duration>20000000</duration><process ref="3"/><display-name ref="6"/><uint32>3458070</uint32><uint32>93</uint32><event-concept>Green</event-concept><uint32>0</uint32><sentinel/></row>"#;
+    std::fs::write(
+        path,
+        format!(
+            "{hitches}{}",
+            updates.replace("</node>", &format!("{row}</node>"))
+        ),
+    )
+    .unwrap();
 }

@@ -2384,3 +2384,15 @@ fn signpost_damaged_documents_fail_without_a_panic() {
         started.elapsed()
     );
 }
+
+#[test]
+fn existing_mixed_cpu_export_with_hitch_table_prefix_stays_a_cpu_profile() {
+    let hitch = include_str!("../fixtures/instruments/hitches.xml");
+    let cpu = table(&format!("{ROW}{MORE}"));
+    let expected = decode_as(Format::Instruments, cpu.as_bytes(), Limits::default()).unwrap();
+    let mixed = format!("{hitch}{cpu}");
+    let actual = decode_as(Format::Instruments, mixed.as_bytes(), Limits::default()).unwrap();
+    assert_eq!(actual.tracks().len(), expected.tracks().len());
+    assert_eq!(actual.origin(), expected.origin());
+    assert_eq!(actual.tracks()[0].samples(), expected.tracks()[0].samples());
+}

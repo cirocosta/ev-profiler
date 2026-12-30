@@ -250,7 +250,17 @@ fn read(
         Format::CpuProfile => cpuprofile::read(json()?, limits),
         Format::Firefox => firefox::read(json()?, limits),
         Format::Speedscope => speedscope::read(json()?, limits),
-        Format::Instruments => instruments::read(text()?, limits),
+        Format::Instruments => {
+            let xml = text()?;
+            if instruments::hitches::recognizes(xml) {
+                // A supported mixed CPU/signpost export can start with
+                // a hitch table that the existing decoder skips.
+                instruments::hitches::read(xml, limits)
+                    .or_else(|hitch_error| instruments::read(xml, limits).map_err(|_| hitch_error))
+            } else {
+                instruments::read(xml, limits)
+            }
+        }
     }
     .map_err(|flaw| flaw.in_format(format.name()))
 }
