@@ -884,3 +884,42 @@ fn robustness_cut_and_mutated_profiles_end_in_a_profile_or_an_error() {
     assert!(accepted > 500 && refused > 500, "{accepted} {refused}");
     assert!(started.elapsed().as_secs() < 60);
 }
+
+#[test]
+fn sparse_mixed_links_resolve_before_writing_all_sample_modes() {
+    let nodes = r#""nodes":[
+      {"id":901,"parent":30,"callFrame":{"functionName":"leaf"},"hitCount":4},
+      {"id":7,"children":[30],"callFrame":{"functionName":"root"},"hitCount":1},
+      {"id":30,"callFrame":{"functionName":"middle"},"hitCount":2}]"#;
+    let samples = r#""samples":[901,7,30,901]"#;
+    let timed = read(&format!("{{{nodes},{samples},\"timeDeltas\":[1,2,3,4]}}")).unwrap();
+    assert_eq!(timed.tracks()[0].kind(), Kind::Points);
+    assert_eq!(
+        rows(&timed, &timed.tracks()[0]),
+        [
+            (0, 1, vec!["root", "middle", "leaf"]),
+            (2000, 1, vec!["root"]),
+            (5000, 1, vec!["root", "middle"]),
+            (9000, 1, vec!["root", "middle", "leaf"])
+        ]
+    );
+    let counted = read(&format!("{{{nodes},{samples}}}")).unwrap();
+    assert_eq!(counted.tracks()[0].kind(), Kind::Aggregate);
+    assert_eq!(
+        rows(&counted, &counted.tracks()[0]),
+        [
+            (0, 2, vec!["root", "middle", "leaf"]),
+            (2, 1, vec!["root"]),
+            (3, 1, vec!["root", "middle"])
+        ]
+    );
+    let hits = read(&format!("{{{nodes}}}")).unwrap();
+    assert_eq!(
+        rows(&hits, &hits.tracks()[0]),
+        [
+            (0, 4, vec!["root", "middle", "leaf"]),
+            (4, 1, vec!["root"]),
+            (5, 2, vec!["root", "middle"])
+        ]
+    );
+}
