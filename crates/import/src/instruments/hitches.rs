@@ -33,6 +33,7 @@ struct Update {
 enum Hitch {
     App { key: Key, range: Range<u64> },
     System,
+    Unmatched,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,7 +58,7 @@ enum Outer {
 
 /// Only outer updates with the exact same run/device/process/display/swap
 /// identity are eligible. Distinct outer updates for one key are
-/// ambiguous; repeated identical rows and nested rows cannot add weight.
+/// ambiguous; repeated identical update rows and nested rows cannot add update weight.
 fn join(updates: Vec<Update>, hitches: Vec<Hitch>) -> Joined {
     use std::collections::btree_map::Entry;
     let mut outer = BTreeMap::new();
@@ -79,9 +80,16 @@ fn join(updates: Vec<Update>, hitches: Vec<Hitch>) -> Joined {
     }
     let mut joined = Joined::default();
     for hitch in hitches {
-        let Hitch::App { key, range } = hitch else {
-            joined.system += 1;
-            continue;
+        let (key, range) = match hitch {
+            Hitch::App { key, range } => (key, range),
+            Hitch::System => {
+                joined.system += 1;
+                continue;
+            }
+            Hitch::Unmatched => {
+                joined.unmatched += 1;
+                continue;
+            }
         };
         match outer.get_mut(&key) {
             Some(Outer::One(matched)) => {
@@ -213,9 +221,17 @@ mod tests {
     }
 }
 
-const MAX_ROWS: usize = 1_000_000;
-const MAX_IDS: usize = 4_000_000;
-const MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
+#[derive(Clone, Copy)]
+struct Bounds {
+    rows: usize,
+    ids: usize,
+    text_bytes: usize,
+}
+const BOUNDS: Bounds = Bounds {
+    rows: 1_000_000,
+    ids: 4_000_000,
+    text_bytes: 64 * 1024 * 1024,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Cell {
@@ -232,11 +248,11 @@ struct Values<'a> {
 }
 
 impl<'a> Values<'a> {
-    fn new() -> Self {
+    fn new(bounds: Bounds) -> Self {
         Self {
             ids: HashMap::new(),
-            id_budget: Budget::new(MAX_IDS, "hitch export ids"),
-            text_budget: Budget::new(MAX_TEXT_BYTES, "hitch export text bytes"),
+            id_budget: Budget::new(bounds.ids, "hitch export ids"),
+            text_budget: Budget::new(bounds.text_bytes, "hitch export text bytes"),
         }
     }
 
@@ -381,7 +397,7 @@ mod parser_tests {
     fn refs_resolve_only_in_one_export_and_type() {
         let xml = r#"<row><process id="1" fmt="Example (42)"><pid id="2">42</pid><device-session id="3">TODO</device-session></process><process ref="1"/><uint32 id="4">5</uint32><uint32 ref="4"/><pid ref="4"/></row>"#;
         let mut reader = Reader::new(xml);
-        let mut values = Values::new();
+        let mut values = Values::new(BOUNDS);
         assert!(matches!(
             reader.next().unwrap(),
             Event::Open { name: "row", .. }
@@ -417,7 +433,7 @@ mod parser_tests {
             let Event::Open { name, at } = reader.next().unwrap() else {
                 panic!("cell expected")
             };
-            assert!(Values::new().read(&mut reader, name, at).is_err());
+            assert!(Values::new(BOUNDS).read(&mut reader, name, at).is_err());
         }
     }
 }
@@ -519,14 +535,14 @@ fn run_number(path: &str) -> Option<u64> {
 fn columns(reader: &mut Reader<'_>, expected: &[&str], tags: &[&str]) -> Result<(), Flaw> {
     for (&column, &tag) in expected.iter().zip(tags) {
         open(reader, "col")?;
-        open(reader, "mnemonic")?;
-        let name = scalar(reader, 0)?;
+        let at = open(reader, "mnemonic")?;
+        let name = scalar(reader, at)?;
         if name != column {
             return Err(format!("unsupported hitch column: expected {column}, got {name}").into());
         }
         // These are labels, not the source of semantic column identity.
-        open(reader, "name")?;
-        scalar(reader, 0)?;
+        let at = open(reader, "name")?;
+        scalar(reader, at)?;
         let at = open(reader, "engineering-type")?;
         if scalar(reader, at)? != tag {
             return Err(reader.flaw("unsupported hitch column type", at));
@@ -573,8 +589,7 @@ fn key_and_range(cells: &[Cell], run: u64, display: usize) -> Result<(Key, Range
     ))
 }
 
-fn export(reader: &mut Reader<'_>) -> Result<(u64, Rows), Flaw> {
-    open(reader, "trace-query-result")?;
+fn export(reader: &mut Reader<'_>, bounds: Bounds) -> Result<(u64, Rows), Flaw> {
     let at = open(reader, "node")?;
     let path = one_attribute(reader, "xpath", at)?;
     let run = run_number(&path).ok_or_else(|| reader.flaw("unsupported hitch run xpath", at))?;
@@ -586,8 +601,8 @@ fn export(reader: &mut Reader<'_>) -> Result<(u64, Rows), Flaw> {
         _ => return Err(reader.flaw("expected hitches or hitches-updates schema", at)),
     };
     columns(reader, expected, tags)?;
-    let mut values = Values::new();
-    let mut row_budget = Budget::new(MAX_ROWS, "hitch export rows");
+    let mut values = Values::new(bounds);
+    let mut row_budget = Budget::new(bounds.rows, "hitch export rows");
     let mut rows = if hitches {
         Rows::Hitches(Vec::new())
     } else {
@@ -615,12 +630,22 @@ fn export(reader: &mut Reader<'_>) -> Result<(u64, Rows), Flaw> {
             Rows::Hitches(hitches) => {
                 if number(&cells[3])? != 0 {
                     hitches.push(Hitch::System);
+                } else if [0, 1, 2, 4, 6]
+                    .iter()
+                    .any(|&index| cells[index] == Cell::Empty)
+                {
+                    // An app row without identity or timing proves no association.
+                    hitches.push(Hitch::Unmatched);
                 } else {
                     let (key, range) = key_and_range(&cells, run, 6)?;
                     hitches.push(Hitch::App { key, range });
                 }
             }
             Rows::Updates(updates) => {
+                // Nested rows are never candidates for an outer update.
+                if number(&cells[7])? != 0 {
+                    continue;
+                }
                 let (key, range) = key_and_range(&cells, run, 3)?;
                 updates.push(Update {
                     key,
@@ -638,9 +663,20 @@ fn export(reader: &mut Reader<'_>) -> Result<(u64, Rows), Flaw> {
 }
 
 fn read_join(xml: &str) -> Result<Joined, Flaw> {
+    join_with_bounds(xml, BOUNDS)
+}
+fn join_with_bounds(xml: &str, bounds: Bounds) -> Result<Joined, Flaw> {
     let mut reader = Reader::new(xml);
-    let (run, first) = export(&mut reader)?;
-    let (second_run, second) = export(&mut reader)?;
+    open(&mut reader, "trace-query-result")?;
+    let (run, first) = export(&mut reader, bounds)?;
+    match next_nonspace(&mut reader)? {
+        Event::Open {
+            name: "trace-query-result",
+            ..
+        } => {}
+        _ => return Err("one hitches and one hitches-updates export are required".into()),
+    }
+    let (second_run, second) = export(&mut reader, bounds)?;
     if run != second_run || !matches!(next_nonspace(&mut reader)?, Event::End) {
         return Err("hitch exports must describe exactly the same one run".into());
     }
@@ -693,7 +729,8 @@ mod export_tests {
 
 /// Inspect just the first table header. Ordinary Time Profiler and
 /// signpost exports stay on the existing decoder; no full extra scan.
-pub(super) fn recognizes(text: &str) -> bool {
+#[inline(never)]
+pub(crate) fn recognizes(text: &str) -> bool {
     fn schema(text: &str) -> Result<String, Flaw> {
         let mut reader = Reader::new(text);
         open(&mut reader, "trace-query-result")?;
@@ -728,7 +765,8 @@ struct Lanes {
     tracks: BinaryHeap<Reverse<(u64, TrackId)>>,
 }
 
-pub(super) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
+#[inline(never)]
+pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     let joined = read_join(text)?;
     if joined.matches.is_empty() {
         return Err(format!(
@@ -826,7 +864,56 @@ mod profile_tests {
             "<engineering-type>uint32</engineering-type>",
         );
         assert!(read_join(&format!("{H}{bad}")).is_err());
-        let bad = H.replace("<display-name ref=\"9\"/>", "<sentinel/>");
-        assert!(read_join(&format!("{bad}{U}")).is_err());
+        let incomplete = H.replace("<display-name ref=\"9\"/>", "<sentinel/>");
+        assert_eq!(read_join(&format!("{incomplete}{U}")).unwrap().unmatched, 1);
+        let bad = U.replace(
+            "<display-name id=\"6\" fmt=\"Display 1\">Display 1</display-name>",
+            "<sentinel id=\"6\"/>",
+        );
+        assert!(read_join(&format!("{H}{bad}")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::*;
+    const H: &str = include_str!("../../tests/fixtures/instruments/hitches.xml");
+    const U: &str = include_str!("../../tests/fixtures/instruments/hitches-updates.xml");
+
+    #[test]
+    fn independent_budgets_refuse_before_retaining_extra_rows_or_values() {
+        let both = format!("{H}{U}");
+        for (bounds, expected) in [
+            (
+                Bounds { rows: 1, ..BOUNDS },
+                "more than 1 hitch export rows",
+            ),
+            (Bounds { ids: 2, ..BOUNDS }, "more than 2 hitch export ids"),
+            (
+                Bounds {
+                    text_bytes: 2,
+                    ..BOUNDS
+                },
+                "more than 2 hitch export text bytes",
+            ),
+        ] {
+            let error = join_with_bounds(&both, bounds)
+                .unwrap_err()
+                .in_format(super::super::FORMAT)
+                .to_string();
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn refs_do_not_cross_exports_and_nested_missing_identity_is_irrelevant() {
+        let extra = r#"<row><start-time id="20">10</start-time><sentinel/><sentinel/><boolean>1</boolean><sentinel/><sentinel/><sentinel/><sentinel/></row>"#;
+        let h = H.replace("</node>", &format!("{extra}</node>"));
+        let u = U.replace("<start-time ref=\"1\"/>", "<start-time ref=\"20\"/>");
+        assert!(read_join(&format!("{h}{u}")).is_err());
+        let nested = "<row><sentinel/><sentinel/><sentinel/><sentinel/><sentinel/><sentinel/><sentinel/><uint32>1</uint32><sentinel/></row>";
+        let u = U.replace("</node>", &format!("{nested}</node>"));
+        let joined = read_join(&format!("{H}{u}")).unwrap();
+        assert_eq!(joined.matches.len(), 1);
     }
 }
