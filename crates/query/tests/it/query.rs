@@ -2055,3 +2055,49 @@ fn explicit_selection_of_every_track_has_no_compatible_complement() {
     assert_eq!(numbers(&got), chosen);
     assert_eq!(got.compatible, []);
 }
+
+#[test]
+fn large_numbered_selection_deduplicates_first_occurrences_and_reports_first_bad_number() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(SymbolRef::new("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    for i in 0..600 {
+        let id = b
+            .track(track(&i.to_string(), Kind::Points, Unit::Time))
+            .unwrap();
+        b.point(id, 0, 1, path).unwrap();
+    }
+    let p = b.finish().unwrap();
+    for unique in [1, 127, 128, 129, 255, 256, 512, 600] {
+        let expected: Vec<_> = (1..=unique).rev().collect();
+        let repeated: Vec<_> = expected
+            .iter()
+            .flat_map(|&n| [n, n])
+            .chain(expected.iter().copied())
+            .collect();
+        let got = pick(&p, &with(Tracks::Numbers(repeated.clone()))).unwrap();
+        assert_eq!(numbers(&got), expected);
+        assert_eq!(
+            got.compatible
+                .iter()
+                .map(|id| id.number())
+                .collect::<Vec<_>>(),
+            ((unique + 1)..=600).collect::<Vec<_>>()
+        );
+        for position in [0, repeated.len() / 2, repeated.len()] {
+            let mut bad = repeated.clone();
+            bad.insert(position, 601);
+            bad.push(0);
+            assert_eq!(
+                pick(&p, &with(Tracks::Numbers(bad))).unwrap_err(),
+                PickError::Track {
+                    number: 601,
+                    count: 600
+                }
+            );
+        }
+    }
+    let repeated = vec![4; 8192];
+    let got = pick(&p, &with(Tracks::Numbers(repeated))).unwrap();
+    assert_eq!(numbers(&got), [4]);
+}
