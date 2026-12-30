@@ -1228,3 +1228,106 @@ fn placed_labels_borrow_the_span_recording_until_rows_are_owned() {
         "é frame"
     );
 }
+
+#[test]
+fn large_thread_matching_preserves_identity_order_preference_and_no_match_fallback() {
+    let count = 300usize;
+    let same_thread = |a: &evp_model::Track, b: &evp_model::Track| {
+        let (a, b) = (a.thread(), b.thread());
+        a.tid.is_some() && a.tid == b.tid && a.pid == b.pid
+    };
+    for (preferred, all_mismatch) in [(4, false), (5, false), (4, true)] {
+        let mut cpu = Builder::new("cpu");
+        let work = cpu.symbol(SymbolRef::new("work")).unwrap();
+        let path = cpu.path(&[work]).unwrap();
+        let mut spans = Builder::new("spans");
+        let paint = spans.symbol(SymbolRef::new("paint")).unwrap();
+        for i in 0..count {
+            let tid = (i % 7 != 0).then_some(i as u64 + 1);
+            let pid = (i % 3 != 0).then_some(7);
+            let id = cpu
+                .track(
+                    TrackSpec::new(&format!("cpu {i}"), Kind::Points, Unit::Time).thread(pid, tid),
+                )
+                .unwrap();
+            cpu.point(id, 5, 1, path).unwrap();
+            if i == preferred {
+                cpu.prefer(id);
+            }
+
+            // Interleaved matches, different PID for the same numeric
+            // TID, unknown TID and PID-less identities.
+            let (span_pid, span_tid) = if all_mismatch {
+                (Some(99), Some(i as u64 + 1))
+            } else {
+                match i % 4 {
+                    0 => (pid, tid),
+                    1 => (Some(99), tid),
+                    2 => (pid, None),
+                    _ => (pid, Some(i as u64 + 1)),
+                }
+            };
+            let id = spans
+                .track(
+                    TrackSpec::new(&format!("span {i}"), Kind::Intervals, Unit::Time)
+                        .thread(span_pid, span_tid),
+                )
+                .unwrap();
+            spans.span(id, 0..10, paint, None).unwrap();
+        }
+        let cpu = cpu.finish().unwrap();
+        let spans = spans.finish().unwrap();
+        let span_profile = SpanSource {
+            profile: &spans,
+            path: "synthetic",
+            anchor: Anchor {
+                there_ns: 0,
+                here_ns: 0,
+            },
+        };
+        let has_match = |id| {
+            spans
+                .track_ids()
+                .any(|span| same_thread(cpu.track(id), spans.track(span)))
+        };
+        let preferred = cpu.preferred().unwrap();
+        let expected_default = if has_match(preferred) {
+            preferred
+        } else {
+            cpu.track_ids()
+                .find(|&id| has_match(id))
+                .unwrap_or(preferred)
+        };
+        for selector in [Tracks::Default, Tracks::All, Tracks::Numbers(vec![8, 1, 5])] {
+            let expected_selected: Vec<_> = match &selector {
+                Tracks::Default => vec![expected_default],
+                Tracks::All => cpu.track_ids().collect(),
+                Tracks::Numbers(numbers) => numbers.iter().map(|&n| id(&cpu, n)).collect(),
+                _ => unreachable!(),
+            };
+            let mut expected_spans: Vec<_> = spans
+                .track_ids()
+                .filter(|&span| {
+                    expected_selected
+                        .iter()
+                        .any(|&cpu_id| same_thread(cpu.track(cpu_id), spans.track(span)))
+                })
+                .map(TrackId::number)
+                .collect();
+            if expected_spans.is_empty() {
+                expected_spans = spans.track_ids().map(TrackId::number).collect();
+            }
+            let asked = Pick {
+                tracks: selector,
+                during: Some("paint"),
+                spans: Some(span_profile),
+                ..Default::default()
+            };
+            let picked = pick(&cpu, &asked).unwrap();
+            assert_eq!(picked.selection.track_ids(), expected_selected);
+            let narrowed = picked.during.unwrap();
+            assert_eq!(narrowed.tracks, expected_spans);
+            assert_eq!(narrowed.chosen, narrowed.tracks.len());
+        }
+    }
+}
