@@ -153,22 +153,44 @@ impl Choice {
                 Cow::Owned(sorted)
             }
         });
-        all.retain(|occurrence| {
-            let numbered = numbers.as_ref().is_none_or(|numbers| {
-                if numbers.len() <= LINEAR_LIMIT {
-                    numbers.contains(&occurrence.number)
-                } else {
-                    numbers.binary_search(&occurrence.number).is_ok()
-                }
-            });
+        let matches_rest = |occurrence: &Occurrence| {
             let long = self.longer.is_none_or(|ticks| occurrence.ticks() >= ticks);
             let labelled = self.label.as_ref().is_none_or(|text| {
                 occurrence
                     .label
                     .is_some_and(|label| profile.label(label) == text)
             });
-            numbered && long && labelled
-        });
+            long && labelled
+        };
+        // Both sequences are ordered in normal queries. A bounded merge
+        // avoids a binary search for every occurrence. Check the public
+        // input as well, and keep the stock search for tiny or skewed sets.
+        if let Some(numbers) = numbers.as_ref()
+            && all.len() >= 256
+            && numbers.len() >= 128
+            && numbers.len() <= all.len().saturating_mul(4)
+            && all.is_sorted_by_key(|o| o.number)
+        {
+            let mut at = 0;
+            all.retain(|occurrence| {
+                let number = occurrence.number;
+                while numbers.get(at).is_some_and(|&n| n < number) {
+                    at += 1;
+                }
+                numbers.get(at) == Some(&number) && matches_rest(occurrence)
+            });
+        } else {
+            all.retain(|occurrence| {
+                let numbered = numbers.as_ref().is_none_or(|numbers| {
+                    if numbers.len() <= LINEAR_LIMIT {
+                        numbers.contains(&occurrence.number)
+                    } else {
+                        numbers.binary_search(&occurrence.number).is_ok()
+                    }
+                });
+                numbered && matches_rest(occurrence)
+            });
+        }
         if let Some(count) = self.slowest
             && count < all.len()
         {
