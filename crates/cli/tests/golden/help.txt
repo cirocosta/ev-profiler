@@ -44,6 +44,8 @@ Selecting:
   --labelled TEXT        and whose label is TEXT
   --slowest N            of what those three leave, the N longest
   --spans FILE           take the spans of --during from another recording
+  --hitches-run N        read hitch updates from an existing .trace run,
+                         as --spans FILE or in summary/spans FILE
   --anchor THERE=HERE    with --spans: one instant, as a time on the clock of
                          the spans and on the clock of FILE, each as its
                          file writes it

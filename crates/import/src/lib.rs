@@ -224,6 +224,16 @@ pub fn decode_as(format: Format, bytes: &[u8], limits: Limits) -> Result<Profile
     read(format, bytes, false, limits)
 }
 
+/// Strictly decode the two hitch tables of an explicitly selected run.
+/// Unlike generic format detection, never fall back to CPU or signpost data.
+pub fn decode_hitches(bytes: &[u8], limits: Limits, run: u32) -> Result<Profile, ImportError> {
+    let xml = std::str::from_utf8(bytes).map_err(|_| ImportError::NotText {
+        format: Some(Format::Instruments.name()),
+    })?;
+    instruments::hitches::read_for_run(xml, limits, run)
+        .map_err(|flaw| flaw.in_format(Format::Instruments.name()))
+}
+
 /// `checked` says that JSON was read to its end before and is JSON.
 fn read(
     format: Format,

@@ -124,6 +124,13 @@ fn load(path: &Path, format: Option<Format>, run: Option<u32>) -> Result<Profile
     .map_err(|error| at(path, error))
 }
 
+/// Explicit offline hitch source: no format detection or signpost fallback.
+fn load_hitches(path: &Path, run: u32) -> Result<Profile, Failure> {
+    let xml = xctrace::export_hitches(path, run).map_err(|error| at(path, error))?;
+    evp_import::decode_hitches(&xml, Options::default().limits, run)
+        .map_err(|error| at(path, error))
+}
+
 /// One recording and the path it was read from, as given.
 struct Loaded {
     path: String,
@@ -461,20 +468,40 @@ fn load_all(args: &Args) -> Result<Vec<Loaded>, Failure> {
         };
         loaded.push(Loaded {
             path: path.to_string_lossy().into_owned(),
-            profile: load(path, args.format, run)?,
+            profile: match args.hitches_run.filter(|_| args.spans.is_none()) {
+                Some(run) => load_hitches(path, run)?,
+                None => load(path, args.format, run)?,
+            },
         });
     }
     Ok(loaded)
 }
 
 fn run(args: &Args) -> Result<io::Result<()>, Failure> {
+    // For a shared bundle, don't let an implicit or different CPU run be
+    // joined to these explicitly selected hitch intervals. Separate XML
+    // inputs still need the caller to verify capture provenance and clocks.
+    if let (Some(hitch_run), Some(spans), [cpu]) =
+        (args.hitches_run, &args.spans, args.files.as_slice())
+        && let (Ok(cpu_path), Ok(span_path)) = (cpu.canonicalize(), spans.canonicalize())
+        && cpu_path == span_path
+        && args.run != Some(hitch_run)
+    {
+        return Err(at(
+            cpu,
+            "the same bundle needs matching --run and --hitches-run",
+        ));
+    }
     let loaded = load_all(args)?;
     // the recording that has the spans, and the instant that
     // lines it up with the one that is asked.
     let source = match &args.spans {
         Some(path) => Some(Loaded {
             path: path.to_string_lossy().into_owned(),
-            profile: load(path, None, None)?,
+            profile: match args.hitches_run {
+                Some(run) => load_hitches(path, run)?,
+                None => load(path, None, None)?,
+            },
         }),
         None => None,
     };

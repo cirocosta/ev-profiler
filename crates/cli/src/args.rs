@@ -96,6 +96,7 @@ enum Opt {
     Format,
     Run,
     BeforeRun,
+    HitchesRun,
     Track,
     BeforeTrack,
     Range,
@@ -121,10 +122,11 @@ enum Opt {
 }
 
 impl Opt {
-    const ALL: [Self; 25] = [
+    const ALL: [Self; 26] = [
         Self::Format,
         Self::Run,
         Self::BeforeRun,
+        Self::HitchesRun,
         Self::Track,
         Self::BeforeTrack,
         Self::Range,
@@ -155,6 +157,7 @@ impl Opt {
             Self::Format => "format",
             Self::Run => "run",
             Self::BeforeRun => "before-run",
+            Self::HitchesRun => "hitches-run",
             Self::Track => "track",
             Self::BeforeTrack => "before-track",
             Self::Range => "range",
@@ -204,7 +207,7 @@ impl Opt {
             | Self::Nth
             | Self::Labelled => reads,
             // an anchor ties one recording to the spans.
-            Self::Spans | Self::Anchor => reads && command != Diff,
+            Self::Spans | Self::Anchor | Self::HitchesRun => reads && command != Diff,
             Self::Json => !matches!(command, Folded | Report | Help),
             Self::Limit => reads && command != Folded,
             Self::Sort | Self::By => matches!(command, Top | Diff | Report),
@@ -230,7 +233,7 @@ impl Opt {
             | Self::Sort
             | Self::By
             | Self::Cost => Some(2),
-            Self::Spans | Self::Anchor => Some(1),
+            Self::Spans | Self::Anchor | Self::HitchesRun => Some(1),
             _ => None,
         }
     }
@@ -245,6 +248,7 @@ pub struct Args {
     /// the run of a `.trace` bundle.
     pub run: Option<u32>,
     pub before_run: Option<u32>,
+    pub hitches_run: Option<u32>,
     pub track: Tracks,
     pub before_track: Option<Tracks>,
     pub range: Option<AskedRange>,
@@ -302,6 +306,7 @@ impl Args {
             format: None,
             run: None,
             before_run: None,
+            hitches_run: None,
             track: Tracks::Default,
             before_track: None,
             range: None,
@@ -412,6 +417,8 @@ Selecting:
   --labelled TEXT        and whose label is TEXT
   --slowest N            of what those three leave, the N longest
   --spans FILE           take the spans of --during from another recording
+  --hitches-run N        read hitch updates from an existing .trace run,
+                         as --spans FILE or in summary/spans FILE
   --anchor THERE=HERE    with --spans: one instant, as a time on the clock of
                          the spans and on the clock of FILE, each as its
                          file writes it
@@ -572,20 +579,20 @@ fn parse_numbers(text: &str) -> Option<Vec<usize>> {
         .collect()
 }
 
+/// The text is looked for anywhere in a name; empty text would match all.
+fn needle(name: &str, value: String) -> Result<Option<String>, UsageError> {
+    if value.is_empty() {
+        usage(format!("--{name} needs text to look for"))
+    } else {
+        Ok(Some(value))
+    }
+}
+
 impl Args {
     /// Take the value of one option. `Opt::Json` has none and is not
     /// set here.
     fn set(&mut self, opt: Opt, value: String) -> Result<(), UsageError> {
         let name = opt.name();
-        // the text is looked for anywhere in a name, so empty text
-        // would match every name: it is a mistake.
-        let needle = |value: String| {
-            if value.is_empty() {
-                usage(format!("--{name} needs text to look for"))
-            } else {
-                Ok(Some(value))
-            }
-        };
         match opt {
             Opt::Json => self.json = true,
             Opt::Format => {
@@ -597,6 +604,7 @@ impl Args {
             }
             Opt::Run => self.run = Some(parse_run(name, &value)?),
             Opt::BeforeRun => self.before_run = Some(parse_run(name, &value)?),
+            Opt::HitchesRun => self.hitches_run = Some(parse_run(name, &value)?),
             Opt::Track => self.track = parse_tracks(opt.name(), &value)?,
             Opt::BeforeTrack => self.before_track = Some(parse_tracks(opt.name(), &value)?),
             Opt::Range => self.range = Some(parse_range(opt.name(), &value)?),
@@ -633,9 +641,9 @@ impl Args {
                     ))
                 })?);
             }
-            Opt::Focus => self.focus = needle(value)?,
-            Opt::Ignore => self.ignore = needle(value)?,
-            Opt::Function => self.function = needle(value)?,
+            Opt::Focus => self.focus = needle(name, value)?,
+            Opt::Ignore => self.ignore = needle(name, value)?,
+            Opt::Function => self.function = needle(name, value)?,
             Opt::Limit => self.limit = Some(parse_count(name, &value, 0)?),
             Opt::Depth => self.depth = Some(parse_count(name, &value, 1)?),
             Opt::Min => {
@@ -755,6 +763,14 @@ impl Args {
         // a choice is a choice among the occurrences of a span.
         if self.during.is_none() && !self.choice.is_all() {
             return usage("--longer, --slowest, --nth and --labelled need --during NAME");
+        }
+        if self.hitches_run.is_some() && self.spans.is_none() {
+            if !matches!(command, Command::Summary | Command::Spans) {
+                return usage("--hitches-run needs --spans FILE, or summary/spans FILE");
+            }
+            if self.run.is_some() || self.format.is_some() {
+                return usage("standalone --hitches-run replaces --run and --format");
+            }
         }
         // two clocks are never taken for one without being told.
         match (&self.spans, self.anchor) {

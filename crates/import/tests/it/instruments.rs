@@ -2434,3 +2434,24 @@ fn malformed_hitch_only_exports_cannot_fall_back_to_empty_success() {
         assert!(error.contains(expected), "{error}");
     }
 }
+
+#[test]
+fn explicit_hitch_run_uses_strict_pair_not_generic_cpu_fallback() {
+    let h = include_str!("../fixtures/instruments/hitches.xml");
+    let u = include_str!("../fixtures/instruments/hitches-updates.xml");
+    let pair = format!("{h}\n{u}");
+    let expected = decode_as(Format::Instruments, pair.as_bytes(), Limits::default()).unwrap();
+    let actual = evp_import::decode_hitches(pair.as_bytes(), Limits::default(), 1).unwrap();
+    assert_eq!(format!("{expected:?}"), format!("{actual:?}"));
+    assert!(
+        evp_import::decode_hitches(pair.as_bytes(), Limits::default(), 2)
+            .unwrap_err()
+            .to_string()
+            .contains("requested run")
+    );
+    let mixed = format!("{h}{}", table(&format!("{ROW}{MORE}")));
+    assert!(decode_as(Format::Instruments, mixed.as_bytes(), Limits::default()).is_ok());
+    assert!(evp_import::decode_hitches(mixed.as_bytes(), Limits::default(), 1).is_err());
+    let mismatched = format!("{h}{}", u.replace("run[1]", "run[2]"));
+    assert!(evp_import::decode_hitches(mismatched.as_bytes(), Limits::default(), 1).is_err());
+}
