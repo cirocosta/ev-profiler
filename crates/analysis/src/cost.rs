@@ -46,8 +46,13 @@ const STRIDE: usize = 4096;
 
 // Medium stock sorts complete within the measured cancellation budget and
 // are faster than partitioning on some platforms. Only wide buckets need
-// the interruptible radix path.
-const WIDE_SORT_THRESHOLD: usize = 65_536;
+// the interruptible radix path. Strided cost IDs cross the budget much
+// sooner on the measured x86-64 host than Apple Silicon; keep the smaller
+// cutoff elsewhere rather than assume a fast memory hierarchy.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const WIDE_SORT_THRESHOLD: usize = 131_072;
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+const WIDE_SORT_THRESHOLD: usize = 16_384;
 
 /// Counts work down to the next time of asking, across the windows
 /// and the tracks of a selection: thousands of small windows do not
@@ -886,6 +891,7 @@ fn bounded_order<const FUNCTIONS: bool, T: Copy>(
     key: &impl Fn(T) -> (u64, u64, u32),
     stop: &impl Fn() -> bool,
 ) -> bool {
+    debug_assert!(ids.len() > STRIDE);
     let (mut own, mut total, mut prev) = key(ids[0]);
     let forward = order_key::<FUNCTIONS>((own, total, prev)) <= order_key::<FUNCTIONS>(key(ids[1]));
     let mut ordered = true;
@@ -1005,10 +1011,15 @@ mod bounded_order_tests {
                     let (own, total) = costs[id as usize];
                     (own, total, id)
                 };
+                let input = ids.clone();
                 let mut expected = ids.clone();
                 expected.sort_unstable_by_key(|&id| order_key::<true>(key(id)));
                 assert!(bounded_order::<true, _>(&mut ids, &key, &|| false));
                 assert_eq!(ids, expected);
+                // Exercise stopping inside the recursively partitioned
+                // child frames, not just the root and small leaves.
+                exact::<true>(&costs, &input);
+                exact::<false>(&costs, &input);
             })
             .unwrap()
             .join()

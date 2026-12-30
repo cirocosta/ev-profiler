@@ -670,7 +670,13 @@ fn wide_sort_cancellation_and_reuse_match_fresh_costs() {
         .unwrap();
     let mut weights = Vec::new();
     let mut seed = 42u32;
-    for i in 0..65_537u64 {
+    // Cross the platform's production wide-sort threshold on either host.
+    let n = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        131_073
+    } else {
+        16_385
+    };
+    for i in 0..n {
         let symbol = b.symbol(SymbolRef::new(&format!("f{i}"))).unwrap();
         let path = b.push(PathId::ROOT, symbol).unwrap();
         seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
