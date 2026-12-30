@@ -1964,3 +1964,51 @@ fn literal_track_prefix_preserves_order_and_rejects_incompatible_measurements() 
         "tracks 4 and 5 differ in kind, unit or event and cannot be added",
     );
 }
+
+#[test]
+fn large_track_complements_keep_recording_order_with_explicit_selection_order() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(SymbolRef::new("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    for i in 0..520 {
+        let label = if i >= 512 {
+            "other"
+        } else if i % 2 == 0 {
+            "selected"
+        } else {
+            "rest"
+        };
+        let name = format!("{label}-{i}");
+        let unit = if i < 512 { Unit::Time } else { Unit::Bytes };
+        let id = b.track(track(&name, Kind::Points, unit)).unwrap();
+        b.point(id, 0, 1, path).unwrap();
+        if i == 0 {
+            b.prefer(id);
+        }
+    }
+    let p = b.finish().unwrap();
+    let selected: Vec<_> = (1..=512).step_by(2).collect();
+    let compatible: Vec<_> = (2..=512).step_by(2).collect();
+    let cases = [
+        (Tracks::Prefix("selected-".into()), Some(selected.clone())),
+        (Tracks::Numbers(selected.clone()), Some(selected.clone())),
+        (
+            Tracks::Numbers(selected.iter().rev().copied().chain([1, 511]).collect()),
+            Some(selected.iter().rev().copied().collect::<Vec<_>>()),
+        ),
+    ];
+    for (selector, expected) in &cases {
+        let got = pick(&p, &with(selector.clone())).unwrap();
+        assert_eq!(numbers(&got), *expected.as_ref().unwrap());
+        assert_eq!(
+            got.compatible
+                .iter()
+                .map(|id| id.number())
+                .collect::<Vec<_>>(),
+            compatible
+        );
+    }
+    let all = pick(&p, &with(Tracks::All)).unwrap();
+    assert_eq!(numbers(&all), (1..=512).collect::<Vec<_>>());
+    assert_eq!(all.compatible, []);
+}
