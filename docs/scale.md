@@ -10,7 +10,7 @@ make scale
 
 This runs the ignored release-mode [`large_recordings` test](../crates/import/tests/scale.rs). It creates synthetic recordings: 137 MiB of folded stacks, 133 MiB of perf-script text, and a directly built large model containing 3.9 million samples, roughly 1.9 million call paths, 50,000 functions and 16 tracks. The text fixtures are deliberately deep and share call prefixes. No external profile or display is needed.
 
-The test measures import throughput and memory, first and warm cost computation, ranked queries, flame layout, window coverage, cancellation, drawing lists and concurrent scene preparation. The output contains enough detail to compare repeated runs. Use a quiet machine and the same toolchain, revision and build profile for comparisons.
+The test measures import throughput and memory, first and warm cost computation, ranked queries, flame layout, window coverage, cancellation, drawing lists and concurrent scene preparation. The output contains enough detail to compare repeated runs. Use a quiet machine and the same toolchain and build profile for comparisons. When comparing revisions, use separate Cargo target directories and verify the two executable hashes; archive checkouts preserve source timestamps, and an existing target directory can otherwise reuse an older build.
 
 ## Results from a known revision
 
@@ -36,6 +36,32 @@ Measured Dec 25, 2026, at the code revision `3db518d00128dcb78d631b08d131f394e95
 | Worker plus three scene buffers, RSS increase | 227 MiB | 368 MiB |
 
 The simulated drag issues a selection request and draws a ready scene on an 8.333 ms cadence. Its CPU frame time is ask, take and drawing-list construction at 1536 px; it does **not** include GPU rendering, window events or display presentation. Scene replacement took 26.1 ms on Mac and 83.6 ms on Linux in these runs. The frame can keep drawing the previous scene while the worker computes.
+
+## Paired macOS recheck
+
+Measured Dec 30, 2026, on the same Apple Silicon Mac with Rust 1.99.1 and locked release builds, comparing the documented Dec 25 revision `3db518d00128dcb78d631b08d131f394e9519d31` (A) with `fb047e9614c9c0121cb50f800bcf9d2f0033371b` (B). The scale test source is byte-identical between revisions. Four runs per revision, in sequential ABBA then BAAB order with separate build targets and verified distinct binaries; medians with observed min–max ranges. All eight runs passed the existing gates without changes.
+
+| Workload | A median [range] | B median [range] |
+| --- | ---: | ---: |
+| Folded text decode (ms) | 160 [160–169] | 157 [157–158] |
+| Perf-script text decode (ms) | 141 [138–147] | 102 [101–103] |
+| Model RSS growth, folded / perf (MiB) | 22.5 / 18 | 22 / 16 |
+| Large model finish (ms) | 43 [42–44] | 37.5 [37–38] |
+| Whole-selection costs (ms) | 48.9 [48.6–49.5] | 48.7 [48.4–49.2] |
+| Warm 10% range costs (ms) | 17.1 [17–18.1] | 17.5 [16.8–17.6] |
+| Whole flame graph (ms) | 27.2 [25.5–40.5] | 26.5 [26.3–27.1] |
+| 0.01% range costs and flame (ms) | 0.0815 [0.078–0.083] | 0.081 [0.079–0.085] |
+| Costs across 7,200 windows (ms) | 5.96 [5.87–6.00] | 5.98 [5.86–6.76] |
+| Coverage of those windows (ms) | 1.45 [1.42–1.46] | 1.46 [1.44–1.60] |
+| Full drawing list (ms) | 0.728 [0.710–0.737] | 0.751 [0.747–0.927] |
+| Panning drawing list (ms) | 0.369 [0.366–0.372] | 0.369 [0.362–0.401] |
+| Worst cancellation, costs / flame (ms) | 1.14 / 0.15 | 1.15 / 0.14 |
+| Simulated drag CPU frame p99 (ms) | 2.08 [2.02–2.10] | 2.06 [1.96–2.09] |
+| Worst simulated CPU frame (ms) | 2.67 | 2.60 |
+| Scenes adopted during drag | 72 [72–72] | 72 [70–72] |
+| Worker plus three scene buffers, RSS growth (MiB) | 277 [277–277] | 277 [277–294] |
+
+The largest broad change was perf-script decode, approximately 28% faster. Large-model finish also improved. Selection, panning and drag CPU timings were broadly stable. Full drawing-list construction was slightly slower (about 3% median, including one 0.927 ms run), and one scene-memory measurement was higher; these are follow-up signals, not evidence of unchanged performance on every path. No native window, GPU execution or physical display-presentation timing is measured here. The older Linux observation remains useful, but was not repeated in this comparison.
 
 ## What the gates enforce
 
