@@ -226,7 +226,7 @@ Select a worker group by its shared track-name prefix, independently in each rec
 ev-profiler diff before.perf after.perf --track "prefix:worker "
 ```
 
-Quote spaces or punctuation that belong to the prefix. This selects tracks, not function names (`--focus` filters stacks), and reports the exact track numbers for each input. A prefix with no match or incompatible measurements is an error.
+Quote spaces or punctuation that belong to the prefix. This selects tracks, not function names (`--focus` filters stacks), and reports the exact track numbers for each input in JSON. A prefix with no match or incompatible measurements is an error.
 
 `--by module` or `--by file` compares labels instead of function identities. A file group uses the full recorded path. Group names can hide changed code; the comparison includes weighted unknown-key diagnostics for leaf own cost and, with total cost, stacks with unknown keys anywhere, before row limits including unchanged rows. JSON exposes `diff.by` and `diff.unknown`; groups have names and empty module fields, and no address matching. Two-file reports retain separate function tables for context.
 
