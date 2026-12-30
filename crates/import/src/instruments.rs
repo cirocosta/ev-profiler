@@ -19,6 +19,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use xml::{Attribute, Event, Reader};
 
+mod hitches;
+
 pub(crate) const FORMAT: &str = "instruments";
 
 /// the export command that messages tell the user to run. It selects
@@ -2141,7 +2143,11 @@ fn decode(text: &str, limits: Limits, bounds: Bounds) -> Result<Profile, Flaw> {
 }
 
 pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
-    decode(text, limits, BOUNDS)
+    if hitches::recognizes(text) {
+        hitches::read(text, limits)
+    } else {
+        decode(text, limits, BOUNDS)
+    }
 }
 
 #[cfg(test)]
