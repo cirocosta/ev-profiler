@@ -779,3 +779,57 @@ fn large_track_validation_keeps_order_and_first_error() {
         }
     );
 }
+
+#[test]
+fn span_names_index_is_first_seen_and_shared_across_symbol_identities() {
+    let mut builder = Builder::new("names");
+    let later = builder.symbol(sym("later")).unwrap();
+    let paint_a = builder.symbol(sym("paint").module("a")).unwrap();
+    let paint_b = builder.symbol(sym("paint").module("b")).unwrap();
+    let sample = builder.symbol(sym("sample")).unwrap();
+    let sampled = builder
+        .track(track("samples", Kind::Points, Unit::Time))
+        .unwrap();
+    let first = builder
+        .track(track("first", Kind::Intervals, Unit::Time))
+        .unwrap();
+    let middle = builder
+        .track(track("middle", Kind::Points, Unit::Time))
+        .unwrap();
+    let second = builder
+        .track(track("second", Kind::Intervals, Unit::Time))
+        .unwrap();
+    let path = builder.path(&[sample]).unwrap();
+    builder.point(sampled, 0, 1, path).unwrap();
+    builder.span(first, 0..10, paint_a, None).unwrap();
+    builder.span(first, 2..4, paint_b, None).unwrap();
+    builder.span(first, 12..17, later, None).unwrap();
+    builder.point(middle, 1, 1, path).unwrap();
+    builder.span(second, 0..3, paint_b, None).unwrap();
+    builder.span(second, 4..7, paint_a, None).unwrap();
+    let profile = builder.finish().unwrap();
+    let names = evp_analysis::spans::names(&profile);
+    assert_eq!(names.len(), 2);
+    assert_eq!(names[0].name, "paint");
+    assert_eq!(names[0].tracks, [first, second]);
+    assert_eq!(
+        (
+            names[0].occurrences,
+            names[0].ticks,
+            names[0].shortest,
+            names[0].longest
+        ),
+        (3, 16, 3, 10)
+    );
+    assert_eq!(names[1].name, "later");
+    assert_eq!(names[1].tracks, [first]);
+    assert_eq!(
+        (
+            names[1].occurrences,
+            names[1].ticks,
+            names[1].shortest,
+            names[1].longest
+        ),
+        (1, 5, 5, 5)
+    );
+}
