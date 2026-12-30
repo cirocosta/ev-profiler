@@ -311,6 +311,48 @@ pub fn export_run(
     })
 }
 
+/// Read only the two hitch tables of an explicitly selected, existing run.
+pub fn export_hitches_run(
+    bundle: &Path,
+    run: u32,
+    xctrace: &Xctrace,
+) -> Result<Vec<u8>, ExportError> {
+    let bundle = resolve(bundle)?;
+    // Sequential calls bound the peak export memory and do not run any recorder.
+    let mut hitches = xctrace
+        .table(&bundle, Some(run), "hitches")
+        .map_err(ExportError::Run)?;
+    // The pair shares one output budget, including the separator.
+    let remaining = xctrace
+        .bounds
+        .max_bytes
+        .checked_sub(hitches.len() as u64 + 1)
+        .ok_or(ExportError::Run(RunError::TooMuch(
+            xctrace.bounds.max_bytes,
+        )))?;
+    let mut second = xctrace.clone();
+    second.bounds.max_bytes = remaining;
+    let updates = second
+        .table(&bundle, Some(run), "hitches-updates")
+        .map_err(|error| match error {
+            RunError::TooMuch(_) => ExportError::Run(RunError::TooMuch(xctrace.bounds.max_bytes)),
+            other => ExportError::Run(other),
+        })?;
+    hitches.reserve_exact(1 + updates.len());
+    hitches.push(b'\n');
+    hitches.extend_from_slice(&updates);
+    Ok(hitches)
+}
+
+/// Read hitch tables from an explicit run of an existing local bundle.
+pub fn export_hitches(bundle: &Path, run: u32) -> Result<Vec<u8>, ExportError> {
+    if !cfg!(target_os = "macos") {
+        return Err(ExportError::NotMac);
+    }
+    let bundle = resolve(bundle)?;
+    export_hitches_run(&bundle, run, &Xctrace::locate()?)
+}
+
 /// the bundle that a recording is written to.
 pub const RAW: &str = "recording.trace";
 

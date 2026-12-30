@@ -3180,3 +3180,66 @@ fn write_overlap_hitch_export(path: &std::path::Path, hitches: &str, updates: &s
     )
     .unwrap();
 }
+
+#[test]
+fn explicit_hitch_run_requires_a_bundle_and_never_silently_changes_cpu_queries() {
+    for args in [
+        vec!["top", "-", "--hitches-run", "1"],
+        vec!["spans", "-", "--run", "1", "--hitches-run", "1"],
+        vec!["spans", "-", "--hitches-run", "0"],
+        vec![
+            "top",
+            "-",
+            "--spans",
+            "source.trace",
+            "--hitches-run",
+            "1",
+            "--during",
+            "x",
+        ],
+    ] {
+        let result = run(&args);
+        assert_ne!(result.status, 0, "{args:?}");
+        assert_eq!(result.out, "");
+        assert!(
+            result.err.contains("Try: ev-profiler help"),
+            "{}",
+            result.err
+        );
+    }
+}
+
+#[test]
+fn explicit_hitch_run_refuses_a_different_or_implicit_cpu_run_of_the_same_bundle() {
+    let bundle = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("hitch-run-check.trace");
+    std::fs::create_dir_all(&bundle).unwrap();
+    let path = bundle.to_str().unwrap();
+    let alias = bundle.join("..").join(bundle.file_name().unwrap());
+    let alias = alias.to_str().unwrap();
+    for cpu_run in [vec![], vec!["--run", "2"]] {
+        let args = [
+            vec![
+                "top",
+                path,
+                "--spans",
+                alias,
+                "--hitches-run",
+                "1",
+                "--during",
+                "hitched-update",
+                "--anchor",
+                "0=0",
+            ],
+            cpu_run,
+        ]
+        .concat();
+        let result = run(&args);
+        assert_ne!(result.status, 0);
+        assert_eq!(result.out, "");
+        assert!(
+            result.err.contains("matching --run and --hitches-run"),
+            "{}",
+            result.err
+        );
+    }
+}

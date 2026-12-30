@@ -330,3 +330,46 @@ fn bundle_the_tool_is_found_once_and_run_itself() {
     let error = Xctrace::locate_with(&silent, None).unwrap_err();
     assert!(matches!(error, ExportError::Locate(_)), "{error}");
 }
+
+#[test]
+fn offline_hitch_export_asks_only_for_two_tables_of_the_named_run() {
+    let stage = Stage::raw(
+        "hitch-pair",
+        r#"for arg; do query=$arg; done
+printf '%s' "$query""#,
+    );
+    let actual =
+        evp_record::xctrace::export_hitches_run(&stage.dir.join("run.trace"), 3, &stage.xctrace())
+            .unwrap();
+    assert_eq!(
+        String::from_utf8(actual).unwrap(),
+        "/trace-toc/run[@number=\"3\"]/data/table[@schema=\"hitches\"]\n/trace-toc/run[@number=\"3\"]/data/table[@schema=\"hitches-updates\"]"
+    );
+}
+
+#[test]
+fn offline_hitch_export_refuses_missing_second_table_and_shared_budget_overflow() {
+    let missing = Stage::raw(
+        "hitch-missing",
+        r#"case "$*" in *hitches-updates*) exit 10;; esac
+printf hitches"#,
+    );
+    let error = evp_record::xctrace::export_hitches_run(
+        &missing.dir.join("run.trace"),
+        1,
+        &missing.xctrace(),
+    )
+    .unwrap_err();
+    assert!(matches!(error, ExportError::Run(RunError::Failed { .. })));
+    let large = Stage::raw("hitch-bound", "printf 12345");
+    let mut tool = large.xctrace();
+    tool.bounds.max_bytes = 10;
+    let error = evp_record::xctrace::export_hitches_run(&large.dir.join("run.trace"), 1, &tool)
+        .unwrap_err();
+    assert!(matches!(error, ExportError::Run(RunError::TooMuch(10))));
+    tool.bounds.max_bytes = 11;
+    assert_eq!(
+        evp_record::xctrace::export_hitches_run(&large.dir.join("run.trace"), 1, &tool).unwrap(),
+        b"12345\n12345"
+    );
+}

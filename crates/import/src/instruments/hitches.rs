@@ -668,12 +668,15 @@ fn export(reader: &mut Reader<'_>, bounds: Bounds) -> Result<(u64, Rows), Flaw> 
 }
 
 fn read_join(xml: &str) -> Result<Joined, Flaw> {
-    join_with_bounds(xml, BOUNDS)
+    join_with_bounds(xml, BOUNDS, None)
 }
-fn join_with_bounds(xml: &str, bounds: Bounds) -> Result<Joined, Flaw> {
+fn join_with_bounds(xml: &str, bounds: Bounds, expected_run: Option<u64>) -> Result<Joined, Flaw> {
     let mut reader = Reader::new(xml);
     open(&mut reader, "trace-query-result")?;
     let (run, first) = export(&mut reader, bounds)?;
+    if expected_run.is_some_and(|expected| run != expected) {
+        return Err("hitch export does not describe the requested run".into());
+    }
     match next_nonspace(&mut reader)? {
         Event::Open {
             name: "trace-query-result",
@@ -773,6 +776,17 @@ struct Lanes {
 #[inline(never)]
 pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     let joined = read_join(text)?;
+    build(joined, limits)
+}
+
+pub(crate) fn read_for_run(text: &str, limits: Limits, run: u32) -> Result<Profile, Flaw> {
+    build(
+        join_with_bounds(text, BOUNDS, Some(u64::from(run)))?,
+        limits,
+    )
+}
+
+fn build(joined: Joined, limits: Limits) -> Result<Profile, Flaw> {
     if joined.matches.is_empty() {
         return Err(format!(
             "valid hitch exports, no matched app updates ({} unmatched, {} ambiguous, {} system hitches)",
@@ -915,7 +929,7 @@ mod bounds_tests {
                 "more than 2 hitch export text bytes",
             ),
         ] {
-            let error = join_with_bounds(&both, bounds)
+            let error = join_with_bounds(&both, bounds, None)
                 .unwrap_err()
                 .in_format(super::super::FORMAT)
                 .to_string();
