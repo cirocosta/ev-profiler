@@ -2,7 +2,7 @@
 //! They are what a selection is narrowed to when the question is "what
 //! ran during X".
 
-use evp_model::{LabelId, Profile, TrackId};
+use evp_model::{LabelId, Profile, SymbolId, TrackId};
 use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -28,18 +28,42 @@ impl Occurrence {
 /// the occurrences of the spans named `name` on
 /// `tracks`, in order of start.
 pub fn occurrences(profile: &Profile, tracks: &[TrackId], name: &str) -> Vec<Occurrence> {
-    let named: Vec<bool> = profile
-        .symbols()
-        .iter()
-        .map(|symbol| *symbol.name == *name)
-        .collect();
+    let symbols = profile.symbols().len();
+    // For sparse interval queries, comparing only the selected span names
+    // avoids walking the potentially much larger CPU symbol table.
+    let sparse = symbols >= 256
+        && name.len() <= 64
+        && tracks
+            .iter()
+            .try_fold(0usize, |count, &id| {
+                let count = count.saturating_add(profile.track(id).spans().len());
+                (count <= symbols / 8).then_some(count)
+            })
+            .is_some();
+    if sparse {
+        collect_occurrences(profile, tracks, |id| *profile.symbol(id).name == *name)
+    } else {
+        let named: Vec<bool> = profile
+            .symbols()
+            .iter()
+            .map(|symbol| *symbol.name == *name)
+            .collect();
+        collect_occurrences(profile, tracks, |id| named[id.index()])
+    }
+}
+
+fn collect_occurrences(
+    profile: &Profile,
+    tracks: &[TrackId],
+    named: impl Fn(SymbolId) -> bool,
+) -> Vec<Occurrence> {
     let mut found = Vec::new();
     for &id in tracks {
         // spans are in order of start, the outer first, so a
         // span inside a named one starts before that one ends.
         let mut inside_until = 0;
         for span in profile.track(id).spans() {
-            if !named[span.symbol.index()] || span.start < inside_until {
+            if !named(span.symbol) || span.start < inside_until {
                 continue;
             }
             inside_until = span.end;

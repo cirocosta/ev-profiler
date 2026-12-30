@@ -1466,3 +1466,59 @@ fn dense_numbered_choices_preserve_order_labels_duration_and_unordered_input() {
         }
     }
 }
+
+#[test]
+fn sparse_occurrences_match_the_dense_name_table_semantics() {
+    for symbols in [254, 255, 256, 512, 4096] {
+        let mut b = Builder::new("sparse");
+        let first = b.symbol(SymbolRef::new("paint").module("a")).unwrap();
+        let second = b.symbol(SymbolRef::new("paint").module("b")).unwrap();
+        let other = b.symbol(SymbolRef::new("other")).unwrap();
+        let long_name = "x".repeat(65);
+        let long = b.symbol(SymbolRef::new(&long_name)).unwrap();
+        for i in 4..symbols {
+            b.symbol(SymbolRef::new(&format!("cpu{i}"))).unwrap();
+        }
+        let a = b
+            .track(TrackSpec::new("a", Kind::Intervals, Unit::Time))
+            .unwrap();
+        let z = b
+            .track(TrackSpec::new("z", Kind::Intervals, Unit::Time))
+            .unwrap();
+        b.span(a, 0..20, first, Some("outer")).unwrap();
+        b.span(a, 1..3, second, Some("nested")).unwrap();
+        b.span(a, 20..30, second, Some("next")).unwrap();
+        b.span(a, 30..40, other, None).unwrap();
+        b.span(a, 40..50, long, Some("long")).unwrap();
+        b.span(z, 0..10, second, Some("z")).unwrap();
+        let p = b.finish().unwrap();
+        for ids in [vec![a, z], vec![z, a], vec![z, a, z], vec![]] {
+            for name in ["paint", "other", "missing", &long_name] {
+                let mut expected = Vec::new();
+                for &id in &ids {
+                    let mut until = 0;
+                    for span in p.track(id).spans() {
+                        if &*p.symbol(span.symbol).name == name && span.start >= until {
+                            until = span.end;
+                            expected.push(Occurrence {
+                                number: 0,
+                                track: id,
+                                range: span.range(),
+                                label: span.label,
+                            });
+                        }
+                    }
+                }
+                expected.sort_by_key(|o| o.range.start);
+                for (i, o) in expected.iter_mut().enumerate() {
+                    o.number = i + 1;
+                }
+                assert_eq!(
+                    occurrences(&p, &ids, name),
+                    expected,
+                    "symbols={symbols} ids={ids:?} name={name}"
+                );
+            }
+        }
+    }
+}
