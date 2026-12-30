@@ -92,15 +92,19 @@ impl fmt::Debug for Selection<'_> {
 /// touch stay apart.
 fn normal(windows: &[Range<u64>]) -> Vec<Range<u64>> {
     let mut sorted: Vec<_> = windows.iter().filter(|w| !w.is_empty()).cloned().collect();
-    sorted.sort_by_key(|w| (w.start, w.end));
-    let mut out: Vec<Range<u64>> = Vec::with_capacity(sorted.len());
-    for window in sorted {
-        match out.last_mut() {
-            Some(last) if window.start < last.end => last.end = last.end.max(window.end),
-            _ => out.push(window),
+    sorted.sort_unstable_by_key(|w| (w.start, w.end));
+    let mut write = 0;
+    for read in 0..sorted.len() {
+        let window = sorted[read].clone();
+        if write != 0 && window.start < sorted[write - 1].end {
+            sorted[write - 1].end = sorted[write - 1].end.max(window.end);
+        } else {
+            sorted[write] = window;
+            write += 1;
         }
     }
-    out
+    sorted.truncate(write);
+    sorted
 }
 
 /// windows are in order and apart, so a sample that reaches
@@ -215,7 +219,25 @@ impl<'p> Selection<'p> {
         if self.kind() == Kind::Aggregate {
             return Err(SelectError::WindowsWithoutClock);
         }
-        let asked = normal(windows);
+        let mut asked = normal(windows);
+        if self.windows.is_none() {
+            let before = asked.len();
+            asked.retain_mut(|window| {
+                window.start = window.start.max(self.range.start);
+                window.end = window.end.min(self.range.end);
+                !window.is_empty()
+            });
+            if asked.is_empty() {
+                return Err(SelectError::NoWindow);
+            }
+            self.outside += before - asked.len();
+            // Don't retain the capacity of a mostly overlapping list.
+            if asked.capacity() / 2 > asked.len() {
+                asked.shrink_to_fit();
+            }
+            self.windows = Some(asked);
+            return Ok(self);
+        }
         let mut kept = Vec::with_capacity(asked.len());
         let mut outside = 0;
         // both lists are in order and apart, so one pass cuts each
