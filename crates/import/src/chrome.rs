@@ -745,9 +745,11 @@ impl<'a> Trace<'a> {
         lanes.sort_unstable_by_key(|lane| (lane.pid, lane.tid));
         // reused by every thread.
         let (mut open, mut zero) = (Vec::new(), Vec::new());
-        for lane in &mut lanes {
+        // consume each lane so its source marks and spans are freed as
+        // soon as the corresponding model tracks have been written.
+        for mut lane in lanes {
             zero.clear();
-            self.unpaired += pair(lane, &mut open, &mut zero);
+            self.unpaired += pair(&mut lane, &mut open, &mut zero);
             // Pairing consumed the edges; do not retain them while writing spans.
             lane.edges = Vec::new();
             // a thread with nothing to show has no track.

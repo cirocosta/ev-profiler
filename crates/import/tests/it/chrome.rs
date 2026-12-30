@@ -1622,3 +1622,41 @@ fn multi_window_diagnostics_share_the_record_budget_and_reject_missing_anchor() 
             .any(|n| n.contains("Skipped the multi-window presentation table"))
     );
 }
+
+#[test]
+fn writing_mixed_lanes_keeps_each_threads_order_marks_and_overlaps() {
+    let p = read(
+        r#"[
+        {"ph":"I","pid":2,"tid":3,"ts":0,"name":"third"},
+        {"ph":"E","pid":2,"tid":2,"ts":1},
+        {"ph":"B","pid":2,"tid":1,"ts":4,"name":"zero"},
+        {"ph":"I","pid":2,"tid":1,"ts":4,"name":"instant"},
+        {"ph":"X","pid":2,"tid":1,"ts":0,"dur":2,"name":"a"},
+        {"ph":"X","pid":2,"tid":1,"ts":1,"dur":2,"name":"crossing"},
+        {"ph":"E","pid":2,"tid":1,"ts":4},
+        {"ph":"X","pid":2,"tid":3,"ts":8,"dur":2,"name":"later"},
+        {"ph":"I","pid":2,"tid":3,"ts":9,"name":"last"}
+        ]"#,
+    )
+    .unwrap();
+    assert_eq!(
+        track_names(&p),
+        [
+            "Thread 1 · Process 2",
+            "Thread 1 · Process 2 · overlap 1",
+            "Thread 3 · Process 2",
+        ]
+    );
+    let [first, overlap, third] = p.tracks() else {
+        panic!()
+    };
+    assert_eq!(rows(&p, first), [(0, 2000, vec!["a"])]);
+    assert_eq!(marks(&p, first), [(4000, "instant"), (4000, "zero")]);
+    assert_eq!(rows(&p, overlap), [(1000, 2000, vec!["crossing"])]);
+    assert!(overlap.marks().is_empty());
+    assert_eq!(rows(&p, third), [(8000, 2000, vec!["later"])]);
+    assert_eq!(marks(&p, third), [(0, "third"), (9000, "last")]);
+    assert_eq!(p.notes().len(), 2);
+    assert_eq!(p.notes()[0], "Skipped unpaired B/E events (1)");
+    assert!(p.notes()[1].starts_with("Additional tracks for crossing durations (1)."));
+}
