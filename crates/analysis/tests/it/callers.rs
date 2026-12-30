@@ -423,3 +423,42 @@ fn caller_group_representative_uses_cost_mode_and_not_expandability() {
         assert_eq!(tree.expand(&profile, &costs, root), next);
     }
 }
+
+#[test]
+fn caller_group_uses_secondary_cost_before_leaf_id() {
+    for total in [false, true] {
+        let mut builder = Builder::new("secondary");
+        let track = builder
+            .track(TrackSpec::new("track", Kind::Aggregate, Unit::Count))
+            .unwrap();
+        let work = builder.symbol(sym("work")).unwrap();
+        let first = builder.symbol(sym("first")).unwrap();
+        let second = builder.symbol(sym("second")).unwrap();
+        let child = builder.symbol(sym("child")).unwrap();
+        let lower = builder.path(&[first, work]).unwrap();
+        let higher = builder.path(&[second, work]).unwrap();
+        let lower_child = builder.push(lower, child).unwrap();
+        let higher_child = builder.push(higher, child).unwrap();
+        builder.add(track, 4, lower).unwrap();
+        builder
+            .add(track, if total { 6 } else { 4 }, higher)
+            .unwrap();
+        builder.add(track, 4, lower_child).unwrap();
+        builder
+            .add(track, if total { 2 } else { 6 }, higher_child)
+            .unwrap();
+        let profile = builder.finish().unwrap();
+        let costs = costs(&profile, None);
+        let starts = |s: &evp_model::Symbol| s.name.as_ref() == "work";
+        let (_, roots) = if total {
+            Callers::matching_total(&profile, &costs, starts)
+        } else {
+            Callers::matching(&profile, &costs, starts)
+        };
+        assert!(lower < higher);
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0].leaf, higher);
+        assert_eq!(roots[0].path, higher);
+        assert_eq!(roots[0].weight, if total { 16 } else { 8 });
+    }
+}
