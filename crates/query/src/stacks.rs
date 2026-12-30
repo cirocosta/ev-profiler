@@ -33,13 +33,50 @@ pub fn stacks<'a>(
     limit: RowLimit,
     depth: usize,
 ) -> Stacks<'a> {
-    let mut leaves: Vec<_> = costs.leaves().collect();
     let order = |path: &evp_model::PathId| (Reverse(costs.path(*path).own), *path);
-    let count = leaves.len();
-    if limit.rows() < count {
-        // only the rows that are shown need to be in order.
-        leaves.select_nth_unstable_by_key(limit.rows(), order);
-        leaves.truncate(limit.rows());
+    let take = limit.rows();
+    const BATCH: usize = 1024;
+    // Small answers can retain a bounded prefix between batches. For small
+    // trees and larger answers the original partition remains simpler.
+    let (mut leaves, count) = if take <= 64 && costs.path_count() >= BATCH {
+        let mut ranks = Vec::with_capacity(take.next_power_of_two());
+        let mut cutoff = None;
+        let mut count = 0;
+        let mut last_batch = 0;
+        let mut remaining = costs.leaves();
+        for path in remaining.by_ref() {
+            count += 1;
+            let rank = order(&path);
+            if cutoff.is_none_or(|cutoff| rank < cutoff) {
+                ranks.push(rank);
+                if ranks.len() == BATCH {
+                    let dense = cutoff.is_some() && count - last_batch < 2 * (BATCH - take);
+                    let (_, first_discarded, _) = ranks.select_nth_unstable(take);
+                    cutoff = Some(*first_discarded);
+                    ranks.truncate(take);
+                    last_batch = count;
+                    if dense {
+                        // Frequent replacements favor the stock partition. No
+                        // discarded rank can be in the answer, so only retain
+                        // the current prefix and the unvisited leaves.
+                        break;
+                    }
+                }
+            }
+        }
+        let mut leaves: Vec<_> = ranks.into_iter().map(|(_, path)| path).collect();
+        let retained = leaves.len();
+        leaves.extend(remaining);
+        count += leaves.len() - retained;
+        (leaves, count)
+    } else {
+        let leaves: Vec<_> = costs.leaves().collect();
+        let count = leaves.len();
+        (leaves, count)
+    };
+    if take < leaves.len() {
+        leaves.select_nth_unstable_by_key(take, order);
+        leaves.truncate(take);
     }
     leaves.sort_unstable_by_key(order);
     Stacks {
