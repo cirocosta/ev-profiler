@@ -311,9 +311,9 @@ struct TrackRow {
 /// span is found without looking at every track.
 struct Placement {
     rows: Vec<TrackRow>,
-    /// rows with an open span, by the end of the innermost one.
+    /// rows with an open span, indexed only after the first crossing.
     busy: BTreeSet<(u64, usize)>,
-    /// rows with nothing open.
+    /// rows with nothing open, indexed only after the first crossing.
     idle: BTreeSet<usize>,
 }
 
@@ -357,7 +357,6 @@ impl Placement {
     /// start. `None` when every row holds a span that it would cross.
     fn find(&mut self, span: &Span) -> Option<usize> {
         // a thread that has not crossed yet only needs its stack.
-        // seed the row index on the first crossing.
         if self.rows.len() == 1 {
             let Some(&end) = self.rows[0].open_ends.last() else {
                 return Some(0);
@@ -365,7 +364,6 @@ impl Placement {
             if end >= span.end {
                 return Some(0);
             }
-            self.busy.insert((end, 0));
             return None;
         }
         // the innermost span that ends earliest among those that end
@@ -375,6 +373,24 @@ impl Placement {
             return Some(at);
         }
         self.idle.pop_first()
+    }
+
+    /// add an overlap row; the caller opens the crossing span on it next.
+    fn add_row(&mut self, track: TrackId) -> usize {
+        if self.rows.len() == 1 {
+            // a first crossing has a live innermost span on the main row.
+            let end = *self.rows[0]
+                .open_ends
+                .last()
+                .expect("crossing an open span");
+            self.busy.insert((end, 0));
+        }
+        let at = self.rows.len();
+        self.rows.push(TrackRow {
+            track,
+            open_ends: Vec::new(),
+        });
+        at
     }
 
     /// open a span on a row, inside the span that is open there.
@@ -800,12 +816,9 @@ impl<'a> Trace<'a> {
                     // the span crosses what is open on every row.
                     let name = format!("{label} · overlap {}", rows.rows.len());
                     let track = track_spec(&self.names, &name, thread, Kind::Intervals, Unit::Time);
-                    rows.rows.push(TrackRow {
-                        track: self.builder.track(track)?,
-                        open_ends: Vec::new(),
-                    });
+                    let at = rows.add_row(self.builder.track(track)?);
                     self.overlaps += 1;
-                    rows.rows.len() - 1
+                    at
                 };
                 rows.open(at, span);
                 // the model bills each stretch of the span to
