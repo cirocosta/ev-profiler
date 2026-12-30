@@ -394,6 +394,8 @@ fn named_tracks(profile: &Profile, prefix: &str) -> Result<Vec<TrackId>, PickErr
 }
 
 // Resolve explicit numbers once, keeping the first occurrence in caller order.
+// all is the dense, zero-based profile.track_ids() list; TrackId equality
+// is index equality.
 #[inline]
 fn numbered_tracks(all: &[TrackId], numbers: &[usize]) -> Result<Vec<TrackId>, PickError> {
     let count = all.len();
@@ -420,6 +422,7 @@ fn numbered_tracks(all: &[TrackId], numbers: &[usize]) -> Result<Vec<TrackId>, P
     let mut bits = vec![0u64; count.div_ceil(64)];
     for &id in &tracks {
         let index = id.index();
+        debug_assert!(index < count);
         bits[index / 64] |= 1 << (index % 64);
     }
     for number in remaining {
@@ -428,6 +431,7 @@ fn numbered_tracks(all: &[TrackId], numbers: &[usize]) -> Result<Vec<TrackId>, P
         }
         let id = all[number - 1];
         let index = id.index();
+        debug_assert!(index < count);
         let word = &mut bits[index / 64];
         let flag = 1 << (index % 64);
         if *word & flag == 0 {

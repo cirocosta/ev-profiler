@@ -2152,3 +2152,25 @@ fn numbered_selection_density_boundary_and_last_bit_keep_order() {
         );
     }
 }
+
+#[test]
+fn numbered_selection_small_input_and_profile_guards_keep_order() {
+    for count in [127, 128] {
+        let mut b = Builder::new("test");
+        let f = b.symbol(SymbolRef::new("f")).unwrap();
+        let path = b.path(&[f]).unwrap();
+        for i in 0..count {
+            let id = b
+                .track(track(&i.to_string(), Kind::Points, Unit::Time))
+                .unwrap();
+            b.point(id, 0, 1, path).unwrap();
+        }
+        let p = b.finish().unwrap();
+        for input_len in [255, 256] {
+            let requested: Vec<_> = (0..input_len).map(|i| count - i % count).collect();
+            let got = pick(&p, &with(Tracks::Numbers(requested))).unwrap();
+            assert_eq!(numbers(&got), (1..=count).rev().collect::<Vec<_>>());
+            assert_eq!(got.compatible, []);
+        }
+    }
+}
