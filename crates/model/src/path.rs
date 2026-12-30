@@ -70,7 +70,7 @@ pub(crate) fn mark_outermost(
         let id = u32::try_from(id).expect("the path limit fits u32");
         next[id as usize] = std::mem::replace(&mut first[node.parent.index()], id);
     }
-    // Only the outermost frame sets its symbol, and only that frame clears it.
+    // whether each logical symbol is on the stack of active nodes.
     let mut active = vec![false; symbols];
     let mut above: Vec<u32> = Vec::new();
     let mut at = first[0];

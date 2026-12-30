@@ -762,7 +762,7 @@ fn an_unused_seeded_frame_does_not_require_logical_path_projection() {
 }
 
 #[test]
-fn outermost_flags_agree_with_parent_walk_across_words_and_sites() {
+fn outermost_flags_agree_with_parent_walk_across_sites_and_deep_recursion() {
     for sites in [false, true] {
         let mut b = Builder::new("outermost");
         let symbols: Vec<_> = (0..130)
@@ -792,8 +792,13 @@ fn outermost_flags_agree_with_parent_walk_across_words_and_sites() {
             paths.push(path);
         }
         let mut parent = PathId::ROOT;
-        for _ in 0..512 {
-            parent = b.push(parent, symbols[64]).unwrap();
+        for i in 0..512 {
+            parent = if sites {
+                b.push_site(parent, symbols[64], "recursive.rs", i % 2 + 1)
+                    .unwrap()
+            } else {
+                b.push(parent, symbols[64]).unwrap()
+            };
             paths.push(parent);
         }
         let track = b
@@ -815,6 +820,64 @@ fn outermost_flags_agree_with_parent_walk_across_words_and_sites() {
                 parent = above.parent;
             }
             assert_eq!(frame.outermost, outermost, "sites={sites} path={id:?}");
+        }
+    }
+}
+
+#[test]
+fn outermost_flags_clear_only_when_the_first_logical_frame_leaves() {
+    let mut b = Builder::new("nested aliases");
+    let a = b.symbol(sym("a")).unwrap();
+    let b_symbol = b.symbol(sym("b")).unwrap();
+    let c = b.symbol(sym("c")).unwrap();
+    let a_root = b.push_site(PathId::ROOT, a, "a.rs", 1).unwrap();
+    let b_child = b.push_site(a_root, b_symbol, "b.rs", 1).unwrap();
+    let a_nested = b.push_site(b_child, a, "alias.rs", 1).unwrap();
+    let b_nested = b.push_site(a_nested, b_symbol, "other.rs", 1).unwrap();
+    let a_sibling = b.push_site(a_root, a, "a.rs", 2).unwrap();
+    let c_sibling = b.push(a_root, c).unwrap();
+    let b_sibling = b.push(c_sibling, b_symbol).unwrap();
+    let b_root = b.push(PathId::ROOT, b_symbol).unwrap();
+    let a_child = b.push(b_root, a).unwrap();
+    let cases = [
+        (a_root, true),
+        (b_child, true),
+        (a_nested, false),
+        (b_nested, false),
+        (a_sibling, false),
+        (c_sibling, true),
+        (b_sibling, true),
+        (b_root, true),
+        (a_child, true),
+    ];
+    let track = b
+        .track(track("samples", Kind::Aggregate, Unit::Count))
+        .unwrap();
+    for (path, _) in cases {
+        b.add(track, 1, path).unwrap();
+    }
+    let p = b.finish().unwrap();
+    for (path, expected) in cases {
+        assert_eq!(p.frame(path).unwrap().outermost, expected, "{path:?}");
+    }
+}
+
+#[test]
+fn outermost_flags_for_marks_only_and_one_path() {
+    for sample in [false, true] {
+        let mut b = Builder::new("small");
+        let symbol = b.symbol(sym("mark")).unwrap();
+        let track = b.track(track("track", Kind::Points, Unit::Time)).unwrap();
+        b.mark(track, 0, symbol).unwrap();
+        if sample {
+            let path = b.push(PathId::ROOT, symbol).unwrap();
+            b.point(track, 0, 1, path).unwrap();
+        }
+        let p = b.finish().unwrap();
+        assert_eq!(p.path_count(), if sample { 2 } else { 1 });
+        assert!(p.frame(PathId::ROOT).is_none());
+        for path in p.path_ids() {
+            assert!(p.frame(path).unwrap().outermost);
         }
     }
 }
