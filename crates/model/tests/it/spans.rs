@@ -232,3 +232,68 @@ fn the_samples_of_spans_count_as_records() {
         }
     );
 }
+
+#[test]
+fn nested_span_stack_is_empty_for_the_next_track() {
+    let mut b = Builder::new("track-local spans");
+    let [outer, inner, next] = ["outer", "inner", "next"].map(|n| symbol(&mut b, n));
+    let first = intervals(&mut b, "first");
+    let empty = intervals(&mut b, "empty");
+    let second = intervals(&mut b, "second");
+    // The first track's deepest span ends later than every span
+    // in the next track. No open parent or written time crosses tracks.
+    b.span(first, 100..200, outer, None).unwrap();
+    b.span(first, 100..180, inner, Some("nested")).unwrap();
+    b.span(first, 110..170, outer, None).unwrap();
+    b.mark(empty, 0, next).unwrap();
+    b.span(second, 0..10, next, Some("first")).unwrap();
+    b.span(second, 10..20, inner, None).unwrap();
+    let p = b.finish().unwrap();
+    assert_eq!(p.tracks().len(), 3);
+    assert_eq!(p.tracks()[1].spans().len(), 0);
+    assert_eq!(p.tracks()[2].total(), 20);
+    let rows: Vec<_> = p.tracks()[2]
+        .spans()
+        .iter()
+        .map(|s| {
+            (
+                s.range(),
+                s.depth,
+                names(&p, s.path),
+                s.label.map(|id| p.label(id)),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (0..10, 0, vec!["next"], Some("first")),
+            (10..20, 0, vec!["inner"], None)
+        ]
+    );
+    let rows: Vec<_> = p.tracks()[2]
+        .samples()
+        .iter()
+        .map(|s| (s.at..s.at + s.weight, names(&p, s.path)))
+        .collect();
+    assert_eq!(rows, [(0..10, vec!["next"]), (10..20, vec!["inner"])]);
+}
+
+#[test]
+fn crossing_on_later_track_still_reports_that_tracks_identity() {
+    let mut b = Builder::new("track-local spans");
+    let f = symbol(&mut b, "f");
+    let first = intervals(&mut b, "first");
+    let second = intervals(&mut b, "second");
+    b.span(first, 100..200, f, None).unwrap();
+    b.span(first, 110..190, f, None).unwrap();
+    b.span(second, 0..10, f, None).unwrap();
+    b.span(second, 5..15, f, None).unwrap();
+    assert_eq!(
+        b.finish().unwrap_err(),
+        BuildError::Crossing {
+            track: "second".into(),
+            at: 5
+        }
+    );
+}
