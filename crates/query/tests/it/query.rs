@@ -1971,7 +1971,8 @@ fn large_track_complements_keep_recording_order_with_explicit_selection_order() 
     let f = b.symbol(SymbolRef::new("f")).unwrap();
     let path = b.path(&[f]).unwrap();
     for i in 0..520 {
-        let label = if i >= 512 {
+        let other = i % 65 == 64;
+        let label = if other {
             "other"
         } else if i % 2 == 0 {
             "selected"
@@ -1979,27 +1980,51 @@ fn large_track_complements_keep_recording_order_with_explicit_selection_order() 
             "rest"
         };
         let name = format!("{label}-{i}");
-        let unit = if i < 512 { Unit::Time } else { Unit::Bytes };
+        let unit = if other { Unit::Bytes } else { Unit::Time };
         let id = b.track(track(&name, Kind::Points, unit)).unwrap();
         b.point(id, 0, 1, path).unwrap();
-        if i == 0 {
+        if i == 1 {
             b.prefer(id);
         }
     }
     let p = b.finish().unwrap();
-    let selected: Vec<_> = (1..=512).step_by(2).collect();
-    let compatible: Vec<_> = (2..=512).step_by(2).collect();
+    let eligible: Vec<_> = (1..=520).filter(|i| i % 65 != 0).collect();
+    let selected: Vec<_> = eligible.iter().copied().filter(|i| i % 2 == 1).collect();
+    let reversed: Vec<_> = selected.iter().rev().copied().collect();
     let cases = [
-        (Tracks::Prefix("selected-".into()), Some(selected.clone())),
-        (Tracks::Numbers(selected.clone()), Some(selected.clone())),
+        (Tracks::Prefix("selected-".into()), selected.clone()),
+        (Tracks::Numbers(selected.clone()), selected.clone()),
         (
-            Tracks::Numbers(selected.iter().rev().copied().chain([1, 511]).collect()),
-            Some(selected.iter().rev().copied().collect::<Vec<_>>()),
+            Tracks::Numbers(
+                reversed
+                    .iter()
+                    .copied()
+                    .chain([selected[0], selected[1]])
+                    .collect(),
+            ),
+            reversed,
+        ),
+        (
+            Tracks::Numbers(selected[..127].to_vec()),
+            selected[..127].to_vec(),
+        ),
+        (
+            Tracks::Numbers(selected[..128].to_vec()),
+            selected[..128].to_vec(),
+        ),
+        (
+            Tracks::Numbers(eligible.iter().copied().filter(|i| i % 2 == 0).collect()),
+            eligible.iter().copied().filter(|i| i % 2 == 0).collect(),
         ),
     ];
-    for (selector, expected) in &cases {
-        let got = pick(&p, &with(selector.clone())).unwrap();
-        assert_eq!(numbers(&got), *expected.as_ref().unwrap());
+    for (selector, expected) in cases {
+        let got = pick(&p, &with(selector)).unwrap();
+        assert_eq!(numbers(&got), expected);
+        let compatible: Vec<_> = eligible
+            .iter()
+            .copied()
+            .filter(|id| !expected.contains(id))
+            .collect();
         assert_eq!(
             got.compatible
                 .iter()
@@ -2009,6 +2034,24 @@ fn large_track_complements_keep_recording_order_with_explicit_selection_order() 
         );
     }
     let all = pick(&p, &with(Tracks::All)).unwrap();
-    assert_eq!(numbers(&all), (1..=512).collect::<Vec<_>>());
+    assert_eq!(numbers(&all), eligible);
     assert_eq!(all.compatible, []);
+}
+
+#[test]
+fn explicit_selection_of_every_track_has_no_compatible_complement() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(SymbolRef::new("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    for i in 0..130 {
+        let id = b
+            .track(track(&i.to_string(), Kind::Points, Unit::Time))
+            .unwrap();
+        b.point(id, 0, 1, path).unwrap();
+    }
+    let p = b.finish().unwrap();
+    let chosen: Vec<_> = (1..=130).rev().collect();
+    let got = pick(&p, &with(Tracks::Numbers(chosen.clone()))).unwrap();
+    assert_eq!(numbers(&got), chosen);
+    assert_eq!(got.compatible, []);
 }

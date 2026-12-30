@@ -393,12 +393,15 @@ fn named_tracks(profile: &Profile, prefix: &str) -> Result<Vec<TrackId>, PickErr
     Ok(tracks)
 }
 
+// `all` is profile.track_ids() in ascending order; Selection::new has
+// already validated that tracks are unique, in range and compatible.
 fn compatible_tracks(
     all: &[TrackId],
     tracks: &[TrackId],
     same: impl Fn(&TrackId) -> bool,
     all_requested: bool,
 ) -> Vec<TrackId> {
+    debug_assert!(all.is_sorted());
     // All already selected every compatible track. Large explicit or
     // prefix selections can use one ordered walk instead of a prefix
     // scan for each of the remaining tracks.
