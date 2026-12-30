@@ -649,6 +649,93 @@ fn trace_the_name_is_the_symbol_and_the_category_its_module() {
 }
 
 #[test]
+fn trace_repeated_symbols_keep_exact_category_and_decoded_identity() {
+    let doc = r#"[{"ph":"I","ts":0,"name":"_ZN3foo3bar17h0123456789abcdefE","cat":"ui"},
+        {"ph":"I","ts":1,"name":"_ZN3foo3bar17h0123456789abcdefE","cat":"ui"},
+        {"ph":"I","ts":2,"name":"\u005fZN3foo3bar17h0123456789abcdefE","cat":"\u0075i"},
+        {"ph":"I","ts":3,"name":"foo::bar","cat":"ui"},
+        {"ph":"I","ts":4,"name":"_ZN3foo3bar17h0123456789abcdefE","cat":"gpu"},
+        {"ph":"I","ts":5,"name":"_ZN3foo3bar17h0123456789abcdefE","cat":"ui"},
+        {"ph":"I","ts":6,"name":"_ZN3foo3bar17h0123456789abcdefE","cat":3},
+        {"ph":"I","ts":7,"name":"bad","name":"foo::bar","cat":"ui"},
+        {"ph":"I","ts":8,"name":"foo::bar","name":false,"cat":"ui"},
+        {"ph":"I","ts":9,"cat":"ui"},
+        {"ph":"I","ts":10,"name":" \t","cat":"ui"},
+        {"ph":"I","ts":11,"name":"","cat":"ui"},
+        {"ph":"I","ts":12,"name":"foo::bar","cat":"ui"}]"#;
+    let p = read(doc).unwrap();
+    let [t] = p.tracks() else { panic!() };
+    let actual: Vec<_> = t
+        .marks()
+        .iter()
+        .map(|mark| {
+            let symbol = p.symbol(mark.label);
+            (mark.at, mark.label.index(), &*symbol.name, &*symbol.module)
+        })
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            (0, 0, "foo::bar", "ui"),
+            (1000, 0, "foo::bar", "ui"),
+            (2000, 0, "foo::bar", "ui"),
+            (3000, 0, "foo::bar", "ui"),
+            (4000, 1, "foo::bar", "gpu"),
+            (5000, 0, "foo::bar", "ui"),
+            (7000, 0, "foo::bar", "ui"),
+            (9000, 2, "(unnamed)", "ui"),
+            (10000, 2, "(unnamed)", "ui"),
+            (11000, 2, "(unnamed)", "ui"),
+            (12000, 0, "foo::bar", "ui"),
+        ]
+    );
+    assert_eq!(p.symbols().len(), 3);
+    assert_eq!(p.notes().len(), 1);
+    assert!(p.notes()[0].contains("2"));
+}
+
+#[test]
+fn trace_repeated_symbols_still_obey_symbol_and_record_budgets() {
+    let doc = r#"[{"ph":"I","ts":0,"name":"x","cat":"ui"},
+        {"ph":"I","ts":1,"name":"x","cat":"ui"},
+        {"ph":"I","ts":2,"name":"\u0078","cat":"ui"}]"#;
+    let limits = Limits {
+        symbols: 1,
+        records: 3,
+        ..Limits::default()
+    };
+    let profile = decode_as(Format::ChromeTrace, doc.as_bytes(), limits).unwrap();
+    assert_eq!(profile.symbols().len(), 1);
+    assert_eq!(profile.tracks()[0].marks().len(), 3);
+    let different = doc.replace(r#""\u0078","cat":"ui""#, r#""x","cat":"gpu""#);
+    assert!(matches!(
+        decode_as(Format::ChromeTrace, different.as_bytes(), limits),
+        Err(ImportError::Build {
+            error: BuildError::Limit {
+                limit: Limit::Symbols,
+                max: 1
+            },
+            ..
+        })
+    ));
+    let fewer_records = Limits {
+        symbols: 1,
+        records: 2,
+        ..Limits::default()
+    };
+    assert!(matches!(
+        decode_as(Format::ChromeTrace, doc.as_bytes(), fewer_records),
+        Err(ImportError::Build {
+            error: BuildError::Limit {
+                limit: Limit::Records,
+                max: 2
+            },
+            ..
+        })
+    ));
+}
+
+#[test]
 fn trace_tracks_follow_processes_and_threads_and_say_whose_they_are() {
     let p = read(
         r#"[{"ph":"I","pid":10,"tid":1,"ts":5},{"ph":"I","pid":2,"tid":10,"ts":5},
