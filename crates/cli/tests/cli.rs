@@ -3243,3 +3243,33 @@ fn explicit_hitch_run_refuses_a_different_or_implicit_cpu_run_of_the_same_bundle
         );
     }
 }
+
+#[test]
+fn explicit_offline_hitch_run_never_falls_back_to_an_xml_input() {
+    let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let source = directory.join("hitch-run-refuse-xml.xml");
+    std::fs::write(
+        &source,
+        concat!(
+            include_str!("../../import/tests/fixtures/instruments/hitches.xml"),
+            include_str!("../../import/tests/fixtures/instruments/hitches-updates.xml"),
+        ),
+    )
+    .unwrap();
+    let path = source.to_str().unwrap();
+    let name = r#"hitched-update pid 42 device "TODO" display "Display 1""#;
+    assert_eq!(run(&["spans", path, "--json"]).status, 0);
+    let input = b"app 42/1 [000] 3.740000000: 1 cycles:u:\n\t3 draw (/app)\n\n";
+    let args = [
+        "top", "-", "--spans", path, "--anchor", "0=0", "--during", name, "--json",
+    ];
+    assert_eq!(run_with(&args, input).status, 0);
+    let standalone = run(&["spans", path, "--hitches-run", "1", "--json"]);
+    let joined = run_with(&[&args[..], &["--hitches-run", "1"]].concat(), input);
+    for result in [standalone, joined] {
+        assert_ne!(result.status, 0);
+        assert_eq!(result.out, "");
+        assert!(result.err.contains(path), "{}", result.err);
+        assert!(result.err.contains(".trace bundle"), "{}", result.err);
+    }
+}

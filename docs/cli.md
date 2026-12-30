@@ -99,10 +99,10 @@ On macOS, when an existing `.trace` bundle contains both tables, name the run ex
 ev-profiler spans recording.trace --hitches-run 1
 ev-profiler top recording.trace --run 1 --track 1 \
   --spans recording.trace --hitches-run 1 --anchor 0=0 \
-  --during 'hitched-update pid 42 device "TODO" display "Display 1"'
+  --during 'NAME_FROM_SPANS'
 ```
 
-For the same bundle, both run options must be explicit and equal. For separate exports, confirm the same capture/run and clocks, exactly as for separate files below. Missing or unreadable tables are errors, not empty successful results. The default Time Profiler read and recorder are unchanged.
+Replace `NAME_FROM_SPANS` with the exact qualified name printed by the first command. A bundle whose exported node run index differs from the requested run number is refused rather than guessed. For the same bundle, both run options must be explicit and equal. For separate exports, confirm the same capture/run and clocks, exactly as for separate files below. Missing or unreadable tables are errors, not empty successful results. The default Time Profiler read and recorder are unchanged.
 
 If you already have separate `hitches.xml` and `hitches-updates.xml` exports from the **same Instruments capture and run**, concatenate the two files. This is an offline span recording, not a new CPU recording or a change to the recorder:
 
