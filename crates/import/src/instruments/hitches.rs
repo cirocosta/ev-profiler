@@ -481,6 +481,11 @@ const UPDATE_TAGS: &[&str] = &[
     "string",
 ];
 
+const _: () = {
+    assert!(HITCH_COLUMNS.len() == HITCH_TAGS.len());
+    assert!(UPDATE_COLUMNS.len() == UPDATE_TAGS.len());
+};
+
 enum Rows {
     Hitches(Vec<Hitch>),
     Updates(Vec<Update>),
@@ -864,13 +869,26 @@ mod profile_tests {
             "<engineering-type>uint32</engineering-type>",
         );
         assert!(read_join(&format!("{H}{bad}")).is_err());
-        let incomplete = H.replace("<display-name ref=\"9\"/>", "<sentinel/>");
-        assert_eq!(read_join(&format!("{incomplete}{U}")).unwrap().unmatched, 1);
-        let bad = U.replace(
-            "<display-name id=\"6\" fmt=\"Display 1\">Display 1</display-name>",
-            "<sentinel id=\"6\"/>",
+        let incomplete = H
+            .replace(
+                "<display-name id=\"9\" fmt=\"Display 1\">Display 1</display-name>",
+                "<sentinel/>",
+            )
+            .replace(
+                "<display-name ref=\"9\"/>",
+                "<display-name>Display 1</display-name>",
+            );
+        let actual = read_join(&format!("{incomplete}{U}")).unwrap();
+        assert_eq!(actual.matches, []);
+        assert_eq!(actual.unmatched, 2);
+        let bad = U.replace("<uint32 id=\"8\" fmt=\"92\">92</uint32>", "<sentinel/>");
+        assert!(
+            read_join(&format!("{H}{bad}"))
+                .unwrap_err()
+                .in_format(super::super::FORMAT)
+                .to_string()
+                .contains("missing numeric hitch column")
         );
-        assert!(read_join(&format!("{H}{bad}")).is_err());
     }
 }
 
@@ -909,8 +927,16 @@ mod bounds_tests {
     fn refs_do_not_cross_exports_and_nested_missing_identity_is_irrelevant() {
         let extra = r#"<row><start-time id="20">10</start-time><sentinel/><sentinel/><boolean>1</boolean><sentinel/><sentinel/><sentinel/><sentinel/></row>"#;
         let h = H.replace("</node>", &format!("{extra}</node>"));
+        assert!(read_join(&format!("{h}{U}")).is_ok());
         let u = U.replace("<start-time ref=\"1\"/>", "<start-time ref=\"20\"/>");
-        assert!(read_join(&format!("{h}{u}")).is_err());
+        let error = read_join(&format!("{h}{u}"))
+            .unwrap_err()
+            .in_format(super::super::FORMAT)
+            .to_string();
+        assert!(
+            error.contains("unresolved or mistyped hitch ref"),
+            "{error}"
+        );
         let nested = "<row><sentinel/><sentinel/><sentinel/><sentinel/><sentinel/><sentinel/><sentinel/><uint32>1</uint32><sentinel/></row>";
         let u = U.replace("</node>", &format!("{nested}</node>"));
         let joined = read_join(&format!("{H}{u}")).unwrap();
