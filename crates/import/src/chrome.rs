@@ -422,6 +422,9 @@ type Names<'a> = HashMap<(i64, Option<i64>), Cow<'a, str>>;
 
 struct Trace<'a> {
     builder: Builder,
+    // Borrowed raw name/category of the last cached event symbol. The builder
+    // only appends symbol IDs during event decoding, with fixed limits and no
+    // discriminator for these symbols.
     last_symbol: Option<(&'a str, &'a str, SymbolId)>,
     /// the events that are kept.
     event_budget: Budget,
