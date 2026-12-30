@@ -642,3 +642,43 @@ fn initial_narrowing_errors_and_exact_scope_boundaries() {
     assert_eq!(unlimited.windows(), std::slice::from_ref(&(0..1000)));
     assert_eq!(unlimited.coverage().weight, 1000);
 }
+
+#[test]
+fn ordered_runs_and_mark_only_clock_have_the_same_windows() {
+    let mut b = Builder::new("test");
+    let symbol = b.symbol(sym("f")).unwrap();
+    let path = b.path(&[symbol]).unwrap();
+    let track = b
+        .track(TrackSpec::new("work", Kind::Intervals, Unit::Time))
+        .unwrap();
+    b.interval(track, 0..1000, path).unwrap();
+    let p = b.finish().unwrap();
+    let expected: Vec<_> = (0..128).map(|i| i * 4..i * 4 + 2).collect();
+    let two_runs: Vec<_> = expected
+        .iter()
+        .step_by(2)
+        .chain(expected.iter().skip(1).step_by(2))
+        .cloned()
+        .collect();
+    let reverse: Vec<_> = expected.iter().rev().cloned().collect();
+    for windows in [&expected, &two_runs, &reverse] {
+        let selected = Selection::track(&p, track).within(windows).unwrap();
+        assert_eq!(selected.windows(), expected);
+        assert_eq!(selected.coverage().weight, 256);
+        assert_eq!(selected.coverage().outside, 0);
+    }
+
+    let mut b = Builder::new("test");
+    let mark = b.symbol(sym("mark")).unwrap();
+    let marks = b
+        .track(TrackSpec::new("marks", Kind::Points, Unit::Samples))
+        .unwrap();
+    b.mark(marks, 0, mark).unwrap();
+    let p = b.finish().unwrap();
+    let whole = Selection::track(&p, marks);
+    assert_eq!(whole.range(), &(0..1));
+    let selected = whole.within(std::slice::from_ref(&(0..2))).unwrap();
+    assert_eq!(selected.windows(), std::slice::from_ref(&(0..1)));
+    assert_eq!(selected.coverage().samples, 0);
+    assert_eq!(selected.coverage().outside, 0);
+}
