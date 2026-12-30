@@ -1229,54 +1229,93 @@ fn placed_labels_borrow_the_span_recording_until_rows_are_owned() {
     );
 }
 
+fn wide_thread_profiles(
+    preferred: usize,
+    all_mismatch: bool,
+    span_count: usize,
+) -> (Profile, Profile) {
+    let mut cpu = Builder::new("cpu");
+    let work = cpu.symbol(SymbolRef::new("work")).unwrap();
+    let path = cpu.path(&[work]).unwrap();
+    let mut spans = Builder::new("spans");
+    let paint = spans.symbol(SymbolRef::new("paint")).unwrap();
+    for i in 0..300 {
+        let tid = (i % 7 != 0).then_some(i as u64 + 1);
+        let pid = (i % 3 != 0).then_some(7);
+        let id = cpu
+            .track(TrackSpec::new(&format!("cpu {i}"), Kind::Points, Unit::Time).thread(pid, tid))
+            .unwrap();
+        let samples = match i {
+            116 => 4, // matching, busiest eligible point track
+            117 => 8, // wrong PID, must not win
+            _ => 1,
+        };
+        for _ in 0..samples {
+            cpu.point(id, 5, 1, path).unwrap();
+        }
+        if i == preferred {
+            cpu.prefer(id);
+        }
+
+        if i >= span_count {
+            continue;
+        }
+        // Interleaved matches, different PID for the same numeric
+        // TID, unknown TID and PID-less identities.
+        let (span_process, span_thread) = if all_mismatch {
+            (Some(99), Some(i as u64 + 1))
+        } else {
+            match i % 4 {
+                0 => (pid, tid),
+                1 => (Some(99), tid),
+                2 => (pid, None),
+                _ => (pid, Some(i as u64 + 1)),
+            }
+        };
+        let id = spans
+            .track(
+                TrackSpec::new(&format!("span {i}"), Kind::Intervals, Unit::Time)
+                    .thread(span_process, span_thread),
+            )
+            .unwrap();
+        spans.span(id, 0..10, paint, None).unwrap();
+    }
+    // This matching interval track is busier than every point track,
+    // but it cannot be admitted by the default sample selection.
+    let interval = cpu
+        .track(TrackSpec::new("not points", Kind::Intervals, Unit::Time).thread(Some(7), Some(117)))
+        .unwrap();
+    for tick in 0..16 {
+        cpu.interval(interval, tick..tick + 1, path).unwrap();
+    }
+    if span_count == 300 && !all_mismatch {
+        // Many-to-one thread identity must retain both original span IDs.
+        let extra = spans
+            .track(
+                TrackSpec::new("duplicate thread", Kind::Intervals, Unit::Time)
+                    .thread(Some(7), Some(117)),
+            )
+            .unwrap();
+        spans.span(extra, 0..10, paint, None).unwrap();
+    }
+    (cpu.finish().unwrap(), spans.finish().unwrap())
+}
+
 #[test]
 fn large_thread_matching_preserves_identity_order_preference_and_no_match_fallback() {
-    let count = 300usize;
     let same_thread = |a: &evp_model::Track, b: &evp_model::Track| {
         let (a, b) = (a.thread(), b.thread());
         a.tid.is_some() && a.tid == b.tid && a.pid == b.pid
     };
-    for (preferred, all_mismatch) in [(4, false), (5, false), (4, true)] {
-        let mut cpu = Builder::new("cpu");
-        let work = cpu.symbol(SymbolRef::new("work")).unwrap();
-        let path = cpu.path(&[work]).unwrap();
-        let mut spans = Builder::new("spans");
-        let paint = spans.symbol(SymbolRef::new("paint")).unwrap();
-        for i in 0..count {
-            let tid = (i % 7 != 0).then_some(i as u64 + 1);
-            let pid = (i % 3 != 0).then_some(7);
-            let id = cpu
-                .track(
-                    TrackSpec::new(&format!("cpu {i}"), Kind::Points, Unit::Time).thread(pid, tid),
-                )
-                .unwrap();
-            cpu.point(id, 5, 1, path).unwrap();
-            if i == preferred {
-                cpu.prefer(id);
-            }
-
-            // Interleaved matches, different PID for the same numeric
-            // TID, unknown TID and PID-less identities.
-            let (span_pid, span_tid) = if all_mismatch {
-                (Some(99), Some(i as u64 + 1))
-            } else {
-                match i % 4 {
-                    0 => (pid, tid),
-                    1 => (Some(99), tid),
-                    2 => (pid, None),
-                    _ => (pid, Some(i as u64 + 1)),
-                }
-            };
-            let id = spans
-                .track(
-                    TrackSpec::new(&format!("span {i}"), Kind::Intervals, Unit::Time)
-                        .thread(span_pid, span_tid),
-                )
-                .unwrap();
-            spans.span(id, 0..10, paint, None).unwrap();
-        }
-        let cpu = cpu.finish().unwrap();
-        let spans = spans.finish().unwrap();
+    for (preferred, all_mismatch, span_count) in [
+        (4, false, 300),
+        (5, false, 300),
+        (4, true, 300),
+        (5, false, 16),
+        (5, false, 255),
+        (5, false, 256),
+    ] {
+        let (cpu, spans) = wide_thread_profiles(preferred, all_mismatch, span_count);
         let span_profile = SpanSource {
             profile: &spans,
             path: "synthetic",
@@ -1295,15 +1334,26 @@ fn large_thread_matching_preserves_identity_order_preference_and_no_match_fallba
             preferred
         } else {
             cpu.track_ids()
-                .find(|&id| has_match(id))
+                .filter(|&id| cpu.track(id).kind() == Kind::Points && has_match(id))
+                .max_by_key(|&id| {
+                    let track = cpu.track(id);
+                    (
+                        track.samples().len(),
+                        track.marks().len(),
+                        std::cmp::Reverse(id),
+                    )
+                })
                 .unwrap_or(preferred)
         };
         for selector in [Tracks::Default, Tracks::All, Tracks::Numbers(vec![8, 1, 5])] {
             let expected_selected: Vec<_> = match &selector {
                 Tracks::Default => vec![expected_default],
-                Tracks::All => cpu.track_ids().collect(),
+                Tracks::All => cpu
+                    .track_ids()
+                    .filter(|&id| cpu.track(id).kind() == Kind::Points)
+                    .collect(),
                 Tracks::Numbers(numbers) => numbers.iter().map(|&n| id(&cpu, n)).collect(),
-                _ => unreachable!(),
+                Tracks::Prefix(_) => unreachable!(),
             };
             let mut expected_spans: Vec<_> = spans
                 .track_ids()
