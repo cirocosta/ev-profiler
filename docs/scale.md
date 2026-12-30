@@ -39,13 +39,13 @@ The simulated drag issues a selection request and draws a ready scene on an 8.33
 
 ## Paired macOS recheck
 
-Measured Dec 30, 2026, on the same Apple Silicon Mac with Rust 1.99.1 and locked release builds, comparing the documented Dec 25 revision `3db518d00128dcb78d631b08d131f394e9519d31` (A) with `fb047e9614c9c0121cb50f800bcf9d2f0033371b` (B). The scale test source is byte-identical between revisions. Four runs per revision, in sequential ABBA then BAAB order with separate build targets and verified distinct binaries; medians with observed min–max ranges. All eight runs passed the existing gates without changes.
+Measured Dec 30, 2026, on one Apple Silicon Mac with Rust 1.99.1 and locked release builds, comparing the documented Dec 25 revision `3db518d00128dcb78d631b08d131f394e9519d31` (A) with `fb047e9614c9c0121cb50f800bcf9d2f0033371b` (B). The scale test source is byte-identical between revisions. Four runs per revision, in sequential ABBA then BAAB order with separate build targets and verified distinct binaries; medians with observed min–max ranges. All eight runs passed the existing gates without changes.
 
 | Workload | A median [range] | B median [range] |
 | --- | ---: | ---: |
-| Folded text decode (ms) | 160 [160–169] | 157 [157–158] |
-| Perf-script text decode (ms) | 141 [138–147] | 102 [101–103] |
-| Model RSS growth, folded / perf (MiB) | 22.5 / 18 | 22 / 16 |
+| Folded text decode (ms) | 160.5 [160–169] | 157 [157–158] |
+| Perf-script text decode (ms) | 141 [138–147] | 102.5 [101–103] |
+| Model RSS growth, folded / perf (MiB) | 22.5 [22–23] / 18 [18–18] | 22 [22–22] / 16 [16–16] |
 | Large model finish (ms) | 43 [42–44] | 37.5 [37–38] |
 | Whole-selection costs (ms) | 48.9 [48.6–49.5] | 48.7 [48.4–49.2] |
 | Warm 10% range costs (ms) | 17.1 [17–18.1] | 17.5 [16.8–17.6] |
@@ -61,7 +61,7 @@ Measured Dec 30, 2026, on the same Apple Silicon Mac with Rust 1.99.1 and locked
 | Scenes adopted during drag | 72 [72–72] | 72 [70–72] |
 | Worker plus three scene buffers, RSS growth (MiB) | 277 [277–277] | 277 [277–294] |
 
-The largest broad change was perf-script decode, approximately 28% faster. Large-model finish also improved. Selection, panning and drag CPU timings were broadly stable. Full drawing-list construction was slightly slower (about 3% median, including one 0.927 ms run), and one scene-memory measurement was higher; these are follow-up signals, not evidence of unchanged performance on every path. An isolated repeat of the same drawing-list function, after building the same large profile and whole flame layout but without the other scale phases, yielded full-view medians 0.710 → 0.714 ms and panning 0.354 → 0.355 ms (28 groups of 20 CPU frames per revision; identical 11,716 / 8,319 bar counts). The larger drawing-list shift did not reproduce in isolation. No native window, GPU execution or physical display-presentation timing is measured here. The older Linux observation remains useful, but was not repeated in this comparison.
+The largest broad change was perf-script decode, approximately 27% faster. Large-model finish also improved. Selection, panning and drag CPU timings were broadly stable. Full drawing-list construction was slightly slower (about 3% median, including one 0.927 ms run), and one scene-memory measurement was higher; these are follow-up signals, not evidence of unchanged performance on every path. An isolated repeat of the same drawing-list function, after building the same large profile and whole flame layout but without the other scale phases, yielded full-view medians 0.710 → 0.714 ms and panning 0.354 → 0.355 ms (28 groups of 20 CPU frames per revision; identical 11,716 / 8,319 bar counts). The larger drawing-list shift did not reproduce in isolation. No native window, GPU execution or physical display-presentation timing is measured here. The older Linux observation remains useful, but was not repeated in this comparison.
 
 ## What the gates enforce
 
