@@ -2174,3 +2174,80 @@ fn numbered_selection_small_input_and_profile_guards_keep_order() {
         }
     }
 }
+
+#[test]
+fn adaptive_stack_prefix_matches_the_unlimited_order() {
+    for (leaves, shape) in [
+        (511, 0),
+        (512, 0),
+        (5000, 0),
+        (5000, 1),
+        (5000, 2),
+        (5000, 3),
+    ] {
+        let mut builder = Builder::new("prefix");
+        let track_id = builder
+            .track(track("all", Kind::Aggregate, Unit::Samples))
+            .unwrap();
+        let root = builder.symbol(SymbolRef::new("root")).unwrap();
+        let root = builder.path(&[root]).unwrap();
+        for i in 0..leaves {
+            let parent = builder
+                .symbol(SymbolRef::new(&format!("parent-{i}")))
+                .unwrap();
+            let leaf = builder
+                .symbol(SymbolRef::new(&format!("leaf-{i}")))
+                .unwrap();
+            let at = builder.push(root, parent).unwrap();
+            let at = builder.push(at, leaf).unwrap();
+            let weight = match shape {
+                0 => 1 + i % 7,
+                1 => 1 + i,
+                2 => leaves - i,
+                _ if i < leaves / 2 => leaves / 2 - i,
+                _ => i + 1,
+            };
+            builder.add(track_id, weight, at).unwrap();
+        }
+        let profile = builder.finish().unwrap();
+        let costs = Costs::of(&pick(&profile, &Pick::default()).unwrap().selection);
+        for depth in [0, 1, 3] {
+            let all = evp_query::stacks(&profile, &costs, RowLimit::NONE, depth);
+            assert_eq!(all.count, usize::try_from(leaves).unwrap());
+            for limit in [1, 2, 20, 63, 64, 65] {
+                let prefix = evp_query::stacks(&profile, &costs, RowLimit::new(limit), depth);
+                assert_eq!(prefix.count, all.count);
+                assert_eq!(
+                    prefix.rows,
+                    all.rows[..limit],
+                    "leaves={leaves}, shape={shape}, limit={limit}, depth={depth}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_large_path_tree_can_have_fewer_leaves_than_the_prefix() {
+    let mut builder = Builder::new("narrow");
+    let track_id = builder
+        .track(track("all", Kind::Aggregate, Unit::Samples))
+        .unwrap();
+    for i in 0..16 {
+        let mut path = evp_model::PathId::ROOT;
+        for j in 0..128 {
+            let symbol = builder
+                .symbol(SymbolRef::new(&format!("frame-{i}-{j}")))
+                .unwrap();
+            path = builder.push(path, symbol).unwrap();
+        }
+        builder.add(track_id, i + 1, path).unwrap();
+    }
+    let profile = builder.finish().unwrap();
+    let costs = Costs::of(&pick(&profile, &Pick::default()).unwrap().selection);
+    assert!(costs.path_count() >= 1024);
+    let all = evp_query::stacks(&profile, &costs, RowLimit::NONE, 12);
+    let prefix = evp_query::stacks(&profile, &costs, RowLimit::new(64), 12);
+    assert_eq!(prefix.count, 16);
+    assert_eq!(prefix.rows, all.rows);
+}
