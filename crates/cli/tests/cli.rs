@@ -3005,3 +3005,75 @@ fn callers_total_omitted_root_sum_can_exceed_u64() {
         text.out
     );
 }
+
+#[test]
+fn callers_total_uses_logical_symbols_across_physical_source_locations() {
+    let mut plain = String::new();
+    let mut located = String::new();
+    for tick in 1..=3 {
+        let header = format!("task 7 {tick}.0: cycles:\n");
+        plain.push_str(&header);
+        located.push_str(&header);
+        for (index, name) in ["draw", "layout", "layout", "driver"]
+            .into_iter()
+            .enumerate()
+        {
+            let frame = format!("  {index:x} {name}+0x1 (/bin/app)\n");
+            plain.push_str(&frame);
+            located.push_str(&frame);
+            writeln!(located, "    {name}.rs:{}", 10 * tick + index).unwrap();
+        }
+    }
+    let args = [
+        "callers",
+        "-",
+        "--json",
+        "--cost",
+        "total",
+        "--function",
+        "layout",
+        "--min",
+        "0",
+    ];
+    let query = |input: &str| {
+        let ran = run_with(&args, input.as_bytes());
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        serde_json::from_str::<serde_json::Value>(&ran.out).unwrap()
+    };
+    let expected = query(&plain);
+    let actual = query(&located);
+    assert_eq!(expected["callers"], actual["callers"]);
+    let rows = actual["callers"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["name"], "layout");
+    assert_eq!(rows[0]["weight"], 3);
+    assert_eq!(rows[1]["name"], "driver");
+    assert_eq!(rows[1]["weight"], 3);
+}
+
+#[test]
+fn callers_total_wide_omitted_time_and_bytes_keep_exact_base_units() {
+    for (unit, suffix) in [("nanoseconds", " ns"), ("bytes", " B")] {
+        let input = format!(
+            r#"{{"$schema":"https://www.speedscope.app/file-format-schema.json","shared":{{"frames":[{{"name":"a"}},{{"name":"b"}},{{"name":"c"}},{{"name":"leaf"}}]}},"profiles":[{{"type":"sampled","name":"synthetic","unit":"{unit}","startValue":0,"endValue":9223372036854775808,"samples":[[0,1,2,3]],"weights":[9223372036854775808]}}]}}"#
+        );
+        let args = [
+            "callers", "--cost", "total", "--min", "0", "--limit", "1", "-",
+        ];
+        let json = run_with(&[&args[..], &["--json"]].concat(), input.as_bytes());
+        assert_eq!((json.status, json.err.as_str()), (0, ""), "{unit}");
+        assert!(
+            json.out.contains("\"weight\": 27670116110564327424"),
+            "{}",
+            json.out
+        );
+        let text = run_with(&args, input.as_bytes());
+        assert_eq!((text.status, text.err.as_str()), (0, ""), "{unit}");
+        assert!(
+            text.out
+                .contains(&format!("(3 more, 27670116110564327424{suffix})")),
+            "{}",
+            text.out
+        );
+    }
+}

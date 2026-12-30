@@ -180,7 +180,7 @@ Call tree (2 of 91 paths, down to 30% of the selection)
   1.71 s   97.71%    -    > main.main  workload main.go:80
                             (3 more, 1.71 s)
 ```
-`callers` starts from own cost and walks outward, with the same row cut/display conventions. Use `--cost total` to start at a function with inclusive cost even if no sample ends there. For recursive stacks, the outermost occurrence of each matching logical function supplies the caller chain; each sample counts once for that function, matching `top --sort total`. Different starting functions can account for the same sample, so their weights (including the omitted-starting-function sum) are not a partition of the selection. JSON sets `callers.cost` to `total` in inclusive mode; the absent field means own cost.
+`callers` starts from own cost and walks outward, with the same row cut/display conventions. Use `--cost total` to start at a function with inclusive cost even if no sample ends there. For recursive stacks, the outermost occurrence of each matching logical function supplies the caller chain; each sample counts once for that function, matching `top --sort total`. Different starting functions can account for the same sample, so their weights (including the omitted-starting-function sum) are not a partition of the selection. The omitted-starting-function sum is an exact integer and may exceed 64 bits in total mode; if it does, text uses exact base units (ns, B, or counts). JSON sets `callers.cost` to `total` in inclusive mode; the absent field means own cost.
 
 ```
 $ ev-profiler callers cpu.pprof --function blockSHA2 --depth 2

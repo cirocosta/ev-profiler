@@ -799,10 +799,15 @@ pub fn callers(
         DiffCost::Total => ["total", "total%", "function"],
     };
     let mut table = Table::new(&[true; 2], &columns);
+    let left = list.omitted;
+    let narrow = u64::try_from(left.weight).ok().map(|weight| Omitted {
+        count: left.count,
+        weight,
+    });
     nested(
         &mut table,
         &list.rows,
-        Omitted::default(),
+        narrow.unwrap_or_default(),
         0,
         |row| {
             let cells = vec![
@@ -814,16 +819,13 @@ pub fn callers(
         },
         |depth, left| omitted(unit, depth, left, list.min_weight, 2),
     );
-    let left = list.omitted;
-    if left.count != 0 && left.weight >= u128::from(list.min_weight) {
-        let value = if let Ok(narrow) = u64::try_from(left.weight) {
-            weight(unit, narrow)
-        } else {
-            match unit {
-                Unit::Time => format!("{} ns", left.weight),
-                Unit::Bytes => format!("{} B", left.weight),
-                Unit::Samples | Unit::Count => left.weight.to_string(),
-            }
+    // Only overlapping inclusive roots can need a wider sum than the
+    // regular omitted renderer accepts. Preserve exact base units.
+    if narrow.is_none() {
+        let value = match unit {
+            Unit::Time => format!("{} ns", left.weight),
+            Unit::Bytes => format!("{} B", left.weight),
+            Unit::Samples | Unit::Count => left.weight.to_string(),
         };
         table.row(vec![
             String::new(),
