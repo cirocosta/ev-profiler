@@ -1381,3 +1381,67 @@ fn large_thread_matching_preserves_identity_order_preference_and_no_match_fallba
         }
     }
 }
+
+#[test]
+fn dense_numbered_choices_preserve_order_labels_duration_and_unordered_input() {
+    let mut b = Builder::new("dense choices");
+    let frame = b.symbol(SymbolRef::new("frame")).unwrap();
+    let track = b
+        .track(TrackSpec::new("frames", Kind::Intervals, Unit::Time))
+        .unwrap();
+    for i in 0..1024 {
+        b.span(
+            track,
+            i * 20..i * 20 + 1 + i % 9,
+            frame,
+            Some(if i % 3 == 0 { "keep" } else { "other" }),
+        )
+        .unwrap();
+    }
+    let p = b.finish().unwrap();
+    let original = occurrences(&p, &[track], "frame");
+    for count in [127, 128, 255, 256, 512, 1024, 4096, 4097] {
+        let mut requested: Vec<_> = (0..count).map(|i| 1 + (i * 137) % 1024).collect();
+        requested.push(0);
+        requested.push(1025);
+        for order in 0..3 {
+            let mut all = original.clone();
+            match order {
+                1 => all.reverse(),
+                2 => all.retain(|o| o.number % 2 == 0),
+                _ => {}
+            }
+            for (longer, label, slowest) in [(None, None, None), (Some(4), Some("keep"), Some(17))]
+            {
+                let choice = Choice {
+                    numbers: Some(requested.clone()),
+                    longer,
+                    label: label.map(str::to_owned),
+                    slowest,
+                };
+                let mut expected: Vec<_> = all
+                    .iter()
+                    .filter(|o| {
+                        requested.contains(&o.number)
+                            && longer.is_none_or(|ticks| o.ticks() >= ticks)
+                            && label
+                                .is_none_or(|text| o.label.is_some_and(|id| p.label(id) == text))
+                    })
+                    .cloned()
+                    .collect();
+                if let Some(n) = slowest {
+                    if n < expected.len() {
+                        expected.sort_by_key(|o| (std::cmp::Reverse(o.ticks()), o.number));
+                        expected.truncate(n);
+                        expected.sort_by_key(|o| o.number);
+                    }
+                }
+                assert_eq!(
+                    choice.of(&p, all.clone()),
+                    expected,
+                    "count={count} order={order}"
+                );
+            }
+        }
+    }
+}
