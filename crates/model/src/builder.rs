@@ -473,7 +473,8 @@ impl Builder {
     /// put the spans of every track in order, find
     /// what is around each, and derive the samples.
     fn nest_spans(&mut self) -> Result<(), BuildError> {
-        // Every track drains the open stack. Keep its storage for the next.
+        // open spans, outermost first: where each ends, and its path.
+        // every track drains the stack; keep its storage for the next.
         let mut open: Vec<(u64, PathId)> = Vec::new();
         for index in 0..self.tracks.len() {
             if self.tracks[index].spans.is_empty() {
@@ -485,9 +486,8 @@ impl Builder {
             // first. the sort is stable: of two with the same range
             // the one given first stays first, and is the outer.
             spans.sort_by_key(|span| (span.start, Reverse(span.end)));
-            // the spans that are open, outermost first: where each
-            // ends, and its path.
-            debug_assert!(open.is_empty());
+            debug_assert_eq!(open, []);
+            open.clear();
             // samples cover the track up to here.
             let mut written = 0;
             for span in &mut spans {

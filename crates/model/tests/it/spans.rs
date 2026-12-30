@@ -240,6 +240,7 @@ fn nested_span_stack_is_empty_for_the_next_track() {
     let first = intervals(&mut b, "first");
     let empty = intervals(&mut b, "empty");
     let second = intervals(&mut b, "second");
+    let third = intervals(&mut b, "third");
     // The first track's deepest span ends later than every span
     // in the next track. No open parent or written time crosses tracks.
     b.span(first, 100..200, outer, None).unwrap();
@@ -248,8 +249,12 @@ fn nested_span_stack_is_empty_for_the_next_track() {
     b.mark(empty, 0, next).unwrap();
     b.span(second, 0..10, next, Some("first")).unwrap();
     b.span(second, 10..20, inner, None).unwrap();
+    b.span(third, 150..250, next, None).unwrap();
     let p = b.finish().unwrap();
-    assert_eq!(p.tracks().len(), 3);
+    assert_eq!(p.tracks().len(), 4);
+    assert_eq!(p.label(p.tracks()[0].spans()[1].label.unwrap()), "nested");
+    assert_eq!(p.tracks()[3].spans()[0].depth, 0);
+    assert_eq!(names(&p, p.tracks()[3].spans()[0].path), ["next"]);
     assert_eq!(p.tracks()[1].spans().len(), 0);
     assert_eq!(p.tracks()[2].total(), 20);
     let rows: Vec<_> = p.tracks()[2]
