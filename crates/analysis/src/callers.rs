@@ -64,7 +64,7 @@ impl Callers {
 
     /// Start at matching functions with inclusive cost. The outermost
     /// occurrence of each logical symbol owns its entire subtree, just
-    /// as in Costs::function. Recursive occurrences add no extra weight.
+    /// as in `Costs::function`. Recursive occurrences add no extra weight.
     pub fn matching_total(
         profile: &Profile,
         costs: &Costs,

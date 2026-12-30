@@ -337,6 +337,8 @@ impl CallerOmitted {
     }
 }
 
+// serde hands a reference to the field.
+#[allow(clippy::trivially_copy_pass_by_ref)]
 fn own_cost(cost: &DiffCost) -> bool {
     *cost == DiffCost::Own
 }
