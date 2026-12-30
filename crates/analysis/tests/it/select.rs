@@ -515,3 +515,78 @@ fn a_selection_prints_what_was_selected_and_not_the_recording() {
          filtered: true, .. }"
     );
 }
+
+#[test]
+fn normalized_windows_match_reference_for_first_and_repeated_narrowing() {
+    // An independent, intentionally simple reference keeps touching
+    // windows distinct and counts outside normalized windows, not inputs.
+    fn reference(windows: &[Range<u64>], bounds: &[Range<u64>]) -> (Vec<Range<u64>>, usize) {
+        let mut sorted: Vec<_> = windows.iter().filter(|w| !w.is_empty()).cloned().collect();
+        sorted.sort_by_key(|w| (w.start, w.end));
+        let mut normalized: Vec<Range<u64>> = Vec::new();
+        for window in sorted {
+            match normalized.last_mut() {
+                Some(last) if window.start < last.end => last.end = last.end.max(window.end),
+                _ => normalized.push(window),
+            }
+        }
+        let mut out = Vec::new();
+        let mut outside = 0;
+        for window in normalized {
+            let before = out.len();
+            for bound in bounds {
+                let overlap = window.start.max(bound.start)..window.end.min(bound.end);
+                if !overlap.is_empty() {
+                    out.push(overlap);
+                }
+            }
+            outside += usize::from(before == out.len());
+        }
+        (out, outside)
+    }
+    let mut builder = Builder::new("test");
+    let symbol = builder.symbol(sym("f")).unwrap();
+    let path = builder.path(&[symbol]).unwrap();
+    let track = builder
+        .track(TrackSpec::new("work", Kind::Intervals, Unit::Time))
+        .unwrap();
+    builder.interval(track, 0..1000, path).unwrap();
+    let profile = builder.finish().unwrap();
+    let mut seed = 17u64;
+    let mut random = || {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        seed >> 32
+    };
+    for n in [0, 1, 2, 16, 64, 512] {
+        for _ in 0..60 {
+            let mut windows = Vec::new();
+            for _ in 0..n {
+                let start = random() % 1800;
+                let end = if random() % 4 == 0 {
+                    start.saturating_sub(1)
+                } else {
+                    start + random() % 30
+                };
+                windows.push(start..end);
+            }
+            // Include duplicates and exact adjacency; random intervals are often outside.
+            windows.extend([25..30, 30..35, 25..30, 1600..1610]);
+            let scope = Selection::new(&profile, &[track], Some(20..700)).unwrap();
+            let (expected, outside) = reference(&windows, scope.windows());
+            let once = scope.within(&windows).unwrap();
+            assert_eq!(once.windows(), expected);
+            assert_eq!(once.coverage().outside, outside);
+            let mut second: Vec<_> = (0..n)
+                .map(|_| {
+                    let start = random() % 1500;
+                    start..start + random() % 35
+                })
+                .collect();
+            second.extend([25..26, 34..35, 1600..1610]);
+            let (expected_twice, outside_twice) = reference(&second, &expected);
+            let twice = once.within(&second).unwrap();
+            assert_eq!(twice.windows(), expected_twice);
+            assert_eq!(twice.coverage().outside, outside + outside_twice);
+        }
+    }
+}
