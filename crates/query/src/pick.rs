@@ -393,6 +393,46 @@ fn named_tracks(profile: &Profile, prefix: &str) -> Result<Vec<TrackId>, PickErr
     Ok(tracks)
 }
 
+fn compatible_tracks(
+    all: &[TrackId],
+    tracks: &[TrackId],
+    same: impl Fn(&TrackId) -> bool,
+    all_requested: bool,
+) -> Vec<TrackId> {
+    // All already selected every compatible track. Large explicit or
+    // prefix selections can use one ordered walk instead of a prefix
+    // scan for each of the remaining tracks.
+    if all_requested || tracks.len() == all.len() {
+        Vec::new()
+    } else if tracks.len() >= 128 {
+        let mut sorted = Vec::new();
+        let members = if tracks.is_sorted() {
+            tracks
+        } else {
+            sorted.extend_from_slice(tracks);
+            sorted.sort_unstable();
+            sorted.as_slice()
+        };
+        let mut members = members.iter().copied().peekable();
+        all.iter()
+            .copied()
+            .filter(|id| {
+                if members.peek() == Some(id) {
+                    members.next();
+                    false
+                } else {
+                    same(id)
+                }
+            })
+            .collect()
+    } else {
+        all.iter()
+            .copied()
+            .filter(|id| same(id) && !tracks.contains(id))
+            .collect()
+    }
+}
+
 /// The selection that a user asks for. A track that is not named is
 /// the default one, chosen among the samples of a thread that has the
 /// span when one is asked for. Then come the range, the occurrences
@@ -485,11 +525,7 @@ pub fn pick<'p>(profile: &'p Profile, pick: &Pick<'p>) -> Result<Picked<'p>, Pic
     if let Some(text) = pick.ignore {
         selection = selection.ignore(|symbol| symbol.name.contains(text));
     }
-    let compatible = all
-        .iter()
-        .copied()
-        .filter(|id| same(id) && !tracks.contains(id))
-        .collect();
+    let compatible = compatible_tracks(&all, &tracks, same, pick.tracks == Tracks::All);
     Ok(Picked {
         selection,
         compatible,
