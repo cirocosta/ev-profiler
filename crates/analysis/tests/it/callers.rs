@@ -358,17 +358,25 @@ fn total_callers_use_outermost_path_costs_and_expand_without_double_counting() {
         shape(&tree.expand(&profile, &all, &parents[0])),
         [(2, a, 25), (2, c, 6)]
     );
-    assert_eq!(tree.expand(&profile, &all, &roots[0]), parents);
+    let sibling = tree.expand(&profile, &all, &parents[1]);
+    let reopened = tree.expand(&profile, &all, &roots[0]);
+    assert_eq!(reopened, parents);
+    assert_eq!(tree.expand(&profile, &all, &reopened[1]), sibling);
     let (_, roots) = Callers::matching_total(&profile, &all, |_| true);
     for root in roots {
         assert_eq!(root.weight, all.function(root.symbol).total);
     }
     // Time filtering keeps the same cost semantics.
     let cut = costs(&profile, Some(3..4));
-    let (_, roots) = Callers::matching_total(&profile, &cut, |_| true);
+    let (mut tree, roots) = Callers::matching_total(&profile, &cut, |_| true);
     assert_eq!(roots.len(), 4);
     for root in roots {
         assert_eq!(root.weight, cut.function(root.symbol).total);
         assert!([a, b, f, g].contains(&root.symbol));
+        let mut pending = vec![root];
+        while let Some(row) = pending.pop() {
+            assert_eq!(row.weight, 11);
+            pending.extend(tree.expand(&profile, &cut, &row));
+        }
     }
 }
