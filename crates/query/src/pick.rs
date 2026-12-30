@@ -277,6 +277,39 @@ fn thread_keys(profile: &Profile, tracks: &[TrackId]) -> std::collections::HashS
         .collect()
 }
 
+fn nearest_sampled_track(
+    profile: &Profile,
+    span_profile: &Profile,
+    span_tracks: &[TrackId],
+) -> Option<TrackId> {
+    // the samples of the thread that the spans are on.
+    let sampled = |id: &TrackId| {
+        let track = profile.track(*id);
+        track.kind() == Kind::Points
+            && span_tracks
+                .iter()
+                .any(|&span_track| same_thread(track, span_profile.track(span_track)))
+    };
+    profile.preferred().filter(sampled).or_else(|| {
+        if span_tracks.len() >= INDEX_THRESHOLD && profile.tracks().len() >= INDEX_THRESHOLD {
+            let keys = thread_keys(span_profile, span_tracks);
+            profile
+                .track_ids()
+                .filter(|&id| {
+                    let track = profile.track(id);
+                    track.kind() == Kind::Points
+                        && thread_key(track).is_some_and(|key| keys.contains(&key))
+                })
+                .max_by_key(|&id| busiest(profile, id))
+        } else {
+            profile
+                .track_ids()
+                .filter(sampled)
+                .max_by_key(|&id| busiest(profile, id))
+        }
+    })
+}
+
 /// the track to look at when none is named.
 pub fn default_track(profile: &Profile, clocked: bool) -> Option<TrackId> {
     let usable = |id: &TrackId| !clocked || profile.track(*id).kind() != Kind::Aggregate;
@@ -542,33 +575,7 @@ pub fn pick<'p>(profile: &'p Profile, pick: &Pick<'p>) -> Result<Picked<'p>, Pic
         }
         Tracks::Prefix(prefix) => tracks = named_tracks(profile, prefix)?,
         Tracks::Default | Tracks::All => {
-            // the samples of the thread that the spans are on.
-            let sampled = |id: &TrackId| {
-                let track = profile.track(*id);
-                track.kind() == Kind::Points
-                    && span_tracks
-                        .iter()
-                        .any(|&span_track| same_thread(track, span_profile.track(span_track)))
-            };
-            let near = profile.preferred().filter(sampled).or_else(|| {
-                if span_tracks.len() >= INDEX_THRESHOLD && profile.tracks().len() >= INDEX_THRESHOLD
-                {
-                    let keys = thread_keys(span_profile, &span_tracks);
-                    profile
-                        .track_ids()
-                        .filter(|&id| {
-                            let track = profile.track(id);
-                            track.kind() == Kind::Points
-                                && thread_key(track).is_some_and(|key| keys.contains(&key))
-                        })
-                        .max_by_key(|&id| busiest(profile, id))
-                } else {
-                    profile
-                        .track_ids()
-                        .filter(sampled)
-                        .max_by_key(|&id| busiest(profile, id))
-                }
-            });
+            let near = nearest_sampled_track(profile, span_profile, &span_tracks);
             let head =
                 near.or_else(|| default_track(profile, clocked))
                     .ok_or(PickError::NoClock {
