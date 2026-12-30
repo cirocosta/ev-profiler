@@ -3040,6 +3040,14 @@ fn callers_total_uses_logical_symbols_across_physical_source_locations() {
         assert_eq!((ran.status, ran.err.as_str()), (0, ""));
         serde_json::from_str::<serde_json::Value>(&ran.out).unwrap()
     };
+    // Prove the importer did not ignore the locations: the located
+    // recording has three physical stacks rather than one.
+    for (input, count) in [(&plain, 1), (&located, 3)] {
+        let ran = run_with(&["stacks", "-", "--json"], input.as_bytes());
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        let stacks: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+        assert_eq!(stacks["stacks"]["count"], count);
+    }
     let expected = query(&plain);
     let actual = query(&located);
     assert_eq!(expected["callers"], actual["callers"]);
