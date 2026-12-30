@@ -262,6 +262,21 @@ fn same_thread(a: &Track, b: &Track) -> bool {
     a.tid.is_some() && a.tid == b.tid && a.pid == b.pid
 }
 
+type ThreadKey = (Option<u64>, u64);
+const INDEX_THRESHOLD: usize = 256;
+
+fn thread_key(track: &Track) -> Option<ThreadKey> {
+    let thread = track.thread();
+    thread.tid.map(|tid| (thread.pid, tid))
+}
+
+fn thread_keys(profile: &Profile, tracks: &[TrackId]) -> std::collections::HashSet<ThreadKey> {
+    tracks
+        .iter()
+        .filter_map(|&id| thread_key(profile.track(id)))
+        .collect()
+}
+
 /// the track to look at when none is named.
 pub fn default_track(profile: &Profile, clocked: bool) -> Option<TrackId> {
     let usable = |id: &TrackId| !clocked || profile.track(*id).kind() != Kind::Aggregate;
@@ -307,16 +322,27 @@ fn narrow<'p>(
     let span_profile = pick.spans.map_or(profile, |source| source.profile);
     // when a selected track is on a thread that has the span,
     // only that thread's occurrences count.
-    let near: Vec<TrackId> = span_tracks
-        .iter()
-        .copied()
-        .filter(|&span_track| {
-            let span_track = span_profile.track(span_track);
-            selection
-                .tracks()
-                .any(|track| same_thread(track, span_track))
-        })
-        .collect();
+    let near: Vec<TrackId> = if selection.track_ids().len() >= INDEX_THRESHOLD
+        && span_tracks.len() >= INDEX_THRESHOLD
+    {
+        let keys = thread_keys(profile, selection.track_ids());
+        span_tracks
+            .iter()
+            .copied()
+            .filter(|&id| thread_key(span_profile.track(id)).is_some_and(|key| keys.contains(&key)))
+            .collect()
+    } else {
+        span_tracks
+            .iter()
+            .copied()
+            .filter(|&span_track| {
+                let span_track = span_profile.track(span_track);
+                selection
+                    .tracks()
+                    .any(|track| same_thread(track, span_track))
+            })
+            .collect()
+    };
     let used = if near.is_empty() { span_tracks } else { near };
     let found = occurrences(span_profile, &used, name);
     let found_count = found.len();
@@ -525,10 +551,23 @@ pub fn pick<'p>(profile: &'p Profile, pick: &Pick<'p>) -> Result<Picked<'p>, Pic
                         .any(|&span_track| same_thread(track, span_profile.track(span_track)))
             };
             let near = profile.preferred().filter(sampled).or_else(|| {
-                profile
-                    .track_ids()
-                    .filter(sampled)
-                    .max_by_key(|&id| busiest(profile, id))
+                if span_tracks.len() >= INDEX_THRESHOLD && profile.tracks().len() >= INDEX_THRESHOLD
+                {
+                    let keys = thread_keys(span_profile, &span_tracks);
+                    profile
+                        .track_ids()
+                        .filter(|&id| {
+                            let track = profile.track(id);
+                            track.kind() == Kind::Points
+                                && thread_key(track).is_some_and(|key| keys.contains(&key))
+                        })
+                        .max_by_key(|&id| busiest(profile, id))
+                } else {
+                    profile
+                        .track_ids()
+                        .filter(sampled)
+                        .max_by_key(|&id| busiest(profile, id))
+                }
             });
             let head =
                 near.or_else(|| default_track(profile, clocked))
