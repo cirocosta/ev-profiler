@@ -2813,7 +2813,7 @@ fn large_named_worker_pool_has_exact_ids_and_compact_text() {
     // Same track scale as issue #99, entirely synthetic.
     for i in 1usize..=1_326 {
         let worker = i % 21 != 0;
-        let name = if worker { "worker" } else { "main" };
+        let name = if worker { "worker" } else { "worker-extra" };
         if worker {
             expected.push(i);
         }
@@ -2845,4 +2845,9 @@ fn large_named_worker_pool_has_exact_ids_and_compact_text() {
     assert_eq!((text.status, text.err.as_str()), (0, ""));
     assert!(text.out.contains("Selection: 1263 tracks"), "{}", text.out);
     assert!(text.out.lines().count() < 40, "{}", text.out);
+    assert!(
+        text.out.lines().all(|line| line.len() < 160),
+        "{}",
+        text.out
+    );
 }
