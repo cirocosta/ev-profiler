@@ -394,37 +394,44 @@ fn named_tracks(profile: &Profile, prefix: &str) -> Result<Vec<TrackId>, PickErr
 }
 
 // Resolve explicit numbers once, keeping the first occurrence in caller order.
+#[inline]
 fn numbered_tracks(all: &[TrackId], numbers: &[usize]) -> Result<Vec<TrackId>, PickError> {
     let count = all.len();
-    let mut tracks: Vec<TrackId> = Vec::new();
-    let mut seen = None;
-    for &number in numbers {
+    // Don't allocate for small requests, sparse sets or long lists that
+    // repeat only a few members. The bitset must fit the unique prefix.
+    let threshold = 128.max(count.div_ceil(64));
+    let mut tracks = Vec::new();
+    let mut remaining = numbers.iter().copied();
+    for number in remaining.by_ref() {
         if !(1..=count).contains(&number) {
             return Err(PickError::Track { number, count });
         }
         let id = all[number - 1];
-        let already = if numbers.len() >= 256
-            && tracks.len() >= 128
-            && count <= tracks.len().saturating_mul(64)
-        {
-            let bits = seen.get_or_insert_with(|| {
-                let mut bits = vec![0u64; count.div_ceil(64)];
-                for &id in &tracks {
-                    let index = id.index();
-                    bits[index / 64] |= 1 << (index % 64);
-                }
-                bits
-            });
-            let index = id.index();
-            let word = &mut bits[index / 64];
-            let flag = 1 << (index % 64);
-            let already = *word & flag != 0;
+        if !tracks.contains(&id) {
+            tracks.push(id);
+            if tracks.len() == threshold {
+                break;
+            }
+        }
+    }
+    if remaining.len() == 0 {
+        return Ok(tracks);
+    }
+    let mut bits = vec![0u64; count.div_ceil(64)];
+    for &id in &tracks {
+        let index = id.index();
+        bits[index / 64] |= 1 << (index % 64);
+    }
+    for number in remaining {
+        if !(1..=count).contains(&number) {
+            return Err(PickError::Track { number, count });
+        }
+        let id = all[number - 1];
+        let index = id.index();
+        let word = &mut bits[index / 64];
+        let flag = 1 << (index % 64);
+        if *word & flag == 0 {
             *word |= flag;
-            already
-        } else {
-            tracks.contains(&id)
-        };
-        if !already {
             tracks.push(id);
         }
     }
@@ -479,6 +486,7 @@ fn compatible_tracks(
 /// span when one is asked for. Then come the range, the occurrences
 /// of the span, and the filter.
 pub fn pick<'p>(profile: &'p Profile, pick: &Pick<'p>) -> Result<Picked<'p>, PickError> {
+    let count = profile.tracks().len();
     let clocked = pick.range.is_some() || pick.during.is_some();
     let all: Vec<TrackId> = profile.track_ids().collect();
     // the recording that has the spans.
@@ -489,7 +497,19 @@ pub fn pick<'p>(profile: &'p Profile, pick: &Pick<'p>) -> Result<Picked<'p>, Pic
     };
     let mut tracks = Vec::new();
     match &pick.tracks {
-        Tracks::Numbers(numbers) => tracks = numbered_tracks(&all, numbers)?,
+        Tracks::Numbers(numbers) if numbers.len() >= 256 && count >= 128 => {
+            tracks = numbered_tracks(&all, numbers)?;
+        }
+        Tracks::Numbers(numbers) => {
+            for &number in numbers {
+                if !(1..=count).contains(&number) {
+                    return Err(PickError::Track { number, count });
+                }
+                if !tracks.contains(&all[number - 1]) {
+                    tracks.push(all[number - 1]);
+                }
+            }
+        }
         Tracks::Prefix(prefix) => tracks = named_tracks(profile, prefix)?,
         Tracks::Default | Tracks::All => {
             // the samples of the thread that the spans are on.

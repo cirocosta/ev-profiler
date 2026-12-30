@@ -2097,7 +2097,58 @@ fn large_numbered_selection_deduplicates_first_occurrences_and_reports_first_bad
             );
         }
     }
+    // The element immediately after the prefix break is a distinct ID,
+    // not a duplicate. A lost iterator item changes the answer.
+    let distinct: Vec<_> = (1..=300).collect();
+    let got = pick(&p, &with(Tracks::Numbers(distinct.clone()))).unwrap();
+    assert_eq!(numbers(&got), distinct);
     let repeated = vec![4; 8192];
     let got = pick(&p, &with(Tracks::Numbers(repeated))).unwrap();
     assert_eq!(numbers(&got), [4]);
+}
+
+#[test]
+fn numbered_selection_density_boundary_and_last_bit_keep_order() {
+    // 8256 / 64 = 129 unique tracks needed before a bitset fits the prefix.
+    let count = 8256;
+    let mut b = Builder::with_limits(
+        "test",
+        evp_model::Limits {
+            tracks: count,
+            ..Default::default()
+        },
+    );
+    let f = b.symbol(SymbolRef::new("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    for i in 0..count {
+        let id = b
+            .track(track(&i.to_string(), Kind::Points, Unit::Time))
+            .unwrap();
+        b.point(id, 0, 1, path).unwrap();
+    }
+    let p = b.finish().unwrap();
+    let mut bad_after_prefix: Vec<_> = (1..=129).chain([0, count + 1]).collect();
+    bad_after_prefix.extend(1..=256);
+    assert_eq!(
+        pick(&p, &with(Tracks::Numbers(bad_after_prefix))).unwrap_err(),
+        PickError::Track { number: 0, count }
+    );
+    for unique in [128, 129, 130] {
+        let mut expected: Vec<_> = (1..=unique).collect();
+        let mut request: Vec<_> = expected.iter().flat_map(|&id| [id, id]).collect();
+        if unique >= 129 {
+            // First sighting at the final bit of a full word happens
+            // after the prefix, and the next sighting must be ignored.
+            request.extend([count, count, 129, 1]);
+            expected.push(count);
+        }
+        let got = pick(&p, &with(Tracks::Numbers(request.clone()))).unwrap();
+        assert_eq!(numbers(&got), expected);
+        assert_eq!(got.compatible.len(), count - expected.len());
+        request.extend([0, count + 1]);
+        assert_eq!(
+            pick(&p, &with(Tracks::Numbers(request))).unwrap_err(),
+            PickError::Track { number: 0, count }
+        );
+    }
 }
