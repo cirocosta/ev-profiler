@@ -44,6 +44,11 @@ pub struct Costs {
 /// in `docs/scale.md` that is some tens of microseconds.
 const STRIDE: usize = 4096;
 
+// Medium stock sorts complete within the measured cancellation budget and
+// are faster than partitioning on some platforms. Only wide buckets need
+// the interruptible radix path.
+const WIDE_SORT_THRESHOLD: usize = 65_536;
+
 /// Counts work down to the next time of asking, across the windows
 /// and the tracks of a selection: thousands of small windows do not
 /// ask thousands of times.
@@ -369,6 +374,8 @@ impl Costs {
 
     /// The children of every path with a cost, and the functions, in
     /// their orders. `false` when it stopped.
+    // PathId and SymbolId both store u32; index() widens that value for indexing.
+    #[allow(clippy::cast_possible_truncation)]
     fn arrange(&mut self, profile: &Profile, pace: &mut Pace, stopped: &impl Fn() -> bool) -> bool {
         // the root first and then up the ids: where the children of
         // each path go. the count becomes the cursor.
@@ -409,10 +416,19 @@ impl Costs {
                 return false;
             }
             if count > 1 {
-                self.children[start as usize..][..count as usize].sort_unstable_by(|a, b| {
-                    let (a_total, b_total) = (paths[a.index()].total, paths[b.index()].total);
-                    b_total.cmp(&a_total).then(a.cmp(b))
-                });
+                let children = &mut self.children[start as usize..][..count as usize];
+                if children.len() <= WIDE_SORT_THRESHOLD {
+                    children.sort_unstable_by(|a, b| {
+                        let (a_total, b_total) = (paths[a.index()].total, paths[b.index()].total);
+                        b_total.cmp(&a_total).then(a.cmp(b))
+                    });
+                } else if !bounded_order::<false, _>(
+                    children,
+                    &|id| (0, paths[id.index()].total, id.index() as u32),
+                    stopped,
+                ) {
+                    return false;
+                }
             }
         }
         if stopped() {
@@ -422,10 +438,24 @@ impl Costs {
         // functions with an own cost are then at the head, which is
         // what `hot` counts.
         let symbols = &self.symbols;
-        self.functions.sort_unstable_by_key(|f| {
-            let cost = symbols[f.index()].cost;
-            (Reverse(cost.own), Reverse(cost.total), *f)
-        });
+        if self.functions.len() <= WIDE_SORT_THRESHOLD {
+            self.functions.sort_unstable_by_key(|f| {
+                let cost = symbols[f.index()].cost;
+                (Reverse(cost.own), Reverse(cost.total), *f)
+            });
+        } else if !bounded_order::<true, _>(
+            &mut self.functions,
+            &|id| {
+                let cost = symbols[id.index()].cost;
+                (cost.own, cost.total, id.index() as u32)
+            },
+            stopped,
+        ) {
+            return false;
+        }
+        if self.functions.len() > STRIDE && stopped() {
+            return false;
+        }
         self.hot = self
             .functions
             .partition_point(|f| symbols[f.index()].cost.own != 0);
@@ -731,6 +761,287 @@ mod tests {
                 polls.get() == stop_on
             }));
             assert_eq!(polls.get(), stop_on);
+        }
+    }
+}
+
+// Radix partition visits one bounded block between cancellation checks.
+// The digit selects the first field with any differing bit, so recursive
+// buckets need only the remaining differing bits and the final ID tie.
+const SORT_BITS: usize = 11;
+const SORT_BUCKETS: usize = 1 << SORT_BITS;
+
+fn order_key<const FUNCTIONS: bool>(k: (u64, u64, u32)) -> (Reverse<u64>, Reverse<u64>, u32) {
+    (Reverse(if FUNCTIONS { k.0 } else { 0 }), Reverse(k.1), k.2)
+}
+
+fn radix_partition<const FUNCTIONS: bool, T: Copy>(
+    ids: &mut [T],
+    key: &impl Fn(T) -> (u64, u64, u32),
+    stop: &impl Fn() -> bool,
+) -> bool {
+    if stop() {
+        return false;
+    }
+    debug_assert!(ids.len() > STRIDE);
+    let (fo, ft, fi) = key(ids[0]);
+    let (mut vo, mut vt, mut vi) = (0u64, 0u64, 0u64);
+    for block in ids.chunks(STRIDE) {
+        if stop() {
+            return false;
+        }
+        for &id in block {
+            let (o, t, i) = key(id);
+            vo |= o ^ fo;
+            vt |= t ^ ft;
+            vi |= u64::from(i ^ fi);
+        }
+    }
+    let (field, varying) = if FUNCTIONS && vo != 0 {
+        (0, vo)
+    } else if vt != 0 {
+        (1, vt)
+    } else {
+        (2, vi)
+    };
+    if varying == 0 {
+        return !stop();
+    }
+    let shift = ((63 - varying.leading_zeros() as usize) / SORT_BITS) * SORT_BITS;
+    let digit = |id: T| {
+        let (own, total, id) = key(id);
+        let value = match field {
+            0 => !own,
+            1 => !total,
+            _ => u64::from(id),
+        };
+        usize::try_from((value >> shift) & (SORT_BUCKETS as u64 - 1)).expect("bounded digit")
+    };
+    // Both model ID spaces are u32 and bounded well below u32::MAX.
+    // Narrow cursors halve this recursive scratch storage.
+    let mut ends = [0u32; SORT_BUCKETS];
+    for block in ids.chunks(STRIDE) {
+        if stop() {
+            return false;
+        }
+        for &id in block {
+            ends[digit(id)] += 1;
+        }
+    }
+    let mut end = 0;
+    let mut next = [0u32; SORT_BUCKETS];
+    for (i, count) in ends.iter_mut().enumerate() {
+        next[i] = end;
+        end += *count;
+        *count = end;
+    }
+    // Each iteration advances one bucket cursor. Partial swaps preserve the
+    // ID permutation even if the rebuild is abandoned.
+    let mut permuted = 0;
+    for b in 0..SORT_BUCKETS {
+        while next[b] < ends[b] {
+            if permuted % STRIDE == 0 && stop() {
+                return false;
+            }
+            permuted += 1;
+            let at = next[b] as usize;
+            let dest = digit(ids[at]);
+            if dest == b {
+                next[b] += 1;
+            } else {
+                let to = next[dest] as usize;
+                ids.swap(at, to);
+                next[dest] += 1;
+            }
+        }
+    }
+    let mut start = 0;
+    for &end in &ends {
+        let end = end as usize;
+        let len = end - start;
+        // Leave singleton buckets alone and sort small buckets directly,
+        // without opening a recursive frame with two histogram tables.
+        if len > STRIDE {
+            if !radix_partition::<FUNCTIONS, _>(&mut ids[start..end], key, stop) {
+                return false;
+            }
+        } else if len > 1 {
+            if stop() {
+                return false;
+            }
+            ids[start..end].sort_unstable_by_key(|id| order_key::<FUNCTIONS>(key(*id)));
+            if stop() {
+                return false;
+            }
+        }
+        start = end;
+    }
+    !stop()
+}
+
+// Keep the large-sort machinery out of the ordinary arrange path.
+#[inline(never)]
+fn bounded_order<const FUNCTIONS: bool, T: Copy>(
+    ids: &mut [T],
+    key: &impl Fn(T) -> (u64, u64, u32),
+    stop: &impl Fn() -> bool,
+) -> bool {
+    let (mut own, mut total, mut prev) = key(ids[0]);
+    let forward = order_key::<FUNCTIONS>((own, total, prev)) <= order_key::<FUNCTIONS>(key(ids[1]));
+    let mut ordered = true;
+    for block in ids[1..].chunks(STRIDE) {
+        if stop() {
+            return false;
+        }
+        if forward {
+            for &id in block {
+                let (o, t, i) = key(id);
+                let bad = if FUNCTIONS && own != o {
+                    own < o
+                } else if total != t {
+                    total < t
+                } else {
+                    prev > i
+                };
+                if bad {
+                    ordered = false;
+                    break;
+                }
+                own = o;
+                total = t;
+                prev = i;
+            }
+        } else {
+            for &id in block {
+                let (o, t, i) = key(id);
+                let bad = if FUNCTIONS && own != o {
+                    own > o
+                } else if total != t {
+                    total > t
+                } else {
+                    prev < i
+                };
+                if bad {
+                    ordered = false;
+                    break;
+                }
+                own = o;
+                total = t;
+                prev = i;
+            }
+        }
+        if !ordered {
+            break;
+        }
+    }
+    if ordered {
+        if !forward {
+            let mid = ids.len() / 2;
+            let (left, right) = ids.split_at_mut(mid);
+            let mut right = right.iter_mut().rev();
+            for block in left.chunks_mut(STRIDE) {
+                if stop() {
+                    return false;
+                }
+                for a in block {
+                    std::mem::swap(a, right.next().unwrap());
+                }
+            }
+        }
+        return !stop();
+    }
+    radix_partition::<FUNCTIONS, _>(ids, key, stop)
+}
+
+#[cfg(test)]
+mod bounded_order_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn exact<const FUNCTIONS: bool>(costs: &[(u64, u64)], input: &[u32]) {
+        let key = |id: u32| {
+            let (own, total) = costs[id as usize];
+            (own, total, id)
+        };
+        let mut expected = input.to_vec();
+        expected.sort_unstable_by_key(|&id| order_key::<FUNCTIONS>(key(id)));
+        let mut actual = input.to_vec();
+        let polls = Cell::new(0);
+        assert!(bounded_order::<FUNCTIONS, _>(&mut actual, &key, &|| {
+            polls.set(polls.get() + 1);
+            false
+        }));
+        assert_eq!(actual, expected);
+        for stop_at in 1..=polls.get() {
+            actual.copy_from_slice(input);
+            let count = Cell::new(0);
+            assert!(!bounded_order::<FUNCTIONS, _>(&mut actual, &key, &|| {
+                count.set(count.get() + 1);
+                count.get() == stop_at
+            }));
+            actual.sort_unstable();
+            assert!(
+                actual
+                    .iter()
+                    .copied()
+                    .eq(0..u32::try_from(input.len()).unwrap())
+            );
+        }
+    }
+
+    #[test]
+    fn deep_radix_order_fits_small_worker_stack() {
+        std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(|| {
+                let n = STRIDE + 64;
+                let mut costs = vec![(0, 0); n];
+                for (i, shift) in (0..64).step_by(SORT_BITS).enumerate() {
+                    costs[i] = (1u64 << shift, 0);
+                    costs[i + 6] = (0, 1u64 << shift);
+                }
+                let mut ids: Vec<_> = (0..u32::try_from(n).unwrap()).rev().collect();
+                let key = |id: u32| {
+                    let (own, total) = costs[id as usize];
+                    (own, total, id)
+                };
+                let mut expected = ids.clone();
+                expected.sort_unstable_by_key(|&id| order_key::<true>(key(id)));
+                assert!(bounded_order::<true, _>(&mut ids, &key, &|| false));
+                assert_eq!(ids, expected);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn wide_integer_order_is_exact_even_when_stopped() {
+        let n = STRIDE + 1;
+        let mut seed = 42u32;
+        let varied: Vec<_> = (0..n)
+            .map(|id| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let own = (u64::from(seed % 17) << 50) | u64::from(seed % 9);
+                let total = own + u64::try_from(id % 23).unwrap();
+                (own, total)
+            })
+            .collect();
+        let equal = vec![(1, 1); n];
+        let random: Vec<_> = (0..u32::try_from(n).unwrap()).rev().collect();
+        for costs in [&varied, &equal] {
+            let mut ordered = random.clone();
+            ordered.sort_unstable_by_key(|&id| {
+                let (own, total) = costs[id as usize];
+                (Reverse(own), Reverse(total), id)
+            });
+            for input in [&random, &ordered] {
+                exact::<true>(costs, input);
+                exact::<false>(costs, input);
+            }
+            ordered.reverse();
+            exact::<true>(costs, &ordered);
+            exact::<false>(costs, &ordered);
         }
     }
 }
