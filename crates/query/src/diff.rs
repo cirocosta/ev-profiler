@@ -379,10 +379,12 @@ pub fn diff_by<'a>(
     // the size of each change, in the cost and the measure that were
     // asked for. a function or a group that did not change is not a
     // row.
-    let mut rows: Vec<(u128, DiffRow<'a>)> = Vec::new();
+    // keep the exact rank and group index until the displayed prefix is
+    // known. names and both costs already live in the group tables.
+    let mut rows: Vec<(u128, usize)> = Vec::new();
     let mut unknown = None;
     let mut raw_addresses = 0;
-    for (i, &(name, module, origin)) in names.iter().enumerate() {
+    for (i, &(name, _, origin)) in names.iter().enumerate() {
         raw_addresses += usize::from(origin == SymbolOrigin::Absolute);
         let (b, a) = (costs_b[i], costs_a[i]);
         if by.is_some() && name.is_empty() {
@@ -399,24 +401,7 @@ pub fn diff_by<'a>(
         if size == 0 {
             continue;
         }
-        let status = if b.total == 0 {
-            Status::New
-        } else if a.total == 0 {
-            Status::Gone
-        } else {
-            Status::Changed
-        };
-        rows.push((
-            size,
-            DiffRow {
-                name,
-                module,
-                origin,
-                before: b,
-                after: a,
-                status,
-            },
-        ));
+        rows.push((size, i));
     }
     let changed = rows.len();
     let other_builds = other_builds(&names, &costs_b, &costs_a);
@@ -430,23 +415,45 @@ pub fn diff_by<'a>(
         unknown,
         raw_addresses: std::num::NonZeroUsize::new(raw_addresses),
         other_builds: std::num::NonZeroUsize::new(other_builds),
-        rows: rank_rows(rows, limit),
+        rows: rank_rows(rows, limit, &names)
+            .map(|i| {
+                let (name, module, origin) = names[i];
+                let (b, a) = (costs_b[i], costs_a[i]);
+                let status = if b.total == 0 {
+                    Status::New
+                } else if a.total == 0 {
+                    Status::Gone
+                } else {
+                    Status::Changed
+                };
+                DiffRow {
+                    name,
+                    module,
+                    origin,
+                    before: b,
+                    after: a,
+                    status,
+                }
+            })
+            .collect(),
     })
 }
 
-fn rank_rows<'a>(mut rows: Vec<(u128, DiffRow<'a>)>, limit: RowLimit) -> Vec<DiffRow<'a>> {
-    let order =
-        |&(size, row): &(u128, DiffRow<'a>)| (Reverse(size), row.name, row.module, row.origin);
+fn rank_rows(
+    mut rows: Vec<(u128, usize)>,
+    limit: RowLimit,
+    names: &[(&str, &str, SymbolOrigin)],
+) -> impl Iterator<Item = usize> + use<> {
+    let order = |&(size, i): &(u128, usize)| {
+        let (name, module, origin) = names[i];
+        (Reverse(size), name, module, origin)
+    };
     if limit.rows() <= rows.len() / 2 {
-        // Sort only the displayed prefix when it is small enough to
-        // save work. For near-full answers, just use the original sort.
-        // Counts and diagnostics still describe the complete comparison.
+        // sort only the displayed prefix when small; near-full answers use
+        // the original sort. counts and diagnostics describe all groups.
         rows.select_nth_unstable_by_key(limit.rows(), order);
         rows.truncate(limit.rows());
     }
     rows.sort_unstable_by_key(order);
-    rows.into_iter()
-        .take(limit.rows())
-        .map(|(_, row)| row)
-        .collect()
+    rows.into_iter().take(limit.rows()).map(|(_, i)| i)
 }
