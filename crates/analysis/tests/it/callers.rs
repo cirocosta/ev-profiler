@@ -369,6 +369,6 @@ fn total_callers_use_outermost_path_costs_and_expand_without_double_counting() {
     assert_eq!(roots.len(), 4);
     for root in roots {
         assert_eq!(root.weight, cut.function(root.symbol).total);
-        assert!(matches!(root.symbol, id if [a, b, f, g].contains(&id)));
+        assert!([a, b, f, g].contains(&root.symbol));
     }
 }
