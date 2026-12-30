@@ -2851,3 +2851,157 @@ fn large_named_worker_pool_has_exact_ids_and_compact_text() {
         text.out
     );
 }
+
+#[test]
+fn callers_total_matches_interior_and_recursive_function_cost() {
+    let fixture = b"scroll;layout;draw 7\nresize;layout;text 3\npoll 2\n";
+    let own = run_with(
+        &[
+            "callers",
+            "--function",
+            "layout",
+            "--min",
+            "0",
+            "--format",
+            "folded",
+            "-",
+            "--json",
+        ],
+        fixture,
+    );
+    assert_eq!((own.status, own.err.as_str()), (0, ""));
+    let own: serde_json::Value = serde_json::from_str(&own.out).unwrap();
+    assert_eq!(own["callers"]["rows"], serde_json::json!([]));
+    let args = [
+        "callers",
+        "--function",
+        "layout",
+        "--cost",
+        "total",
+        "--min",
+        "0",
+        "--format",
+        "folded",
+        "-",
+    ];
+    let actual = run_with(&[&args[..], &["--json"]].concat(), fixture);
+    assert_eq!((actual.status, actual.err.as_str()), (0, ""));
+    let value: serde_json::Value = serde_json::from_str(&actual.out).unwrap();
+    assert_eq!(value["callers"]["cost"], "total");
+    let rows = |value: &serde_json::Value| {
+        value["callers"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["name"].as_str().unwrap().to_owned(),
+                    row["depth"].as_u64().unwrap(),
+                    row["weight"].as_u64().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        rows(&value),
+        [
+            ("layout".into(), 0, 10),
+            ("scroll".into(), 1, 7),
+            ("resize".into(), 1, 3)
+        ]
+    );
+    let text = run_with(&args, fixture);
+    assert_eq!((text.status, text.err.as_str()), (0, ""));
+    assert!(
+        text.out.contains("total%") && text.out.contains("layout") && !text.out.contains("poll")
+    );
+    let recursive = b"scroll;layout;layout;draw 7\nresize;layout;text 3\nlayout;layout 5\npoll 2\n";
+    let total = run_with(&[&args[..], &["--json"]].concat(), recursive);
+    assert_eq!((total.status, total.err.as_str()), (0, ""));
+    let value: serde_json::Value = serde_json::from_str(&total.out).unwrap();
+    assert_eq!(
+        rows(&value),
+        [
+            ("layout".into(), 0, 15),
+            ("scroll".into(), 1, 7),
+            ("resize".into(), 1, 3)
+        ]
+    );
+    let top = run_with(
+        &[
+            "top", "--sort", "total", "--format", "folded", "-", "--json",
+        ],
+        recursive,
+    );
+    let value: serde_json::Value = serde_json::from_str(&top.out).unwrap();
+    let root = value["functions"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "layout")
+        .unwrap();
+    assert_eq!(root["total"], 15);
+}
+
+#[test]
+fn callers_total_omissions_and_filters_are_exact() {
+    let fixture = b"scroll;layout;draw 7\nresize;layout;text 3\npoll 2\n";
+    let query = |extra: &[&str]| {
+        let args = [
+            "callers",
+            "--function",
+            "layout",
+            "--cost",
+            "total",
+            "--format",
+            "folded",
+            "-",
+            "--json",
+        ];
+        let ran = run_with(&[&args[..], extra].concat(), fixture);
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        serde_json::from_str::<serde_json::Value>(&ran.out).unwrap()
+    };
+    let cut = query(&["--min", "50"]);
+    assert_eq!(cut["callers"]["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        cut["callers"]["rows"][0]["omitted"],
+        serde_json::json!({"count":1,"weight":3})
+    );
+    let focused = query(&["--focus", "draw", "--min", "0"]);
+    assert_eq!(focused["callers"]["rows"][0]["weight"], 7);
+    assert_eq!(focused["callers"]["rows"][1]["name"], "scroll");
+    let no_match = query(&["--focus", "poll"]);
+    assert_eq!(no_match["callers"]["rows"], serde_json::json!([]));
+    let own = run_with(&["callers", "--format", "folded", "-", "--json"], fixture);
+    let explicit = run_with(
+        &[
+            "callers", "--cost", "own", "--format", "folded", "-", "--json",
+        ],
+        fixture,
+    );
+    assert_eq!((own.status, explicit.status), (0, 0));
+    assert_eq!(own.out, explicit.out);
+}
+
+#[test]
+fn callers_total_omitted_root_sum_can_exceed_u64() {
+    let input = b"a;b;c;leaf 18446744073709551615\n";
+    let args = [
+        "callers", "--cost", "total", "--min", "0", "--limit", "1", "--format", "folded", "-",
+    ];
+    let json = run_with(&[&args[..], &["--json"]].concat(), input);
+    assert_eq!((json.status, json.err.as_str()), (0, ""));
+    assert!(
+        json.out.contains("\"weight\": 55340232221128654845"),
+        "{}",
+        json.out
+    );
+    let text = run_with(&args, input);
+    assert_eq!((text.status, text.err.as_str()), (0, ""));
+    assert!(
+        text.out.contains("(3 more, 55340232221128654845)"),
+        "{}",
+        text.out
+    );
+}

@@ -344,3 +344,31 @@ fn equal_weight_sites_keep_the_lowest_leaf_as_representative() {
         assert_eq!(tree.expand(&profile, &costs, work), level);
     }
 }
+
+#[test]
+fn total_callers_use_outermost_path_costs_and_expand_without_double_counting() {
+    let (profile, [a, b, c, f, g], _) = mixed();
+    let all = costs(&profile, None);
+    let (mut tree, roots) = Callers::matching_total(&profile, &all, |s| s.name.as_ref() == "F");
+    assert_eq!(shape(&roots), [(0, f, 42)]);
+    assert_eq!(roots[0].weight, all.function(f).total);
+    let parents = tree.expand(&profile, &all, &roots[0]);
+    assert_eq!(shape(&parents), [(1, b, 31), (1, c, 9)]);
+    assert_eq!(
+        shape(&tree.expand(&profile, &all, &parents[0])),
+        [(2, a, 25), (2, c, 6)]
+    );
+    assert_eq!(tree.expand(&profile, &all, &roots[0]), parents);
+    let (_, roots) = Callers::matching_total(&profile, &all, |_| true);
+    for root in roots {
+        assert_eq!(root.weight, all.function(root.symbol).total);
+    }
+    // Time filtering keeps the same cost semantics.
+    let cut = costs(&profile, Some(3..4));
+    let (_, roots) = Callers::matching_total(&profile, &cut, |_| true);
+    assert_eq!(roots.len(), 4);
+    for root in roots {
+        assert_eq!(root.weight, cut.function(root.symbol).total);
+        assert!(matches!(root.symbol, id if [a, b, f, g].contains(&id)));
+    }
+}

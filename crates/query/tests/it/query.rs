@@ -436,7 +436,7 @@ fn callers_start_at_hot_functions_and_walk_outward() {
                 (1, "render", 15, 0, 0),
                 (2, "main", 15, 0, 0),
             ],
-            Omitted::default()
+            evp_query::CallerOmitted::default()
         )
     );
     assert_eq!(
@@ -450,7 +450,7 @@ fn callers_start_at_hot_functions_and_walk_outward() {
         ),
         (
             vec![(0, "read", 55, 1, 15), (1, "parse", 40, 1, 40)],
-            Omitted::default()
+            evp_query::CallerOmitted::default()
         )
     );
     let (hot, left) = rows(
@@ -463,7 +463,7 @@ fn callers_start_at_hot_functions_and_walk_outward() {
     assert_eq!(hot, [(0, "read", 55, 1, 15), (1, "parse", 40, 1, 40)]);
     assert_eq!(
         left,
-        Omitted {
+        evp_query::CallerOmitted {
             count: 4,
             weight: 45
         }

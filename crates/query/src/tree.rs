@@ -1,7 +1,7 @@
 //! The call tree from the outermost callers down, and from one
 //! function up to its callers.
 
-use super::{Function, RowLimit};
+use super::{DiffCost, Function, RowLimit};
 use evp_analysis::{Callers, Cost, Costs};
 use evp_model::{LogicalPathId, PathId, Profile, Symbol};
 use serde::Serialize;
@@ -322,14 +322,35 @@ fn logical_tree<'a>(profile: &'a Profile, costs: &Costs, cut: Cut) -> Tree<'a> {
     tree
 }
 
+/// Omitted starting functions can overlap in inclusive mode. Use a
+/// wide sum here; every individual caller row still fits in u64.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct CallerOmitted {
+    pub count: usize,
+    pub weight: u128,
+}
+
+impl CallerOmitted {
+    fn add(&mut self, weight: u64) {
+        self.count += 1;
+        self.weight += u128::from(weight);
+    }
+}
+
+fn own_cost(cost: &DiffCost) -> bool {
+    *cost == DiffCost::Own
+}
+
 /// What `callers` answers. A row of depth 0 is a starting function, and
 /// the rows under it are its callers, the nearest first.
 #[derive(Clone, Debug, Serialize)]
 pub struct CallerRows<'a> {
+    #[serde(skip_serializing_if = "own_cost")]
+    pub cost: DiffCost,
     pub min_weight: u64,
     pub depth: usize,
     /// starting functions that are not listed.
-    pub omitted: Omitted,
+    pub omitted: CallerOmitted,
     pub rows: Vec<CallerRow<'a>>,
 }
 
@@ -351,13 +372,28 @@ pub fn callers<'a>(
     starts: impl Fn(&Symbol) -> bool,
     cut: Cut,
 ) -> CallerRows<'a> {
+    callers_with_cost(profile, costs, starts, cut, DiffCost::Own)
+}
+
+/// Bottom-up callers for the selected self or inclusive cost.
+pub fn callers_with_cost<'a>(
+    profile: &'a Profile,
+    costs: &Costs,
+    starts: impl Fn(&Symbol) -> bool,
+    cut: Cut,
+    cost: DiffCost,
+) -> CallerRows<'a> {
     let mut out = CallerRows {
+        cost,
         min_weight: cut.min_weight,
         depth: cut.depth,
-        omitted: Omitted::default(),
+        omitted: CallerOmitted::default(),
         rows: Vec::new(),
     };
-    let (mut callers, roots) = Callers::matching(profile, costs, starts);
+    let (mut callers, roots) = match cost {
+        DiffCost::Own => Callers::matching(profile, costs, starts),
+        DiffCost::Total => Callers::matching_total(profile, costs, starts),
+    };
     // each entry: sibling rows, the row they sit under, the next one.
     let mut walk = vec![(roots, None::<usize>, 0)];
     while let Some(&mut (ref siblings, parent, ref mut next)) = walk.last_mut() {

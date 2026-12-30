@@ -781,20 +781,28 @@ pub fn callers(
         return;
     }
     let unit = selected.unit;
-    let _ = writeln!(
-        out,
-        "\nCallers (bottom-up, down to {}% of the selection)",
-        min(millionths)
-    );
+    let heading = if list.cost == DiffCost::Total {
+        "Callers (bottom-up total, down to"
+    } else {
+        "Callers (bottom-up, down to"
+    };
+    let _ = writeln!(out, "\n{heading} {}% of the selection)", min(millionths));
     if list.rows.is_empty() && list.omitted.count == 0 {
-        out.push_str("No function with a cost of its own matches.\n");
+        out.push_str(match list.cost {
+            DiffCost::Own => "No function with a cost of its own matches.\n",
+            DiffCost::Total => "No function with a total cost matches.\n",
+        });
         return;
     }
-    let mut table = Table::new(&[true; 2], &["own", "own%", "function"]);
+    let columns = match list.cost {
+        DiffCost::Own => ["own", "own%", "function"],
+        DiffCost::Total => ["total", "total%", "function"],
+    };
+    let mut table = Table::new(&[true; 2], &columns);
     nested(
         &mut table,
         &list.rows,
-        list.omitted,
+        Omitted::default(),
         0,
         |row| {
             let cells = vec![
@@ -806,6 +814,23 @@ pub fn callers(
         },
         |depth, left| omitted(unit, depth, left, list.min_weight, 2),
     );
+    let left = list.omitted;
+    if left.count != 0 && left.weight >= u128::from(list.min_weight) {
+        let value = if let Ok(narrow) = u64::try_from(left.weight) {
+            weight(unit, narrow)
+        } else {
+            match unit {
+                Unit::Time => format!("{} ns", left.weight),
+                Unit::Bytes => format!("{} B", left.weight),
+                Unit::Samples | Unit::Count => left.weight.to_string(),
+            }
+        };
+        table.row(vec![
+            String::new(),
+            String::new(),
+            format!("({} more, {value})", left.count),
+        ]);
+    }
     table.render(out);
 }
 
