@@ -1671,3 +1671,40 @@ fn writing_mixed_lanes_keeps_each_threads_order_marks_and_overlaps() {
     assert_eq!(p.notes()[0], "Skipped unpaired B/E events (2)");
     assert!(p.notes()[1].starts_with("Additional tracks for crossing durations (1)."));
 }
+
+#[test]
+fn trace_first_crossing_promotes_single_row_then_keeps_earliest_end_and_idle_order() {
+    let p = read(
+        r#"[{"ph":"X","ts":0,"dur":10,"name":"a"},
+            {"ph":"X","ts":1,"dur":2,"name":"b"},
+            {"ph":"X","ts":4,"dur":2,"name":"c"},
+            {"ph":"X","ts":8,"dur":4,"name":"d"},
+            {"ph":"X","ts":9,"dur":1,"name":"e"},
+            {"ph":"X","ts":10,"dur":2,"name":"f"},
+            {"ph":"X","ts":12,"dur":1,"name":"g"}]"#,
+    )
+    .unwrap();
+    let [main, overlap] = p.tracks() else {
+        panic!()
+    };
+    assert_eq!(
+        rows(&p, main),
+        [
+            (0, 1000, vec!["a"]),
+            (1000, 2000, vec!["a", "b"]),
+            (3000, 1000, vec!["a"]),
+            (4000, 2000, vec!["a", "c"]),
+            (6000, 3000, vec!["a"]),
+            (9000, 1000, vec!["a", "e"]),
+            (12000, 1000, vec!["g"])
+        ]
+    );
+    assert_eq!(
+        rows(&p, overlap),
+        [(8000, 2000, vec!["d"]), (10000, 2000, vec!["d", "f"])]
+    );
+    assert_eq!(main.total(), 11_000);
+    assert_eq!(overlap.total(), 4_000);
+    assert_eq!(p.notes().len(), 1);
+    assert!(p.notes()[0].starts_with("Additional tracks for crossing durations (1)."));
+}
