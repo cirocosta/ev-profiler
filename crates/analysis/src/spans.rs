@@ -83,15 +83,16 @@ pub fn names(profile: &Profile) -> Vec<NameSummary<'_>> {
     let mut names: Vec<NameSummary<'_>> = Vec::new();
     // symbols of one name are one name.
     let mut by_name: HashMap<&str, usize> = HashMap::new();
-    let mut of_symbol = None;
+    // The dense cache uses one-based indices so an empty slot is one word.
+    let mut of_symbol: Option<Vec<Option<NonZeroUsize>>> = None;
     for id in profile.track_ids() {
         let spans = profile.track(id).spans();
         if spans.is_empty() {
             continue;
         }
-        let of_symbol = of_symbol.get_or_insert_with(|| vec![None; profile.symbols().len()]);
+        let index = of_symbol.get_or_insert_with(|| vec![None; profile.symbols().len()]);
         for span in spans {
-            let at = of_symbol[span.symbol.index()]
+            let at = index[span.symbol.index()]
                 .get_or_insert_with(|| {
                     let name = &*profile.symbol(span.symbol).name;
                     let at = *by_name.entry(name).or_insert_with(|| {
