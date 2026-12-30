@@ -2396,3 +2396,41 @@ fn existing_mixed_cpu_export_with_hitch_table_prefix_stays_a_cpu_profile() {
     assert_eq!(actual.origin(), expected.origin());
     assert_eq!(actual.tracks()[0].samples(), expected.tracks()[0].samples());
 }
+
+#[test]
+fn malformed_hitch_only_exports_cannot_fall_back_to_empty_success() {
+    let h = include_str!("../fixtures/instruments/hitches.xml");
+    let u = include_str!("../fixtures/instruments/hitches-updates.xml");
+    let no_hitches = format!(
+        "{}</node></trace-query-result>",
+        h.split_once("<row>").unwrap().0
+    );
+    let missing_outer = u.replace("<uint32 id=\"8\" fmt=\"92\">92</uint32>", "<sentinel/>");
+    let unknown_system = h.replace(
+        "<boolean id=\"6\" fmt=\"No\">0</boolean>",
+        "<sentinel id=\"6\"/>",
+    );
+    for (xml, expected) in [
+        (
+            format!("{no_hitches}{u}"),
+            "valid hitch exports, no matched app updates",
+        ),
+        (
+            format!("{h}{missing_outer}"),
+            "missing numeric hitch column",
+        ),
+        (
+            format!("{unknown_system}{u}"),
+            "missing numeric hitch column",
+        ),
+        (
+            h.to_owned(),
+            "one hitches and one hitches-updates export are required",
+        ),
+    ] {
+        let error = decode_as(Format::Instruments, xml.as_bytes(), Limits::default())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+}
