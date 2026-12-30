@@ -38,6 +38,7 @@ struct CachedRun {
 
 const MAX_RUNS: usize = 512;
 const MAX_GLYPHS: usize = 16_384;
+const COLD_RESET_LIMIT: u8 = 32;
 
 #[derive(Default)]
 struct Runs {
@@ -46,6 +47,8 @@ struct Runs {
     frame: u32,
     touched: u32,
     stale: u32,
+    cold_misses: u8,
+    refused: bool,
 }
 
 impl Runs {
@@ -60,6 +63,8 @@ impl Runs {
     // frame. Only labels missing a complete frame are stale.
     fn begin_frame(&mut self) {
         self.frame = self.frame.wrapping_add(1);
+        self.cold_misses = if self.refused { u8::MAX } else { 0 };
+        self.refused = false;
         if self.frame == 0 {
             self.clear();
         } else {
@@ -71,35 +76,35 @@ impl Runs {
 
     fn remove_one(&mut self) {
         let frame = self.frame;
-        // First retire labels from old camera views. Under cyclic pressure,
-        // recycle a current-frame label before evicting one still to be drawn.
-        let (_, evicted) = if self.stale > 0 {
-            self.by_text
-                .extract_if(|_, run| frame.wrapping_sub(run.seen) > 1)
-                .next()
-                .unwrap()
-        } else {
-            let current = self.by_text.extract_if(|_, run| run.seen == frame).next();
-            current.unwrap_or_else(|| self.by_text.extract_if(|_, _| true).next().unwrap())
-        };
-        let len = u32::try_from(evicted.letters.len()).expect("bounded glyph count");
-        self.glyphs -= len;
-        if evicted.seen == frame {
-            self.touched -= 1;
-        } else if frame.wrapping_sub(evicted.seen) > 1 {
-            self.stale -= 1;
-        }
+        let (_, evicted) = self
+            .by_text
+            .extract_if(|_, run| frame.wrapping_sub(run.seen) > 1)
+            .next()
+            .expect("stale count corresponds to a run");
+        self.glyphs -= u32::try_from(evicted.letters.len()).expect("bounded glyph count");
+        self.stale -= 1;
     }
 
-    fn admit(&mut self, text: &str, letters: Vec<Letter>) {
+    fn admit(&mut self, text: &str, letters: Vec<Letter>) -> bool {
         let frame = self.frame;
         debug_assert!(!self.by_text.contains_key(text));
         let len = u32::try_from(letters.len()).unwrap();
         debug_assert!(letters.len() <= MAX_GLYPHS);
-        while !self.by_text.is_empty()
-            && (self.glyphs as usize + letters.len() > MAX_GLYPHS || self.by_text.len() >= MAX_RUNS)
-        {
-            self.remove_one();
+        while self.glyphs as usize + letters.len() > MAX_GLYPHS || self.by_text.len() >= MAX_RUNS {
+            if self.stale != 0 {
+                self.remove_one();
+            } else if self.touched == 0 && self.cold_misses == COLD_RESET_LIMIT {
+                // A completely cold prefix can be a camera jump. Reset once
+                // rather than reshaping the same new names all frame.
+                self.clear();
+                self.cold_misses = u8::MAX;
+            } else {
+                self.refused = true;
+                if self.touched == 0 && self.cold_misses < COLD_RESET_LIMIT {
+                    self.cold_misses += 1;
+                }
+                return false;
+            }
         }
         self.glyphs += len;
         self.touched += 1;
@@ -110,10 +115,16 @@ impl Runs {
                 seen: frame,
             },
         );
+        // Churn can enlarge the allocation even though the live run count is
+        // bounded. Reclaim a table that is more than twice its live entries.
+        if self.by_text.capacity() > self.by_text.len() * 2 {
+            self.by_text.shrink_to_fit();
+        }
+        true
     }
-    fn get(&mut self, text: &str) -> &[Letter] {
+    fn get(&mut self, text: &str) -> Option<&[Letter]> {
         let frame = self.frame;
-        let run = self.by_text.get_mut(text).unwrap();
+        let run = self.by_text.get_mut(text)?;
         if run.seen != frame {
             self.touched += 1;
             if frame.wrapping_sub(run.seen) > 1 {
@@ -121,7 +132,7 @@ impl Runs {
             }
             run.seen = frame;
         }
-        &run.letters
+        Some(&run.letters)
     }
 }
 pub struct Fonts {
@@ -219,32 +230,32 @@ impl Fonts {
 
     fn with_shaped<R>(&mut self, face: Face, text: &str, draw: impl FnOnce(&[Letter]) -> R) -> R {
         let i = face as usize;
-        if !self.runs[i].by_text.contains_key(text) {
-            let style = self.style(FACES[i]);
-            let mut glyphs = Vec::new();
-            let plain: String = text
-                .chars()
-                .map(|c| if c.is_control() { ' ' } else { c })
-                .collect();
-            self.shaper.shape(
-                &plain,
-                &[StyleRun {
-                    len: u32::try_from(plain.len()).unwrap(),
-                    style,
-                }],
-                &mut glyphs,
-            );
-            let run: Vec<_> = glyphs
-                .into_iter()
-                .map(|g| self.letter(g, style.size))
-                .collect();
-            // Oversized shapes can still be drawn, but never enter the retained cache.
-            if run.len() > MAX_GLYPHS {
-                return draw(&run);
-            }
+        if let Some(run) = self.runs[i].get(text) {
+            return draw(run);
+        }
+        let style = self.style(FACES[i]);
+        let mut glyphs = Vec::new();
+        let plain: String = text
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        self.shaper.shape(
+            &plain,
+            &[StyleRun {
+                len: u32::try_from(plain.len()).unwrap(),
+                style,
+            }],
+            &mut glyphs,
+        );
+        let run: Vec<_> = glyphs
+            .into_iter()
+            .map(|g| self.letter(g, style.size))
+            .collect();
+        let result = draw(&run);
+        if run.len() <= MAX_GLYPHS && text.len() <= crate::LABEL_LIMIT {
             self.runs[i].admit(text, run);
         }
-        draw(self.runs[i].get(text))
+        result
     }
 
     fn face(&self, face: Face) -> &[Letter] {
@@ -476,13 +487,35 @@ mod bounded_cache_tests {
     }
 
     fn touch(r: &mut Runs, key: &str, n: usize) -> bool {
-        let hit = r.by_text.contains_key(key);
-        if !hit {
-            r.admit(key, letters(n));
-        }
-        assert_eq!(r.get(key).len(), n);
+        let hit = if let Some(run) = r.get(key) {
+            assert_eq!(run.len(), n);
+            true
+        } else {
+            let admitted = r.admit(key, letters(n));
+            assert_eq!(r.by_text.contains_key(key), admitted);
+            false
+        };
         check(r);
         hit
+    }
+
+    #[test]
+    fn disjoint_repeated_labels_do_not_thrash_a_full_previous_frame() {
+        for (count, glyphs) in [(MAX_RUNS, 8), (16, 1024)] {
+            let mut r = Runs::default();
+            r.begin_frame();
+            for id in 0..count {
+                assert!(!touch(&mut r, &format!("old{id}"), glyphs));
+            }
+            r.begin_frame();
+            let misses = (0..2000)
+                .filter(|id| !touch(&mut r, if id % 2 == 0 { "new-a" } else { "new-b" }, glyphs))
+                .count();
+            assert!(misses <= usize::from(COLD_RESET_LIMIT) + 2, "{misses}");
+            r.begin_frame();
+            assert!(touch(&mut r, "new-a", glyphs));
+            assert!(touch(&mut r, "new-b", glyphs));
+        }
     }
 
     #[test]
@@ -528,7 +561,10 @@ mod bounded_cache_tests {
         for frame in 0..4 {
             r.begin_frame();
             let misses = (0..720)
-                .filter(|id| !touch(&mut r, &format!("key{id}"), 8))
+                .filter(|id| {
+                    let id = if frame % 2 == 0 { *id } else { 719 - *id };
+                    !touch(&mut r, &format!("key{id}"), 8)
+                })
                 .count();
             if frame > 0 {
                 assert!(misses <= 210, "{misses}");
@@ -546,8 +582,10 @@ mod bounded_cache_tests {
             fonts.with_shaped(Face::Normal, &name, |run| run.len()),
             MAX_GLYPHS + 1
         );
-        assert_eq!(fonts.runs[0].by_text.len(), 1);
-        check(&fonts.runs[0]);
+        let name = "調".repeat(crate::LABEL_LIMIT / 3 + 1);
+        assert!(!fonts.with_shaped(Face::Normal, &name, |run| run.is_empty()));
+        assert_eq!(fonts.runs[Face::Normal as usize].by_text.len(), 1);
+        check(&fonts.runs[Face::Normal as usize]);
     }
 
     #[test]
