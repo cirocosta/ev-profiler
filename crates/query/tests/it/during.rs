@@ -1466,3 +1466,43 @@ fn dense_numbered_choices_preserve_order_labels_duration_and_unordered_input() {
         }
     }
 }
+
+#[test]
+fn occurrence_join_numbering_preserves_stable_ties_and_repeated_tracks() {
+    let mut builder = Builder::new("joins");
+    let work = builder.symbol(SymbolRef::new("work")).unwrap();
+    let other = builder.symbol(SymbolRef::new("other")).unwrap();
+    let tracks = ["a", "empty for work", "b"].map(|name| {
+        builder
+            .track(TrackSpec::new(name, Kind::Intervals, Unit::Time))
+            .unwrap()
+    });
+    let [a, gap, b] = tracks;
+    builder.span(a, 0..3, work, None).unwrap();
+    builder.span(a, 10..12, work, None).unwrap();
+    builder.span(gap, 8..9, other, None).unwrap();
+    builder.span(b, 10..15, work, None).unwrap();
+    builder.span(b, 20..25, work, None).unwrap();
+    let profile = builder.finish().unwrap();
+    assert_eq!(
+        ranges(&occurrences(&profile, &[a, gap, b], "work")),
+        [(1, 1, 0..3), (2, 1, 10..12), (3, 3, 10..15), (4, 3, 20..25)]
+    );
+    assert_eq!(
+        ranges(&occurrences(&profile, &[b, gap, a], "work")),
+        [(1, 1, 0..3), (2, 3, 10..15), (3, 1, 10..12), (4, 3, 20..25)]
+    );
+    assert_eq!(
+        ranges(&occurrences(&profile, &[a, b, a], "work")),
+        [
+            (1, 1, 0..3),
+            (2, 1, 0..3),
+            (3, 1, 10..12),
+            (4, 3, 10..15),
+            (5, 1, 10..12),
+            (6, 3, 20..25)
+        ]
+    );
+    assert!(occurrences(&profile, &[], "work").is_empty());
+    assert!(occurrences(&profile, &tracks, "absent").is_empty());
+}
