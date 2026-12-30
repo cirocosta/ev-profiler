@@ -579,6 +579,11 @@ impl CpuProfile {
         for sample in &mut self.samples {
             *sample = self.positions.get(*sample).ok_or(MISSING)?;
         }
+        // all links and node IDs have been resolved. release decoder-only
+        // lookup storage before constructing the model paths and samples.
+        self.child_links = Vec::new();
+        self.parent_links = Vec::new();
+        self.positions = Positions::default();
         // timed: with deltas every sample is a point of weight 1, and the
         // hit counts are not read.
         if !self.samples.is_empty() && self.timed == Some(true) {
