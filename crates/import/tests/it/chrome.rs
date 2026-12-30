@@ -1708,3 +1708,86 @@ fn trace_first_crossing_promotes_single_row_then_keeps_earliest_end_and_idle_ord
     assert_eq!(p.notes().len(), 1);
     assert!(p.notes()[0].starts_with("Additional tracks for crossing durations (1)."));
 }
+
+#[test]
+fn trace_placement_promotion_preserves_deep_stack_and_row_ties() {
+    let check = |spans: &[(&str, u64, u64)], expected: &[&[(&str, u32)]], overlaps: usize| {
+        let mut text = String::from("[");
+        for (i, &(name, start, end)) in spans.iter().enumerate() {
+            if i != 0 {
+                text.push(',');
+            }
+            write!(
+                text,
+                r#"{{"ph":"X","ts":{start},"dur":{},"name":"{name}"}}"#,
+                end - start
+            )
+            .unwrap();
+        }
+        text.push(']');
+        let p = read(&text).unwrap();
+        let actual: Vec<Vec<_>> = p
+            .tracks()
+            .iter()
+            .map(|t| {
+                t.spans()
+                    .iter()
+                    .map(|s| (&*p.symbol(s.symbol).name, s.depth))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(actual, expected);
+        if overlaps == 0 {
+            quiet(&p);
+        } else {
+            assert_eq!(p.notes().len(), 1);
+            assert!(p.notes()[0].starts_with(&format!(
+                "Additional tracks for crossing durations ({overlaps})."
+            )));
+        }
+    };
+    check(
+        &[("a", 0, 20), ("b", 1, 5), ("c", 2, 10), ("d", 6, 8)],
+        &[&[("a", 0), ("b", 1)], &[("c", 0), ("d", 1)]],
+        1,
+    );
+    check(
+        &[("a", 0, 10), ("b", 1, 3), ("c", 2, 10), ("d", 4, 5)],
+        &[&[("a", 0), ("b", 1), ("d", 1)], &[("c", 0)]],
+        1,
+    );
+    check(
+        &[
+            ("a", 0, 20),
+            ("b", 1, 10),
+            ("c", 2, 6),
+            ("d", 3, 8),
+            ("e", 7, 9),
+        ],
+        &[&[("a", 0), ("b", 1), ("c", 2), ("e", 2)], &[("d", 0)]],
+        1,
+    );
+    // The first crossing must seed the deepest end (6), not the outer
+    // end (50): the next span fits both rows but must choose row zero.
+    check(
+        &[
+            ("a", 0, 50),
+            ("b", 1, 10),
+            ("c", 2, 6),
+            ("d", 3, 20),
+            ("e", 4, 5),
+        ],
+        &[&[("a", 0), ("b", 1), ("c", 2), ("e", 3)], &[("d", 0)]],
+        1,
+    );
+    check(
+        &[("a", 0, 10), ("b", 1, 11), ("c", 2, 12)],
+        &[&[("a", 0)], &[("b", 0)], &[("c", 0)]],
+        2,
+    );
+    check(
+        &[("a", 0, 10), ("b", 1, 3), ("c", 3, 5)],
+        &[&[("a", 0), ("b", 1), ("c", 1)]],
+        0,
+    );
+}
