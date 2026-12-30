@@ -4,6 +4,7 @@ use evp_analysis::{SelectError, Selection};
 use evp_analysis::{spans::Choice, spans::occurrences};
 use evp_model::{Kind, Profile, Track, TrackId};
 use std::cmp::Reverse;
+use std::collections::HashSet;
 use std::fmt;
 use std::ops::Range;
 
@@ -263,18 +264,74 @@ fn same_thread(a: &Track, b: &Track) -> bool {
 }
 
 type ThreadKey = (Option<u64>, u64);
-const INDEX_THRESHOLD: usize = 256;
+const INDEX_THRESHOLD: usize = 512;
+
+// Build only on the smaller (or equal) side. Early matches make a
+// scan of even a large list cheap when there are few lookups.
+fn index_worthwhile(members: usize, queries: usize) -> bool {
+    members >= INDEX_THRESHOLD && members <= queries
+}
 
 fn thread_key(track: &Track) -> Option<ThreadKey> {
     let thread = track.thread();
     thread.tid.map(|tid| (thread.pid, tid))
 }
 
-fn thread_keys(profile: &Profile, tracks: &[TrackId]) -> std::collections::HashSet<ThreadKey> {
+fn thread_keys(profile: &Profile, tracks: &[TrackId]) -> HashSet<ThreadKey> {
     tracks
         .iter()
         .filter_map(|&id| thread_key(profile.track(id)))
         .collect()
+}
+
+// A large join can still be cheap if each lookup matches early. Pay for
+// the index only after the actual linear comparisons justify it.
+struct ThreadProbe<'a> {
+    profile: &'a Profile,
+    tracks: &'a [TrackId],
+    budget: usize,
+    keys: Option<HashSet<ThreadKey>>,
+    last: Option<(ThreadKey, bool)>,
+}
+
+impl<'a> ThreadProbe<'a> {
+    fn new(profile: &'a Profile, tracks: &'a [TrackId]) -> Self {
+        Self {
+            profile,
+            tracks,
+            budget: tracks.len().saturating_mul(32),
+            keys: None,
+            last: None,
+        }
+    }
+
+    fn contains(&mut self, track: &Track) -> bool {
+        let Some(key) = thread_key(track) else {
+            return false;
+        };
+        if let Some((last, matched)) = self.last
+            && last == key
+        {
+            return matched;
+        }
+        if self.budget == 0 && self.keys.is_none() {
+            self.keys = Some(thread_keys(self.profile, self.tracks));
+        }
+        let matched = if let Some(keys) = &self.keys {
+            keys.contains(&key)
+        } else {
+            let found = self
+                .tracks
+                .iter()
+                .position(|&id| same_thread(track, self.profile.track(id)));
+            self.budget = self
+                .budget
+                .saturating_sub(found.map_or(self.tracks.len(), |at| at + 1));
+            found.is_some()
+        };
+        self.last = Some((key, matched));
+        matched
+    }
 }
 
 fn nearest_sampled_track(
@@ -291,14 +348,21 @@ fn nearest_sampled_track(
                 .any(|&span_track| same_thread(track, span_profile.track(span_track)))
     };
     profile.preferred().filter(sampled).or_else(|| {
-        if span_tracks.len() >= INDEX_THRESHOLD && profile.tracks().len() >= INDEX_THRESHOLD {
-            let keys = thread_keys(span_profile, span_tracks);
+        if index_worthwhile(span_tracks.len(), profile.tracks().len())
+            && profile
+                .tracks()
+                .iter()
+                .filter(|track| track.kind() == Kind::Points)
+                .take(span_tracks.len())
+                .count()
+                == span_tracks.len()
+        {
+            let mut probe = ThreadProbe::new(span_profile, span_tracks);
             profile
                 .track_ids()
                 .filter(|&id| {
                     let track = profile.track(id);
-                    track.kind() == Kind::Points
-                        && thread_key(track).is_some_and(|key| keys.contains(&key))
+                    track.kind() == Kind::Points && probe.contains(track)
                 })
                 .max_by_key(|&id| busiest(profile, id))
         } else {
@@ -355,14 +419,12 @@ fn narrow<'p>(
     let span_profile = pick.spans.map_or(profile, |source| source.profile);
     // when a selected track is on a thread that has the span,
     // only that thread's occurrences count.
-    let near: Vec<TrackId> = if selection.track_ids().len() >= INDEX_THRESHOLD
-        && span_tracks.len() >= INDEX_THRESHOLD
-    {
-        let keys = thread_keys(profile, selection.track_ids());
+    let near: Vec<TrackId> = if index_worthwhile(selection.track_ids().len(), span_tracks.len()) {
+        let mut probe = ThreadProbe::new(profile, selection.track_ids());
         span_tracks
             .iter()
             .copied()
-            .filter(|&id| thread_key(span_profile.track(id)).is_some_and(|key| keys.contains(&key)))
+            .filter(|&id| probe.contains(span_profile.track(id)))
             .collect()
     } else {
         span_tracks
@@ -633,4 +695,96 @@ pub fn pick<'p>(profile: &'p Profile, pick: &Pick<'p>) -> Result<Picked<'p>, Pic
         default: pick.tracks == Tracks::Default,
         during,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use evp_model::{Builder, SymbolRef, TrackSpec, Unit};
+
+    #[test]
+    fn thread_index_requires_large_smaller_side() {
+        assert!(!index_worthwhile(511, 8192));
+        assert!(!index_worthwhile(1024, 512));
+        assert!(index_worthwhile(512, 512));
+        assert!(index_worthwhile(512, 1024));
+    }
+
+    #[test]
+    fn probe_matches_stock_before_and_after_build_for_mixed_identities() {
+        let mut b = Builder::new("test");
+        let symbol = b.symbol(SymbolRef::new("work")).unwrap();
+        let path = b.path(&[symbol]).unwrap();
+        for (i, (pid, tid)) in [
+            (None, Some(4)),
+            (Some(7), Some(9)),
+            (Some(7), Some(9)),
+            (Some(8), Some(9)),
+            (None, None),
+            (None, Some(9)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = b
+                .track(TrackSpec::new(&i.to_string(), Kind::Points, Unit::Time).thread(pid, tid))
+                .unwrap();
+            b.point(id, 0, 1, path).unwrap();
+        }
+        let p = b.finish().unwrap();
+        let ids: Vec<_> = p.track_ids().collect();
+        let members = &ids[..3];
+        let mut probe = ThreadProbe::new(&p, members);
+        let queries = [ids[0], ids[0], ids[3], ids[3], ids[4], ids[5], ids[1]];
+        for _ in 0..64 {
+            for query in queries {
+                let expected = members
+                    .iter()
+                    .any(|&member| same_thread(p.track(query), p.track(member)));
+                assert_eq!(probe.contains(p.track(query)), expected);
+            }
+        }
+        assert_eq!(probe.keys.as_ref().map(HashSet::len), Some(2));
+    }
+
+    #[test]
+    fn thread_probe_builds_only_after_observed_linear_work() {
+        let mut b = Builder::new("test");
+        let symbol = b.symbol(SymbolRef::new("work")).unwrap();
+        let path = b.path(&[symbol]).unwrap();
+        for i in 0_u64..515 {
+            let tid = (i != 514).then_some(i + 1);
+            let id = b
+                .track(
+                    TrackSpec::new(&i.to_string(), Kind::Points, Unit::Time).thread(Some(7), tid),
+                )
+                .unwrap();
+            b.point(id, 0, 1, path).unwrap();
+        }
+        let p = b.finish().unwrap();
+        let ids: Vec<_> = p.track_ids().collect();
+        let mut early = ThreadProbe::new(&p, &ids[..512]);
+        assert!(early.contains(p.track(ids[0])));
+        let remaining = early.budget;
+        for _ in 0..512 {
+            assert!(early.contains(p.track(ids[0])));
+        }
+        assert!(early.keys.is_none());
+        assert_eq!(early.budget, remaining);
+        assert!(!early.contains(p.track(ids[514])));
+        assert_eq!(early.budget, remaining);
+
+        let mut late = ThreadProbe::new(&p, &ids[..512]);
+        for i in 0..32 {
+            assert!(!late.contains(p.track(ids[512 + i % 2])));
+        }
+        assert_eq!(late.budget, 0);
+        assert!(late.keys.is_none());
+        assert!(!late.contains(p.track(ids[513])));
+        assert!(late.keys.is_none());
+        assert!(!late.contains(p.track(ids[512])));
+        assert_eq!(late.keys.as_ref().map(HashSet::len), Some(512));
+        assert!(late.contains(p.track(ids[511])));
+        assert!(!late.contains(p.track(ids[514])));
+    }
 }
