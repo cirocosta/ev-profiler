@@ -19,6 +19,8 @@ pub enum Tracks {
     All,
     /// numbers from 1.
     Numbers(Vec<usize>),
+    /// every track whose name begins with this nonempty literal prefix.
+    Prefix(String),
 }
 
 /// What a user asks to look at.
@@ -110,6 +112,10 @@ pub enum PickError {
         number: usize,
         count: usize,
     },
+    /// an empty prefix or one that matched no track.
+    TrackPrefix {
+        prefix: String,
+    },
     /// a range or a span was asked of weights without
     /// timestamps. `track` is the track's number, when one was chosen.
     NoClock {
@@ -144,6 +150,13 @@ impl fmt::Display for PickError {
             Self::Track { number, count } => write!(
                 f,
                 "there is no track {number}: the recording has tracks 1 to {count}"
+            ),
+            Self::TrackPrefix { prefix } if prefix.is_empty() => {
+                write!(f, "a track-name prefix must not be empty")
+            }
+            Self::TrackPrefix { prefix } => write!(
+                f,
+                "no track name starts with {prefix:?}. The summary command lists the track names"
             ),
             Self::NoSpan { name } => write!(
                 f,
@@ -387,6 +400,20 @@ pub fn pick<'p>(profile: &'p Profile, pick: &Pick<'p>) -> Result<Picked<'p>, Pic
                 if !tracks.contains(&all[number - 1]) {
                     tracks.push(all[number - 1]);
                 }
+            }
+        }
+        Tracks::Prefix(prefix) => {
+            if !prefix.is_empty() {
+                tracks.extend(
+                    all.iter()
+                        .copied()
+                        .filter(|&id| profile.track(id).name().starts_with(prefix)),
+                );
+            }
+            if tracks.is_empty() {
+                return Err(PickError::TrackPrefix {
+                    prefix: prefix.clone(),
+                });
             }
         }
         Tracks::Default | Tracks::All => {

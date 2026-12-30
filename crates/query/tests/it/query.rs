@@ -1907,3 +1907,51 @@ fn minimum_cut_deduplicates_noncanonical_children_without_an_active_representati
         }
     );
 }
+
+#[test]
+fn literal_track_prefix_preserves_order_and_rejects_incompatible_measurements() {
+    let mut builder = Builder::new("test");
+    let symbol = builder.symbol(SymbolRef::new("work")).unwrap();
+    let path = builder.path(&[symbol]).unwrap();
+    for (name, kind, unit, event) in [
+        ("worker, α 1", Kind::Points, Unit::Time, "clock"),
+        ("worker-other", Kind::Points, Unit::Time, "clock"),
+        ("worker, α 2", Kind::Points, Unit::Time, "clock"),
+        ("worker bytes", Kind::Points, Unit::Bytes, "clock"),
+        ("worker interval", Kind::Intervals, Unit::Time, "clock"),
+        ("worker event", Kind::Points, Unit::Time, "cycles"),
+    ] {
+        let id = builder.track(track(name, kind, unit).event(event)).unwrap();
+        if kind == Kind::Intervals {
+            builder.interval(id, 100..110, path).unwrap();
+        } else {
+            builder.point(id, 100, 2, path).unwrap();
+        }
+    }
+    let profile = builder.finish().unwrap();
+    let asked = with(Tracks::Prefix("worker, α ".into()));
+    let picked = pick(&profile, &asked).unwrap();
+    assert_eq!(numbers(&picked), [1, 3]);
+    assert!(!picked.default);
+    assert_eq!(Costs::of(&picked.selection).total(), 4);
+    assert_eq!(
+        picked
+            .compatible
+            .iter()
+            .map(|id| id.number())
+            .collect::<Vec<_>>(),
+        [2]
+    );
+    for prefix in ["", "Worker", "α", "worker, β"] {
+        assert_eq!(
+            pick(&profile, &with(Tracks::Prefix(prefix.into()))).unwrap_err(),
+            PickError::TrackPrefix {
+                prefix: prefix.into()
+            },
+        );
+    }
+    assert_eq!(
+        pick(&profile, &with(Tracks::Prefix("worker".into()))).unwrap_err(),
+        PickError::Select(SelectError::Incompatible { first: 0, other: 3 }),
+    );
+}
