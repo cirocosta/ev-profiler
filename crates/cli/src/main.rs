@@ -265,7 +265,13 @@ impl<'a> Question<'a> {
             View::Callers => {
                 let wanted = args.function.as_deref().unwrap_or("");
                 let starts = |symbol: &evp_model::Symbol| symbol.name.contains(wanted);
-                Answer::Callers(query::callers(profile, costs, starts, self.cut(args)))
+                Answer::Callers(query::callers_with_cost(
+                    profile,
+                    costs,
+                    starts,
+                    self.cut(args),
+                    args.diff_cost,
+                ))
             }
             View::Stacks => Answer::Stacks(query::stacks(
                 profile,

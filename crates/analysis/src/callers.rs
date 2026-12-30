@@ -1,5 +1,5 @@
 //! The bottom-up view: start where cost was observed and walk outward.
-//! Each leaf path with a cost is one site. A row covers a run of sites,
+//! Each starting path with a cost is one site. A row covers a run of sites,
 //! and expanding it sorts only that run, so sibling rows stay as they are.
 
 use crate::Costs;
@@ -10,12 +10,12 @@ use std::ops::Range;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Caller {
     pub symbol: SymbolId,
-    /// the self cost of the leaves this row covers.
+    /// the selected cost of the starting sites this row covers.
     pub weight: u64,
-    /// 0 for a function with a cost of its own, 1 for its caller.
+    /// 0 for a starting function, 1 for its caller.
     pub depth: usize,
-    /// A concrete path that ends in this row's caller, and the leaf below
-    /// it. Of the row's sites, the one with the heaviest leaf.
+    /// A concrete path ending in this row's caller and its heaviest
+    /// starting site. In total mode the site may be an interior path.
     pub path: PathId,
     pub leaf: PathId,
     /// Whether any covered site has a caller further out.
@@ -24,8 +24,9 @@ pub struct Caller {
 }
 
 struct Site {
+    // a sampled leaf in own mode, an outermost matching path in total mode.
     leaf: PathId,
-    // the ancestor of `leaf` that is `steps` frames out from it.
+    // the ancestor of the starting path that is `steps` frames out from it.
     at: PathId,
     steps: usize,
     // the last frame of `at`, which is what rows are grouped by. kept
@@ -35,12 +36,13 @@ struct Site {
 
 pub struct Callers {
     sites: Vec<Site>,
+    inclusive: bool,
 }
 
 impl Callers {
     /// one row per function with a cost of its own.
     pub fn new(profile: &Profile, costs: &Costs) -> (Self, Vec<Caller>) {
-        Self::from_leaves(profile, costs, costs.leaves())
+        Self::from_sites(profile, costs, costs.leaves(), false)
     }
 
     /// Start only at matching hot functions. Their callers may be any function.
@@ -57,16 +59,37 @@ impl Callers {
         let leaves = costs
             .leaves()
             .filter(|&leaf| wanted[profile.leaf(leaf).expect("not the root").index()]);
-        Self::from_leaves(profile, costs, leaves)
+        Self::from_sites(profile, costs, leaves, false)
     }
 
-    fn from_leaves(
+    /// Start at matching functions with inclusive cost. The outermost
+    /// occurrence of each logical symbol owns its entire subtree, just
+    /// as in Costs::function. Recursive occurrences add no extra weight.
+    pub fn matching_total(
         profile: &Profile,
         costs: &Costs,
-        leaves: impl Iterator<Item = PathId>,
+        starts: impl Fn(&Symbol) -> bool,
+    ) -> (Self, Vec<Caller>) {
+        let mut wanted = vec![false; profile.symbols().len()];
+        for &id in costs.functions() {
+            wanted[id.index()] = starts(profile.symbol(id));
+        }
+        let sites = costs.active_paths().filter(|&path| {
+            profile
+                .frame(path)
+                .is_some_and(|frame| frame.outermost && wanted[frame.symbol.index()])
+        });
+        Self::from_sites(profile, costs, sites, true)
+    }
+
+    fn from_sites(
+        profile: &Profile,
+        costs: &Costs,
+        paths: impl Iterator<Item = PathId>,
+        inclusive: bool,
     ) -> (Self, Vec<Caller>) {
         let mut callers = Self {
-            sites: leaves
+            sites: paths
                 .map(|leaf| Site {
                     leaf,
                     at: leaf,
@@ -74,6 +97,7 @@ impl Callers {
                     symbol: None,
                 })
                 .collect(),
+            inclusive,
         };
         let all = 0..callers.sites.len();
         let rows = callers.group(profile, costs, all, 0);
@@ -87,6 +111,20 @@ impl Callers {
     }
 
     fn group(
+        &mut self,
+        profile: &Profile,
+        costs: &Costs,
+        range: Range<usize>,
+        depth: usize,
+    ) -> Vec<Caller> {
+        if self.inclusive {
+            self.group_cost::<true>(profile, costs, range, depth)
+        } else {
+            self.group_cost::<false>(profile, costs, range, depth)
+        }
+    }
+
+    fn group_cost<const TOTAL: bool>(
         &mut self,
         profile: &Profile,
         costs: &Costs,
@@ -122,12 +160,22 @@ impl Callers {
                 .iter()
                 .max_by_key(|site| {
                     let cost = costs.path(site.leaf);
-                    (cost.own, cost.total, Reverse(site.leaf))
+                    if TOTAL {
+                        (cost.total, cost.own, Reverse(site.leaf))
+                    } else {
+                        (cost.own, cost.total, Reverse(site.leaf))
+                    }
                 })
                 .expect("a group is not empty");
             rows.push(Caller {
                 symbol,
-                weight: group.iter().map(|site| costs.path(site.leaf).own).sum(),
+                weight: group
+                    .iter()
+                    .map(|site| {
+                        let cost = costs.path(site.leaf);
+                        if TOTAL { cost.total } else { cost.own }
+                    })
+                    .sum(),
                 depth,
                 path: heaviest.at,
                 leaf: heaviest.leaf,

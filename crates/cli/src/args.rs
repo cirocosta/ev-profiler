@@ -211,7 +211,8 @@ impl Opt {
             Self::Min => matches!(command, Tree | Callers),
             Self::Depth => matches!(command, Tree | Callers | Stacks),
             Self::Function => command == Callers,
-            Self::BeforeRun | Self::BeforeTrack | Self::BeforeRange | Self::Alias | Self::Cost => {
+            Self::Cost => matches!(command, Callers | Diff | Report),
+            Self::BeforeRun | Self::BeforeTrack | Self::BeforeRange | Self::Alias => {
                 matches!(command, Diff | Report)
             }
         }
@@ -423,8 +424,8 @@ Output:
                          spans 40; stacks, report 10)
   --sort KEY             top: own, total, name (own).
                          diff, report of two files: share, weight (share)
-  --cost KEY             diff, report of two files: compare the own cost of
-                         each row, or its total with what it calls (own)
+  --cost KEY             callers, diff, report of two files: own cost or
+                         total with what the function calls (own)
   --by KEY               top, diff, report of two files: group by function,
                          module or file (function); top also takes line
   --min PERCENT          tree, callers: leave out rows below this share (1)
