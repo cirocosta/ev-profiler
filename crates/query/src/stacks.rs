@@ -67,7 +67,18 @@ pub fn stacks<'a>(
                 }
             }
         }
-        let mut leaves: Vec<_> = ranks.into_iter().map(|(_, path)| path).collect();
+        if ranks.len() > take {
+            ranks.select_nth_unstable(take);
+            ranks.truncate(take);
+        }
+        // Keep the fallback's geometric path-buffer growth aligned with
+        // the stock collect, rather than starting at a non-power-of-two rank count.
+        let mut leaves = Vec::with_capacity(if ranks.is_empty() {
+            0
+        } else {
+            ranks.len().next_power_of_two()
+        });
+        leaves.extend(ranks.into_iter().map(|(_, path)| path));
         let retained = leaves.len();
         leaves.extend(remaining);
         count += leaves.len() - retained;
