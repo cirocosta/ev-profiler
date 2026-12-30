@@ -92,7 +92,21 @@ impl fmt::Debug for Selection<'_> {
 /// touch stay apart.
 fn normal(windows: &[Range<u64>]) -> Vec<Range<u64>> {
     let mut sorted: Vec<_> = windows.iter().filter(|w| !w.is_empty()).cloned().collect();
-    sorted.sort_unstable_by_key(|w| (w.start, w.end));
+    // A stable sort exploits the few-run inputs from concatenated tracks.
+    // A bounded sample picks the unstable sort only for visibly mixed data.
+    let visibly_mixed = sorted.len() >= 32
+        && sorted
+            .windows(2)
+            .step_by((sorted.len() / 32).max(1))
+            .filter(|pair| (pair[0].start, pair[0].end) > (pair[1].start, pair[1].end))
+            .take(8)
+            .count()
+            == 8;
+    if visibly_mixed {
+        sorted.sort_unstable_by_key(|w| (w.start, w.end));
+    } else {
+        sorted.sort_by_key(|w| (w.start, w.end));
+    }
     let mut write = 0;
     for read in 0..sorted.len() {
         let window = sorted[read].clone();
@@ -220,43 +234,41 @@ impl<'p> Selection<'p> {
             return Err(SelectError::WindowsWithoutClock);
         }
         let mut asked = normal(windows);
-        if self.windows.is_none() {
+        let (kept, outside) = if self.windows.is_none() {
             let before = asked.len();
             asked.retain_mut(|window| {
                 window.start = window.start.max(self.range.start);
                 window.end = window.end.min(self.range.end);
                 !window.is_empty()
             });
-            if asked.is_empty() {
-                return Err(SelectError::NoWindow);
-            }
-            self.outside += before - asked.len();
-            // Don't retain the capacity of a mostly overlapping list.
-            if asked.capacity() / 2 > asked.len() {
+            let outside = before - asked.len();
+            // Don't retain a large buffer after merging or clipping most of it.
+            if asked.capacity() > 64 && asked.capacity() / 2 >= asked.len() {
                 asked.shrink_to_fit();
             }
-            self.windows = Some(asked);
-            return Ok(self);
-        }
-        let mut kept = Vec::with_capacity(asked.len());
-        let mut outside = 0;
-        // both lists are in order and apart, so one pass cuts each
-        // window by what it meets.
-        let mut from = 0;
-        for window in &asked {
-            let bounds = self.windows();
-            while from < bounds.len() && bounds[from].end <= window.start {
-                from += 1;
-            }
-            let before = kept.len();
-            for bound in &bounds[from..] {
-                if bound.start >= window.end {
-                    break;
+            (asked, outside)
+        } else {
+            let mut kept = Vec::with_capacity(asked.len());
+            let mut outside = 0;
+            // Both lists are in order and apart, so one pass cuts each
+            // window by what it meets.
+            let mut from = 0;
+            for window in &asked {
+                let bounds = self.windows();
+                while from < bounds.len() && bounds[from].end <= window.start {
+                    from += 1;
                 }
-                kept.push(window.start.max(bound.start)..window.end.min(bound.end));
+                let before = kept.len();
+                for bound in &bounds[from..] {
+                    if bound.start >= window.end {
+                        break;
+                    }
+                    kept.push(window.start.max(bound.start)..window.end.min(bound.end));
+                }
+                outside += usize::from(kept.len() == before);
             }
-            outside += usize::from(kept.len() == before);
-        }
+            (kept, outside)
+        };
         if kept.is_empty() {
             return Err(SelectError::NoWindow);
         }

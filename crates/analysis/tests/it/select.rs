@@ -544,6 +544,21 @@ fn normalized_windows_match_reference_for_first_and_repeated_narrowing() {
         }
         (out, outside)
     }
+    fn assert_full_coverage(selection: &Selection<'_>, outside: usize) {
+        let ticks = selection.windows().iter().map(|w| w.end - w.start).sum();
+        assert_eq!(
+            selection.coverage(),
+            evp_analysis::Coverage {
+                windows: selection.windows().len(),
+                ticks,
+                sampled: selection.windows().len(),
+                samples: 1,
+                weight: ticks,
+                outside,
+                ..Default::default()
+            }
+        );
+    }
     let mut builder = Builder::new("test");
     let symbol = builder.symbol(sym("f")).unwrap();
     let path = builder.path(&[symbol]).unwrap();
@@ -575,7 +590,7 @@ fn normalized_windows_match_reference_for_first_and_repeated_narrowing() {
             let (expected, outside) = reference(&windows, scope.windows());
             let once = scope.within(&windows).unwrap();
             assert_eq!(once.windows(), expected);
-            assert_eq!(once.coverage().outside, outside);
+            assert_full_coverage(&once, outside);
             let mut second: Vec<_> = (0..n)
                 .map(|_| {
                     let start = random() % 1500;
@@ -586,7 +601,44 @@ fn normalized_windows_match_reference_for_first_and_repeated_narrowing() {
             let (expected_twice, outside_twice) = reference(&second, &expected);
             let twice = once.within(&second).unwrap();
             assert_eq!(twice.windows(), expected_twice);
-            assert_eq!(twice.coverage().outside, outside + outside_twice);
+            assert_full_coverage(&twice, outside + outside_twice);
         }
     }
+}
+
+#[test]
+fn initial_narrowing_errors_and_exact_scope_boundaries() {
+    let mut b = Builder::new("test");
+    let symbol = b.symbol(sym("f")).unwrap();
+    let path = b.path(&[symbol]).unwrap();
+    let track = b
+        .track(TrackSpec::new("work", Kind::Intervals, Unit::Time))
+        .unwrap();
+    b.interval(track, 0..1000, path).unwrap();
+    let p = b.finish().unwrap();
+    let ranged = || Selection::new(&p, &[track], Some(20..700)).unwrap();
+    for windows in [
+        vec![],
+        vec![5..5, 40..40],
+        vec![0..20, 700..701, 2000..u64::MAX],
+    ] {
+        assert_eq!(
+            ranged().within(&windows).unwrap_err(),
+            SelectError::NoWindow
+        );
+    }
+    let wanted = [10..20, 19..21, 20..21, 699..700, 699..701, 700..710];
+    let clipped = ranged().within(&wanted).unwrap();
+    assert_eq!(clipped.windows(), [20..21, 699..700]);
+    assert_eq!(clipped.coverage().outside, 0);
+    let touching = ranged()
+        .within(&[0..20, 20..40, 40..700, 700..701])
+        .unwrap();
+    assert_eq!(touching.windows(), [20..40, 40..700]);
+    assert_eq!(touching.coverage().outside, 2);
+    let unlimited = Selection::track(&p, track)
+        .within(std::slice::from_ref(&(0..u64::MAX)))
+        .unwrap();
+    assert_eq!(unlimited.windows(), std::slice::from_ref(&(0..1000)));
+    assert_eq!(unlimited.coverage().weight, 1000);
 }
