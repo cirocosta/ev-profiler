@@ -1394,53 +1394,74 @@ fn dense_numbered_choices_preserve_order_labels_duration_and_unordered_input() {
             track,
             i * 20..i * 20 + 1 + i % 9,
             frame,
-            Some(if i % 3 == 0 { "keep" } else { "other" }),
+            match i % 3 {
+                0 => Some("keep"),
+                1 => Some("other"),
+                _ => None,
+            },
         )
         .unwrap();
     }
     let p = b.finish().unwrap();
     let original = occurrences(&p, &[track], "frame");
-    for count in [127, 128, 255, 256, 512, 1024, 4096, 4097] {
+    for count in [1, 16, 17, 127, 128, 255, 256, 512, 1024, 4096, 4097] {
         let mut requested: Vec<_> = (0..count).map(|i| 1 + (i * 137) % 1024).collect();
-        requested.push(0);
-        requested.push(1025);
-        for order in 0..3 {
-            let mut all = original.clone();
-            match order {
-                1 => all.reverse(),
-                2 => all.retain(|o| o.number % 2 == 0),
-                _ => {}
-            }
-            for (longer, label, slowest) in [(None, None, None), (Some(4), Some("keep"), Some(17))]
-            {
-                let choice = Choice {
-                    numbers: Some(requested.clone()),
-                    longer,
-                    label: label.map(str::to_owned),
-                    slowest,
-                };
-                let mut expected: Vec<_> = all
-                    .iter()
-                    .filter(|o| {
-                        requested.contains(&o.number)
-                            && longer.is_none_or(|ticks| o.ticks() >= ticks)
-                            && label
-                                .is_none_or(|text| o.label.is_some_and(|id| p.label(id) == text))
-                    })
-                    .cloned()
-                    .collect();
-                if let Some(n) = slowest {
-                    if n < expected.len() {
+        requested[0] = 0;
+        requested[count - 1] = 1025;
+        let mut sorted = requested.clone();
+        sorted.sort_unstable();
+        let repeated = (0..count).map(|i| 1 + (i / 2) % 1024).collect::<Vec<_>>();
+        for requested in [requested, sorted, repeated] {
+            for order in 0..7 {
+                let mut all = original.clone();
+                match order {
+                    1 => all.reverse(),
+                    2 => all.retain(|o| o.number % 2 == 0),
+                    3 => all.truncate(255),
+                    4 => all.truncate(256),
+                    5 => all.iter_mut().for_each(|o| o.number = o.number.div_ceil(2)),
+                    6 => {
+                        let end = all.len() - 1;
+                        all.swap(end, end - 1);
+                    }
+                    _ => {}
+                }
+                for (longer, label, slowest) in [
+                    (None, None, None),
+                    (Some(4), None, None),
+                    (None, Some("keep"), None),
+                    (Some(4), Some("keep"), Some(17)),
+                ] {
+                    let choice = Choice {
+                        numbers: Some(requested.clone()),
+                        longer,
+                        label: label.map(str::to_owned),
+                        slowest,
+                    };
+                    let mut expected: Vec<_> = all
+                        .iter()
+                        .filter(|o| {
+                            requested.contains(&o.number)
+                                && longer.is_none_or(|ticks| o.ticks() >= ticks)
+                                && label.is_none_or(|text| {
+                                    o.label.is_some_and(|id| p.label(id) == text)
+                                })
+                        })
+                        .cloned()
+                        .collect();
+                    if let Some(n) = slowest
+                        && n < expected.len()
+                    {
                         expected.sort_by_key(|o| (std::cmp::Reverse(o.ticks()), o.number));
                         expected.truncate(n);
                         expected.sort_by_key(|o| o.number);
                     }
+                    assert_eq!(
+                        choice.of(&p, all.clone()),
+                        expected,
+                        "count={count} order={order}"
+                    );
                 }
-                assert_eq!(
-                    choice.of(&p, all.clone()),
-                    expected,
-                    "count={count} order={order}"
-                );
             }
         }
     }
