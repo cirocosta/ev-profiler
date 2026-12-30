@@ -913,6 +913,30 @@ fn sparse_mixed_links_resolve_before_writing_all_sample_modes() {
             (3, 1, vec!["root", "middle"])
         ]
     );
+    // Embedded CPU profiles follow the same resolution and projection path.
+    let chrome_source = format!(
+        r#"[{{"ph":"X","name":"CpuProfile","pid":2,"tid":9,"ts":1,"args":{{"data":{{"cpuProfile":{{{nodes},{samples},"timeDeltas":[1,2,3,4]}}}}}}}}]"#
+    );
+    let embedded = decode_as(
+        Format::ChromeTrace,
+        chrome_source.as_bytes(),
+        Limits::default(),
+    )
+    .unwrap();
+    let [track] = embedded.tracks() else { panic!() };
+    assert_eq!(track.kind(), Kind::Points);
+    assert_eq!((track.thread().pid, track.thread().tid), (Some(2), Some(9)));
+    assert_eq!(rows(&embedded, track), rows(&timed, &timed.tracks()[0]));
+    let aggregate_source = chrome_source.replace(r#","timeDeltas":[1,2,3,4]"#, "");
+    let embedded = decode_as(
+        Format::ChromeTrace,
+        aggregate_source.as_bytes(),
+        Limits::default(),
+    )
+    .unwrap();
+    let [track] = embedded.tracks() else { panic!() };
+    assert_eq!(track.kind(), Kind::Aggregate);
+    assert_eq!(rows(&embedded, track), rows(&counted, &counted.tracks()[0]));
     let hits = read(&format!("{{{nodes}}}")).unwrap();
     assert_eq!(
         rows(&hits, &hits.tracks()[0]),

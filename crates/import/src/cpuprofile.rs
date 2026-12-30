@@ -607,7 +607,7 @@ impl CpuProfile {
         // samples replace the hit counts.
         if !self.samples.is_empty() {
             self.nodes.iter_mut().for_each(|node| node.weight = 0);
-            for &node in &self.samples {
+            for node in take(&mut self.samples) {
                 self.nodes[node as usize].weight += 1;
             }
         }
