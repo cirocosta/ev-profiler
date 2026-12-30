@@ -691,7 +691,9 @@ fn trace_repeated_symbols_keep_exact_category_and_decoded_identity() {
     );
     assert_eq!(p.symbols().len(), 3);
     assert_eq!(p.notes().len(), 1);
-    assert!(p.notes()[0].contains("2"));
+    assert!(p.notes()[0].starts_with(
+        "Skipped events that are not objects or have a member of the wrong type (2), the first at "
+    ));
 }
 
 #[test]
