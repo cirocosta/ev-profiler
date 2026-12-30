@@ -156,32 +156,35 @@ impl Callers {
             let Some(symbol) = group[0].symbol else {
                 continue;
             };
-            let heaviest = group
-                .iter()
-                .max_by_key(|site| {
-                    let cost = costs.path(site.leaf);
-                    if TOTAL {
-                        (cost.total, cost.own, Reverse(site.leaf))
-                    } else {
-                        (cost.own, cost.total, Reverse(site.leaf))
-                    }
-                })
-                .expect("a group is not empty");
+            let (head, rest) = group.split_first().expect("a group is not empty");
+            let key = |site: &Site| {
+                let cost = costs.path(site.leaf);
+                if TOTAL {
+                    (cost.total, cost.own, Reverse(site.leaf))
+                } else {
+                    (cost.own, cost.total, Reverse(site.leaf))
+                }
+            };
+            let mut heaviest = head;
+            let mut best = key(head);
+            let mut weight = best.0;
+            let mut expandable = profile.parent(head.at) != PathId::ROOT;
+            for site in rest {
+                let choice = key(site);
+                weight += choice.0;
+                if choice >= best {
+                    best = choice;
+                    heaviest = site;
+                }
+                expandable = expandable || profile.parent(site.at) != PathId::ROOT;
+            }
             rows.push(Caller {
                 symbol,
-                weight: group
-                    .iter()
-                    .map(|site| {
-                        let cost = costs.path(site.leaf);
-                        if TOTAL { cost.total } else { cost.own }
-                    })
-                    .sum(),
+                weight,
                 depth,
                 path: heaviest.at,
                 leaf: heaviest.leaf,
-                expandable: group
-                    .iter()
-                    .any(|site| profile.parent(site.at) != PathId::ROOT),
+                expandable,
                 sites: covered,
             });
         }
