@@ -626,6 +626,10 @@ impl Reader {
                 self.rounded_away
             ));
         }
+        drop(self.spans);
+        drop(self.frames);
+        drop(self.stack);
+        drop(self.open);
         Ok(self.builder.finish()?)
     }
 }
