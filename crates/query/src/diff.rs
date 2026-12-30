@@ -416,27 +416,31 @@ pub fn diff_by<'a>(
         raw_addresses: std::num::NonZeroUsize::new(raw_addresses),
         other_builds: std::num::NonZeroUsize::new(other_builds),
         rows: rank_rows(rows, limit, &names)
-            .map(|i| {
-                let (name, module, origin) = names[i];
-                let (b, a) = (costs_b[i], costs_a[i]);
-                let status = if b.total == 0 {
-                    Status::New
-                } else if a.total == 0 {
-                    Status::Gone
-                } else {
-                    Status::Changed
-                };
-                DiffRow {
-                    name,
-                    module,
-                    origin,
-                    before: b,
-                    after: a,
-                    status,
-                }
-            })
+            .map(|i| diff_row(names[i], costs_b[i], costs_a[i]))
             .collect(),
     })
+}
+
+fn diff_row<'a>(
+    (name, module, origin): (&'a str, &'a str, SymbolOrigin),
+    before: Cost,
+    after: Cost,
+) -> DiffRow<'a> {
+    let status = if before.total == 0 {
+        Status::New
+    } else if after.total == 0 {
+        Status::Gone
+    } else {
+        Status::Changed
+    };
+    DiffRow {
+        name,
+        module,
+        origin,
+        before,
+        after,
+        status,
+    }
 }
 
 fn rank_rows(
