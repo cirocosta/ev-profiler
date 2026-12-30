@@ -657,3 +657,75 @@ fn costs_that_were_never_built_answer_as_an_empty_selection_does() {
     assert_eq!(costs.path(path), Cost::default());
     assert_eq!(costs.function(f), Cost::default());
 }
+
+#[test]
+fn wide_sort_cancellation_and_reuse_match_fresh_costs() {
+    use std::cell::Cell;
+    let mut b = Builder::new("wide synthetic profile");
+    let dense = b
+        .track(TrackSpec::new("dense", Kind::Points, Unit::Samples))
+        .unwrap();
+    let sparse = b
+        .track(TrackSpec::new("sparse", Kind::Points, Unit::Samples))
+        .unwrap();
+    let mut weights = Vec::new();
+    let mut seed = 42u32;
+    for i in 0..65_537u64 {
+        let symbol = b.symbol(SymbolRef::new(&format!("f{i}"))).unwrap();
+        let path = b.push(PathId::ROOT, symbol).unwrap();
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let weight = u64::from(seed % 101) + 1;
+        weights.push((path, symbol, weight));
+        b.point(dense, i, weight, path).unwrap();
+        if i % 4096 == 0 {
+            b.point(sparse, i, weight, path).unwrap();
+        }
+    }
+    let profile = b.finish().unwrap();
+    let dense = Selection::track(&profile, dense);
+    let sparse = Selection::track(&profile, sparse);
+    let expected_sparse = Costs::of(&sparse);
+    let mut expected = weights.clone();
+    expected.sort_unstable_by_key(|(path, _, weight)| (Reverse(*weight), *path));
+    let mut costs = Costs::default();
+    let polls = Cell::new(0);
+    assert!(costs.rebuild_unless(&dense, || {
+        polls.set(polls.get() + 1);
+        false
+    }));
+    assert_eq!(
+        costs.children(PathId::ROOT),
+        expected.iter().map(|r| r.0).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        costs.functions(),
+        expected.iter().map(|r| r.1).collect::<Vec<_>>()
+    );
+    let total_polls = polls.get();
+    // Kernel unit tests cancel at every internal poll. This full model
+    // covers both wide sorts and the cleanup/reuse boundary.
+    for stop_at in (1..=total_polls).step_by(64).chain([total_polls]) {
+        let calls = Cell::new(0);
+        assert!(!costs.rebuild_unless(&dense, || {
+            calls.set(calls.get() + 1);
+            calls.get() == stop_at
+        }));
+        assert_never_built(&costs);
+        costs.rebuild(&sparse);
+        assert_eq!(costs.functions(), expected_sparse.functions());
+        assert_eq!(
+            costs.children(PathId::ROOT),
+            expected_sparse.children(PathId::ROOT)
+        );
+        assert_eq!(costs.total(), expected_sparse.total());
+        costs.rebuild(&dense);
+        assert_eq!(
+            costs.children(PathId::ROOT),
+            expected.iter().map(|r| r.0).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            costs.functions(),
+            expected.iter().map(|r| r.1).collect::<Vec<_>>()
+        );
+    }
+}
