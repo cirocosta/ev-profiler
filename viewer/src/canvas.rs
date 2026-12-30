@@ -42,7 +42,7 @@ struct CachedRun {
 
 const MAX_RUNS: usize = 512;
 const MAX_GLYPHS: usize = 16_384;
-const COLD_MISS_WINDOW: usize = 8;
+const RECENT_REFUSALS: usize = 8;
 
 #[derive(Default)]
 struct Runs {
@@ -51,9 +51,11 @@ struct Runs {
     frame: u32,
     touched: u32,
     stale: u32,
-    cold_misses: [u64; COLD_MISS_WINDOW],
-    cold_count: usize,
-    cold_next: usize,
+    guarded_runs: u32,
+    guarded_glyphs: u32,
+    refusal_keys: [u64; RECENT_REFUSALS],
+    refusal_count: usize,
+    refusal_next: usize,
     warm_admitted: bool,
 }
 
@@ -63,6 +65,8 @@ impl Runs {
         self.glyphs = 0;
         self.touched = 0;
         self.stale = 0;
+        self.guarded_runs = 0;
+        self.guarded_glyphs = 0;
     }
 
     // Labels seen last frame have not yet had a chance to be drawn this
@@ -74,8 +78,10 @@ impl Runs {
             return;
         }
         self.frame = self.frame.wrapping_add(1);
-        self.cold_count = 0;
-        self.cold_next = 0;
+        self.refusal_count = 0;
+        self.refusal_next = 0;
+        self.guarded_runs = 0;
+        self.guarded_glyphs = 0;
         if self.frame == 0 {
             self.clear();
         } else {
@@ -96,6 +102,8 @@ impl Runs {
         self.stale -= 1;
     }
 
+    // Repeated misses may displace an older run, or one not itself admitted
+    // for repetition this paint. Do not dismantle protected repeats.
     fn evict_for_repeat(&mut self) -> bool {
         let frame = self.frame;
         let victim = self
@@ -117,6 +125,13 @@ impl Runs {
         debug_assert!(!self.by_text.contains_key(text));
         let len = u32::try_from(letters.len()).unwrap();
         debug_assert!(letters.len() <= MAX_GLYPHS);
+        // If even removing all unprotected runs cannot make room, keep
+        // those runs intact and draw the new shape transiently.
+        if self.guarded_runs as usize >= MAX_RUNS
+            || self.guarded_glyphs as usize + letters.len() > MAX_GLYPHS
+        {
+            return Some(letters);
+        }
         let mut reused = false;
         while self.glyphs as usize + letters.len() > MAX_GLYPHS || self.by_text.len() >= MAX_RUNS {
             if self.frame == 0 {
@@ -134,15 +149,17 @@ impl Runs {
                 self.remove_one();
             } else {
                 if !reused {
+                    // A fingerprint is only a bounded admission hint; exact
+                    // cache identity still uses the full text key.
                     let mut hash = rustc_hash::FxHasher::default();
                     text.hash(&mut hash);
                     let fingerprint = hash.finish();
-                    if self.cold_misses[..self.cold_count].contains(&fingerprint) {
+                    if self.refusal_keys[..self.refusal_count].contains(&fingerprint) {
                         reused = true;
                     } else {
-                        self.cold_misses[self.cold_next] = fingerprint;
-                        self.cold_next = (self.cold_next + 1) % COLD_MISS_WINDOW;
-                        self.cold_count = (self.cold_count + 1).min(COLD_MISS_WINDOW);
+                        self.refusal_keys[self.refusal_next] = fingerprint;
+                        self.refusal_next = (self.refusal_next + 1) % RECENT_REFUSALS;
+                        self.refusal_count = (self.refusal_count + 1).min(RECENT_REFUSALS);
                         return Some(letters);
                     }
                 }
@@ -156,6 +173,10 @@ impl Runs {
         }
         self.glyphs += len;
         self.touched += 1;
+        if reused {
+            self.guarded_runs += 1;
+            self.guarded_glyphs += len;
+        }
         self.by_text.insert(
             text.into(),
             CachedRun {
@@ -264,8 +285,8 @@ impl Fonts {
         for runs in &mut self.runs {
             runs.clear();
             runs.frame = 0;
-            runs.cold_count = 0;
-            runs.cold_next = 0;
+            runs.refusal_count = 0;
+            runs.refusal_next = 0;
             runs.warm_admitted = false;
         }
         let mut glyphs = Vec::new();
@@ -559,6 +580,15 @@ mod bounded_cache_tests {
                 .filter(|v| r.frame.wrapping_sub(v.seen) > 1)
                 .count()
         );
+        let protected = r
+            .by_text
+            .values()
+            .filter(|run| run.reused && run.seen == r.frame);
+        assert_eq!(r.guarded_runs as usize, protected.clone().count());
+        assert_eq!(
+            r.guarded_glyphs as usize,
+            protected.map(|run| run.letters.len()).sum::<usize>()
+        );
     }
 
     fn touch(r: &mut Runs, key: &str, n: usize) -> bool {
@@ -641,6 +671,35 @@ mod bounded_cache_tests {
             .filter(|id| !touch(&mut r, if id % 2 == 0 { "new-a" } else { "new-b" }, 8))
             .count();
         assert!(misses <= 4, "{misses}");
+    }
+
+    #[test]
+    fn impossible_repeat_cannot_discard_unprotected_runs() {
+        let mut r = Runs::default();
+        r.begin_frame();
+        for id in 0..MAX_RUNS {
+            touch(&mut r, &format!("small{id}"), 32);
+        }
+        for id in 0..15 {
+            let name = format!("protected{id}");
+            assert!(!touch(&mut r, &name, 1024));
+            assert!(!touch(&mut r, &name, 1024));
+            assert!(touch(&mut r, &name, 1024));
+        }
+        assert_eq!(r.guarded_glyphs, 15 * 1024);
+        let small: Vec<_> = r
+            .by_text
+            .keys()
+            .filter(|k| k.starts_with("small"))
+            .cloned()
+            .collect();
+        assert_eq!(small.len(), 32);
+        for _ in 0..2 {
+            assert!(!touch(&mut r, "cannot-fit", 2048));
+            for key in &small {
+                assert!(touch(&mut r, key, 32));
+            }
+        }
     }
 
     #[test]
