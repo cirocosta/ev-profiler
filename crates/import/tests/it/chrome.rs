@@ -1785,6 +1785,12 @@ fn trace_placement_promotion_preserves_deep_stack_and_row_ties() {
         &[&[("a", 0)], &[("b", 0)], &[("c", 0)]],
         2,
     );
+    // A still-busy row cannot fit c, so reuse the lowest idle row.
+    check(
+        &[("a", 0, 10), ("b", 5, 15), ("c", 11, 20)],
+        &[&[("a", 0), ("c", 0)], &[("b", 0)]],
+        1,
+    );
     check(
         &[("a", 0, 10), ("b", 1, 3), ("c", 3, 5)],
         &[&[("a", 0), ("b", 1), ("c", 1)]],
