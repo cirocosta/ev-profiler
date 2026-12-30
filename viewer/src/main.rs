@@ -618,6 +618,7 @@ impl App for Viewer {
     }
 
     fn paint(&mut self, cx: &mut PaintCx) {
+        self.fonts.begin_frame();
         if self.chronological {
             if chronology::eligible(&self.profile, self.chronology_track)
                 && let Some(view) = &mut self.chronology
