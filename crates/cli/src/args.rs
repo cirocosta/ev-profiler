@@ -397,8 +397,9 @@ Reading:
   --run N                the run of an Instruments .trace bundle to read
 
 Selecting:
-  --track LIST           track numbers joined by commas, or all: every track
-                         that measures what the first one does
+  --track SELECTOR       track numbers joined by commas; all: every track
+                         that measures what the first one does; or prefix:TEXT
+                         for names starting with the literal nonempty TEXT
   --range START..END     part of the recording clock: 1.5s..2s, 250ms.., ..40
                          (a bound without a unit is milliseconds)
   --during NAME          only while a span named NAME was open: a frame, a
@@ -430,7 +431,7 @@ Output:
   --function TEXT        callers: start at functions whose name contains TEXT
 
 Comparing:
-  --before-track LIST    tracks of BEFORE, where they differ from --track
+  --before-track SELECTOR tracks of BEFORE, where they differ from --track
   --before-run N         the run of BEFORE, where it differs from --run
   --before-range A..B    range of BEFORE, where it differs from --range
   --alias OLD=NEW        read module OLD of BEFORE as NEW; may be repeated;
@@ -525,9 +526,15 @@ fn parse_tracks(option: &str, text: &str) -> Result<Tracks, UsageError> {
     if text == "all" {
         return Ok(Tracks::All);
     }
+    if let Some(prefix) = text.strip_prefix("prefix:") {
+        if prefix.is_empty() {
+            return usage(format!("--{option} needs a nonempty track-name prefix"));
+        }
+        return Ok(Tracks::Prefix(prefix.into()));
+    }
     parse_numbers(text).map(Tracks::Numbers).ok_or_else(|| {
         UsageError(format!(
-            "--{option} takes numbers from 1 joined by commas, or all: {text}"
+            "--{option} takes numbers from 1 joined by commas, all, or prefix:TEXT: {text}"
         ))
     })
 }
@@ -1208,7 +1215,7 @@ mod tests {
             // a message names the option that was given.
             (
                 "diff a b --before-track 0",
-                "--before-track takes numbers from 1 joined by commas, or all: 0",
+                "--before-track takes numbers from 1 joined by commas, all, or prefix:TEXT: 0",
             ),
             (
                 "diff a b --before-range 5",

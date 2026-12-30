@@ -2660,3 +2660,85 @@ fn ev_ui_writer_immediate_without_refresh_retains_work_and_feedback() {
     assert_eq!(windows[1]["observed_overlap"]["sum_ns"], 2_000_000);
     assert_eq!(windows[1]["observed_overlap"]["max_frame_seq"], 2);
 }
+
+#[test]
+fn literal_track_prefix_is_equivalent_to_explicit_numbers_on_each_side() {
+    let before = b"ev-read 10/101 [000] 5.001: 1 cycles:u:\n\t1 work (/app)\n\nmain 10/102 [000] 5.002: 1 cycles:u:\n\t2 start (/app)\n\nev-read 10/103 [000] 5.003: 1 cycles:u:\n\t1 work (/app)\n\n";
+    let after = b"main 20/201 [000] 5.001: 1 cycles:u:\n\t2 start (/app)\n\nev-read 20/202 [000] 5.002: 2 cycles:u:\n\t1 work (/app)\n\nev-read 20/203 [000] 5.003: 3 cycles:u:\n\t1 work (/app)\n\n";
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("prefix-before.perf");
+    std::fs::write(&path, before).unwrap();
+    let filename = path.to_str().unwrap();
+    for command in ["summary", "top", "report", "tree", "folded"] {
+        let args = [command, "-", "--track", "1,3", "--json"];
+        // report and folded have their own text formats.
+        let (numeric, prefix) = if matches!(command, "report" | "folded") {
+            (
+                run_with(&args[..4], before),
+                run_with(&[command, "-", "--track", "prefix:ev-read "], before),
+            )
+        } else {
+            (
+                run_with(&args, before),
+                run_with(
+                    &[command, "-", "--track", "prefix:ev-read ", "--json"],
+                    before,
+                ),
+            )
+        };
+        assert_eq!((numeric.status, numeric.err.as_str()), (0, ""), "{command}");
+        assert_eq!((prefix.status, prefix.err.as_str()), (0, ""), "{command}");
+        assert_eq!(prefix.out, numeric.out, "{command}");
+    }
+    let explicit = run_with(
+        &[
+            "diff",
+            filename,
+            "-",
+            "--before-track",
+            "1,3",
+            "--track",
+            "2,3",
+            "--json",
+        ],
+        after,
+    );
+    assert_eq!((explicit.status, explicit.err.as_str()), (0, ""));
+    for args in [
+        vec![
+            "diff",
+            filename,
+            "-",
+            "--track",
+            "prefix:ev-read ",
+            "--json",
+        ],
+        vec![
+            "diff",
+            filename,
+            "-",
+            "--before-track",
+            "prefix:ev-read ",
+            "--track",
+            "2,3",
+            "--json",
+        ],
+    ] {
+        let prefix = run_with(&args, after);
+        assert_eq!((prefix.status, prefix.err.as_str()), (0, ""), "{args:?}");
+        assert_eq!(prefix.out, explicit.out, "{args:?}");
+    }
+}
+
+#[test]
+fn track_prefix_refuses_empty_missing_and_incompatible_matches() {
+    for (prefix, status, message) in [
+        ("prefix:", 2, "prefix"),
+        ("prefix:Pool", 1, "no track name starts with"),
+        ("prefix:pool ", 1, "differ in kind, unit or event"),
+    ] {
+        let ran = run_with(&["top", "-", "--track", prefix, "--json"], PERF.as_bytes());
+        assert_eq!(ran.status, status, "{prefix}: {}", ran.err);
+        assert!(ran.out.is_empty(), "{prefix}");
+        assert!(ran.err.contains(message), "{prefix}: {}", ran.err);
+    }
+}
