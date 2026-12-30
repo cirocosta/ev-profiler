@@ -33,9 +33,9 @@ pub fn stacks<'a>(
     limit: RowLimit,
     depth: usize,
 ) -> Stacks<'a> {
+    const BATCH: usize = 1024;
     let order = |path: &evp_model::PathId| (Reverse(costs.path(*path).own), *path);
     let take = limit.rows();
-    const BATCH: usize = 1024;
     // Small answers can retain a bounded prefix between batches. For small
     // trees and larger answers the original partition remains simpler.
     let (mut leaves, count) = if take <= 64 && costs.path_count() >= BATCH {
