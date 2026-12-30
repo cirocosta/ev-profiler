@@ -685,7 +685,7 @@ fn ordered_runs_and_mark_only_clock_have_the_same_windows() {
 
 #[test]
 fn large_track_validation_keeps_order_and_first_error() {
-    let make = |n, special| {
+    let make = |n: u64, special| {
         let mut b = Builder::new("test");
         let f = b.symbol(sym("f")).unwrap();
         let path = b.path(&[f]).unwrap();
@@ -693,7 +693,7 @@ fn large_track_validation_keeps_order_and_first_error() {
             let id = b
                 .track(track(&i.to_string(), Kind::Points, Unit::Samples))
                 .unwrap();
-            b.point(id, i as u64, 1, path).unwrap();
+            b.point(id, i, 1, path).unwrap();
         }
         if special {
             let huge = b.track(track("huge", Kind::Points, Unit::Samples)).unwrap();
@@ -755,6 +755,17 @@ fn large_track_validation_keeps_order_and_first_error() {
                 }
             );
         }
+    }
+    // Both sightings are after the lazy prefix initialization. In
+    // particular the second sighting must consult the bit inserted
+    // by the first, not just those initialized from the prefix.
+    for (first_pos, second_pos) in [(128, 129), (191, 192), (511, 599)] {
+        let mut repeated = chosen.clone();
+        repeated[second_pos] = repeated[first_pos];
+        assert_eq!(
+            Selection::new(&p, &repeated, None).unwrap_err(),
+            SelectError::Repeated { index: first_pos }
+        );
     }
     let mut multiple = chosen;
     multiple[130] = all[601];

@@ -162,7 +162,7 @@ pub struct Coverage {
     pub weight: u64,
 }
 
-#[inline(always)]
+#[inline]
 fn validate_tracks(
     profile: &Profile,
     tracks: &[TrackId],
