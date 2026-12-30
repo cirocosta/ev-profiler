@@ -422,6 +422,7 @@ type Names<'a> = HashMap<(i64, Option<i64>), Cow<'a, str>>;
 
 struct Trace<'a> {
     builder: Builder,
+    last_symbol: Option<(&'a str, &'a str, SymbolId)>,
     /// the events that are kept.
     event_budget: Budget,
     /// threads and CPU profiles share one budget.
@@ -455,6 +456,7 @@ impl<'a> Trace<'a> {
     fn new(limits: Limits, max_events: u32) -> Self {
         Self {
             builder: Builder::with_limits(FORMAT, limits),
+            last_symbol: None,
             event_budget: Budget::new(max_events as usize, "trace events to keep"),
             lane_budget: Budget::new(MAX_LANES, "threads and CPU profiles"),
             name_budget: Budget::new(MAX_NAMES, "named threads and processes"),
@@ -659,14 +661,30 @@ impl<'a> Trace<'a> {
 
     /// the name is the symbol, the category its
     /// module.
-    fn symbol(&mut self, event: &Event<'_>) -> Result<SymbolId, Skip> {
+    fn symbol(&mut self, event: &Event<'a>) -> Result<SymbolId, Skip> {
         let (name, module) = (text_or_empty(&event.name)?, text_or_empty(&event.cat)?);
+        if let Some((previous, category, id)) = self.last_symbol
+            && previous == name
+            && category == module
+        {
+            return Ok(id);
+        }
         let name = if name.trim().is_empty() {
             "(unnamed)".into()
         } else {
             demangle(name)
         };
-        Ok(self.builder.symbol(SymbolRef::new(&name).module(module))?)
+        let id = self.builder.symbol(SymbolRef::new(&name).module(module))?;
+        // Only keep names borrowed from the document, never decoder-owned text.
+        let borrowed = |field: &Field<Cow<'a, str>>| match field {
+            Field::Absent => Some(""),
+            Field::Is(Cow::Borrowed(s)) => Some(*s),
+            _ => None,
+        };
+        if let (Some(name), Some(category)) = (borrowed(&event.name), borrowed(&event.cat)) {
+            self.last_symbol = Some((name, category, id));
+        }
+        Ok(id)
     }
 
     /// an `X` event: a span from `ts` to `ts + dur`, or a mark when
