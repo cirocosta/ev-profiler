@@ -942,6 +942,28 @@ fn limited_diff_is_the_exact_prefix_of_the_full_answer() {
                     .unwrap()
                 };
                 let full = compare(0);
+                let rank = |row: &evp_query::DiffRow<'_>| {
+                    let (before, after) = (cost.of(row.before), cost.of(row.after));
+                    match sort {
+                        DiffSort::Weight => u128::from(before.abs_diff(after)),
+                        DiffSort::Share => {
+                            let b = u128::from(before) * u128::from(ca.total());
+                            let a = u128::from(after) * u128::from(cb.total());
+                            b.abs_diff(a)
+                        }
+                    }
+                };
+                for pair in full.rows.windows(2) {
+                    let (left, right) = (&pair[0], &pair[1]);
+                    let order = rank(right).cmp(&rank(left)).then_with(|| {
+                        (left.name, left.module, left.origin).cmp(&(
+                            right.name,
+                            right.module,
+                            right.origin,
+                        ))
+                    });
+                    assert_eq!(order, std::cmp::Ordering::Less);
+                }
                 let count = full.rows.len();
                 assert!(count > 20);
                 if by.is_none() {
@@ -951,7 +973,17 @@ fn limited_diff_is_the_exact_prefix_of_the_full_answer() {
                     assert!(full.unknown.is_some());
                 }
                 let full = serde_json::to_value(full).unwrap();
-                for limit in [1, 10, 20, count / 2, count - 1, count, count + 1, 0] {
+                for limit in [
+                    1,
+                    10,
+                    20,
+                    count / 2,
+                    count / 2 + 1,
+                    count - 1,
+                    count,
+                    count + 1,
+                    0,
+                ] {
                     let mut expected = full.clone();
                     if limit > 0 {
                         expected["rows"].as_array_mut().unwrap().truncate(limit);
@@ -963,6 +995,42 @@ fn limited_diff_is_the_exact_prefix_of_the_full_answer() {
                     );
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn tiny_diff_prefixes_keep_ties_and_empty_answers() {
+    let before = stacks(&[("c", 1), ("b", 1), ("a", 1)]);
+    let pb = pick(&before, &Pick::default()).unwrap();
+    let cb = Costs::of(&pb.selection);
+    for count in 0..=3 {
+        let mut entries = [("c", 1), ("b", 1), ("a", 1)];
+        for entry in entries.iter_mut().take(count) {
+            entry.1 += 1;
+        }
+        let after = stacks(&entries);
+        let pa = pick(&after, &Pick::default()).unwrap();
+        let ca = Costs::of(&pa.selection);
+        let expected: Vec<_> = entries[..count].iter().rev().map(|entry| entry.0).collect();
+        for limit in [1, 2, 3, 0] {
+            let answer = diff(
+                side(&pb, &cb),
+                side(&pa, &ca),
+                &[],
+                DiffSort::Weight,
+                DiffCost::Own,
+                RowLimit::new(limit),
+            )
+            .unwrap();
+            let take = if limit == 0 { count } else { count.min(limit) };
+            assert_eq!(answer.changed, count);
+            assert_eq!(answer.unchanged, 3 - count);
+            assert_eq!(
+                answer.rows.iter().map(|row| row.name).collect::<Vec<_>>(),
+                expected[..take],
+            );
+            assert!(answer.rows.iter().all(|row| row.status == Status::Changed));
         }
     }
 }
