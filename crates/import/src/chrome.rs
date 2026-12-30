@@ -325,7 +325,7 @@ impl Placement {
                 open_ends: Vec::new(),
             }],
             busy: BTreeSet::new(),
-            idle: BTreeSet::from([0]),
+            idle: BTreeSet::new(),
         }
     }
 
@@ -333,6 +333,13 @@ impl Placement {
     /// innermost span of a row ends first, so the earliest end of all
     /// rows is always the next to close.
     fn close(&mut self, until: u64) {
+        if self.rows.len() == 1 {
+            let ends = &mut self.rows[0].open_ends;
+            while ends.last().is_some_and(|&end| end <= until) {
+                ends.pop();
+            }
+            return;
+        }
         while let Some(&(end, at)) = self.busy.first()
             && end <= until
         {
@@ -349,6 +356,18 @@ impl Placement {
     /// the row for a span, once [`Placement::close`] ran for its
     /// start. `None` when every row holds a span that it would cross.
     fn find(&mut self, span: &Span) -> Option<usize> {
+        // a thread that has not crossed yet only needs its stack.
+        // seed the row index on the first crossing.
+        if self.rows.len() == 1 {
+            let Some(&end) = self.rows[0].open_ends.last() else {
+                return Some(0);
+            };
+            if end >= span.end {
+                return Some(0);
+            }
+            self.busy.insert((end, 0));
+            return None;
+        }
         // the innermost span that ends earliest among those that end
         // late enough, and the lowest row among equals.
         if let Some(&(end, at)) = self.busy.range((span.end, 0)..).next() {
@@ -361,7 +380,9 @@ impl Placement {
     /// open a span on a row, inside the span that is open there.
     fn open(&mut self, at: usize, span: &Span) {
         self.rows[at].open_ends.push(span.end);
-        self.busy.insert((span.end, at));
+        if self.rows.len() > 1 {
+            self.busy.insert((span.end, at));
+        }
     }
 }
 
