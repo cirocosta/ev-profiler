@@ -33,15 +33,41 @@ pub fn stacks<'a>(
     limit: RowLimit,
     depth: usize,
 ) -> Stacks<'a> {
-    let mut leaves: Vec<_> = costs.leaves().collect();
     let order = |path: &evp_model::PathId| (Reverse(costs.path(*path).own), *path);
-    let count = leaves.len();
-    if limit.rows() < count {
-        // only the rows that are shown need to be in order.
-        leaves.select_nth_unstable_by_key(limit.rows(), order);
-        leaves.truncate(limit.rows());
-    }
-    leaves.sort_unstable_by_key(order);
+    let take = limit.rows();
+    // A small prefix does not need storage for every leaf. Keep the worst
+    // retained rank at the heap root; the path ID makes equal weights total.
+    let (leaves, count) = if take <= 64 && costs.path_count() >= take * 8 {
+        let mut heap = std::collections::BinaryHeap::with_capacity(take);
+        let mut count = 0;
+        for path in costs.leaves() {
+            count += 1;
+            let key = order(&path);
+            if heap.len() < take {
+                heap.push(key);
+            } else if let Some(mut worst) = heap.peek_mut()
+                && key < *worst
+            {
+                *worst = key;
+            }
+        }
+        (
+            heap.into_sorted_vec()
+                .into_iter()
+                .map(|(_, path)| path)
+                .collect(),
+            count,
+        )
+    } else {
+        let mut leaves: Vec<_> = costs.leaves().collect();
+        let count = leaves.len();
+        if take < count {
+            leaves.select_nth_unstable_by_key(take, order);
+            leaves.truncate(take);
+        }
+        leaves.sort_unstable_by_key(order);
+        (leaves, count)
+    };
     Stacks {
         count,
         rows: leaves
