@@ -171,6 +171,7 @@ impl Callers {
             let mut expandable = profile.parent(head.at) != PathId::ROOT;
             for site in rest {
                 let choice = key(site);
+                // The first key field is the selected cost, not a tie-breaker.
                 weight += choice.0;
                 if choice >= best {
                     best = choice;
