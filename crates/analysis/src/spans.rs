@@ -29,13 +29,18 @@ impl Occurrence {
 /// the occurrences of the spans named `name` on
 /// `tracks`, in order of start.
 pub fn occurrences(profile: &Profile, tracks: &[TrackId], name: &str) -> Vec<Occurrence> {
+    if tracks.is_empty() {
+        return Vec::new();
+    }
     let named: Vec<bool> = profile
         .symbols()
         .iter()
         .map(|symbol| *symbol.name == *name)
         .collect();
     let mut found = Vec::new();
+    let mut needs_sort = false;
     for &id in tracks {
+        let before = found.len();
         // spans are in order of start, the outer first, so a
         // span inside a named one starts before that one ends.
         let mut inside_until = 0;
@@ -45,18 +50,27 @@ pub fn occurrences(profile: &Profile, tracks: &[TrackId], name: &str) -> Vec<Occ
             }
             inside_until = span.end;
             found.push(Occurrence {
-                number: 0,
+                number: found.len() + 1,
                 track: id,
                 range: span.range(),
                 label: span.label,
             });
         }
+        // Each track is already ordered; only its join with earlier tracks can invert.
+        if before > 0
+            && before < found.len()
+            && found[before - 1].range.start > found[before].range.start
+        {
+            needs_sort = true;
+        }
     }
     // tracks were walked in the order given, and the sort
     // keeps that order among equal starts.
-    found.sort_by_key(|occurrence| occurrence.range.start);
-    for (i, occurrence) in found.iter_mut().enumerate() {
-        occurrence.number = i + 1;
+    if needs_sort {
+        found.sort_by_key(|occurrence| occurrence.range.start);
+        for (i, occurrence) in found.iter_mut().enumerate() {
+            occurrence.number = i + 1;
+        }
     }
     found
 }
