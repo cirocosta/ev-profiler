@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<trace-query-result>
+<node xpath='//trace-toc[1]/run[1]/data[1]/table[39]'><schema name="hitches"><col><mnemonic>start</mnemonic><name>Start</name><engineering-type>start-time</engineering-type></col>
+<col><mnemonic>duration</mnemonic><name>Duration</name><engineering-type>duration</engineering-type></col>
+<col><mnemonic>process</mnemonic><name>Process</name><engineering-type>process</engineering-type></col>
+<col><mnemonic>is-system</mnemonic><name>Is System</name><engineering-type>boolean</engineering-type></col>
+<col><mnemonic>swap-id</mnemonic><name>Swap ID</name><engineering-type>uint32</engineering-type></col>
+<col><mnemonic>label</mnemonic><name>Swap ID</name><engineering-type>string</engineering-type></col>
+<col><mnemonic>display</mnemonic><name>Display</name><engineering-type>display-name</engineering-type></col>
+<col><mnemonic>narrative-description</mnemonic><name>Potential Issue</name><engineering-type>string</engineering-type></col>
+</schema>
+<row><start-time id="1" fmt="00:03.766.970">3766970958</start-time><duration id="2" fmt="8.33 ms">8333250</duration><process id="3" fmt="Example (42)"><pid id="4" fmt="42">42</pid><device-session id="5" fmt="TODO">TODO</device-session></process><boolean id="6" fmt="No">0</boolean><uint32 id="7" fmt="3458058">3458058</uint32><string id="8" fmt="0x34c40a">0x34c40a</string><display-name id="9" fmt="Display 1">Display 1</display-name><string id="10" fmt="Potentially expensive app update(s)">Potentially expensive app update(s)</string></row>
+<row><start-time id="11" fmt="00:03.866.970">3866970333</start-time><duration id="12" fmt="8.33 ms">8333291</duration><process ref="3"/><boolean ref="6"/><uint32 id="13" fmt="3458070">3458070</uint32><string id="14" fmt="0x34c416">0x34c416</string><display-name ref="9"/><sentinel/></row>
+</node></trace-query-result>

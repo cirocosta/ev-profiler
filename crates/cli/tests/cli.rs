@@ -3085,3 +3085,71 @@ fn callers_total_wide_omitted_time_and_bytes_keep_exact_base_units() {
         );
     }
 }
+
+#[test]
+fn hitch_update_span_selects_same_clock_cpu_samples_not_hitch_time() {
+    const HITCHES: &str = include_str!("../../import/tests/fixtures/instruments/hitches.xml");
+    const UPDATES: &str =
+        include_str!("../../import/tests/fixtures/instruments/hitches-updates.xml");
+    let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let combined = directory.join("hitched-updates.xml");
+    std::fs::write(&combined, format!("{HITCHES}{UPDATES}")).unwrap();
+    let oracle = directory.join("hitched-oracle.json");
+    let name = r#"hitched-update pid 42 device "TODO" display "Display 1""#;
+    std::fs::write(
+        &oracle,
+        serde_json::json!({
+            "traceEvents":[{"name":name,"ph":"X","pid":42,"tid":999,
+                "ts":3_728_715.750, "dur":19_919.833}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let samples = b"app 42/1 [000] 3.728715749: 1 cycles:u:\n\t1 before (/app)\n\napp 42/1 [000] 3.728715750: 1 cycles:u:\n\t2 work (/app)\n\napp 42/1 [000] 3.740000000: 1 cycles:u:\n\t3 draw (/app)\n\napp 42/1 [000] 3.748635582: 1 cycles:u:\n\t2 work (/app)\n\napp 42/1 [000] 3.748635583: 1 cycles:u:\n\t1 after (/app)\n\napp 42/1 [000] 3.766970958: 1 cycles:u:\n\t4 hitch (/app)\n\nother 43/2 [001] 3.740000000: 1 cycles:u:\n\t5 unrelated (/app)\n\n";
+    let query = |command: &str, spans: &std::path::Path| {
+        let output = run_with(
+            &[
+                command,
+                "-",
+                "--track",
+                "1",
+                "--spans",
+                spans.to_str().unwrap(),
+                "--anchor",
+                "0=0",
+                "--during",
+                name,
+                "--json",
+            ],
+            samples,
+        );
+        assert_eq!((output.status, output.err.as_str()), (0, ""), "{command}");
+        serde_json::from_str::<serde_json::Value>(&output.out).unwrap()
+    };
+    for (command, key) in [
+        ("top", "functions"),
+        ("tree", "tree"),
+        ("callers", "callers"),
+    ] {
+        let actual = query(command, &combined);
+        let expected = query(command, &oracle);
+        assert_eq!(actual[key], expected[key], "{command}");
+        assert_eq!(actual["selection"]["samples"], 3);
+        assert_eq!(actual["selection"]["weight"], 3);
+    }
+    let spans = run(&["spans", combined.to_str().unwrap(), "--json"]);
+    assert_eq!((spans.status, spans.err.as_str()), (0, ""));
+    let spans: serde_json::Value = serde_json::from_str(&spans.out).unwrap();
+    assert_eq!(spans["recording"]["origin_ns"], "3728715750");
+    assert_eq!(spans["spans"]["names"][0]["time_ns"], 19_919_833);
+    assert_eq!(spans["spans"]["names"][0]["occurrences"], 1);
+    assert!(
+        spans["recording"]["notes"][0]
+            .as_str()
+            .unwrap()
+            .contains("1 unmatched")
+    );
+    let info = run(&["summary", combined.to_str().unwrap()]);
+    assert_eq!(info.status, 0);
+    assert!(info.out.contains("1 unmatched"));
+}

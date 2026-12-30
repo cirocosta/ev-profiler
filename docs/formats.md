@@ -151,7 +151,7 @@ Reads the XML export(s) of Xcode. `time-profile` provides point tracks per threa
 
 `os-signpost` creates timed span tracks on the same clock. Begin/End with matching process, identifier and name form a span; Begin message is its label. End closes most recent matching Begin, preferring same thread. `Event` becomes a mark (`NAME` or `NAME: MESSAGE`). Crossing spans split into additional `signposts N · <thread>` tracks up to eight. Unmatched pairs, zero-duration intervals and intervals crossing beyond eight levels are omitted with notes. Signpost-aware default track is the sampled track with most samples.
 
-Other tables, cores, thread states and sampled lines are ignored. Reject DTD, unexpected root (not `trace-query-result`), multiple time-profile tables, schema-less table rows or absence of useful time-profile/signpost content. Concatenated exports of one run are accepted.
+Other tables, cores, thread states and sampled lines are ignored in ordinary CPU/signpost exports. Reject DTD, unexpected root (not `trace-query-result`), multiple time-profile tables, schema-less table rows or absence of useful time-profile/signpost content. Concatenated exports of one run are accepted.
 
 ```
 $ ev-profiler summary frames.xml.gz
@@ -159,6 +159,13 @@ $ ev-profiler summary frames.xml.gz
   >  1  points     time      394  394.00 ms  Main Thread (0x2dd581) (frames, pid: 18170)
      2  intervals  time      593  390.34 ms  signposts · Main Thread (0x2dd581) (frames, pid: 18170)
 ```
+
+### Offline hitch/update exports
+
+Two concatenated XML exports, one `hitches` and one `hitches-updates`, form a span-only Instruments recording. Use only exports from the same original capture and run. The importer checks the run number, schema column names/types, typed file-local references, and exact device-session/PID/display/swap identity. It selects unique containment-level-zero outer updates, excludes system hitches, and reports unmatched or ambiguous joins. Distinct simultaneously active updates are placed on separate interval lanes as needed. The span name is qualified by PID, device session and display; the label carries swap, surface, hitch count and summed hitch duration. No CPU thread identity is inferred. See [the query example](cli.md#app-update-intervals-associated-with-instruments-hitches).
+
+This pair accepts at most 1,000,000 rows, 4,000,000 IDs and 64 MiB of cell text per export, subject to the common input/model limits. Missing tables, incompatible schema, malformed IDs/references or different runs fail. A valid but unmatched pair reports that no app update was matched rather than yielding an empty model. Default Time Profiler and signpost export and import behavior is unchanged.
+
 ### Instruments bundles
 
 Only `.trace` directories on macOS with Xcode are read directly. The tool locates `xctrace` using `xcrun --find xctrace`, with an `/Applications/Xcode.app` fallback when no `DEVELOPER_DIR` is set; export time-profile and os-signpost tables in parallel. Multiple runs require a one-based `--run N`; too-large/slow exports across runs may fit when selecting one. The same flag is invalid for non-bundles.

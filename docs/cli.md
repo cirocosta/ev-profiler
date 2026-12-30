@@ -47,7 +47,7 @@ installed Blank template, `--template Blank --instrument 'Time Profiler'`
 selects only that intended profiler. The explicit template/instrument
 configuration must produce a readable Time Profiler table with CPU samples;
 optional signposts alone cannot stand in for a CPU profile. A template with other instruments may save a raw trace
-but fail the CPU export; the raw capture is retained. This does not decode
+but fail the CPU export; the raw capture is retained. The recorder does not export
 GPU or other instrument tables, or guarantee that a custom template limits
 all of its instruments to the target process. Choose the template deliberately.
 Linux does not accept `--template` or `--instrument`.
@@ -89,6 +89,23 @@ The default track comes from the format when possible; otherwise most samples, t
 ### Cross-recording spans
 
 `--spans FILE --anchor THERE=HERE` requires both options and `--during`. Use it for a sample recording and a separate span log of **the same run**. `THERE` is an instant on the span file's original clock; `HERE` is that same instant on the sample file's original clock. These are not normalized-clock offsets, and use the same time-unit syntax. For shared clocks use `--anchor 0=0`. The span format is always detected; these options are not accepted by two-file comparisons/reports. Nothing validates whether the anchor is physically correct. Inspect coverage: in the shipped frame example, `--during paint --longer 4ms --spans frames.spans.json --anchor 94977036182750ns=702864000ns` yields 99.98% coverage; moving HERE 2 ms later yields 77.77%.
+
+
+### App update intervals associated with Instruments hitches
+
+If you already have separate `hitches.xml` and `hitches-updates.xml` exports from the **same Instruments capture and run**, concatenate the two files. This is an offline span recording, not a new CPU recording or a change to the recorder:
+
+```sh
+cat hitches.xml hitches-updates.xml > hitched.xml
+ev-profiler summary hitched.xml
+ev-profiler spans hitched.xml
+ev-profiler top cpu.xml --track 1 --spans hitched.xml --anchor 0=0 \
+  --during 'hitched-update pid 42 device "TODO" display "Display 1"'
+```
+
+Use the actual qualified name listed by `spans` and the CPU track for the intended process/thread (the example track number is not a default recommendation). The hitch export identifies a process, but does not identify its main thread. The original CPU recording must be from the same capture and use the same original clock for `0=0`. A matching run number alone cannot establish this. `summary` and `spans --json` report matched, unmatched, ambiguous and system hitch counts.
+
+The span is the associated **outer application update**, which can precede the hitch itself; duration of that update, reported hitch duration, and statistical CPU sample weight are different quantities. Multiple hitches or duplicate nested rows do not count an outer update twice; competing distinct outer updates for the same run/device/PID/display/swap are not guessed. Overlapping update intervals select a union of CPU samples. This is attribution to observed update intervals, not proof of what caused a hitch. A valid pair with no matched app updates reports that explicitly instead of fabricating a span.
 
 ## Read the output
 
