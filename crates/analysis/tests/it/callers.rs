@@ -380,3 +380,46 @@ fn total_callers_use_outermost_path_costs_and_expand_without_double_counting() {
         }
     }
 }
+
+#[test]
+fn caller_group_representative_uses_cost_mode_and_not_expandability() {
+    let mut builder = Builder::new("representative");
+    let track = builder
+        .track(TrackSpec::new("track", Kind::Aggregate, Unit::Count))
+        .unwrap();
+    let work = builder.symbol(sym("work")).unwrap();
+    let entry = builder.symbol(sym("entry")).unwrap();
+    let child = builder.symbol(sym("child")).unwrap();
+    let terminal = builder.path(&[work]).unwrap();
+    let nested = builder.path(&[entry, work]).unwrap();
+    let below = builder.push(terminal, child).unwrap();
+    builder.add(track, 5, terminal).unwrap();
+    builder.add(track, 10, nested).unwrap();
+    builder.add(track, 20, below).unwrap();
+    let profile = builder.finish().unwrap();
+    let costs = costs(&profile, None);
+    let starts = |s: &evp_model::Symbol| s.name.as_ref() == "work";
+    for ((mut tree, roots), (representative, weight)) in [
+        (Callers::matching(&profile, &costs, starts), (nested, 15)),
+        (
+            Callers::matching_total(&profile, &costs, starts),
+            (terminal, 35),
+        ),
+    ] {
+        assert_eq!(roots.len(), 1);
+        let root = &roots[0];
+        assert_eq!(
+            (root.leaf, root.path, root.weight),
+            (representative, representative, weight)
+        );
+        assert!(root.expandable);
+        let next = tree.expand(&profile, &costs, root);
+        assert_eq!(next.len(), 1);
+        assert_eq!(
+            (next[0].symbol, next[0].leaf, next[0].weight),
+            (entry, nested, 10)
+        );
+        assert!(!next[0].expandable);
+        assert_eq!(tree.expand(&profile, &costs, root), next);
+    }
+}
