@@ -55,11 +55,21 @@ pub(crate) fn rest(
     head: Vec<u8>,
     mut input: impl Read,
     limit: u64,
+    size: Option<u64>,
 ) -> Result<Vec<u8>, ImportError> {
     if is_gzip(&head)? {
         return inflate(Cursor::new(head).chain(input), limit);
     }
     let mut bytes = head;
+    // a regular file's size is a reserve hint, not an end-of-file or
+    // limit guarantee. leave room for the read that observes EOF.
+    if bytes.len() == BLOCK
+        && let Some(size) = size.filter(|&size| size <= limit)
+        && let Ok(capacity) = usize::try_from(size.saturating_add(1))
+    {
+        // an inaccurate hint or failed reservation must not change the read.
+        let _ = bytes.try_reserve_exact(capacity.saturating_sub(bytes.len()));
+    }
     let room = limit.saturating_add(1).saturating_sub(bytes.len() as u64);
     input.by_ref().take(room).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
@@ -204,13 +214,30 @@ mod tests {
 
     fn read(mut input: impl Read, limit: u64) -> Result<Vec<u8>, ImportError> {
         let head = start(&mut input, None, BLOCK)?;
-        rest(head, input, limit)
+        rest(head, input, limit, None)
     }
 
     fn gzip(content: &[u8]) -> Vec<u8> {
         let mut writer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         writer.write_all(content).unwrap();
         writer.finish().unwrap()
+    }
+
+    #[test]
+    fn regular_file_size_is_only_a_hint_and_does_not_change_the_limit() {
+        let initial = vec![b'a'; BLOCK];
+        let suffix = b"bcdef";
+        let actual = BLOCK as u64 + suffix.len() as u64;
+        for size in [None, Some(actual - 2), Some(actual), Some(actual + 2)] {
+            let result = rest(initial.clone(), &suffix[..], actual + 2, size).unwrap();
+            assert_eq!(result.len() as u64, actual);
+            assert_eq!(&result[..BLOCK], &initial);
+            assert_eq!(&result[BLOCK..], suffix);
+        }
+        assert!(matches!(
+            rest(initial, &suffix[..], actual - 1, Some(actual - 2)),
+            Err(ImportError::TooLarge { .. })
+        ));
     }
 
     #[test]

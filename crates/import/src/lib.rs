@@ -160,7 +160,7 @@ fn stream(
     if perf {
         return perf_blocks(head, input, BLOCK, options);
     }
-    let bytes = source::rest(head, input, options.max_bytes)?;
+    let bytes = source::rest(head, input, options.max_bytes, size)?;
     payload(name, &bytes, options)
 }
 
