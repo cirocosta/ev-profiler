@@ -2663,8 +2663,28 @@ fn ev_ui_writer_immediate_without_refresh_retains_work_and_feedback() {
 
 #[test]
 fn literal_track_prefix_is_equivalent_to_explicit_numbers_on_each_side() {
-    let before = b"ev-read 10/101 [000] 5.001: 1 cycles:u:\n\t1 work (/app)\n\nmain 10/102 [000] 5.002: 1 cycles:u:\n\t2 start (/app)\n\nev-read 10/103 [000] 5.003: 1 cycles:u:\n\t1 work (/app)\n\n";
-    let after = b"main 20/201 [000] 5.001: 1 cycles:u:\n\t2 start (/app)\n\nev-read 20/202 [000] 5.002: 2 cycles:u:\n\t1 work (/app)\n\nev-read 20/203 [000] 5.003: 3 cycles:u:\n\t1 work (/app)\n\n";
+    let before = b"\
+ev-read 10/101 [000] 5.001: 1 cycles:u:
+\t1 work (/app)
+
+main 10/102 [000] 5.002: 1 cycles:u:
+\t2 start (/app)
+
+ev-read 10/103 [000] 5.003: 1 cycles:u:
+\t1 work (/app)
+
+";
+    let after = b"\
+main 20/201 [000] 5.001: 1 cycles:u:
+\t2 start (/app)
+
+ev-read 20/202 [000] 5.002: 2 cycles:u:
+\t1 work (/app)
+
+ev-read 20/203 [000] 5.003: 3 cycles:u:
+\t1 work (/app)
+
+";
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("prefix-before.perf");
     std::fs::write(&path, before).unwrap();
     let filename = path.to_str().unwrap();
@@ -2722,23 +2742,107 @@ fn literal_track_prefix_is_equivalent_to_explicit_numbers_on_each_side() {
             "2,3",
             "--json",
         ],
+        vec![
+            "diff",
+            filename,
+            "-",
+            "--before-track",
+            "1,3",
+            "--track",
+            "prefix:ev-read ",
+            "--json",
+        ],
     ] {
         let prefix = run_with(&args, after);
         assert_eq!((prefix.status, prefix.err.as_str()), (0, ""), "{args:?}");
         assert_eq!(prefix.out, explicit.out, "{args:?}");
     }
+    assert_track_prefix_diff_errors(filename, after);
+}
+
+fn assert_track_prefix_diff_errors(filename: &str, after: &[u8]) {
+    // Only AFTER has this exact process/thread-name prefix.
+    for (selector, side) in [
+        ("prefix:ev-read 20/", filename),
+        ("prefix:ev-read 10/", "stdin"),
+    ] {
+        let ran = run_with(
+            &["diff", filename, "-", "--track", selector, "--json"],
+            after,
+        );
+        assert_eq!(ran.status, 1, "{}", ran.err);
+        assert_eq!(ran.out, "");
+        assert!(
+            ran.err
+                .starts_with(&format!("ev-profiler: {side}: no track name starts with")),
+            "{}",
+            ran.err
+        );
+    }
+    let empty = run_with(&["diff", filename, "-", "--before-track", "prefix:"], after);
+    assert_eq!(empty.status, 2);
+    assert!(
+        empty
+            .err
+            .contains("--before-track needs a nonempty track-name prefix")
+    );
 }
 
 #[test]
 fn track_prefix_refuses_empty_missing_and_incompatible_matches() {
     for (prefix, status, message) in [
-        ("prefix:", 2, "prefix"),
+        ("prefix:", 2, "--track needs a nonempty track-name prefix"),
         ("prefix:Pool", 1, "no track name starts with"),
-        ("prefix:pool ", 1, "differ in kind, unit or event"),
+        (
+            "prefix:pool ",
+            1,
+            "tracks 2 and 3 differ in kind, unit or event",
+        ),
     ] {
         let ran = run_with(&["top", "-", "--track", prefix, "--json"], PERF.as_bytes());
         assert_eq!(ran.status, status, "{prefix}: {}", ran.err);
         assert!(ran.out.is_empty(), "{prefix}");
         assert!(ran.err.contains(message), "{prefix}: {}", ran.err);
     }
+}
+
+#[test]
+fn large_named_worker_pool_has_exact_ids_and_compact_text() {
+    let mut perf = String::new();
+    let mut expected = Vec::new();
+    // Same track scale as issue #99, entirely synthetic.
+    for i in 1usize..=1_326 {
+        let worker = i % 21 != 0;
+        let name = if worker { "worker" } else { "main" };
+        if worker {
+            expected.push(i);
+        }
+        let tid = 1_000 + i;
+        writeln!(
+            perf,
+            "{name} 10/{tid} [000] 5.{i:09}: 1 cycles:u:\n\t1 work (/app)\n"
+        )
+        .unwrap();
+    }
+    assert_eq!(expected.len(), 1_263);
+    let ids = expected
+        .iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let numeric = run_with(&["top", "-", "--track", &ids, "--json"], perf.as_bytes());
+    let prefix = run_with(
+        &["top", "-", "--track=prefix:worker ", "--json"],
+        perf.as_bytes(),
+    );
+    assert_eq!((numeric.status, numeric.err.as_str()), (0, ""));
+    assert_eq!((prefix.status, prefix.err.as_str()), (0, ""));
+    assert_eq!(prefix.out, numeric.out);
+    let json: serde_json::Value = serde_json::from_str(&prefix.out).unwrap();
+    assert_eq!(json["selection"]["tracks"], serde_json::json!(expected));
+    assert_eq!(json["selection"]["samples"], 1_263);
+    let text = run_with(&["top", "-", "--track", "prefix:worker "], perf.as_bytes());
+    assert_eq!((text.status, text.err.as_str()), (0, ""));
+    assert!(text.out.contains("Selection: 1263 tracks"), "{}", text.out);
+    assert!(text.out.lines().count() < 40, "{}", text.out);
 }
