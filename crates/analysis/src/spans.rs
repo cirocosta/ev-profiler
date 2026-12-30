@@ -6,6 +6,7 @@ use evp_model::{LabelId, Profile, TrackId};
 use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 use std::ops::Range;
 
 /// one time the span was open.
@@ -82,24 +83,33 @@ pub fn names(profile: &Profile) -> Vec<NameSummary<'_>> {
     let mut names: Vec<NameSummary<'_>> = Vec::new();
     // symbols of one name are one name.
     let mut by_name: HashMap<&str, usize> = HashMap::new();
-    let mut of_symbol: Vec<Option<usize>> = vec![None; profile.symbols().len()];
+    let mut of_symbol = None;
     for id in profile.track_ids() {
-        for span in profile.track(id).spans() {
-            let at = *of_symbol[span.symbol.index()].get_or_insert_with(|| {
-                let name = &*profile.symbol(span.symbol).name;
-                *by_name.entry(name).or_insert_with(|| {
-                    names.push(NameSummary {
-                        name,
-                        tracks: Vec::new(),
-                        occurrences: 0,
-                        ticks: 0,
-                        shortest: u64::MAX,
-                        longest: 0,
-                        inside_until: 0,
+        let spans = profile.track(id).spans();
+        if spans.is_empty() {
+            continue;
+        }
+        let of_symbol = of_symbol.get_or_insert_with(|| vec![None; profile.symbols().len()]);
+        for span in spans {
+            let at = of_symbol[span.symbol.index()]
+                .get_or_insert_with(|| {
+                    let name = &*profile.symbol(span.symbol).name;
+                    let at = *by_name.entry(name).or_insert_with(|| {
+                        names.push(NameSummary {
+                            name,
+                            tracks: Vec::new(),
+                            occurrences: 0,
+                            ticks: 0,
+                            shortest: u64::MAX,
+                            longest: 0,
+                            inside_until: 0,
+                        });
+                        names.len() - 1
                     });
-                    names.len() - 1
+                    NonZeroUsize::new(at + 1).expect("one-based name index")
                 })
-            });
+                .get()
+                - 1;
             let summary = &mut names[at];
             if summary.tracks.last() != Some(&id) {
                 summary.tracks.push(id);
