@@ -162,6 +162,37 @@ pub struct Coverage {
     pub weight: u64,
 }
 
+#[inline(always)]
+fn validate_tracks(
+    profile: &Profile,
+    tracks: &[TrackId],
+    first: TrackId,
+    mut repeated: impl FnMut(usize, TrackId) -> bool,
+) -> Result<(), SelectError> {
+    let count = profile.tracks().len();
+    let mut total = 0u64;
+    for (i, &id) in tracks.iter().enumerate() {
+        let index = id.index();
+        if index >= count {
+            return Err(SelectError::UnknownTrack { index, count });
+        }
+        if repeated(i, id) {
+            return Err(SelectError::Repeated { index });
+        }
+        let track = profile.track(id);
+        if !track.compatible(profile.track(first)) {
+            return Err(SelectError::Incompatible {
+                first: first.index(),
+                other: index,
+            });
+        }
+        total = total
+            .checked_add(track.total())
+            .ok_or(SelectError::Overflow)?;
+    }
+    Ok(())
+}
+
 impl<'p> Selection<'p> {
     /// Select tracks that agree in kind, unit and event. A range is
     /// clipped to the end of the clock and must not be empty then; on
@@ -177,25 +208,34 @@ impl<'p> Selection<'p> {
         let Some(&first) = tracks.first() else {
             return Err(SelectError::NoTracks);
         };
-        let mut total = 0u64;
-        for (i, &id) in tracks.iter().enumerate() {
-            let index = id.index();
-            if index >= count {
-                return Err(SelectError::UnknownTrack { index, count });
-            }
-            if tracks[..i].contains(&id) {
-                return Err(SelectError::Repeated { index });
-            }
-            let track = profile.track(id);
-            if !track.compatible(profile.track(first)) {
-                return Err(SelectError::Incompatible {
-                    first: first.index(),
-                    other: index,
+        // Keep ordinary and sparse queries on the allocation-free prefix
+        // check. For a large dense selection, one word per 64 profile
+        // tracks bounds duplicate detection by the input size.
+        if tracks.len() >= 256 && count <= tracks.len().saturating_mul(64) {
+            let mut seen = None;
+            validate_tracks(profile, tracks, first, |i, id| {
+                // Don't allocate before validating a small prefix: errors
+                // in those entries keep their existing order and cost.
+                if i < 128 {
+                    return tracks[..i].contains(&id);
+                }
+                let bits = seen.get_or_insert_with(|| {
+                    let mut bits = vec![0u64; count.div_ceil(64)];
+                    for &id in &tracks[..i] {
+                        let index = id.index();
+                        bits[index / 64] |= 1 << (index % 64);
+                    }
+                    bits
                 });
-            }
-            total = total
-                .checked_add(track.total())
-                .ok_or(SelectError::Overflow)?;
+                let index = id.index();
+                let word = &mut bits[index / 64];
+                let flag = 1 << (index % 64);
+                let repeated = *word & flag != 0;
+                *word |= flag;
+                repeated
+            })?;
+        } else {
+            validate_tracks(profile, tracks, first, |i, id| tracks[..i].contains(&id))?;
         }
         let head = profile.track(first);
         let full = if head.kind() == Kind::Aggregate && tracks.len() > 1 {

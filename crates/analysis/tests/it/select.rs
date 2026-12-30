@@ -682,3 +682,89 @@ fn ordered_runs_and_mark_only_clock_have_the_same_windows() {
     assert_eq!(selected.coverage().samples, 0);
     assert_eq!(selected.coverage().outside, 0);
 }
+
+#[test]
+fn large_track_validation_keeps_order_and_first_error() {
+    let make = |n, special| {
+        let mut b = Builder::new("test");
+        let f = b.symbol(sym("f")).unwrap();
+        let path = b.path(&[f]).unwrap();
+        for i in 0..n {
+            let id = b
+                .track(track(&i.to_string(), Kind::Points, Unit::Samples))
+                .unwrap();
+            b.point(id, i as u64, 1, path).unwrap();
+        }
+        if special {
+            let huge = b.track(track("huge", Kind::Points, Unit::Samples)).unwrap();
+            b.point(huge, 0, u64::MAX, path).unwrap();
+            let other = b
+                .track(track("other", Kind::Aggregate, Unit::Count))
+                .unwrap();
+            b.add(other, 1, path).unwrap();
+        }
+        b.finish().unwrap()
+    };
+    let p = make(600, true);
+    let all = ids(&p);
+    let stranger = make(604, false).track_ids().last().unwrap();
+    for n in [127, 128, 255, 256, 257, 600] {
+        let chosen: Vec<_> = all[..n].iter().rev().copied().collect();
+        let got = Selection::new(&p, &chosen, None).unwrap();
+        assert_eq!(got.track_ids(), chosen);
+        assert_eq!(Costs::of(&got).total(), n as u64);
+        for duplicate_at in [1, n - 1] {
+            let mut repeated = chosen.clone();
+            repeated[duplicate_at] = repeated[0];
+            assert_eq!(
+                Selection::new(&p, &repeated, None).unwrap_err(),
+                SelectError::Repeated {
+                    index: chosen[0].index()
+                }
+            );
+        }
+    }
+    let chosen = all[..600].to_vec();
+    for pos in [0, 1, 127, 128, 129, 255, 599] {
+        let mut bad = chosen.clone();
+        bad[pos] = stranger;
+        assert_eq!(
+            Selection::new(&p, &bad, None).unwrap_err(),
+            SelectError::UnknownTrack {
+                index: 603,
+                count: 602
+            }
+        );
+        if pos != 0 {
+            bad[pos] = all[0];
+            assert_eq!(
+                Selection::new(&p, &bad, None).unwrap_err(),
+                SelectError::Repeated { index: 0 }
+            );
+            bad[pos] = all[600];
+            assert_eq!(
+                Selection::new(&p, &bad, None).unwrap_err(),
+                SelectError::Overflow
+            );
+            bad[pos] = all[601];
+            assert_eq!(
+                Selection::new(&p, &bad, None).unwrap_err(),
+                SelectError::Incompatible {
+                    first: 0,
+                    other: 601
+                }
+            );
+        }
+    }
+    let mut multiple = chosen;
+    multiple[130] = all[601];
+    multiple[150] = stranger;
+    multiple[160] = all[0];
+    assert_eq!(
+        Selection::new(&p, &multiple, None).unwrap_err(),
+        SelectError::Incompatible {
+            first: 0,
+            other: 601
+        }
+    );
+}
