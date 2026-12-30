@@ -34,16 +34,19 @@ pub fn stacks<'a>(
     depth: usize,
 ) -> Stacks<'a> {
     const BATCH: usize = 1024;
+    const MAX_TAKE: usize = 64;
+    const _: () = assert!(MAX_TAKE < BATCH);
     let order = |path: &evp_model::PathId| (Reverse(costs.path(*path).own), *path);
     let take = limit.rows();
     // Small answers can retain a bounded prefix between batches. For small
     // trees and larger answers the original partition remains simpler.
-    let (mut leaves, count) = if take <= 64 && costs.path_count() >= BATCH {
+    let (mut leaves, count) = if take <= MAX_TAKE && costs.path_count() >= BATCH {
+        // A large tree can still have very few leaves; start with only the prefix.
         let mut ranks = Vec::with_capacity(take.next_power_of_two());
         let mut cutoff = None;
         let mut count = 0;
         let mut last_batch = 0;
-        let mut remaining = costs.leaves();
+        let mut remaining = costs.leaves().fuse();
         for path in remaining.by_ref() {
             count += 1;
             let rank = order(&path);
