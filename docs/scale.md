@@ -61,7 +61,7 @@ Measured Dec 30, 2026, on the same Apple Silicon Mac with Rust 1.99.1 and locked
 | Scenes adopted during drag | 72 [72–72] | 72 [70–72] |
 | Worker plus three scene buffers, RSS growth (MiB) | 277 [277–277] | 277 [277–294] |
 
-The largest broad change was perf-script decode, approximately 28% faster. Large-model finish also improved. Selection, panning and drag CPU timings were broadly stable. Full drawing-list construction was slightly slower (about 3% median, including one 0.927 ms run), and one scene-memory measurement was higher; these are follow-up signals, not evidence of unchanged performance on every path. No native window, GPU execution or physical display-presentation timing is measured here. The older Linux observation remains useful, but was not repeated in this comparison.
+The largest broad change was perf-script decode, approximately 28% faster. Large-model finish also improved. Selection, panning and drag CPU timings were broadly stable. Full drawing-list construction was slightly slower (about 3% median, including one 0.927 ms run), and one scene-memory measurement was higher; these are follow-up signals, not evidence of unchanged performance on every path. An isolated repeat of the same drawing-list function, after building the same large profile and whole flame layout but without the other scale phases, yielded full-view medians 0.710 → 0.714 ms and panning 0.354 → 0.355 ms (28 groups of 20 CPU frames per revision; identical 11,716 / 8,319 bar counts). The larger drawing-list shift did not reproduce in isolation. No native window, GPU execution or physical display-presentation timing is measured here. The older Linux observation remains useful, but was not repeated in this comparison.
 
 ## What the gates enforce
 
