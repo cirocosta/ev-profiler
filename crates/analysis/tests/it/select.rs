@@ -832,4 +832,16 @@ fn span_names_index_is_first_seen_and_shared_across_symbol_identities() {
         ),
         (1, 5, 5, 5)
     );
+    let tracks: Vec<_> = profile.track_ids().collect();
+    for name in names {
+        let occurrences = evp_analysis::spans::occurrences(&profile, &tracks, name.name);
+        assert_eq!(name.occurrences, occurrences.len());
+        assert_eq!(
+            name.ticks,
+            occurrences
+                .iter()
+                .map(evp_analysis::spans::Occurrence::ticks)
+                .sum::<u64>()
+        );
+    }
 }
