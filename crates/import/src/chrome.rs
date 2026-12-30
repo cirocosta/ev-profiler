@@ -311,7 +311,7 @@ struct TrackRow {
 /// span is found without looking at every track.
 struct Placement {
     rows: Vec<TrackRow>,
-    /// rows with an open span, indexed only after the first crossing.
+    /// rows keyed by their innermost open end, indexed only after the first crossing.
     busy: BTreeSet<(u64, usize)>,
     /// rows with nothing open, indexed only after the first crossing.
     idle: BTreeSet<usize>,
