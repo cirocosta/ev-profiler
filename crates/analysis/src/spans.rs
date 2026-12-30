@@ -56,7 +56,8 @@ pub fn occurrences(profile: &Profile, tracks: &[TrackId], name: &str) -> Vec<Occ
                 label: span.label,
             });
         }
-        // Each track is already ordered; only its join with earlier tracks can invert.
+        // The builder stores spans in start order and only nonempty spans.
+        // Accepted starts therefore increase within a track; only a join can invert.
         if before > 0
             && before < found.len()
             && found[before - 1].range.start > found[before].range.start

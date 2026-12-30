@@ -1503,6 +1503,6 @@ fn occurrence_join_numbering_preserves_stable_ties_and_repeated_tracks() {
             (6, 3, 20..25)
         ]
     );
-    assert!(occurrences(&profile, &[], "work").is_empty());
-    assert!(occurrences(&profile, &tracks, "absent").is_empty());
+    assert_eq!(occurrences(&profile, &[], "work"), []);
+    assert_eq!(occurrences(&profile, &tracks, "absent"), []);
 }
