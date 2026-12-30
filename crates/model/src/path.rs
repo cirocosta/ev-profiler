@@ -70,21 +70,24 @@ pub(crate) fn mark_outermost(
         let id = u32::try_from(id).expect("the path limit fits u32");
         next[id as usize] = std::mem::replace(&mut first[node.parent.index()], id);
     }
-    // how often each symbol is on the path walked so far.
-    let mut active = vec![0u32; symbols];
+    // Only the outermost frame sets its symbol, and only that frame clears it.
+    let mut active = vec![false; symbols];
     let mut above: Vec<u32> = Vec::new();
     let mut at = first[0];
     loop {
         while at != NONE {
             let node = &mut nodes[at as usize];
-            let count = &mut active[logical(node.frame).index()];
-            node.outermost = *count == 0;
-            *count += 1;
+            let present = &mut active[logical(node.frame).index()];
+            node.outermost = !*present;
+            *present = true;
             above.push(at);
             at = first[at as usize];
         }
         let Some(done) = above.pop() else { break };
-        active[logical(nodes[done as usize].frame).index()] -= 1;
+        let node = &nodes[done as usize];
+        if node.outermost {
+            active[logical(node.frame).index()] = false;
+        }
         at = next[done as usize];
     }
 }

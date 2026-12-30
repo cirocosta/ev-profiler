@@ -760,3 +760,61 @@ fn an_unused_seeded_frame_does_not_require_logical_path_projection() {
     assert!(!p.has_logical_aliases());
     assert_eq!(p.logical_path(observed).index(), observed.index());
 }
+
+#[test]
+fn outermost_flags_agree_with_parent_walk_across_words_and_sites() {
+    for sites in [false, true] {
+        let mut b = Builder::new("outermost");
+        let symbols: Vec<_> = (0..130)
+            .map(|i| b.symbol(sym(&format!("s{i}"))).unwrap())
+            .collect();
+        let mut paths = vec![PathId::ROOT];
+        for i in 0..512 {
+            let parent = if i % 5 == 0 {
+                PathId::ROOT
+            } else if i % 3 == 0 {
+                paths[i / 2]
+            } else {
+                paths[i]
+            };
+            let symbol = symbols[[0, 63, 64, 65, 127, 128, 129][(i * 13) % 7]];
+            let path = if sites {
+                b.push_site(
+                    parent,
+                    symbol,
+                    "sample.rs",
+                    u32::try_from(i % 3 + 1).unwrap(),
+                )
+                .unwrap()
+            } else {
+                b.push(parent, symbol).unwrap()
+            };
+            paths.push(path);
+        }
+        let mut parent = PathId::ROOT;
+        for _ in 0..512 {
+            parent = b.push(parent, symbols[64]).unwrap();
+            paths.push(parent);
+        }
+        let track = b
+            .track(track("samples", Kind::Aggregate, Unit::Count))
+            .unwrap();
+        for &path in paths.iter().skip(1) {
+            b.add(track, 1, path).unwrap();
+        }
+        let p = b.finish().unwrap();
+        for id in p.path_ids() {
+            let frame = p.frame(id).unwrap();
+            let mut parent = frame.parent;
+            let mut outermost = true;
+            while let Some(above) = p.frame(parent) {
+                if above.symbol == frame.symbol {
+                    outermost = false;
+                    break;
+                }
+                parent = above.parent;
+            }
+            assert_eq!(frame.outermost, outermost, "sites={sites} path={id:?}");
+        }
+    }
+}
