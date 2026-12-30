@@ -218,6 +218,8 @@ Occurrences in order of start (2 of 2)
 
 ## Comparing two recordings
 
+`diff BEFORE AFTER` applies the selection options to both files. `--before-track SELECTOR`, `--before-range START..END` and `--before-run N` override the corresponding choices for BEFORE. Units must match and stated events must agree when present on both; kinds may differ. Match named functions by name, module and name origin, not location. `--alias OLD=NEW` (repeatable) renames modules of BEFORE; reject an OLD with no function in its selected data. A file comparison cannot accept module aliases. Aliases apply before grouping; group totals deduplicate stacks even when several old modules map to one.
+
 Select a worker group by its shared track-name prefix, independently in each recording:
 
 ```sh
@@ -225,8 +227,6 @@ ev-profiler diff before.perf after.perf --track "prefix:worker "
 ```
 
 Quote spaces or punctuation that belong to the prefix. This selects tracks, not function names (`--focus` filters stacks), and reports the exact track numbers for each input. A prefix with no match or incompatible measurements is an error.
-
-`diff BEFORE AFTER` applies the selection options to both files. `--before-track SELECTOR`, `--before-range START..END` and `--before-run N` override the corresponding choices for BEFORE. Units must match and stated events must agree when present on both; kinds may differ. Match named functions by name, module and name origin, not location. `--alias OLD=NEW` (repeatable) renames modules of BEFORE; reject an OLD with no function in its selected data. A file comparison cannot accept module aliases. Aliases apply before grouping; group totals deduplicate stacks even when several old modules map to one.
 
 `--by module` or `--by file` compares labels instead of function identities. A file group uses the full recorded path. Group names can hide changed code; the comparison includes weighted unknown-key diagnostics for leaf own cost and, with total cost, stacks with unknown keys anywhere, before row limits including unchanged rows. JSON exposes `diff.by` and `diff.unknown`; groups have names and empty module fields, and no address matching. Two-file reports retain separate function tables for context.
 

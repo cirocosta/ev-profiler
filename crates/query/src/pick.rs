@@ -376,6 +376,23 @@ fn narrow<'p>(
     Ok((selection, narrowed))
 }
 
+fn named_tracks(profile: &Profile, prefix: &str) -> Result<Vec<TrackId>, PickError> {
+    let tracks: Vec<_> = if prefix.is_empty() {
+        Vec::new()
+    } else {
+        profile
+            .track_ids()
+            .filter(|&id| profile.track(id).name().starts_with(prefix))
+            .collect()
+    };
+    if tracks.is_empty() {
+        return Err(PickError::TrackPrefix {
+            prefix: prefix.into(),
+        });
+    }
+    Ok(tracks)
+}
+
 /// The selection that a user asks for. A track that is not named is
 /// the default one, chosen among the samples of a thread that has the
 /// span when one is asked for. Then come the range, the occurrences
@@ -402,20 +419,7 @@ pub fn pick<'p>(profile: &'p Profile, pick: &Pick<'p>) -> Result<Picked<'p>, Pic
                 }
             }
         }
-        Tracks::Prefix(prefix) => {
-            if !prefix.is_empty() {
-                tracks.extend(
-                    all.iter()
-                        .copied()
-                        .filter(|&id| profile.track(id).name().starts_with(prefix)),
-                );
-            }
-            if tracks.is_empty() {
-                return Err(PickError::TrackPrefix {
-                    prefix: prefix.clone(),
-                });
-            }
-        }
+        Tracks::Prefix(prefix) => tracks = named_tracks(profile, prefix)?,
         Tracks::Default | Tracks::All => {
             // the samples of the thread that the spans are on.
             let sampled = |id: &TrackId| {

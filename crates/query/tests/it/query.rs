@@ -1954,4 +1954,13 @@ fn literal_track_prefix_preserves_order_and_rejects_incompatible_measurements() 
         pick(&profile, &with(Tracks::Prefix("worker".into()))).unwrap_err(),
         PickError::Select(SelectError::Incompatible { first: 0, other: 3 }),
     );
+    let error = pick(&profile, &with(Tracks::Prefix("worker ".into()))).unwrap_err();
+    assert_eq!(
+        error,
+        PickError::Select(SelectError::Incompatible { first: 3, other: 4 }),
+    );
+    assert_eq!(
+        error.to_string(),
+        "tracks 4 and 5 differ in kind, unit or event and cannot be added",
+    );
 }
