@@ -1,0 +1,156 @@
+# Profiling Go applications
+
+Use EV Profiler to query saved Go profiles and compare captures. For live
+services, collect only from applications you control, using an authorized
+diagnostics interface or the application's own instrumentation. Keep captures
+private: stack names, source paths and labels can contain sensitive information.
+
+## Choose the measurement
+
+| Question | Go profile | EV Profiler track |
+| --- | --- | --- |
+| What consumes CPU? | CPU | `prefix:cpu` |
+| What allocates memory? | heap or allocs | `prefix:alloc_space` or `prefix:alloc_objects` |
+| What stays live? | heap or allocs | `prefix:inuse_space` or `prefix:inuse_objects` |
+| Where do goroutines block? | block | `prefix:delay` |
+| Which critical sections cause contention? | mutex | `prefix:delay` |
+| Where are goroutines parked now? | goroutine | inspect the track with `summary` |
+
+Use an explicit track, not just the filename. Heap and allocs contain
+both live and cumulative allocation measurements; their default selections
+differ. Live memory reflects the latest completed garbage collection.
+Mutex delay is attributed to the holder's stack at the end of a critical
+section; block delay is attributed to the blocked stack. Both represent
+sampled cumulative waiting, not elapsed time on a wall clock. Waiting by
+several goroutines can exceed elapsed time. See [runtime/pprof](https://pkg.go.dev/runtime/pprof)
+for the sampling controls and semantics.
+
+For example, use the shipped profiles from the repository root:
+
+```sh
+profiles=crates/import/tests/fixtures/pprof
+ev-profiler top "$profiles/allocs.pprof" --track prefix:alloc_space
+ev-profiler top "$profiles/allocs.pprof" --track prefix:inuse_space
+ev-profiler callers "$profiles/mutex.pprof" --track prefix:delay --function sync
+```
+
+A pprof file is untimed aggregate data. Neither a duration nor a sampling
+period makes it an event timeline. See [recording metadata](json.md#recording-and-track-metadata)
+for exact capture duration and period; never multiply CPU weights by their
+sampling period again.
+
+## Benchmark and profile separately
+
+[Go's benchmark tools](https://go.googlesource.com/perf/) cover statistical
+comparison of repeated test measurements. On matched revisions, use the
+same workload, toolchain, machine and settings, collecting several independent
+runs (at least ten per arm is [benchstat's recommendation](https://go.googlesource.com/perf/+/HEAD/cmd/benchstat/main.go)).
+Compare ns/op, B/op and allocs/op with benchstat. Use a separate matched
+profile run to find the functions responsible; capturing each allocation or
+recording blocking events can perturb performance. See [Go diagnostics](https://go.dev/doc/diagnostics).
+
+## Two snapshots: retained memory versus allocation churn
+
+Run the following small example in a disposable directory. It retains
+two buffers, captures a profile, retains eight more, and captures again.
+The forced GC and exact memory sampling are for this laboratory example,
+not defaults for a production service.
+
+```go
+package main
+
+import (
+    "os"
+    "runtime"
+    "runtime/pprof"
+)
+
+var held [][]byte
+
+//go:noinline
+func retain(n int) {
+    for i := 0; i < n; i++ {
+        held = append(held, make([]byte, 64<<10))
+    }
+}
+
+func snapshot(path string) {
+    runtime.GC()
+    f, err := os.Create(path)
+    if err != nil { panic(err) }
+    if err := pprof.Lookup("heap").WriteTo(f, 0); err != nil { panic(err) }
+    if err := f.Close(); err != nil { panic(err) }
+}
+
+func main() {
+    runtime.MemProfileRate = 1
+    retain(2)
+    snapshot("before.pprof")
+    retain(8)
+    snapshot("after.pprof")
+    runtime.KeepAlive(held)
+}
+```
+
+Save as `snapshots.go`. Build with `go build -trimpath -o snapshots snapshots.go`
+and run `./snapshots` in that directory. Compare the full, nonnegative profiles:
+
+```sh
+ev-profiler diff before.pprof after.pprof --track prefix:inuse_space --sort weight --limit 1
+ev-profiler diff before.pprof after.pprof --track prefix:alloc_space --sort weight --limit 2
+```
+
+Example from Go 1.27.1 linux/amd64, excerpted from the two real queries:
+
+```text
+inuse_space:
+      before       after       change     share  function
+  128.05 KiB  640.38 KiB  +512.33 KiB  +12.26pp  main.retain  snapshots
+
+alloc_space:
+      before       after       change     share  function
+  128.07 KiB  640.73 KiB  +512.66 KiB  -40.74pp  main.retain  snapshots
+           -  320.00 KiB  +320.00 KiB  +20.47pp  compress/flate.(*fastGen).addBlock  snapshots  (new)
+```
+
+Exact values may vary with the runtime. In this run the earlier profile's
+own compression work appears in cumulative allocations. Although
+`main.retain`'s allocation share decreased, its absolute allocation grew.
+Use `--sort weight` for raw growth, `--sort share` for the change in mix, and
+`--json` for exact integers. A retained-heap delta identifies allocation
+sites whose live weight increased; it does not establish why an object is
+still reachable, nor does it account for memory outside the Go heap.
+
+## Longer-running applications
+
+Keep a bounded series of periodic full snapshots and short CPU recordings,
+with process identity, build identity, capture time, duration and sampling
+settings recorded alongside them. Confirm comparable conditions before
+subtracting cumulative measurements across captures; process restarts
+reset these measurements. For memory growth, compare live snapshots. For
+rare latency events, use Go's [flight recorder](https://go.dev/blog/flight-recorder)
+to keep a limited recent execution-trace window, then use the
+[Go trace converter](../tools/go-trace/README.md) to query named regions,
+syscalls and wake-to-run delays from saved traces. The flight recorder is a
+Go runtime feature; EV Profiler does not maintain a continuous capture service.
+Set independent limits on capture frequency, file size and retained disk
+usage. Choose those limits with measured overhead on your own application.
+
+Go's [HTTP pprof](https://pkg.go.dev/net/http/pprof) also exposes interval
+delta profiles for several profile types. A signed delta may include
+negative sample values. EV Profiler currently skips negatives with a note;
+do not treat such an import as a complete signed change. Prefer two full
+snapshots and EV Profiler's `diff` until signed inputs are supported.
+
+## Symbols and source context
+
+Go's runtime normally produces names and source locations itself, including
+for many stripped Go binaries. The missing-symbol case is different.
+[pprof's symbolization](https://github.com/google/pprof/blob/main/doc/README.md)
+and [Go's embedded symbol/line tables](https://pkg.go.dev/debug/gosym) are
+better starting points than a full decompiler. Keep the exact program binary
+and any debug information from the build. A Go toolchain build ID and an ELF
+GNU build ID are not necessarily the same identifier; compare the type of
+identity recorded by the profiler. Use original capture metadata where
+available, and do not assign names from an unmatched binary. EV Profiler
+does not automatically open binaries or fetch symbol information.
