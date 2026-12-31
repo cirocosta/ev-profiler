@@ -304,6 +304,40 @@ fn zero_and_negative_values_add_nothing() {
 }
 
 #[test]
+fn only_a_declared_empty_leak_snapshot_is_zero() {
+    let profile = |kind: &[u8], period: u64| {
+        Message::default()
+            .message(1, &value_type(1, 2))
+            .bytes(6, b"")
+            .bytes(6, kind)
+            .bytes(6, b"count")
+            .message(11, &value_type(1, 2))
+            .number(12, period)
+    };
+    let zero = profile(b"goroutineleak", 1);
+    let p = read(&zero).unwrap();
+    assert_eq!(p.tracks().len(), 1);
+    assert_eq!(p.tracks()[0].total(), 0);
+
+    for m in [
+        profile(b"goroutine", 1),
+        profile(b"goroutineleak", 0),
+        profile(b"goroutineleak", 2),
+        zero.clone().message(11, &value_type(2, 2)),
+        zero.clone().message(2, &sample(&[], &[0])),
+        zero.message(2, &sample(&[], &[u64::MAX])),
+    ] {
+        assert!(matches!(
+            read(&m),
+            Err(ImportError::Build {
+                format: "pprof",
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
 fn unsymbolized_and_empty_stacks_still_have_a_name() {
     let m = Message::default()
         .message(1, &value_type(1, 2))

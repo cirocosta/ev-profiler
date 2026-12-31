@@ -94,6 +94,8 @@ Names use function name, then system name, then address. Module comes from mappi
 
 A nonzero PC in `[memory_start,memory_limit)` can be normalized to `+0xOFFSET (build ID)` if a build ID of 1–96 visible ASCII bytes exists and `address - memory_start + file_offset` fits. Otherwise keep the absolute address. No binary is opened; the recorded ID is used verbatim. Labels are not read (note counted); `time_nanos` and comments are ignored. Missing sample types, undefined/duplicate IDs or incorrect value-vector length fail.
 
+A Go `goroutineleak/count` profile with a matching period of one and no sample messages is a valid zero-result snapshot. It retains one aggregate count track with weight zero; compare it to another leak snapshot with `diff --sort weight`, because a zero total has no defined share. Other empty profiles and profiles whose sample values were discarded still fail. A zero result reports no leaks detected by Go's profiler, not proof that no leak exists.
+
 The notes show the capture duration to millisecond precision. For the exact duration in nanoseconds and the sampling period, type and unit, read [`recording.pprof` in JSON](json.md#recording-and-track-metadata). These fields do not give aggregate samples a clock.
 
 ```

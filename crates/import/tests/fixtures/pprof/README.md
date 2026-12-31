@@ -29,3 +29,24 @@ rest.
 we replaced the executable path in the protobuf string table with
 `/work/workload` before recompressing it. This keeps the binary name
 used by the importer and leaves the samples and `.top` results unchanged.
+
+
+## Goroutine and leak snapshots
+
+`goroutine-workload/goroutines.go` was compiled with Go 1.27.1 linux/amd64
+using `go build -trimpath -o goroutines goroutines.go` in a disposable
+directory. The process has one reachable, parked worker and later starts
+two workers blocked on unreachable channels. It writes three native
+binary profiles, then exits. The runtime's leak profiler runs a GC cycle;
+do not infer that a zero result proves there are no leaks.
+
+| File | Capture |
+| --- | --- |
+| `no-leaks.pprof` | `goroutineleak`: zero detected before starting the two workers |
+| `goroutines.pprof` | ordinary `goroutine`: four, including the capturing goroutine |
+| `leaks.pprof` | `goroutineleak`: two detected, in the abandoned worker stack |
+
+The capture was repeated five times with the same counts. As above, the
+executable path was replaced by `/work/goroutines` in the protobuf string
+table before recompressing. The CLI integration test uses only saved fixtures to compare counts and
+exercise a zero-to-nonzero weight diff; the profile supplies no clock.
