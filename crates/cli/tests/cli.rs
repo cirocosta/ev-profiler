@@ -71,6 +71,38 @@ fn golden(name: &str, args: &[&str], stdin: &[u8]) {
 }
 
 #[test]
+fn instruments_real_recording_image_identity_is_advisory() {
+    let ran = run(&[
+        "summary",
+        "../instruments/workload.time-profile.xml.gz",
+        "--json",
+    ]);
+    assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+    let result: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+    let images = &result["recording"]["image_catalog"];
+    assert_eq!(images["omitted"], 0);
+    assert_eq!(images["entries"].as_array().unwrap().len(), 5);
+    assert_eq!(
+        images["entries"][1],
+        serde_json::json!({
+            "module": "workload",
+            "mach_o_uuid": "BAD79F53-22D5-3A4A-93C9-19A4ED747996",
+            "architecture": "arm64",
+        })
+    );
+    assert_eq!(images["entries"][0]["architecture"], "arm64e.x1");
+    assert!(!images.to_string().contains("/work/"));
+    assert!(!images.to_string().contains("load-addr"));
+    assert_eq!(result["recording"]["functions"], 24);
+    assert_eq!(result["recording"]["tracks"][0]["weight"], 2479000000_u64);
+    assert_eq!(result["recording"]["tracks"][1]["weight"], 2489000000_u64);
+
+    let other = run(&["summary", "cpu.pprof", "--json"]);
+    let other: serde_json::Value = serde_json::from_str(&other.out).unwrap();
+    assert!(other["recording"].get("image_catalog").is_none());
+}
+
+#[test]
 fn instruments_frame_address_origin() {
     let ran = run(&[
         "top",

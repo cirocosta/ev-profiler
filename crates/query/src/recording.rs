@@ -18,6 +18,21 @@ pub struct Recording<'a> {
     pub notes: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pprof: Option<PprofRow<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_catalog: Option<ImageCatalogRow<'a>>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ImageCatalogRow<'a> {
+    pub entries: Vec<ImageRow<'a>>,
+    pub omitted: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ImageRow<'a> {
+    pub module: &'a str,
+    pub mach_o_uuid: Option<&'a str>,
+    pub architecture: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -102,6 +117,18 @@ impl<'a> Recording<'a> {
                 period: p.period,
                 period_type: p.period_type.as_deref(),
                 period_unit: p.period_unit.as_deref(),
+            }),
+            image_catalog: profile.images().map(|catalog| ImageCatalogRow {
+                entries: catalog
+                    .entries()
+                    .iter()
+                    .map(|image| ImageRow {
+                        module: &image.module,
+                        mach_o_uuid: image.mach_o_uuid.as_deref(),
+                        architecture: image.architecture.as_deref(),
+                    })
+                    .collect(),
+                omitted: catalog.omitted(),
             }),
         }
     }

@@ -77,6 +77,7 @@ pub struct Builder {
     multi_presentation: Option<Box<crate::MultiPresentation>>,
     notes: Vec<String>,
     pprof: Option<Box<crate::PprofMetadata>>,
+    images: Option<Box<crate::ImageCatalog>>,
     // the first and last tick declared without a cost.
     clock: Option<(u64, u64)>,
     preferred: Option<TrackId>,
@@ -112,6 +113,7 @@ impl Builder {
             multi_presentation: None,
             notes: Vec::new(),
             pprof: None,
+            images: None,
             clock: None,
             preferred: None,
         }
@@ -663,6 +665,47 @@ impl Builder {
         }));
     }
 
+    /// Keep recording-supplied image identity without resolving files or changing
+    /// sample attribution. A separate metadata allowance cannot exhaust the
+    /// existing measurement budget. Excess definitions are counted, not fatal.
+    pub fn instruments_image(&mut self, module: &str, uuid: Option<&str>, arch: Option<&str>) {
+        const MAX_IMAGES: usize = 1024;
+        const MAX_IMAGE_TEXT: usize = 1024 * 1024;
+        let catalog = self.images.get_or_insert_with(Default::default);
+        let uuid = uuid.filter(|s| {
+            let b = s.as_bytes();
+            b.len() == 36
+                && b.iter().enumerate().all(|(i, &c)| {
+                    if matches!(i, 8 | 13 | 18 | 23) {
+                        c == b'-'
+                    } else {
+                        c.is_ascii_hexdigit()
+                    }
+                })
+                && b.iter().any(|&c| !matches!(c, b'0' | b'-'))
+        });
+        let arch = arch.filter(|s| {
+            !s.is_empty()
+                && s.len() <= 32
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+        });
+        let bytes = module
+            .len()
+            .saturating_add(uuid.map_or(0, str::len))
+            .saturating_add(arch.map_or(0, str::len));
+        if catalog.entries.len() >= MAX_IMAGES || bytes > MAX_IMAGE_TEXT - catalog.bytes {
+            catalog.omitted = catalog.omitted.saturating_add(1);
+            return;
+        }
+        catalog.bytes += bytes;
+        catalog.entries.push(crate::RecordedImage {
+            module: module.into(),
+            mach_o_uuid: uuid.map(|s| s.to_ascii_uppercase().into_boxed_str()),
+            architecture: arch.map(Into::into),
+        });
+    }
+
     pub fn note(&mut self, message: impl Into<String>) {
         let message = message.into();
         if self.notes.len() < MAX_NOTES && message.len() <= MAX_NOTE_BYTES {
@@ -680,6 +723,7 @@ impl Builder {
             mut multi_presentation,
             notes,
             pprof,
+            images,
             clock,
             preferred,
             symbols,
@@ -748,6 +792,7 @@ impl Builder {
             multi_presentation,
             notes,
             pprof,
+            images,
             preferred,
             origin: i128::from(origin),
             duration,

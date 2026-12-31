@@ -50,7 +50,52 @@
       "Time Profiler assigns a statistical weight to each point sample.",
       "Signposts appear as spans on the tracks named signposts (360 intervals).",
       "Samples without a backtrace appear as [no stack] (1)."
-    ]
+    ],
+    "image_catalog": {
+      "entries": [
+        {
+          "module": "libsystem_platform.dylib",
+          "mach_o_uuid": "24680DEC-5D2A-3E1A-A5E5-257D5592AE4A",
+          "architecture": "arm64e.x1"
+        },
+        {
+          "module": "libcorecrypto.dylib",
+          "mach_o_uuid": "1821D026-0C45-3A16-91BE-6518649121A7",
+          "architecture": "arm64e.x1"
+        },
+        {
+          "module": "libsystem_c.dylib",
+          "mach_o_uuid": "83128E76-E760-38AD-B502-AF0755823191",
+          "architecture": "arm64e.x1"
+        },
+        {
+          "module": "libsystem_malloc.dylib",
+          "mach_o_uuid": "58DA30F2-65A4-3535-B9F6-5A59352CFB1F",
+          "architecture": "arm64e.x1"
+        },
+        {
+          "module": "libSystem.B.dylib",
+          "mach_o_uuid": "43D369AF-E21D-3E53-BEE6-77AE935B5F4D",
+          "architecture": "arm64e.x1"
+        },
+        {
+          "module": "dyld",
+          "mach_o_uuid": "CCB18673-AC70-3323-9B11-731D4EA8BFFA",
+          "architecture": "arm64e.x1"
+        },
+        {
+          "module": "frames",
+          "mach_o_uuid": "81F71090-4D67-33FE-B330-D1B1EB46FEA0",
+          "architecture": "arm64"
+        },
+        {
+          "module": "libsystem_kernel.dylib",
+          "mach_o_uuid": "5AD2F1AF-1D87-3E25-AD3F-54D4BBAEA06C",
+          "architecture": "arm64e.x1"
+        }
+      ],
+      "omitted": 0
+    }
   },
   "spans": {
     "names": [

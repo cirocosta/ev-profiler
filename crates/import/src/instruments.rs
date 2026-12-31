@@ -761,7 +761,9 @@ enum Role {
 }
 
 /// An open element inside a row.
-struct OpenElement {
+struct OpenElement<'a> {
+    uuid: Option<&'a str>,
+    arch: Option<&'a str>,
     element: Element,
     /// where its tag starts, for messages.
     at: usize,
@@ -1030,7 +1032,7 @@ struct Decoder<'a> {
     row: Row,
     /// the open elements below the row. The reader's limit on nesting
     /// bounds it.
-    open: Vec<OpenElement>,
+    open: Vec<OpenElement<'a>>,
     /// labels and text of the open elements, innermost last. one buffer
     /// for the whole document, so a row allocates nothing.
     scratch: String,
@@ -1275,6 +1277,8 @@ impl<'a> Decoder<'a> {
         let kind = ElementKind::of(name);
         let (mut id, mut reference) = (None, None);
         let (mut label, mut addr) = (None, None);
+        let (mut uuid, mut arch) = (None, None);
+        let mut identity_seen = 0u8;
         // the two bounds on attributes hold for every element in a
         // row, read or not.
         let mut attributes = Budget::new(MAX_ATTRIBUTES, "attributes on one element");
@@ -1290,6 +1294,21 @@ impl<'a> Decoder<'a> {
             // nothing of an unknown element is read.
             if kind == ElementKind::Other {
                 continue;
+            }
+            // Optional identity metadata must not make an old valid import fail.
+            // Duplicate values are ambiguous; keep neither. Native exports write
+            // plain ASCII attributes, and other encodings are left unknown.
+            if kind == ElementKind::Binary {
+                let identity = match attribute.name {
+                    "UUID" => Some((1, &mut uuid)),
+                    "arch" => Some((2, &mut arch)),
+                    _ => None,
+                };
+                if let Some((bit, value)) = identity {
+                    *value = (identity_seen & bit == 0).then_some(attribute.raw);
+                    identity_seen |= bit;
+                    continue;
+                }
             }
             // the attributes that are read.
             let bit = match attribute.name {
@@ -1337,6 +1356,8 @@ impl<'a> Decoder<'a> {
             }
         };
         self.open.push(OpenElement {
+            uuid,
+            arch,
             element: Element::new(kind, frame_origin),
             at,
             id,
@@ -1407,7 +1428,7 @@ impl<'a> Decoder<'a> {
 
     /// The value of a definition, from its label or text and from what
     /// its children gave.
-    fn define(&mut self, open: &OpenElement) -> Result<Option<ElementValue>, Flaw> {
+    fn define(&mut self, open: &OpenElement<'_>) -> Result<Option<ElementValue>, Flaw> {
         let text = &self.scratch[open.mark..];
         let frames = &self.frames[open.frames..];
         let reader = &self.reader;
@@ -1452,7 +1473,7 @@ impl<'a> Decoder<'a> {
     fn define_leaf(
         &mut self,
         kind: ElementKind,
-        open: &OpenElement,
+        open: &OpenElement<'_>,
     ) -> Result<Option<ElementValue>, Flaw> {
         let text = &self.scratch[open.mark..];
         let reader = &self.reader;
@@ -1482,7 +1503,9 @@ impl<'a> Decoder<'a> {
                     let what = format!("a binary name of more than {MAX_LABEL} bytes");
                     return Err(flaw(&what));
                 }
-                ElementValue::Binary(self.labels.module(name).map_err(|what| flaw(&what))?)
+                let index = self.labels.module(name).map_err(|what| flaw(&what))?;
+                self.builder.instruments_image(name, open.uuid, open.arch);
+                ElementValue::Binary(index)
             }
             ElementKind::EventType => {
                 ElementValue::EventType(match text.trim_matches([' ', '\t', '\n', '\r']) {
@@ -1545,7 +1568,7 @@ impl<'a> Decoder<'a> {
     /// `process` are what its children gave.
     fn define_thread(
         &mut self,
-        open: &OpenElement,
+        open: &OpenElement<'_>,
         tid: Option<u64>,
         process: Option<u32>,
     ) -> Result<ElementValue, Flaw> {
@@ -1602,7 +1625,7 @@ impl<'a> Decoder<'a> {
     /// and `source` are what its children gave.
     fn define_frame(
         &mut self,
-        open: &OpenElement,
+        open: &OpenElement<'_>,
         origin: SymbolOrigin,
         binary: Option<u32>,
         source: Option<u32>,

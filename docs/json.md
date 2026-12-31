@@ -162,6 +162,9 @@ work hulls*, not proof of CPU time, causality or physical FPS.
 | `preferred` | Integer/null | Format's preferred track number |
 | `notes` | String array | Reader observations and limitations |
 | `pprof` | Object, omitted for other formats | Informational capture metadata from the pprof message |
+| `image_catalog` | Object, omitted when no image definitions were read | Advisory Instruments binary identity metadata |
+
+For Instruments, `recording.image_catalog.entries` lists binary definitions in encounter order (references do not produce new rows). Each includes `module` (basename), `mach_o_uuid` (canonical uppercase nonzero UUID or null), and `architecture` (recorded ASCII architecture label or null). Invalid, missing or ambiguous identity values remain unknown. Different definitions with identical module names are not deduplicated. At most 1,024 entries and 1 MiB of their text are retained; `omitted` counts definitions beyond either bound. This catalog does not link individual samples to images, change attribution, verify local binaries, or expose image load addresses or paths. It gives you the recording's reported identity; it cannot prove that any local executable or dSYM matches.
 
 For pprof, `recording.pprof` has `capture_duration_ns` and `period` (positive
 integers or null for missing/nonpositive values), plus `period_type` and
