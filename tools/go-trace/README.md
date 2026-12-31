@@ -12,7 +12,7 @@ reader. The Rust build and CLI do not require Go.
 cargo build --locked
 go -C tools/go-trace run . < regions.trace > regions.json
 target/debug/ev-profiler spans regions.json
-target/debug/ev-profiler spans regions.json --during wait --slowest 1
+target/debug/ev-profiler spans regions.json --track all --during wait --slowest 1
 target/debug/ev-profiler stacks regions.json --track all --limit 0
 ```
 
@@ -32,9 +32,11 @@ The converter preserves the reader's nanosecond timestamps as decimal
 microseconds. Add `recording.origin_ns` to the endpoints of a query's
 `range_ns` to compare them with `go tool trace -d=parsed`. Nested regions
 with the same name appear as separate stack frames. The `spans` command
-counts the outermost occurrence of that name on each track. With several
-tracks, `--during` selects the union of matching time windows. Use stack
-ancestry to distinguish concurrent work.
+counts the outermost occurrence of that name on each track. Use
+`--track all` to rank waits across goroutines. Read the elapsed duration
+from the occurrence's range. With several tracks, `--during` selects the
+union of matching time windows and the weight can include concurrent work.
+Use stack ancestry to distinguish it.
 
 Only complete pairs become intervals. The converter counts unmatched
 begins and ends on stderr. It keeps complete children of incomplete
