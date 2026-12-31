@@ -123,6 +123,11 @@ func (c *converter) accept(e trace.Event) error {
 	if g < 0 || e.Time() < 0 {
 		return errors.New("invalid Go region goroutine or timestamp")
 	}
+	// Chrome ends always pop the innermost frame. a crossing region
+	// would close the syscall stack at the wrong timestamp.
+	if _, active := c.syscalls[g]; active {
+		return fmt.Errorf("region boundary during syscall on goroutine %d", g)
+	}
 	stack := c.open[g]
 	if e.Kind() == trace.EventRegionBegin {
 		if err := c.prepare(g, 1); err != nil {
