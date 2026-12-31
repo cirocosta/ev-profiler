@@ -527,6 +527,29 @@ fn zero_leak_snapshots_compare_by_weight() {
 }
 
 #[test]
+fn pprof_mapping_catalog_serializes_opaque_build_id() {
+    let data = [
+        PPROF_SAMPLE,
+        &b"\x1a\x06\x08\x01\x28\x03\x30\x04\x32\x03app\x32\x09opaque-id"[..],
+    ]
+    .concat();
+    let ran = run_with(&["summary", "-", "--json"], &data);
+    assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+    let result: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!(
+        result["recording"]["pprof_mappings"],
+        serde_json::json!({
+            "entries": [{"module": "app", "build_id": "opaque-id"}],
+            "omitted": 0,
+        })
+    );
+    assert_eq!(result["selection"]["weight"], 1);
+    let absent = run_with(&["summary", "-", "--json"], PPROF_SAMPLE);
+    let absent: serde_json::Value = serde_json::from_str(&absent.out).unwrap();
+    assert!(absent["recording"].get("pprof_mappings").is_none());
+}
+
+#[test]
 fn pprof_capture_metadata_is_informational() {
     let cpu = run(&["summary", "cpu.pprof", "--json"]);
     assert_eq!((cpu.status, cpu.err.as_str()), (0, ""));

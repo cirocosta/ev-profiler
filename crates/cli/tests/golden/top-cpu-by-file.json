@@ -49,6 +49,15 @@
       "period": 10000000,
       "period_type": "cpu",
       "period_unit": "nanoseconds"
+    },
+    "pprof_mappings": {
+      "entries": [
+        {
+          "module": "workload",
+          "build_id": null
+        }
+      ],
+      "omitted": 0
     }
   },
   "selection": {

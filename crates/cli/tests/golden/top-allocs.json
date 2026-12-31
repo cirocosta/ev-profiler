@@ -79,6 +79,15 @@
       "period": 4096,
       "period_type": "space",
       "period_unit": "bytes"
+    },
+    "pprof_mappings": {
+      "entries": [
+        {
+          "module": "workload",
+          "build_id": null
+        }
+      ],
+      "omitted": 0
     }
   },
   "selection": {

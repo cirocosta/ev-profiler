@@ -163,8 +163,11 @@ work hulls*, not proof of CPU time, causality or physical FPS.
 | `notes` | String array | Reader observations and limitations |
 | `pprof` | Object, omitted for other formats | Informational capture metadata from the pprof message |
 | `image_catalog` | Object, omitted when no image definitions were read | Advisory Instruments binary identity metadata |
+| `pprof_mappings` | Object, omitted when no mapping definitions were read | Advisory pprof mapping identity metadata |
 
 For Instruments, `recording.image_catalog.entries` lists binary definitions as they close (references do not produce new rows). Each includes `module` (basename), `mach_o_uuid` (canonical uppercase nonzero UUID or null), and `architecture` (recorded ASCII architecture label or null). Invalid, missing or ambiguous identity values remain unknown. Different definitions with identical module names are not deduplicated. At most 1,024 entries and 1 MiB of their text are retained; `omitted` counts definitions beyond either bound. This catalog does not link individual samples to images, change attribution, verify local binaries, or expose image load addresses or paths. It gives you the recording's reported identity; it cannot prove that any local executable or dSYM matches.
+
+For pprof, `recording.pprof_mappings.entries` lists mapping definitions in file order, including those not referenced by any sample. Each contains `module` (recorded UTF-8 path basename up to 4,096 bytes or null) and `build_id` (opaque recorded UTF-8 text up to 256 bytes without control characters, or null for unknown/invalid). No build-ID namespace or architecture is inferred. Different definitions with the same basename are retained separately. Only the first 1,024 definitions are considered, with a further 1 MiB text cap; `omitted` counts all definitions not retained. Invalid string-table indices or invalid UTF-8 in this advisory metadata do not create new import errors. This is not an address map or verified artifact identity; no paths, addresses, file access or measurement changes are introduced.
 
 For pprof, `recording.pprof` has `capture_duration_ns` and `period` (positive
 integers or null for missing/nonpositive values), plus `period_type` and

@@ -789,3 +789,114 @@ fn a_location_of_many_frames_is_walked_once_from_each_path() {
         .collect();
     assert_eq!(depths, [1000, 1001]);
 }
+
+#[test]
+fn mapping_catalog_keeps_opaque_ids_and_unused_definitions() {
+    let mut m = Message::default()
+        .message(1, &value_type(1, 2))
+        .message(2, &sample(&[], &[3]));
+    for (i, file, id) in [
+        (1, 3, 4),
+        (2, 5, 6),
+        (3, 0, 7),
+        (4, -1, 99),
+        (5, 8, 9),
+        (6, 3, 10),
+    ] {
+        m = m.message(
+            3,
+            &Message::default()
+                .number(1, i)
+                .signed(5, file)
+                .signed(6, id),
+        );
+    }
+    for s in [
+        &b""[..],
+        b"samples",
+        b"count",
+        b"/private/a/app",
+        b"Opaque/id-1",
+        b"C:\\private\\app",
+        b"Opaque/id-2",
+        b"bad\x00id",
+        b"invalid\xff",
+        b"invalid\xff",
+        b"   ",
+    ] {
+        m = m.bytes(6, s);
+    }
+    let p = read(&m).unwrap();
+    let catalog = p.pprof().unwrap().mappings.as_deref().unwrap();
+    let rows: Vec<_> = catalog
+        .entries()
+        .iter()
+        .map(|m| (m.module.as_deref(), m.build_id.as_deref()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (Some("app"), Some("Opaque/id-1")),
+            (Some("app"), Some("Opaque/id-2")),
+            (None, None),
+            (None, None),
+            (None, None),
+            (Some("app"), None),
+        ]
+    );
+    assert_eq!(catalog.omitted(), 0);
+    assert_eq!(p.tracks()[0].total(), 3);
+}
+
+#[test]
+fn mapping_catalog_caps_definitions_and_text_without_losing_samples() {
+    for (name, total, retained) in [
+        ("app".to_string(), 1030, 1024),
+        ("x".repeat(4096), 270, 255),
+    ] {
+        let mut m = Message::default()
+            .message(1, &value_type(1, 2))
+            .message(2, &sample(&[], &[17]));
+        for i in 1..=total {
+            m = m.message(
+                3,
+                &Message::default().number(1, i).number(5, 3).number(6, 4),
+            );
+        }
+        for s in ["", "samples", "count", &name, "x"] {
+            m = m.bytes(6, s.as_bytes());
+        }
+        let p = read(&m).unwrap();
+        let catalog = p.pprof().unwrap().mappings.as_deref().unwrap();
+        assert_eq!(catalog.entries().len() as u64, retained);
+        assert_eq!(catalog.omitted() as u64, total - retained);
+        assert_eq!(p.tracks()[0].total(), 17);
+    }
+}
+
+#[test]
+fn mapping_catalog_bounds_unused_long_strings_and_preserves_basename() {
+    let long = "x".repeat(1024 * 1024);
+    let path = format!("{long}/app");
+    let mut m = Message::default()
+        .message(1, &value_type(1, 2))
+        .message(2, &sample(&[], &[5]))
+        .message(
+            3,
+            &Message::default().number(1, 1).number(5, 3).number(6, 3),
+        )
+        .message(
+            3,
+            &Message::default().number(1, 2).number(5, 4).number(6, 5),
+        );
+    for s in ["", "samples", "count", &long, &path, &"i".repeat(256)] {
+        m = m.bytes(6, s.as_bytes());
+    }
+    let p = read(&m).unwrap();
+    let catalog = p.pprof().unwrap().mappings.as_deref().unwrap();
+    assert_eq!(catalog.entries()[0].module.as_deref(), None);
+    assert_eq!(catalog.entries()[0].build_id.as_deref(), None);
+    assert_eq!(catalog.entries()[1].module.as_deref(), Some("app"));
+    assert_eq!(catalog.entries()[1].build_id.as_deref().unwrap().len(), 256);
+    assert_eq!(p.tracks()[0].total(), 5);
+}

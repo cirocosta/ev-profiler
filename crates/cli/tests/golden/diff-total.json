@@ -49,6 +49,15 @@
         "period": 1,
         "period_type": "contentions",
         "period_unit": "count"
+      },
+      "pprof_mappings": {
+        "entries": [
+          {
+            "module": "workload",
+            "build_id": null
+          }
+        ],
+        "omitted": 0
       }
     },
     "selection": {
@@ -120,6 +129,15 @@
         "period": 1,
         "period_type": "contentions",
         "period_unit": "count"
+      },
+      "pprof_mappings": {
+        "entries": [
+          {
+            "module": "workload",
+            "build_id": null
+          }
+        ],
+        "omitted": 0
       }
     },
     "selection": {
