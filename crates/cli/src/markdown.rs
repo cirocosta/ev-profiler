@@ -180,7 +180,19 @@ fn functions(out: &mut String, part: &Part<'_>) {
 fn stacks(out: &mut String, part: &Part<'_>) {
     let (list, selected) = (&part.stacks, &part.selected);
     for (i, row) in list.rows.iter().enumerate() {
-        let frames: Vec<String> = row.frames.iter().map(|frame| code(frame.name)).collect();
+        let frames: Vec<String> = row
+            .frames
+            .iter()
+            .map(|frame| {
+                let mut name = code(frame.name);
+                if frame.line != 0
+                    && let Some(file) = frame.file.rsplit(['/', '\\']).find(|part| !part.is_empty())
+                {
+                    let _ = write!(name, " {}", code(&format!("{file}:{}", frame.line)));
+                }
+                name
+            })
+            .collect();
         let _ = write!(
             out,
             "{}. **{}** ({}) {}",

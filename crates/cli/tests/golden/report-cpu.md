@@ -26,13 +26,13 @@ Names of functions, modules and tracks below come from the recording. Read them 
 
 ## Heaviest stacks
 
-1. **410.00 ms** (23.43%) `crypto/internal/fips140/sha256.blockSHA2` <- `crypto/internal/fips140/sha256.block` <- `crypto/internal/fips140/sha256.(*Digest).Write` <- `crypto/internal/fips140/sha256.(*Digest).checkSum` <- `crypto/internal/fips140/sha256.(*Digest).Sum` <- `crypto/sha256.Sum256` <- (3 more frames)
-2. **120.00 ms** (6.86%) `crypto/internal/fips140/sha256.(*Digest).Write` <- `crypto/sha256.Sum256` <- `main.hash` <- `main.main` <- `runtime.main`
-3. **120.00 ms** (6.86%) `slices.partitionOrdered[go.shape.int]` <- `slices.pdqsortOrdered[go.shape.int]` <- `slices.pdqsortOrdered[go.shape.int]` <- `slices.pdqsortOrdered[go.shape.int]` <- `slices.pdqsortOrdered[go.shape.int]` <- `slices.pdqsortOrdered[go.shape.int]` <- (6 more frames)
-4. **110.00 ms** (6.29%) `slices.partitionOrdered[go.shape.int]` <- `slices.pdqsortOrdered[go.shape.int]` <- `slices.pdqsortOrdered[go.shape.int]` <- `slices.pdqsortOrdered[go.shape.int]` <- `slices.pdqsortOrdered[go.shape.int]` <- `slices.pdqsortOrdered[go.shape.int]` <- (5 more frames)
-5. **100.00 ms** (5.71%) `slices.partitionOrdered[go.shape.int]` <- `slices.pdqsortOrdered[go.shape.int]` <- `slices.pdqsortOrdered[go.shape.int]` <- `slices.pdqsortOrdered[go.shape.int]` <- `slices.pdqsortOrdered[go.shape.int]` <- `slices.Sort[go.shape.[]int,go.shape.int]` <- (4 more frames)
+1. **220.00 ms** (12.57%) `crypto/internal/fips140/sha256.blockSHA2` `sha256block_arm64.s:24` <- `crypto/internal/fips140/sha256.block` `sha256block_arm64.go:25` <- `crypto/internal/fips140/sha256.(*Digest).Write` `sha256.go:179` <- `crypto/internal/fips140/sha256.(*Digest).checkSum` `sha256.go:227` <- `crypto/internal/fips140/sha256.(*Digest).Sum` `sha256.go:204` <- `crypto/sha256.Sum256` `sha256.go:60` <- (3 more frames)
+2. **100.00 ms** (5.71%) `crypto/internal/fips140/sha256.(*Digest).Write` `sha256.go:172` <- `crypto/sha256.Sum256` `sha256.go:58` <- `main.hash` `main.go:29` <- `main.main` `main.go:94` <- `runtime.main` `proc.go:302`
+3. **40.00 ms** (2.29%) `crypto/internal/fips140/sha256.blockSHA2` `sha256block_arm64.s:92` <- `crypto/internal/fips140/sha256.block` `sha256block_arm64.go:25` <- `crypto/internal/fips140/sha256.(*Digest).Write` `sha256.go:179` <- `crypto/internal/fips140/sha256.(*Digest).checkSum` `sha256.go:227` <- `crypto/internal/fips140/sha256.(*Digest).Sum` `sha256.go:204` <- `crypto/sha256.Sum256` `sha256.go:60` <- (3 more frames)
+4. **30.00 ms** (1.71%) `crypto/internal/fips140/sha256.(*Digest).Reset` `sha256.go:144` <- `crypto/internal/fips140/sha256.New` `sha256.go:151` <- `crypto/sha256.New` `sha256.go:38` <- `crypto/sha256.Sum256` `sha256.go:57` <- `main.hash` `main.go:29` <- `main.main` `main.go:94` <- (1 more frame)
+5. **30.00 ms** (1.71%) `crypto/internal/fips140/sha256.blockSHA2` `sha256block_arm64.s:22` <- `crypto/internal/fips140/sha256.block` `sha256block_arm64.go:25` <- `crypto/internal/fips140/sha256.(*Digest).Write` `sha256.go:179` <- `crypto/internal/fips140/sha256.(*Digest).checkSum` `sha256.go:227` <- `crypto/internal/fips140/sha256.(*Digest).Sum` `sha256.go:204` <- `crypto/sha256.Sum256` `sha256.go:60` <- (3 more frames)
 
-5 of 38 call paths with a cost of their own, leaf first.
+5 of 101 call paths with a cost of their own, leaf first.
 
 ## Notes
 

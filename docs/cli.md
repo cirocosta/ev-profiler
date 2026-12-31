@@ -236,10 +236,10 @@ Callers (bottom-up, down to 1% of the selection)
 
 ```
 $ ev-profiler stacks cpu.pprof --limit 1 --depth 2
-Heaviest stacks (1 of 38, leaf first)
+Heaviest stacks (1 of 101, leaf first)
         own    own%  function
-  410.00 ms  23.43%  crypto/internal/fips140/sha256.blockSHA2  workload sha256block_arm64.s:15
-                       crypto/internal/fips140/sha256.block  workload sha256block_arm64.go:23
+  220.00 ms  12.57%  crypto/internal/fips140/sha256.blockSHA2  workload sha256block_arm64.s:24
+                       crypto/internal/fips140/sha256.block  workload sha256block_arm64.go:25
                        (7 more frames)
 ```
 `spans FILE` is unselected: it cannot take track, range or stack-filter options. It ranks names by duration. With `--during` it lists selected occurrences by start, each with the samples and weights contributed before stack filters. The `#` column identifies `--nth` values.
@@ -306,7 +306,7 @@ Ties order by name then module. Unchanged means unchanged in the chosen sorting 
 
 ## Markdown reports
 
-`report FILE` includes a headline about the hottest functions, selection, ranked own costs, five heaviest physical stacks (up to six frames), and notes. `report BEFORE AFTER` includes the largest change, both selections, the diff table, both function tables and notes. The report accepts reading/selection options and `--limit`; the two-file version also accepts diff options. Recording text is inline-code escaped for backticks, bars, backslashes and control characters.
+`report FILE` includes a headline about the hottest functions, selection, ranked own costs, five heaviest physical stacks (up to six frames, with source basenames and known lines), and notes. `report BEFORE AFTER` includes the largest change, both selections, the diff table, both function tables and notes. The report accepts reading/selection options and `--limit`; the two-file version also accepts diff options. Recording text is inline-code escaped for backticks, bars, backslashes and control characters.
 
 ```
 $ ev-profiler report mutex.pprof
