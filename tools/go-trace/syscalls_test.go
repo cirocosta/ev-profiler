@@ -131,6 +131,23 @@ func TestSyscallsOptIn(t *testing.T) {
 	}
 }
 
+func TestRejectRegionBoundaryInsideSyscall(t *testing.T) {
+	for _, kind := range []trace.EventKind{trace.EventRegionBegin, trace.EventRegionEnd} {
+		t.Run(kind.String(), func(t *testing.T) {
+			c := newConverter(options{syscalls: true})
+			if err := c.accept(region(t, trace.EventRegionBegin, 7, 1, 10, 0, "work")); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.accept(transition(t, 12, 7, 7, trace.GoRunning, trace.GoSyscall, "leaf")); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.accept(region(t, kind, 7, 1, 16, 0, "work")); err == nil {
+				t.Fatal("accepted a region boundary inside a syscall on the same goroutine")
+			}
+		})
+	}
+}
+
 func TestStackLimitsIncludeStateAndFrames(t *testing.T) {
 	e := transition(t, 1, 7, 7, trace.GoRunning, trace.GoSyscall, "leaf", "root")
 	for name, setup := range map[string]func(*converter){

@@ -60,12 +60,16 @@ Find `syscall.Fsync` in the leaf-first stacks. Follow each stack down past
 `Go syscall` to the region on that goroutine. Sum the row's own time once
 per stack for each region name. Both `first` calls contribute to `first`.
 A concurrent call on another goroutine cannot inherit this region. For
-one goroutine, select its track number instead of `all`.
+one goroutine, select its track number instead of `all`. Add `--json`
+for exact nanoseconds in `stacks.rows[].own`. Text output rounds times.
 
 The interval starts on entry to the syscall state and ends as soon as
 the same goroutine leaves it, even if it still has to wait to run. The
 entry stack shares that interval. The rest of a region can include other
 waits and unobserved operations. It does not measure CPU time.
+
+In older Go 1.11 through 1.21 traces, the reader assigns 1 ns to
+instantaneous nonblocking syscall events. Treat this as a placeholder.
 
 A goroutine already in a syscall at capture start has no observed entry.
 The converter counts unmatched entries and exits on stderr and skips
