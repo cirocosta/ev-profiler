@@ -116,10 +116,12 @@ alloc_space:
 Exact values may vary with the runtime. In this run the earlier profile's
 own compression work appears in cumulative allocations. Although
 `main.retain`'s allocation share decreased, its absolute allocation grew.
-Use `--sort weight` for raw growth, `--sort share` for the change in mix, and
-`--json` for exact integers. A retained-heap delta identifies allocation
-sites whose live weight increased; it does not establish why an object is
-still reachable, nor does it account for memory outside the Go heap.
+Use `--sort weight` to rank absolute weight changes (growth or shrinkage),
+`--sort share` for the change in mix, and `--json` for exact integers.
+A retained-heap comparison identifies allocating functions whose live weight
+changed. Use `top --by line` separately on each snapshot to inspect recorded
+source sites. Neither establishes why an object is still reachable, nor
+accounts for memory outside the Go heap.
 
 ## Longer-running applications
 
