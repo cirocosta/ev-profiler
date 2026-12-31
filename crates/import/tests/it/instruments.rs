@@ -2520,3 +2520,85 @@ fn recorded_image_metadata_count_and_byte_caps_do_not_drop_samples() {
         );
     }
 }
+
+#[test]
+fn recorded_image_identity_validation_does_not_guess() {
+    let good = "BAD79F53-22D5-3A4A-93C9-19A4ED747996";
+    let cases = [
+        (
+            format!(
+                "UUID=\"{good}\" UUID=\"{good}\" UUID=\"{good}\" arch=\"arm64\" arch=\"arm64\" arch=\"arm64\""
+            ),
+            None,
+            None,
+        ),
+        (
+            format!(
+                "UUID=\"{}\" arch=\"12345678901234567890123456789012\"",
+                good.replace('-', "_")
+            ),
+            None,
+            Some("12345678901234567890123456789012"),
+        ),
+        (
+            format!("UUID=\"{good}\" arch=\"123456789012345678901234567890123\""),
+            Some(good),
+            None,
+        ),
+        (
+            format!("UUID=\"{}\" arch=\"arm64\"", good.replace("BAD", "BAX")),
+            None,
+            Some("arm64"),
+        ),
+    ];
+    for (attrs, uuid, arch) in cases {
+        let profile = read(&table(&stack(&format!(
+            "<frame name=\"f\"><binary name=\"app\" {attrs}/></frame>"
+        ))))
+        .unwrap();
+        let entry = &profile.images().unwrap().entries()[0];
+        assert_eq!(
+            (entry.mach_o_uuid.as_deref(), entry.architecture.as_deref()),
+            (uuid, arch)
+        );
+    }
+    assert!(read(&table(BARE)).unwrap().images().is_none());
+}
+
+#[test]
+fn recorded_image_identity_stops_at_its_own_opening_tag() {
+    let p = read(&table(&stack(
+        r#"<frame name="f"><binary name="outer" path="folder>a&amp;b" UUID="BAD79F53-22D5-3A4A-93C9-19A4ED747996" arch="arm64">
+           <binary name="inner" UUID="CCB18673-AC70-3323-9B11-731D4EA8BFFA" arch="x86_64"/>
+           <other UUID="00000000-0000-0000-0000-000000000000" arch="wrong"/></binary></frame>"#,
+    )))
+    .unwrap();
+    let images = p.images().unwrap().entries();
+    assert_eq!(images.len(), 2);
+    assert_eq!(
+        (
+            &*images[0].module,
+            images[0].mach_o_uuid.as_deref(),
+            images[0].architecture.as_deref()
+        ),
+        (
+            "inner",
+            Some("CCB18673-AC70-3323-9B11-731D4EA8BFFA"),
+            Some("x86_64")
+        )
+    );
+    assert_eq!(
+        (
+            &*images[1].module,
+            images[1].mach_o_uuid.as_deref(),
+            images[1].architecture.as_deref()
+        ),
+        (
+            "outer",
+            Some("BAD79F53-22D5-3A4A-93C9-19A4ED747996"),
+            Some("arm64")
+        )
+    );
+    assert_eq!(&*p.symbols()[0].module, "outer");
+    assert_eq!(p.tracks()[0].total(), 1);
+}

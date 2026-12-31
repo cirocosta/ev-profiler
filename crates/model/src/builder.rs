@@ -668,10 +668,19 @@ impl Builder {
     /// Keep recording-supplied image identity without resolving files or changing
     /// sample attribution. A separate metadata allowance cannot exhaust the
     /// existing measurement budget. Excess definitions are counted, not fatal.
-    pub fn instruments_image(&mut self, module: &str, uuid: Option<&str>, arch: Option<&str>) {
+    pub fn instruments_image<'a>(
+        &mut self,
+        module: &str,
+        identity: impl FnOnce() -> (Option<&'a str>, Option<&'a str>),
+    ) {
         const MAX_IMAGES: usize = 1024;
         const MAX_IMAGE_TEXT: usize = 1024 * 1024;
         let catalog = self.images.get_or_insert_with(Default::default);
+        if catalog.entries.len() >= MAX_IMAGES || module.len() > MAX_IMAGE_TEXT - catalog.bytes {
+            catalog.omitted = catalog.omitted.saturating_add(1);
+            return;
+        }
+        let (uuid, arch) = identity();
         let uuid = uuid.filter(|s| {
             let b = s.as_bytes();
             b.len() == 36
@@ -694,7 +703,7 @@ impl Builder {
             .len()
             .saturating_add(uuid.map_or(0, str::len))
             .saturating_add(arch.map_or(0, str::len));
-        if catalog.entries.len() >= MAX_IMAGES || bytes > MAX_IMAGE_TEXT - catalog.bytes {
+        if bytes > MAX_IMAGE_TEXT - catalog.bytes {
             catalog.omitted = catalog.omitted.saturating_add(1);
             return;
         }
