@@ -30,7 +30,7 @@ func region(t *testing.T, kind trace.EventKind, g trace.GoID, thread trace.Threa
 func TestRegionBoundaries(t *testing.T) {
 	const start = 9_007_199_254_740_993
 	const begin, end = trace.EventRegionBegin, trace.EventRegionEnd
-	c := newConverter()
+	c := newConverter(options{})
 	for _, event := range []trace.Event{
 		region(t, end, 7, 1, start-1, 9, "before"),
 		region(t, begin, 7, 1, start, 1, "work"),
@@ -111,7 +111,7 @@ func TestRegionBoundaries(t *testing.T) {
 }
 
 func TestIncompleteAndMismatchedRegions(t *testing.T) {
-	c := newConverter()
+	c := newConverter(options{})
 	if err := c.accept(region(t, trace.EventRegionBegin, 7, 1, 10, 3, "open")); err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestRegionLimits(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := newConverter()
+			c := newConverter(options{})
 			setup(c)
 			if err := c.accept(first); err == nil {
 				t.Fatal("accepted an over-limit region")
@@ -171,7 +171,7 @@ func TestBadTraceHasNoOutput(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var out, diag bytes.Buffer
-			if err := convert(bytes.NewReader(data), &out, &diag); err == nil || out.Len() != 0 {
+			if err := convert(bytes.NewReader(data), &out, &diag, options{}); err == nil || out.Len() != 0 {
 				t.Fatalf("error %v, wrote %d bytes", err, out.Len())
 			}
 		})
@@ -197,7 +197,7 @@ func query(t *testing.T, input []byte, result any, args ...string) {
 
 func TestRegionQueries(t *testing.T) {
 	var out, diag bytes.Buffer
-	if err := convert(bytes.NewReader(capture(t)), &out, &diag); err != nil {
+	if err := convert(bytes.NewReader(capture(t)), &out, &diag, options{}); err != nil {
 		t.Fatal(err)
 	}
 	if diag.Len() != 0 {

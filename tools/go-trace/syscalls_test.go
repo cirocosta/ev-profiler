@@ -1,0 +1,148 @@
+package main
+
+import (
+	"bytes"
+	"maps"
+	"strings"
+	"testing"
+
+	"golang.org/x/exp/trace"
+)
+
+func transition(t *testing.T, at trace.Time, actor, target trace.GoID, from, to trace.GoState, names ...string) trace.Event {
+	t.Helper()
+	var frames []trace.StackFrame
+	for i, name := range names {
+		frames = append(frames, trace.StackFrame{PC: uint64(i + 1), Func: name})
+	}
+	e, err := trace.MakeEvent(trace.EventConfig[trace.StateTransition]{
+		Kind: trace.EventStateTransition, Time: at, Goroutine: actor,
+		Stack: trace.MakeStack(frames), Details: trace.MakeGoStateTransition(target, from, to),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func render(t *testing.T, c *converter, events ...trace.Event) ([]byte, string) {
+	t.Helper()
+	for _, e := range events {
+		if err := c.accept(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out, diag bytes.Buffer
+	if err := c.finish(&out, &diag); err != nil {
+		t.Fatalf("%v: %s", err, &diag)
+	}
+	return out.Bytes(), diag.String()
+}
+
+func checkStacks(t *testing.T, data []byte, want map[string]int) {
+	t.Helper()
+	var result struct {
+		Stacks struct {
+			Rows []struct {
+				Own    int
+				Frames []struct{ Name string }
+			}
+		}
+	}
+	query(t, data, &result, "stacks", "--track", "all", "--limit", "0")
+	got := make(map[string]int)
+	for _, row := range result.Stacks.Rows {
+		var names []string
+		for _, f := range row.Frames {
+			names = append(names, f.Name)
+		}
+		got[strings.Join(names, " > ")] += row.Own
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestSyscallStacks(t *testing.T) {
+	const run, sys = trace.GoRunning, trace.GoSyscall
+	const begin, end = trace.EventRegionBegin, trace.EventRegionEnd
+	enter := func(at trace.Time, g trace.GoID) trace.Event {
+		return transition(t, at, g, g, run, sys, "syscall.Fsync", "main.sync")
+	}
+	data, diag := render(t, newConverter(options{syscalls: true}),
+		region(t, begin, 7, 1, 10, 0, "first"),
+		enter(12, 7),
+		enter(13, 8),
+		transition(t, 14, 7, 7, sys, sys),
+		transition(t, 16, 7, 7, sys, trace.GoRunnable),
+		transition(t, 21, 8, 8, sys, run),
+		transition(t, 25, trace.NoGoroutine, 7, trace.GoRunnable, run),
+		region(t, end, 7, 2, 26, 0, "first"),
+		region(t, begin, 7, 2, 27, 0, "second"),
+		enter(28, 7),
+		transition(t, 35, 7, 7, sys, run),
+		region(t, end, 7, 2, 38, 0, "second"),
+		region(t, begin, 7, 2, 40, 0, "first"),
+		enter(41, 7),
+		transition(t, 50, 7, 7, sys, run),
+		region(t, end, 7, 2, 51, 0, "first"),
+	)
+	if diag != "" {
+		t.Fatal(diag)
+	}
+	// the nine runnable nanoseconds stay in the region's remainder.
+	const path = "syscall.Fsync > main.sync > Go syscall"
+	checkStacks(t, data, map[string]int{
+		path + " > first":  4 + 9,
+		path + " > second": 7,
+		path:               8,
+		"first":            14,
+		"second":           4,
+	})
+}
+
+func TestSyscallBoundaries(t *testing.T) {
+	const run, sys = trace.GoRunning, trace.GoSyscall
+	data, diag := render(t, newConverter(options{syscalls: true}),
+		transition(t, 1, 6, 6, trace.GoUndetermined, sys, "before"),
+		transition(t, 2, 6, 6, sys, run),
+		transition(t, 3, 7, 7, run, sys, "pending", "outer"),
+		transition(t, 4, 8, 8, run, sys),
+		transition(t, 9, 8, 8, sys, run),
+	)
+	if !strings.Contains(diag, "unmatched entries=1, unmatched exits=1, complete without stack=1") {
+		t.Fatal(diag)
+	}
+	if bytes.Contains(data, []byte("pending")) || bytes.Contains(data, []byte("outer")) || bytes.Contains(data, []byte("before")) {
+		t.Fatalf("kept incomplete calls: %s", data)
+	}
+	checkStacks(t, data, map[string]int{"Go syscall": 5})
+}
+
+func TestSyscallsOptIn(t *testing.T) {
+	data, diag := render(t, newConverter(options{}),
+		region(t, trace.EventRegionBegin, 7, 1, 1, 0, "work"),
+		transition(t, 2, 7, 7, trace.GoRunning, trace.GoSyscall, "syscall.Fsync"),
+		transition(t, 3, 7, 7, trace.GoSyscall, trace.GoRunning),
+		region(t, trace.EventRegionEnd, 7, 1, 4, 0, "work"),
+	)
+	if diag != "" || bytes.Contains(data, []byte("syscall")) {
+		t.Fatalf("unexpected syscall output: %s %s", data, diag)
+	}
+}
+
+func TestStackLimitsIncludeStateAndFrames(t *testing.T) {
+	e := transition(t, 1, 7, 7, trace.GoRunning, trace.GoSyscall, "leaf", "root")
+	for name, setup := range map[string]func(*converter){
+		"spans": func(c *converter) { c.starts = maxSpans - 2 },
+		"depth": func(c *converter) { c.open[7] = make([]openRegion, maxDepth-2) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newConverter(options{syscalls: true})
+			setup(c)
+			if err := c.accept(e); err == nil {
+				t.Fatal("accepted an over-limit stack")
+			}
+		})
+	}
+}

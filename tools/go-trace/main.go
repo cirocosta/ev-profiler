@@ -1,4 +1,4 @@
-// Command go-trace converts complete Go user regions to Chrome trace events.
+// Command go-trace converts Go execution traces to Chrome trace events.
 package main
 
 import (
@@ -39,20 +39,52 @@ type openRegion struct {
 	index  int
 }
 
+type options struct {
+	syscalls bool
+}
+
 type converter struct {
-	open map[trace.GoID][]openRegion
+	opts           options
+	open           map[trace.GoID][]openRegion
+	syscalls       map[trace.GoID]interval
+	unmatchedExits int
+	missingStacks  int
+
 	// keep only the encoded events until the reader validates the last
 	// generation. a trace.Event would also keep its stack and string tables.
 	events                [][]byte
 	remaining             int
 	starts, unmatchedEnds int
+	hasEnd                bool
 }
 
-func newConverter() *converter {
+func newConverter(opts options) *converter {
 	return &converter{
+		opts:      opts,
 		open:      make(map[trace.GoID][]openRegion),
+		syscalls:  make(map[trace.GoID]interval),
 		remaining: maxBytes - len(header) - len(footer),
 	}
+}
+
+func (c *converter) prepare(g trace.GoID, depth int) error {
+	if len(c.open[g])+depth > maxDepth {
+		return errors.New("span depth exceeds 1024")
+	}
+	if c.starts+depth > maxSpans {
+		return errors.New("more than 2000000 spans")
+	}
+	c.starts += depth
+	if _, seen := c.open[g]; seen {
+		return nil
+	}
+	if len(c.open) == maxTracks {
+		return errors.New("more than 8192 goroutine tracks")
+	}
+	c.open[g] = nil
+	return c.emit(event{
+		Phase: "M", G: g, Name: "thread_name", Args: map[string]string{"name": "Goroutine"},
+	})
 }
 
 func (c *converter) emit(e event) error {
@@ -69,6 +101,9 @@ func (c *converter) emit(e event) error {
 	}
 	c.remaining -= len(data) + 1 // separator
 	c.events = append(c.events, data)
+	if e.Phase == "E" {
+		c.hasEnd = true
+	}
 	return nil
 }
 
@@ -78,6 +113,9 @@ func timestamp(t trace.Time) json.Number {
 }
 
 func (c *converter) accept(e trace.Event) error {
+	if c.opts.syscalls && e.Kind() == trace.EventStateTransition {
+		return c.transition(e)
+	}
 	if e.Kind() != trace.EventRegionBegin && e.Kind() != trace.EventRegionEnd {
 		return nil
 	}
@@ -85,25 +123,11 @@ func (c *converter) accept(e trace.Event) error {
 	if g < 0 || e.Time() < 0 {
 		return errors.New("invalid Go region goroutine or timestamp")
 	}
-	stack, seen := c.open[g]
+	stack := c.open[g]
 	if e.Kind() == trace.EventRegionBegin {
-		if !seen {
-			if len(c.open) == maxTracks {
-				return errors.New("more than 8192 goroutine tracks")
-			}
-			if err := c.emit(event{
-				Phase: "M", G: g, Name: "thread_name", Args: map[string]string{"name": "Goroutine"},
-			}); err != nil {
-				return err
-			}
+		if err := c.prepare(g, 1); err != nil {
+			return err
 		}
-		if len(stack) == maxDepth {
-			return errors.New("region depth exceeds 1024")
-		}
-		if c.starts == maxSpans {
-			return errors.New("more than 2000000 spans")
-		}
-		c.starts++
 		c.open[g] = append(stack, openRegion{region, len(c.events)})
 		return c.emit(event{
 			Phase: "B", G: g, Time: timestamp(e.Time()), Name: region.Type, Category: "go.region",
@@ -136,8 +160,14 @@ func (c *converter) finish(out, diag io.Writer) error {
 	if unmatched != 0 || c.unmatchedEnds != 0 {
 		fmt.Fprintf(diag, "go-trace: skipped incomplete regions (unmatched begins=%d, unmatched ends=%d)\n", unmatched, c.unmatchedEnds)
 	}
-	if unmatched == c.starts {
-		return errors.New("no complete Go regions")
+	for _, s := range c.syscalls {
+		clear(c.events[s.first : s.first+s.depth])
+	}
+	if len(c.syscalls) != 0 || c.unmatchedExits != 0 || c.missingStacks != 0 {
+		fmt.Fprintf(diag, "go-trace: syscalls (unmatched entries=%d, unmatched exits=%d, complete without stack=%d)\n", len(c.syscalls), c.unmatchedExits, c.missingStacks)
+	}
+	if !c.hasEnd {
+		return errors.New("no complete Go intervals")
 	}
 	w := bufio.NewWriter(out)
 	w.WriteString(header)
@@ -151,13 +181,13 @@ func (c *converter) finish(out, diag io.Writer) error {
 	return w.Flush()
 }
 
-func convert(in io.Reader, out, diag io.Writer) error {
+func convert(in io.Reader, out, diag io.Writer, opts options) error {
 	input := &io.LimitedReader{R: in, N: maxBytes + 1}
 	r, err := trace.NewReader(input)
 	if err != nil {
 		return err
 	}
-	c := newConverter()
+	c := newConverter(opts)
 	for {
 		e, err := r.ReadEvent()
 		if input.N == 0 {
@@ -176,13 +206,18 @@ func convert(in io.Reader, out, diag io.Writer) error {
 }
 
 func main() {
-	flag.Usage = func() { fmt.Fprintln(os.Stderr, "usage: go-trace < input.trace > regions.json") }
+	var opts options
+	flag.BoolVar(&opts.syscalls, "syscalls", false, "include syscall intervals and entry stacks")
+	flag.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: go-trace [options] < input.trace > events.json")
+		flag.PrintDefaults()
+	}
 	flag.Parse()
 	if flag.NArg() != 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := convert(os.Stdin, os.Stdout, os.Stderr); err != nil {
+	if err := convert(os.Stdin, os.Stdout, os.Stderr, opts); err != nil {
 		fmt.Fprintln(os.Stderr, "go-trace:", err)
 		os.Exit(1)
 	}
