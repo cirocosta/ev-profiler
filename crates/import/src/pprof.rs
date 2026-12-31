@@ -531,12 +531,15 @@ fn notes(
     labelled: u64,
     unnamed_locations: usize,
 ) -> Result<(), Flaw> {
-    if let (Some((kind, unit)), true) = (tables.period_type, tables.period > 0) {
-        let (kind, unit) = (tables.string(kind)?, tables.string(unit)?);
-        if !kind.is_empty() && !unit.is_empty() {
-            builder.note(format!("Sampled every {} {unit} of {kind}.", tables.period));
-        }
+    let (kind, unit) = if let (Some((kind, unit)), true) = (tables.period_type, tables.period > 0) {
+        (tables.string(kind)?, tables.string(unit)?)
+    } else {
+        (Cow::Borrowed(""), Cow::Borrowed(""))
+    };
+    if !kind.is_empty() && !unit.is_empty() {
+        builder.note(format!("Sampled every {} {unit} of {kind}.", tables.period));
     }
+    builder.pprof_metadata(tables.duration_nanos, tables.period, &kind, &unit);
     if let Ok(nanos @ 1..) = u64::try_from(tables.duration_nanos) {
         let (seconds, millis) = (nanos / 1_000_000_000, nanos / 1_000_000 % 1000);
         builder.note(format!("The profile covers {seconds}.{millis:03} s."));

@@ -16,6 +16,16 @@ pub struct Recording<'a> {
     pub tracks: Vec<TrackRow<'a>>,
     pub preferred: Option<usize>,
     pub notes: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pprof: Option<PprofRow<'a>>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PprofRow<'a> {
+    pub capture_duration_ns: Option<u64>,
+    pub period: Option<u64>,
+    pub period_type: Option<&'a str>,
+    pub period_unit: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -87,6 +97,12 @@ impl<'a> Recording<'a> {
                 .collect(),
             preferred: profile.preferred().map(TrackId::number),
             notes: profile.notes(),
+            pprof: profile.pprof().map(|p| PprofRow {
+                capture_duration_ns: p.capture_duration_ns,
+                period: p.period,
+                period_type: p.period_type.as_deref(),
+                period_unit: p.period_unit.as_deref(),
+            }),
         }
     }
 }

@@ -881,3 +881,33 @@ fn outermost_flags_for_marks_only_and_one_path() {
         }
     }
 }
+
+#[test]
+fn pprof_metadata_does_not_exceed_text_limits_or_extend_the_clock() {
+    for (kind, unit, expected_kind, expected_unit) in [
+        ("cpu", "time", Some("cpu"), None),
+        ("longer", "ns", None, Some("ns")),
+    ] {
+        let mut b = Builder::with_limits(
+            "pprof",
+            Limits {
+                label_bytes: 4,
+                text_bytes: 5,
+                ..Limits::default()
+            },
+        );
+        let f = b.symbol(sym("f")).unwrap();
+        let path = b.path(&[f]).unwrap();
+        let t = b.track(track("t", Kind::Aggregate, Unit::Time)).unwrap();
+        b.add(t, 1, path).unwrap();
+        b.pprof_metadata(50, 10, kind, unit);
+        let profile = b.finish().unwrap();
+        let metadata = profile.pprof().unwrap();
+        assert_eq!(metadata.capture_duration_ns, Some(50));
+        assert_eq!(metadata.period, Some(10));
+        assert_eq!(metadata.period_type.as_deref(), expected_kind);
+        assert_eq!(metadata.period_unit.as_deref(), expected_unit);
+        assert_eq!(profile.duration(), 0);
+        assert_eq!(profile.track(t).total(), 1);
+    }
+}

@@ -43,7 +43,13 @@
       "preferred": 2,
       "notes": [
         "Sampled every 1 count of contentions."
-      ]
+      ],
+      "pprof": {
+        "capture_duration_ns": null,
+        "period": 1,
+        "period_type": "contentions",
+        "period_unit": "count"
+      }
     },
     "selection": {
       "tracks": [
@@ -108,7 +114,13 @@
       "preferred": 2,
       "notes": [
         "Sampled every 1 count of contentions."
-      ]
+      ],
+      "pprof": {
+        "capture_duration_ns": null,
+        "period": 1,
+        "period_type": "contentions",
+        "period_unit": "count"
+      }
     },
     "selection": {
       "tracks": [

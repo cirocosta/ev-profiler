@@ -76,6 +76,7 @@ pub struct Builder {
     presentation_source: Option<(u64, u64)>,
     multi_presentation: Option<Box<crate::MultiPresentation>>,
     notes: Vec<String>,
+    pprof: Option<Box<crate::PprofMetadata>>,
     // the first and last tick declared without a cost.
     clock: Option<(u64, u64)>,
     preferred: Option<TrackId>,
@@ -110,6 +111,7 @@ impl Builder {
             presentation_source: None,
             multi_presentation: None,
             notes: Vec::new(),
+            pprof: None,
             clock: None,
             preferred: None,
         }
@@ -638,6 +640,29 @@ impl Builder {
         Ok(())
     }
 
+    /// Capture metadata is informational; it never extends the shared clock.
+    /// Record once, after importing samples. Omit strings that exceed text limits.
+    pub fn pprof_metadata(&mut self, duration_ns: i64, period: i64, kind: &str, unit: &str) {
+        let mut keep = |name: &str| {
+            if name.is_empty()
+                || name.len() > self.limits.label_bytes
+                || self.spend_text(name.len()).is_err()
+            {
+                None
+            } else {
+                Some(Box::<str>::from(name))
+            }
+        };
+        let period_type = keep(kind);
+        let period_unit = keep(unit);
+        self.pprof = Some(Box::new(crate::PprofMetadata {
+            capture_duration_ns: u64::try_from(duration_ns).ok().filter(|&n| n > 0),
+            period: u64::try_from(period).ok().filter(|&n| n > 0),
+            period_type,
+            period_unit,
+        }));
+    }
+
     pub fn note(&mut self, message: impl Into<String>) {
         let message = message.into();
         if self.notes.len() < MAX_NOTES && message.len() <= MAX_NOTE_BYTES {
@@ -654,6 +679,7 @@ impl Builder {
             presentation_source,
             mut multi_presentation,
             notes,
+            pprof,
             clock,
             preferred,
             symbols,
@@ -721,6 +747,7 @@ impl Builder {
             presentation_source,
             multi_presentation,
             notes,
+            pprof,
             preferred,
             origin: i128::from(origin),
             duration,
