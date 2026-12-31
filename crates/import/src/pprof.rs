@@ -552,6 +552,28 @@ fn notes(
         builder.note(format!("Sampled every {} {unit} of {kind}.", tables.period));
     }
     builder.pprof_metadata(tables.duration_nanos, tables.period, &kind, &unit);
+    // The existing mapping table is already parsed. Only the bounded advisory
+    // catalog gets these fields; never interpret an opaque ID or address.
+    builder.pprof_mappings(tables.mappings.rows.iter().map(|mapping| {
+        let module = tables.raw(mapping.filename).ok().and_then(|path| {
+            // A mapping may be unused, and many can refer to one long string.
+            // Only inspect enough of the tail to recognize a bounded basename.
+            const MAX_NAME: usize = 4096;
+            let tail = &path[path.len().saturating_sub(MAX_NAME + 1)..];
+            let name = match tail.iter().rposition(|&c| matches!(c, b'/' | b'\\')) {
+                Some(at) => &tail[at + 1..],
+                None if path.len() <= MAX_NAME => path,
+                None => return None,
+            };
+            std::str::from_utf8(name).ok()
+        });
+        let build_id = tables
+            .raw(mapping.build_id)
+            .ok()
+            .filter(|id| id.len() <= 256)
+            .and_then(|id| std::str::from_utf8(id).ok());
+        (module, build_id)
+    }));
     if let Ok(nanos @ 1..) = u64::try_from(tables.duration_nanos) {
         let (seconds, millis) = (nanos / 1_000_000_000, nanos / 1_000_000 % 1000);
         builder.note(format!("The profile covers {seconds}.{millis:03} s."));

@@ -662,6 +662,43 @@ impl Builder {
             period: u64::try_from(period).ok().filter(|&n| n > 0),
             period_type,
             period_unit,
+            mappings: None,
+        }));
+    }
+
+    /// Keep the first mapping definitions, without reading binaries or altering
+    /// any sample. Inspect at most 1,024 definitions and keep at most 1 MiB
+    /// of text independently of measurement limits. Unknown fields stay null.
+    pub fn pprof_mappings<'a>(
+        &mut self,
+        mappings: impl ExactSizeIterator<Item = (Option<&'a str>, Option<&'a str>)>,
+    ) {
+        const MAX_MAPPINGS: usize = 1024;
+        const MAX_MAPPING_TEXT: usize = 1024 * 1024;
+        let total = mappings.len();
+        let Some(metadata) = self.pprof.as_mut().filter(|_| total != 0) else {
+            return;
+        };
+        let mut entries = Vec::new();
+        let mut bytes_left = MAX_MAPPING_TEXT;
+        for (module, id) in mappings.take(MAX_MAPPINGS) {
+            let module = module.filter(|s| !s.is_empty() && s.len() <= 4096);
+            let id = id.filter(|s| {
+                s.len() <= 256 && !s.trim().is_empty() && !s.chars().any(char::is_control)
+            });
+            let bytes = module.map_or(0, str::len) + id.map_or(0, str::len);
+            if bytes > bytes_left {
+                continue;
+            }
+            bytes_left -= bytes;
+            entries.push(crate::PprofMapping {
+                module: module.map(Into::into),
+                build_id: id.map(Into::into),
+            });
+        }
+        metadata.mappings = Some(Box::new(crate::PprofMappingCatalog {
+            omitted: total - entries.len(),
+            entries,
         }));
     }
 

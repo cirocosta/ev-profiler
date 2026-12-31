@@ -34,6 +34,31 @@ pub struct PprofMetadata {
     pub period: Option<u64>,
     pub period_type: Option<Box<str>>,
     pub period_unit: Option<Box<str>>,
+    pub mappings: Option<Box<PprofMappingCatalog>>,
+}
+
+/// Advisory mapping definitions observed in pprof, not a proof of local artifact identity.
+#[derive(Debug)]
+pub struct PprofMappingCatalog {
+    pub(crate) entries: Vec<PprofMapping>,
+    pub(crate) omitted: usize,
+}
+
+#[derive(Debug)]
+pub struct PprofMapping {
+    pub module: Option<Box<str>>,
+    /// Opaque recorded build ID, without an inferred namespace.
+    pub build_id: Option<Box<str>>,
+}
+
+impl PprofMappingCatalog {
+    pub fn entries(&self) -> &[PprofMapping] {
+        &self.entries
+    }
+
+    pub fn omitted(&self) -> usize {
+        self.omitted
+    }
 }
 
 /// Advisory image definitions recorded by Instruments, not a frame-to-image map.

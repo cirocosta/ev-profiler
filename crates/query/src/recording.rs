@@ -20,6 +20,8 @@ pub struct Recording<'a> {
     pub pprof: Option<PprofRow<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_catalog: Option<ImageCatalogRow<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pprof_mappings: Option<PprofMappingsRow<'a>>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -33,6 +35,18 @@ pub struct ImageRow<'a> {
     pub module: &'a str,
     pub mach_o_uuid: Option<&'a str>,
     pub architecture: Option<&'a str>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PprofMappingsRow<'a> {
+    pub entries: Vec<PprofMappingRow<'a>>,
+    pub omitted: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PprofMappingRow<'a> {
+    pub module: Option<&'a str>,
+    pub build_id: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -118,6 +132,20 @@ impl<'a> Recording<'a> {
                 period_type: p.period_type.as_deref(),
                 period_unit: p.period_unit.as_deref(),
             }),
+            pprof_mappings: profile
+                .pprof()
+                .and_then(|metadata| metadata.mappings.as_deref())
+                .map(|catalog| PprofMappingsRow {
+                    entries: catalog
+                        .entries()
+                        .iter()
+                        .map(|mapping| PprofMappingRow {
+                            module: mapping.module.as_deref(),
+                            build_id: mapping.build_id.as_deref(),
+                        })
+                        .collect(),
+                    omitted: catalog.omitted(),
+                }),
             image_catalog: profile.images().map(|catalog| ImageCatalogRow {
                 entries: catalog
                     .entries()
