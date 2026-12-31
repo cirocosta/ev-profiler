@@ -16,6 +16,10 @@ All formats produce [the same measurement model](model.md), but not all provide 
 
 `ev-profiler formats` lists names. For recording with the tool itself see [record](cli.md#recording-a-program).
 
+For a Go execution trace from `runtime/trace` or `go test -trace`, use the
+[Go trace converter](../tools/go-trace/README.md) to produce a Chrome trace.
+It preserves named regions on a separate track for each goroutine.
+
 ## Detection and input
 
 A query accepts a path (including FIFO), stdin `-`, the output directory of `record`, or a macOS Instruments `.trace` bundle. Compression is recognized by gzip magic `1f 8b`, not extension. Concatenated gzip members are joined; spaces, newlines and zero bytes between members are tolerated, other trailing bytes are errors. Only one compression layer is accepted; nested gzip, zstd and xz are refused. Both compressed and decompressed input are bounded. Uncompressed `perf script` text has a bound of its own: it is read in blocks of 8 MiB, so a long recording does not need as much memory as it has text. Whether an input is such text is told from its first 8 MiB. One initial UTF-8 BOM is stripped. Text decoders require UTF-8; pprof is binary.
