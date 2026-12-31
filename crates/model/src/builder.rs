@@ -670,7 +670,23 @@ impl Builder {
         }
     }
 
-    pub fn finish(mut self) -> Result<Profile, BuildError> {
+    pub fn finish(self) -> Result<Profile, BuildError> {
+        self.finish_retaining_empty(false)
+    }
+
+    /// Preserve a declared zero count for a complete count snapshot.
+    /// The importer must distinguish an empty measurement from missing data.
+    pub fn finish_empty_count_snapshot(self) -> Result<Profile, BuildError> {
+        if !matches!(self.tracks.as_slice(), [track]
+            if track.kind == Kind::Aggregate && track.unit == Unit::Count
+            && track.samples.is_empty() && track.marks.is_empty())
+        {
+            return Err(BuildError::Empty);
+        }
+        self.finish_retaining_empty(true)
+    }
+
+    fn finish_retaining_empty(mut self, retain_empty: bool) -> Result<Profile, BuildError> {
         self.nest_spans()?;
         let Self {
             format,
@@ -700,7 +716,7 @@ impl Builder {
         // a track with neither samples nor marks is dropped. the
         // preferred track moves down by the tracks dropped before it,
         // and is forgotten if it was dropped itself.
-        let used = |t: &Track| !t.samples.is_empty() || !t.marks.is_empty();
+        let used = |t: &Track| retain_empty || !t.samples.is_empty() || !t.marks.is_empty();
         let preferred = preferred
             .filter(|id| tracks.get(id.index()).is_some_and(used))
             .map(|id| tracks[..id.index()].iter().filter(|t| used(t)).count())

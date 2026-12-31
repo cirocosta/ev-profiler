@@ -439,6 +439,56 @@ const PPROF_SAMPLE: &[u8] = b"\x0a\x04\x08\x01\x10\x02\x12\x04\x08\x01\x10\x01\
                               \x22\x04\x08\x01\x18\x42\x32\x00\x32\x03cpu\x32\x0bnanoseconds";
 
 #[test]
+fn zero_leak_snapshots_compare_by_weight() {
+    let read = |args: &[&str]| {
+        let ran = run(args);
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""), "{args:?}");
+        serde_json::from_str::<serde_json::Value>(&ran.out).unwrap()
+    };
+    let zero = read(&["summary", "no-leaks.pprof", "--json"]);
+    assert_eq!(zero["selection"]["event"], "goroutineleak");
+    assert_eq!(zero["selection"]["unit"], "count");
+    assert_eq!(zero["selection"]["samples"], 0);
+    assert_eq!(zero["selection"]["weight"], 0);
+    assert_eq!(zero["recording"]["duration_ns"], 0);
+
+    let all = read(&["top", "goroutines.pprof", "--sort", "total", "--json"]);
+    assert_eq!(all["selection"]["weight"], 4);
+    let leaked = read(&["top", "leaks.pprof", "--sort", "total", "--json"]);
+    assert_eq!(leaked["selection"]["weight"], 2);
+    let rows = leaked["functions"]["rows"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|r| r["name"] == "main.abandonedWorker" && r["total"] == 2)
+    );
+    assert!(!rows.iter().any(|r| r["name"] == "main.heldWorker"));
+
+    for (before, after, status) in [
+        ("no-leaks.pprof", "leaks.pprof", "new"),
+        ("leaks.pprof", "no-leaks.pprof", "gone"),
+    ] {
+        let diff = read(&["diff", before, after, "--sort", "weight", "--json"]);
+        let rows = diff["diff"]["rows"].as_array().unwrap();
+        let parked = rows.iter().find(|r| r["name"] == "runtime.gopark").unwrap();
+        assert_eq!(parked["status"], status);
+        assert_eq!(parked["before"]["own"], if status == "new" { 0 } else { 2 });
+        assert_eq!(parked["after"]["own"], if status == "new" { 2 } else { 0 });
+    }
+    let both = read(&[
+        "diff",
+        "no-leaks.pprof",
+        "no-leaks.pprof",
+        "--sort",
+        "weight",
+        "--json",
+    ]);
+    assert_eq!(both["diff"]["changed"], 0);
+    let share = run(&["diff", "no-leaks.pprof", "leaks.pprof"]);
+    assert_eq!(share.status, 1);
+    assert!(share.err.contains("no share to compare"));
+}
+
+#[test]
 fn pprof_capture_metadata_is_informational() {
     let cpu = run(&["summary", "cpu.pprof", "--json"]);
     assert_eq!((cpu.status, cpu.err.as_str()), (0, ""));

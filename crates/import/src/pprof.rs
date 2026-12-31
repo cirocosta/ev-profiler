@@ -583,6 +583,7 @@ pub(crate) fn read(bytes: &[u8], limits: Limits) -> Result<Profile, Flaw> {
 
     let (mut locations, mut values) = (Vec::new(), Vec::new());
     let (mut negative, mut labelled) = (0u64, 0u64);
+    let mut saw_sample = false;
     // the message once more, for its samples. it was read to its end
     // above, so what fails here is inside a sample.
     let mut message = Fields::new(bytes);
@@ -590,6 +591,7 @@ pub(crate) fn read(bytes: &[u8], limits: Limits) -> Result<Profile, Flaw> {
         if field != 2 {
             continue;
         }
+        saw_sample = true;
         locations.clear();
         values.clear();
         let mut labels = false;
@@ -637,5 +639,20 @@ pub(crate) fn read(bytes: &[u8], limits: Limits) -> Result<Profile, Flaw> {
         ..
     } = reader;
     notes(&tables, &mut builder, negative, labelled, unnamed_locations)?;
+    // Go emits a goroutineleak/count snapshot with no sample messages when
+    // no leaked goroutines were detected. Do not infer zero from discarded
+    // sample values, other empty profiles, or a different period.
+    if !saw_sample
+        && tables.period == 1
+        && let ([(kind, unit)], Some((period_kind, period_unit))) =
+            (tables.sample_types.as_slice(), tables.period_type)
+        && tables.raw(*kind)? == b"goroutineleak"
+        && tables.raw(*unit)? == b"count"
+        && tables.raw(period_kind)? == b"goroutineleak"
+        && tables.raw(period_unit)? == b"count"
+    {
+        builder.note("The goroutineleak snapshot reports zero detected leaked goroutines.");
+        return Ok(builder.finish_empty_count_snapshot()?);
+    }
     Ok(builder.finish()?)
 }
