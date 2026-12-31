@@ -434,6 +434,10 @@ fn summary_of_a_go_cpu_profile() {
     );
 }
 
+// one 1 ns sample at an unnamed location (0x42), without capture metadata.
+const PPROF_SAMPLE: &[u8] = b"\x0a\x04\x08\x01\x10\x02\x12\x04\x08\x01\x10\x01\
+                              \x22\x04\x08\x01\x18\x42\x32\x00\x32\x03cpu\x32\x0bnanoseconds";
+
 #[test]
 fn pprof_capture_metadata_is_informational() {
     let cpu = run(&["summary", "cpu.pprof", "--json"]);
@@ -464,15 +468,13 @@ fn pprof_capture_metadata_is_informational() {
         })
     );
 
-    // One 1 ns sample at an unnamed location, no capture metadata.
-    let sample = b"\x0a\x04\x08\x01\x10\x02\x12\x04\x08\x01\x10\x01\
-                   \x22\x04\x08\x01\x18\x42\x32\x00\x32\x03cpu\x32\x0bnanoseconds";
     for fields in [
         &b""[..],
         &b"\x50\x00\x60\x00"[..],
         &b"\x50\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01"[..],
+        &b"\x60\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01"[..],
     ] {
-        let input = [sample.as_slice(), fields].concat();
+        let input = [PPROF_SAMPLE, fields].concat();
         let ran = run_with(&["summary", "-", "--json"], &input);
         assert_eq!((ran.status, ran.err.as_str()), (0, ""));
         let result: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
@@ -496,37 +498,33 @@ fn pprof_capture_metadata_is_informational() {
 
 #[test]
 fn pprof_diff_retains_independent_capture_durations() {
-    // Two copies of the same aggregate profile, with only field 10 differing.
-    let sample = b"\x0a\x04\x08\x01\x10\x02\x12\x04\x08\x01\x10\x01\
-                   \x22\x04\x08\x01\x18\x42\x32\x00\x32\x03cpu\x32\x0bnanoseconds";
-    let before = [sample.as_slice(), b"\x50\x32"].concat();
-    let after = [sample.as_slice(), b"\x50\x64"].concat();
-    let path = std::env::temp_dir().join(format!("ev-pprof-duration-{}.pprof", std::process::id()));
-    std::fs::write(&path, &before).unwrap();
-    let args = ["diff", path.to_str().unwrap(), "-", "--json"];
-    let same = run_with(&args, &before);
-    let different = run_with(&args, &after);
-    std::fs::remove_file(path).unwrap();
-    let parse = |ran: Ran| {
+    // vary only field 10 of the second input, keeping a nonempty diff.
+    let diff = |duration: u8| {
+        let input = [PPROF_SAMPLE, &[0x50, duration]].concat();
+        let ran = run_with(&["diff", "cpu.pprof", "-", "--json"], &input);
         assert_eq!((ran.status, ran.err.as_str()), (0, ""));
         serde_json::from_str::<serde_json::Value>(&ran.out).unwrap()
     };
-    let same = parse(same);
-    let different = parse(different);
+    let control = diff(50);
+    let longer = diff(100);
     assert_eq!(
-        different["before"]["recording"]["pprof"]["capture_duration_ns"],
+        control["after"]["recording"]["pprof"]["capture_duration_ns"],
         50
     );
     assert_eq!(
-        different["after"]["recording"]["pprof"]["capture_duration_ns"],
+        longer["before"]["recording"]["pprof"]["capture_duration_ns"],
+        2_028_542_791_u64
+    );
+    assert_eq!(
+        longer["after"]["recording"]["pprof"]["capture_duration_ns"],
         100
     );
-    for side in ["before", "after"] {
-        assert_eq!(different[side]["recording"]["duration_ns"], 0);
-        assert_eq!(different[side]["selection"], same[side]["selection"]);
-        assert_eq!(different[side]["selection"]["weight"], 1);
+    for (side, weight) in [("before", 1_750_000_000), ("after", 1)] {
+        assert_eq!(longer[side]["recording"]["duration_ns"], 0);
+        assert_eq!(longer[side]["selection"], control[side]["selection"]);
+        assert_eq!(longer[side]["selection"]["weight"], weight);
     }
-    assert_eq!(different["diff"], same["diff"]);
+    assert_eq!(longer["diff"], control["diff"]);
 }
 
 #[test]
@@ -802,9 +800,7 @@ fn diff_two_recordings_side_by_side() {
 
 #[test]
 fn diff_marks_absolute_addresses_even_when_rows_are_limited() {
-    // pprof with one 1 ns sample at an unnamed location, address 0x42.
-    let input = b"\x0a\x04\x08\x01\x10\x02\x12\x04\x08\x01\x10\x01\
-                  \x22\x04\x08\x01\x18\x42\x32\x00\x32\x03cpu\x32\x0bnanoseconds";
+    let input = PPROF_SAMPLE;
     for command in ["diff", "report"] {
         let ran = run_with(&[command, "cpu.pprof", "-", "--limit", "1"], input);
         assert_eq!(ran.status, 0, "{}", ran.err);
