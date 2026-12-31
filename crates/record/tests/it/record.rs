@@ -573,6 +573,33 @@ fn xctrace_is_asked_to_attach_to_a_process() {
     assert_eq!(asked[asked.len() - 2..], ["--attach", "4215"]);
     assert!(!asked.iter().any(|arg| arg.starts_with("--target-")));
     assert!(!asked.contains(&"--time-limit".to_owned()));
+    assert!(!asked.contains(&"--device".to_owned()));
+}
+
+#[test]
+fn xctrace_rejects_bad_devices_before_starting_a_recording() {
+    let stage = Stage::new("xctrace-device");
+    let out = stage.out();
+    let tool = stage.xctrace(XCTRACE);
+    let attach = Request {
+        dir: &out,
+        target: Target::Attach(42),
+        time_limit: None,
+        stop: &NEVER,
+    };
+    for (request, device) in [
+        (attach, ""),
+        (attach, "  "),
+        (attach, "--all-processes"),
+        (launch(&out, "missing-program", &[]), "iPhone Simulator"),
+    ] {
+        assert!(matches!(
+            tool.record_with_device(&request, None, None, Some(OsStr::new(device))),
+            Err(RecordError::InvalidDevice)
+        ));
+        assert!(!out.exists());
+        assert!(!stage.dir.join("record").exists());
+    }
 }
 
 #[test]

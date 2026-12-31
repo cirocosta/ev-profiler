@@ -1656,7 +1656,7 @@ fn record_needs_a_directory_and_one_target() {
     assert_eq!(
         run(&["record", "dir", "--json", "--", "program"]).err,
         "ev-profiler: record does not take --json. expected record DIR [--time-limit TIME] [--template NAME] [--instrument NAME] \
-         -- PROGRAM [ARG...] or record DIR [--time-limit TIME] [--template NAME] [--instrument NAME] --attach PID\n\
+         -- PROGRAM [ARG...] or record DIR [--time-limit TIME] [--template NAME] [--instrument NAME] [--device ID] --attach PID\n\
          Try: ev-profiler help\n"
     );
     assert_eq!(run(&["record", "--help"]).out, run(&["help"]).out);
@@ -1668,14 +1668,14 @@ fn recorder_options_on_non_macos_are_rejected_before_capture() {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("no-recorder-option-{}", std::process::id()));
     assert!(!dir.exists());
-    for flag in ["--template", "--instrument"] {
+    for flag in ["--template", "--instrument", "--device"] {
         let ran = run(&[
             "record",
             dir.to_str().unwrap(),
             flag,
             "Time Profiler",
-            "--",
-            "/usr/bin/true",
+            "--attach",
+            "42",
         ]);
         assert_eq!(ran.status, 2);
         assert!(
@@ -1738,10 +1738,18 @@ impl Recorder {
     const TOOL: (&str, &str) = (
         "usr/bin/xctrace",
         r#"#!/bin/sh
+[ "$MODE" = device ] && echo "$1" >> calls
 if [ "$1" = record ]; then
     [ "$MODE" = refused ] && { echo 'not allowed' >&2; exit 21; }
+    if [ "$MODE" = device ]; then
+        printf '%s\n' "$@" > argv
+        for arg in "$@"; do
+            [ "$arg" = "unknown device" ] && { echo 'no such device' >&2; exit 21; }
+        done
+    fi
     while [ "$1" != --output ]; do shift; done
     mkdir "$2"
+    [ "$MODE" = device ] && exit 0
     [ "$MODE" = waits ] && {
         trap 'echo INT >> signals; stop=1' INT
         echo $$ > started.new && mv started.new started
@@ -1845,6 +1853,58 @@ printf 'one 1/2 [000] 1.0: cpu-clock:u:\n  1 a (/bin/app)\n\ntwo 1/3 [001] 2.0: 
         }
         command
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn record_device_is_one_attach_argument_without_host_fallback() {
+    let stage = Recorder::new("simulator-attach");
+    let calls = stage.dir.join("calls");
+    let refused = stage.record(
+        "missing",
+        "device",
+        &["--attach", "42", "--device=unknown device"],
+    );
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("no such device"));
+    assert_eq!(std::fs::read_to_string(&calls).unwrap(), "record\n");
+    assert!(!stage.dir.join("missing").exists());
+
+    let ran = stage.record(
+        "capture",
+        "device",
+        &[
+            "--device",
+            "iPhone Simulator",
+            "--template",
+            "Blank",
+            "--instrument",
+            "Time Profiler",
+            "--attach",
+            "42",
+        ],
+    );
+    assert!(ran.status.success(), "{ran:?}");
+    let capture = stage.dir.join("capture");
+    assert!(capture.join("samples.xml").is_file());
+    let argv = std::fs::read_to_string(stage.dir.join("argv")).unwrap();
+    assert_eq!(
+        argv.lines().collect::<Vec<_>>(),
+        [
+            "record",
+            "--quiet",
+            "--template",
+            "Blank",
+            "--instrument",
+            "Time Profiler",
+            "--device",
+            "iPhone Simulator",
+            "--output",
+            capture.join("recording.trace").to_str().unwrap(),
+            "--attach",
+            "42",
+        ]
+    );
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

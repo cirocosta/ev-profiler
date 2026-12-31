@@ -90,6 +90,8 @@ pub enum RecordError {
     InvalidTemplate,
     /// an empty or option-like additional instrument name.
     InvalidInstrument,
+    /// a missing device name or a device requested for a launch.
+    InvalidDevice,
     /// the caller asked to stop before the recorder was started.
     Stopped,
     /// the recorder could not be started.
@@ -129,6 +131,9 @@ impl fmt::Display for RecordError {
             ),
             Self::InvalidTemplate => f.write_str("expected an xctrace template name or path"),
             Self::InvalidInstrument => f.write_str("expected an xctrace instrument name"),
+            Self::InvalidDevice => {
+                f.write_str("expected an xctrace device name or UDID with --attach")
+            }
             Self::Stopped => f.write_str("the recording was stopped before it began"),
             Self::Start { tool, error } => write!(f, "cannot start {tool} ({error})"),
             Self::Wait { tool, error } => write!(f, "cannot wait for {tool} ({error})"),
@@ -155,6 +160,7 @@ impl std::error::Error for RecordError {
             Self::NoProgram
             | Self::InvalidTemplate
             | Self::InvalidInstrument
+            | Self::InvalidDevice
             | Self::Stopped
             | Self::NoCapture { .. }
             | Self::Empty => None,
