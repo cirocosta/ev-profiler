@@ -19,6 +19,7 @@ All formats produce [the same measurement model](model.md), but not all provide 
 For a Go execution trace from `runtime/trace` or `go test -trace`, use the
 [Go trace converter](../tools/go-trace/README.md) to produce a Chrome trace.
 It preserves named regions on a separate track for each goroutine.
+Use `-syscalls` to include syscall intervals and their entry stacks.
 
 ## Detection and input
 

@@ -41,15 +41,44 @@ Use stack ancestry to distinguish it.
 Only complete pairs become intervals. The converter counts unmatched
 begins and ends on stderr. It keeps complete children of incomplete
 regions. Reader errors, including detected truncation, fail before any
-JSON is written. A trace with no complete regions also fails. Aggregate
-pprof exports lack these boundaries and cannot supply a region clock.
+JSON is written. A trace with no complete selected intervals also fails.
+Aggregate pprof exports lack these boundaries and cannot supply a region clock.
+
+## Find the region that paid for a syscall
+
+Add `-syscalls` to include time in the Go syscall state, even outside user
+regions. After recording `sync.trace` with the
+[sync example](https://github.com/cirocosta/ev-profiler/issues/132), run
+
+```sh
+go -C tools/go-trace run . -syscalls < sync.trace > sync.json
+target/debug/ev-profiler stacks sync.json --track all --depth 1024 --limit 0
+target/debug/ev-profiler spans sync.json --track all --during 'Go syscall' --slowest 1
+```
+
+Find `syscall.Fsync` in the leaf-first stacks. Follow each stack down past
+`Go syscall` to the region on that goroutine. Sum the row's own time once
+per stack for each region name. Both `first` calls contribute to `first`.
+A concurrent call on another goroutine cannot inherit this region. For
+one goroutine, select its track number instead of `all`.
+
+The interval starts on entry to the syscall state and ends as soon as
+the same goroutine leaves it, even if it still has to wait to run. The
+entry stack shares that interval. The rest of a region can include other
+waits and unobserved operations. It does not measure CPU time.
+
+A goroutine already in a syscall at capture start has no observed entry.
+The converter counts unmatched entries and exits on stderr and skips
+those calls. It keeps complete calls without an entry stack as
+`Go syscall` alone and counts them separately.
 
 ## Limits and tests
 
 Input and buffered output are each limited to 256 MiB. The converter
 allows up to 8,192 goroutine tracks, 2,000,000 starts and a depth of
-1,024, including pending regions. The [Chrome and model limits](../../docs/formats.md#limits)
-also apply when loading the result. Check names and task IDs before
+1,024. Pending intervals and each stack frame count toward these limits.
+The [Chrome and model limits](../../docs/formats.md#limits)
+also apply when loading the result. Check names, stacks and task IDs before
 sharing a converted trace.
 
 Run `make check-go-trace` from the repository root to build the CLI,
