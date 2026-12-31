@@ -24,7 +24,7 @@ pub use error::BuildError;
 pub use limits::{Limit, Limits};
 pub use path::{Frame, LogicalPathId, PathId};
 pub use presentation::{Draw, FrameWork, MultiPresentation, WindowPresentation};
-pub use profile::{PprofMetadata, Profile};
+pub use profile::{ImageCatalog, PprofMetadata, Profile, RecordedImage};
 pub use site::{FrameId, FrameSite, SourceFileId};
 pub use symbol::{Symbol, SymbolId, SymbolOrigin, SymbolRef};
 pub use track::{Kind, LabelId, Mark, Sample, Span, Thread, ThreadCpu, Track, TrackId, Unit};

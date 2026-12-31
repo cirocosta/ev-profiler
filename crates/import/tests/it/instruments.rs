@@ -2455,3 +2455,68 @@ fn explicit_hitch_run_uses_strict_pair_not_generic_cpu_fallback() {
     let mismatched = format!("{h}{}", u.replace("run[1]", "run[2]"));
     assert!(evp_import::decode_hitches(mismatched.as_bytes(), Limits::default(), 1).is_err());
 }
+
+#[test]
+fn recorded_images_keep_distinct_identities_and_refs_do_not_add_rows() {
+    let frames = r#"<frame name="f"><binary id="41" name="/private/work/app" UUID="bad79f53-22d5-3a4a-93c9-19a4ed747996" arch="arm64" path="/private/bin/app" load-addr="0x1"/></frame>
+    <frame name="g"><binary ref="41"/></frame>
+    <frame name="h"><binary name="app" UUID="CCB18673-AC70-3323-9B11-731D4EA8BFFA" arch="arm64e.x1"/></frame>
+    <frame name="i"><binary name="app"/></frame>
+    <frame name="j"><binary name="app" UUID="00000000-0000-0000-0000-000000000000" arch="arm64 &amp; x86"/></frame>
+    <frame name="k"><binary name="app" UUID="BAD79F53-22D5-3A4A-93C9-19A4ED747996" UUID="CCB18673-AC70-3323-9B11-731D4EA8BFFA" arch="arm64" arch="x86_64"/></frame>
+    <frame name="l"><binary name="app" UUID="not-a-uuid" arch="x86_64"/></frame>"#;
+    let profile = read(&table(&stack(frames))).unwrap();
+    let catalog = profile.images().unwrap();
+    let entries = catalog.entries();
+    assert_eq!(catalog.omitted(), 0);
+    assert_eq!(entries.len(), 6);
+    assert!(entries.iter().all(|image| &*image.module == "app"));
+    let identity = |i: usize| {
+        (
+            entries[i].mach_o_uuid.as_deref(),
+            entries[i].architecture.as_deref(),
+        )
+    };
+    assert_eq!(
+        identity(0),
+        (Some("BAD79F53-22D5-3A4A-93C9-19A4ED747996"), Some("arm64"))
+    );
+    assert_eq!(
+        identity(1),
+        (
+            Some("CCB18673-AC70-3323-9B11-731D4EA8BFFA"),
+            Some("arm64e.x1")
+        )
+    );
+    for i in 2..5 {
+        assert_eq!(identity(i), (None, None));
+    }
+    assert_eq!(identity(5), (None, Some("x86_64")));
+    assert_eq!(profile.tracks()[0].total(), 1);
+    assert_eq!(profile.symbols().len(), 7);
+}
+
+#[test]
+fn recorded_image_metadata_count_and_byte_caps_do_not_drop_samples() {
+    for (name, expected, total) in [("app".to_owned(), 1024, 1030), ("x".repeat(4096), 253, 270)] {
+        let one = stack(&format!(
+            "<frame name=\"f\"><binary name=\"{name}\" UUID=\"BAD79F53-22D5-3A4A-93C9-19A4ED747996\" arch=\"arm64\"/></frame>"
+        ));
+        let profile = read(&table(&one.repeat(total))).unwrap();
+        let catalog = profile.images().unwrap();
+        assert_eq!(catalog.entries().len(), expected);
+        assert_eq!(catalog.omitted(), total - expected);
+        assert_eq!(
+            profile.tracks().iter().map(Track::total).sum::<u64>(),
+            total as u64
+        );
+        assert_eq!(
+            profile
+                .tracks()
+                .iter()
+                .map(|t| t.samples().len())
+                .sum::<usize>(),
+            total
+        );
+    }
+}

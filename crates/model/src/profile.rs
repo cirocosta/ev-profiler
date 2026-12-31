@@ -16,6 +16,7 @@ pub struct Profile {
     pub(crate) multi_presentation: Option<Box<crate::MultiPresentation>>,
     pub(crate) notes: Vec<String>,
     pub(crate) pprof: Option<Box<PprofMetadata>>,
+    pub(crate) images: Option<Box<ImageCatalog>>,
     pub(crate) preferred: Option<TrackId>,
     pub(crate) origin: i128,
     pub(crate) duration: u64,
@@ -35,7 +36,38 @@ pub struct PprofMetadata {
     pub period_unit: Option<Box<str>>,
 }
 
+/// Advisory image definitions recorded by Instruments, not a frame-to-image map.
+#[derive(Debug, Default)]
+pub struct ImageCatalog {
+    pub(crate) entries: Vec<RecordedImage>,
+    pub(crate) omitted: usize,
+    pub(crate) bytes: usize,
+}
+
+#[derive(Debug)]
+pub struct RecordedImage {
+    pub module: Box<str>,
+    /// Canonical Mach-O UUID when the recording supplied a valid nonzero UUID.
+    pub mach_o_uuid: Option<Box<str>>,
+    /// Architecture as recorded, not inferred from the importing host.
+    pub architecture: Option<Box<str>>,
+}
+
+impl ImageCatalog {
+    pub fn entries(&self) -> &[RecordedImage] {
+        &self.entries
+    }
+
+    pub fn omitted(&self) -> usize {
+        self.omitted
+    }
+}
+
 impl Profile {
+    pub fn images(&self) -> Option<&ImageCatalog> {
+        self.images.as_deref()
+    }
+
     pub fn pprof(&self) -> Option<&PprofMetadata> {
         self.pprof.as_deref()
     }
