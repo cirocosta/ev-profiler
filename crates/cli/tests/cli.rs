@@ -94,8 +94,14 @@ fn instruments_real_recording_image_identity_is_advisory() {
     assert!(!images.to_string().contains("/work/"));
     assert!(!images.to_string().contains("load-addr"));
     assert_eq!(result["recording"]["functions"], 24);
-    assert_eq!(result["recording"]["tracks"][0]["weight"], 2479000000_u64);
-    assert_eq!(result["recording"]["tracks"][1]["weight"], 2489000000_u64);
+    assert_eq!(
+        result["recording"]["tracks"][0]["weight"],
+        2_479_000_000_u64
+    );
+    assert_eq!(
+        result["recording"]["tracks"][1]["weight"],
+        2_489_000_000_u64
+    );
 
     let other = run(&["summary", "cpu.pprof", "--json"]);
     let other: serde_json::Value = serde_json::from_str(&other.out).unwrap();
