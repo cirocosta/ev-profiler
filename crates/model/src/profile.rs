@@ -15,6 +15,7 @@ pub struct Profile {
     pub(crate) presentation_source: Option<(u64, u64)>,
     pub(crate) multi_presentation: Option<Box<crate::MultiPresentation>>,
     pub(crate) notes: Vec<String>,
+    pub(crate) pprof: Option<Box<PprofMetadata>>,
     pub(crate) preferred: Option<TrackId>,
     pub(crate) origin: i128,
     pub(crate) duration: u64,
@@ -25,7 +26,20 @@ pub struct Profile {
     pub(crate) nodes: Vec<Node>,
 }
 
+/// Informational pprof capture metadata, separate from the normalized clock.
+#[derive(Debug)]
+pub struct PprofMetadata {
+    pub capture_duration_ns: Option<u64>,
+    pub period: Option<u64>,
+    pub period_type: Option<Box<str>>,
+    pub period_unit: Option<Box<str>>,
+}
+
 impl Profile {
+    pub fn pprof(&self) -> Option<&PprofMetadata> {
+        self.pprof.as_deref()
+    }
+
     /// The name of the format the recording was read from.
     pub fn format(&self) -> &'static str {
         self.format

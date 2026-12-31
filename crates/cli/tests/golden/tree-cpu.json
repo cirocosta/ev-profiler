@@ -43,7 +43,13 @@
     "notes": [
       "Sampled every 10000000 nanoseconds of cpu.",
       "The profile covers 2.028 s."
-    ]
+    ],
+    "pprof": {
+      "capture_duration_ns": 2028542791,
+      "period": 10000000,
+      "period_type": "cpu",
+      "period_unit": "nanoseconds"
+    }
   },
   "selection": {
     "tracks": [

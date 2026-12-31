@@ -44,7 +44,13 @@ $ ev-profiler top mutex.pprof --limit 1 --json
     "preferred": 2,
     "notes": [
       "Sampled every 1 count of contentions."
-    ]
+    ],
+    "pprof": {
+      "capture_duration_ns": null,
+      "period": 1,
+      "period_type": "contentions",
+      "period_unit": "count"
+    }
   },
   "selection": {
     "tracks": [
@@ -155,6 +161,18 @@ work hulls*, not proof of CPU time, causality or physical FPS.
 | `tracks` | Array | Tracks in recording order |
 | `preferred` | Integer/null | Format's preferred track number |
 | `notes` | String array | Reader observations and limitations |
+| `pprof` | Object, omitted for other formats | Informational capture metadata from the pprof message |
+
+For pprof, `recording.pprof` has `capture_duration_ns` and `period` (positive
+integers or null for missing/nonpositive values), plus `period_type` and
+`period_unit` (raw text for a positive period, or null if unknown or outside the text budget).
+Period is expressed in its own unit; a heap period may be bytes. This is
+not the normalized clock: aggregate `recording.duration_ns` remains zero,
+and ranges still require timestamps. In a diff, each recording has its own
+metadata. A pprof file may combine captures; these informational fields
+do not establish a wall-clock interval or a uniform sample schedule. CPU
+weights already include the measured sample costs, so do not multiply by
+the period again. No selection, ranking or utilization calculation changes.
 
 Each `tracks` object:
 

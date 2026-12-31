@@ -73,7 +73,13 @@
     "notes": [
       "Sampled every 4096 bytes of space.",
       "39 samples carry labels. Labels are not used."
-    ]
+    ],
+    "pprof": {
+      "capture_duration_ns": null,
+      "period": 4096,
+      "period_type": "space",
+      "period_unit": "bytes"
+    }
   },
   "selection": {
     "tracks": [

@@ -435,6 +435,101 @@ fn summary_of_a_go_cpu_profile() {
 }
 
 #[test]
+fn pprof_capture_metadata_is_informational() {
+    let cpu = run(&["summary", "cpu.pprof", "--json"]);
+    assert_eq!((cpu.status, cpu.err.as_str()), (0, ""));
+    let cpu: serde_json::Value = serde_json::from_str(&cpu.out).unwrap();
+    assert_eq!(
+        cpu["recording"]["pprof"],
+        serde_json::json!({
+            "capture_duration_ns": 2_028_542_791_u64,
+            "period": 10_000_000,
+            "period_type": "cpu",
+            "period_unit": "nanoseconds",
+        })
+    );
+    assert_eq!(cpu["recording"]["duration_ns"], 0);
+    assert_eq!(cpu["selection"]["weight"], 1_750_000_000);
+
+    let heap = run(&["summary", "allocs.pprof", "--json"]);
+    assert_eq!((heap.status, heap.err.as_str()), (0, ""));
+    let heap: serde_json::Value = serde_json::from_str(&heap.out).unwrap();
+    assert_eq!(
+        heap["recording"]["pprof"],
+        serde_json::json!({
+            "capture_duration_ns": null,
+            "period": 4096,
+            "period_type": "space",
+            "period_unit": "bytes",
+        })
+    );
+
+    // One 1 ns sample at an unnamed location, no capture metadata.
+    let sample = b"\x0a\x04\x08\x01\x10\x02\x12\x04\x08\x01\x10\x01\
+                   \x22\x04\x08\x01\x18\x42\x32\x00\x32\x03cpu\x32\x0bnanoseconds";
+    for fields in [
+        &b""[..],
+        &b"\x50\x00\x60\x00"[..],
+        &b"\x50\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01"[..],
+    ] {
+        let input = [sample.as_slice(), fields].concat();
+        let ran = run_with(&["summary", "-", "--json"], &input);
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        let result: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+        assert_eq!(
+            result["recording"]["pprof"],
+            serde_json::json!({
+                "capture_duration_ns": null,
+                "period": null,
+                "period_type": null,
+                "period_unit": null,
+            })
+        );
+        assert_eq!(result["recording"]["duration_ns"], 0);
+        assert_eq!(result["selection"]["weight"], 1);
+    }
+    let invalid = run(&["cpu.pprof", "--range", "1..2", "--json"]);
+    assert_eq!(invalid.status, 1);
+    assert_eq!(invalid.out, "");
+    assert!(invalid.err.contains("a range needs a clock"));
+}
+
+#[test]
+fn pprof_diff_retains_independent_capture_durations() {
+    // Two copies of the same aggregate profile, with only field 10 differing.
+    let sample = b"\x0a\x04\x08\x01\x10\x02\x12\x04\x08\x01\x10\x01\
+                   \x22\x04\x08\x01\x18\x42\x32\x00\x32\x03cpu\x32\x0bnanoseconds";
+    let before = [sample.as_slice(), b"\x50\x32"].concat();
+    let after = [sample.as_slice(), b"\x50\x64"].concat();
+    let path = std::env::temp_dir().join(format!("ev-pprof-duration-{}.pprof", std::process::id()));
+    std::fs::write(&path, &before).unwrap();
+    let args = ["diff", path.to_str().unwrap(), "-", "--json"];
+    let same = run_with(&args, &before);
+    let different = run_with(&args, &after);
+    std::fs::remove_file(path).unwrap();
+    let parse = |ran: Ran| {
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        serde_json::from_str::<serde_json::Value>(&ran.out).unwrap()
+    };
+    let same = parse(same);
+    let different = parse(different);
+    assert_eq!(
+        different["before"]["recording"]["pprof"]["capture_duration_ns"],
+        50
+    );
+    assert_eq!(
+        different["after"]["recording"]["pprof"]["capture_duration_ns"],
+        100
+    );
+    for side in ["before", "after"] {
+        assert_eq!(different[side]["recording"]["duration_ns"], 0);
+        assert_eq!(different[side]["selection"], same[side]["selection"]);
+        assert_eq!(different[side]["selection"]["weight"], 1);
+    }
+    assert_eq!(different["diff"], same["diff"]);
+}
+
+#[test]
 fn top_in_another_order_on_another_track() {
     let args = [
         "top",
