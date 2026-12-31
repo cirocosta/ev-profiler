@@ -9,8 +9,8 @@ use crate::demangle::demangle;
 use crate::error::Flaw;
 use crate::proto::{Fields, Value};
 use evp_model::{
-    BuildError, Builder, Kind, Limit, Limits, PathId, Profile, SymbolId, SymbolOrigin, SymbolRef,
-    TrackId, TrackSpec, Unit,
+    BuildError, Builder, FrameId, Kind, Limit, Limits, PathId, Profile, SymbolId, SymbolOrigin,
+    SymbolRef, TrackId, TrackSpec, Unit,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -52,8 +52,14 @@ struct Mapping {
 struct Location {
     mapping: u64,
     address: u64,
-    // function ids, innermost first, in `Tables::lines`.
+    // inline frames, innermost first, in `Tables::lines`.
     lines: Range<usize>,
+}
+
+#[derive(Default, Clone, Copy)]
+struct Line {
+    function: u64,
+    number: u32,
 }
 
 /// Rows of one table in file order. Writers number rows from 1 in
@@ -114,7 +120,7 @@ struct Tables<'a> {
     sample_types: Vec<(i64, i64)>,
     mappings: Table<Mapping>,
     locations: Table<Location>,
-    lines: Vec<u64>,
+    lines: Vec<Line>,
     line_budget: Budget,
     functions: Table<Function>,
     strings: Vec<&'a [u8]>,
@@ -221,15 +227,17 @@ impl<'a> Tables<'a> {
                 2 => location.mapping = value.number()?,
                 3 => location.address = value.number()?,
                 4 => {
-                    let mut line = Fields::new(value.bytes()?);
-                    let mut function = 0;
-                    while let Some((field, value)) = line.next()? {
-                        if field == 1 {
-                            function = value.number()?;
+                    let mut fields = Fields::new(value.bytes()?);
+                    let mut line = Line::default();
+                    while let Some((field, value)) = fields.next()? {
+                        match field {
+                            1 => line.function = value.number()?,
+                            2 => line.number = u32::try_from(value.signed()?).unwrap_or(0),
+                            _ => {}
                         }
                     }
                     self.line_budget.take(1)?;
-                    self.lines.push(function);
+                    self.lines.push(line);
                     location.lines.end += 1;
                 }
                 _ => {}
@@ -364,7 +372,7 @@ struct Reader<'a> {
     // per location row: its frames in `frames`, outermost first.
     // an empty range is unresolved: even a location without lines adds a frame.
     resolved: Vec<Range<u32>>,
-    frames: Vec<SymbolId>,
+    frames: Vec<FrameId>,
     /// Where a location of several frames leads from a path, by the
     /// path and the row of the location. A sample names such a location
     /// in a byte or two; without this every naming walks all of its
@@ -416,11 +424,11 @@ impl Reader<'_> {
             }
         };
         let start = self.frames.len();
-        for &function in tables.lines[location.lines.clone()].iter().rev() {
+        for &line in tables.lines[location.lines.clone()].iter().rev() {
             let row = tables
                 .functions
-                .find(function)
-                .ok_or_else(|| format!("function {function} is not defined"))?;
+                .find(line.function)
+                .ok_or_else(|| format!("function {} is not defined", line.function))?;
             let function = &tables.functions.rows[row];
             let mut name = tables.string(function.name)?;
             if name.is_empty() {
@@ -434,12 +442,16 @@ impl Reader<'_> {
                 SymbolRef::new(&demangled).module(module)
             };
             let file = tables.string(function.filename)?;
-            let line = u32::try_from(function.start_line).unwrap_or(0);
+            let definition = u32::try_from(function.start_line).unwrap_or(0);
+            let symbol = self.builder.symbol(symbol.file(&file, definition))?;
+            // Unknown sampled lines fall back to the function definition.
+            let observed = if line.number == 0 { "" } else { &file };
             self.frames
-                .push(self.builder.symbol(symbol.file(&file, line))?);
+                .push(self.builder.frame_id(symbol, observed, line.number)?);
         }
         if location.lines.is_empty() {
-            self.frames.push(self.builder.symbol(fallback())?);
+            let symbol = self.builder.symbol(fallback())?;
+            self.frames.push(self.builder.frame_id(symbol, "", 0)?);
         }
         if address.get().is_some() {
             self.unnamed_locations += 1;
@@ -465,7 +477,7 @@ impl Reader<'_> {
                 continue;
             }
             for at in frames {
-                path = self.builder.push(path, self.frames[at])?;
+                path = self.builder.push_frame(path, self.frames[at])?;
             }
             if let Some(leap) = leap
                 && self.leaps.len() < MAX_LEAPS

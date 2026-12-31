@@ -72,46 +72,46 @@
     "windows": null
   },
   "stacks": {
-    "count": 38,
+    "count": 101,
     "rows": [
       {
-        "own": 410000000,
+        "own": 220000000,
         "frames": [
           {
             "name": "crypto/internal/fips140/sha256.blockSHA2",
             "module": "workload",
             "file": "crypto/internal/fips140/sha256/sha256block_arm64.s",
-            "line": 15
+            "line": 24
           },
           {
             "name": "crypto/internal/fips140/sha256.block",
             "module": "workload",
             "file": "crypto/internal/fips140/sha256/sha256block_arm64.go",
-            "line": 23
+            "line": 25
           },
           {
             "name": "crypto/internal/fips140/sha256.(*Digest).Write",
             "module": "workload",
             "file": "crypto/internal/fips140/sha256/sha256.go",
-            "line": 172
+            "line": 179
           },
           {
             "name": "crypto/internal/fips140/sha256.(*Digest).checkSum",
             "module": "workload",
             "file": "crypto/internal/fips140/sha256/sha256.go",
-            "line": 211
+            "line": 227
           },
           {
             "name": "crypto/internal/fips140/sha256.(*Digest).Sum",
             "module": "workload",
             "file": "crypto/internal/fips140/sha256/sha256.go",
-            "line": 200
+            "line": 204
           }
         ],
         "omitted": 4
       },
       {
-        "own": 120000000,
+        "own": 100000000,
         "frames": [
           {
             "name": "crypto/internal/fips140/sha256.(*Digest).Write",
@@ -123,64 +123,64 @@
             "name": "crypto/sha256.Sum256",
             "module": "workload",
             "file": "crypto/sha256/sha256.go",
-            "line": 53
+            "line": 58
           },
           {
             "name": "main.hash",
             "module": "workload",
             "file": "example.com/workload/main.go",
-            "line": 26
+            "line": 29
           },
           {
             "name": "main.main",
             "module": "workload",
             "file": "example.com/workload/main.go",
-            "line": 80
+            "line": 94
           },
           {
             "name": "runtime.main",
             "module": "workload",
             "file": "runtime/proc.go",
-            "line": 153
+            "line": 302
           }
         ],
         "omitted": 0
       },
       {
-        "own": 120000000,
+        "own": 40000000,
         "frames": [
           {
-            "name": "slices.partitionOrdered[go.shape.int]",
+            "name": "crypto/internal/fips140/sha256.blockSHA2",
             "module": "workload",
-            "file": "slices/zsortordered.go",
-            "line": 137
+            "file": "crypto/internal/fips140/sha256/sha256block_arm64.s",
+            "line": 92
           },
           {
-            "name": "slices.pdqsortOrdered[go.shape.int]",
+            "name": "crypto/internal/fips140/sha256.block",
             "module": "workload",
-            "file": "slices/zsortordered.go",
-            "line": 63
+            "file": "crypto/internal/fips140/sha256/sha256block_arm64.go",
+            "line": 25
           },
           {
-            "name": "slices.pdqsortOrdered[go.shape.int]",
+            "name": "crypto/internal/fips140/sha256.(*Digest).Write",
             "module": "workload",
-            "file": "slices/zsortordered.go",
-            "line": 63
+            "file": "crypto/internal/fips140/sha256/sha256.go",
+            "line": 179
           },
           {
-            "name": "slices.pdqsortOrdered[go.shape.int]",
+            "name": "crypto/internal/fips140/sha256.(*Digest).checkSum",
             "module": "workload",
-            "file": "slices/zsortordered.go",
-            "line": 63
+            "file": "crypto/internal/fips140/sha256/sha256.go",
+            "line": 227
           },
           {
-            "name": "slices.pdqsortOrdered[go.shape.int]",
+            "name": "crypto/internal/fips140/sha256.(*Digest).Sum",
             "module": "workload",
-            "file": "slices/zsortordered.go",
-            "line": 63
+            "file": "crypto/internal/fips140/sha256/sha256.go",
+            "line": 204
           }
         ],
-        "omitted": 7
+        "omitted": 4
       }
     ]
   }

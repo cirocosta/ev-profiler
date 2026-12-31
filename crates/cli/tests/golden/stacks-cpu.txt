@@ -6,22 +6,22 @@ cpu.pprof: pprof, 2 tracks, 47 functions
 
 Selection: track 2, all of it: 108 stacks, 1.75 s
 
-Heaviest stacks (3 of 38, leaf first)
+Heaviest stacks (3 of 101, leaf first)
         own    own%  function
-  410.00 ms  23.43%  crypto/internal/fips140/sha256.blockSHA2  workload sha256block_arm64.s:15
-                       crypto/internal/fips140/sha256.block  workload sha256block_arm64.go:23
-                       crypto/internal/fips140/sha256.(*Digest).Write  workload sha256.go:172
-                       crypto/internal/fips140/sha256.(*Digest).checkSum  workload sha256.go:211
-                       crypto/internal/fips140/sha256.(*Digest).Sum  workload sha256.go:200
+  220.00 ms  12.57%  crypto/internal/fips140/sha256.blockSHA2  workload sha256block_arm64.s:24
+                       crypto/internal/fips140/sha256.block  workload sha256block_arm64.go:25
+                       crypto/internal/fips140/sha256.(*Digest).Write  workload sha256.go:179
+                       crypto/internal/fips140/sha256.(*Digest).checkSum  workload sha256.go:227
+                       crypto/internal/fips140/sha256.(*Digest).Sum  workload sha256.go:204
                        (4 more frames)
-  120.00 ms   6.86%  crypto/internal/fips140/sha256.(*Digest).Write  workload sha256.go:172
-                       crypto/sha256.Sum256  workload sha256.go:53
-                       main.hash  workload main.go:26
-                       main.main  workload main.go:80
-                       runtime.main  workload proc.go:153
-  120.00 ms   6.86%  slices.partitionOrdered[go.shape.int]  workload zsortordered.go:137
-                       slices.pdqsortOrdered[go.shape.int]  workload zsortordered.go:63
-                       slices.pdqsortOrdered[go.shape.int]  workload zsortordered.go:63
-                       slices.pdqsortOrdered[go.shape.int]  workload zsortordered.go:63
-                       slices.pdqsortOrdered[go.shape.int]  workload zsortordered.go:63
-                       (7 more frames)
+  100.00 ms   5.71%  crypto/internal/fips140/sha256.(*Digest).Write  workload sha256.go:172
+                       crypto/sha256.Sum256  workload sha256.go:58
+                       main.hash  workload main.go:29
+                       main.main  workload main.go:94
+                       runtime.main  workload proc.go:302
+   40.00 ms   2.29%  crypto/internal/fips140/sha256.blockSHA2  workload sha256block_arm64.s:92
+                       crypto/internal/fips140/sha256.block  workload sha256block_arm64.go:25
+                       crypto/internal/fips140/sha256.(*Digest).Write  workload sha256.go:179
+                       crypto/internal/fips140/sha256.(*Digest).checkSum  workload sha256.go:227
+                       crypto/internal/fips140/sha256.(*Digest).Sum  workload sha256.go:204
+                       (4 more frames)

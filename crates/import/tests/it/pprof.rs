@@ -132,6 +132,42 @@ fn names(p: &Profile, path: evp_model::PathId) -> Vec<&str> {
 }
 
 #[test]
+fn sampled_lines_keep_distinct_sites_of_one_logical_function() {
+    let site = |id, line| {
+        Message::default()
+            .number(1, id)
+            .message(4, &Message::default().number(1, 1).signed(2, line))
+    };
+    let m = strings(
+        Message::default()
+            .message(1, &value_type(10, 11))
+            .message(2, &sample(&[1], &[64]))
+            .message(2, &sample(&[2], &[128]))
+            .message(2, &sample(&[3], &[16]))
+            .message(2, &sample(&[4], &[8]))
+            .message(4, &site(1, 21))
+            .message(4, &site(2, 22))
+            .message(4, &site(3, 0))
+            .message(4, &site(4, -1))
+            .message(5, &function(1, 6, 8, 20)),
+    );
+    let p = read(&m).unwrap();
+    let track = &p.tracks()[0];
+    let samples = track.samples();
+    assert_eq!(p.symbols().len(), 1);
+    assert_eq!(p.symbol(p.leaf(samples[0].path).unwrap()).line, 20);
+    assert_ne!(samples[0].path, samples[1].path);
+    for (sample, line) in samples.iter().zip([21, 22, 20, 20]) {
+        assert_eq!(
+            p.frame_location(sample.path),
+            Some(("/src/app/main.go", line))
+        );
+        assert_eq!(p.logical_path(sample.path), p.logical_path(samples[0].path));
+    }
+    assert_eq!(track.total(), 216);
+}
+
+#[test]
 fn each_sample_type_is_an_aggregate_track() {
     let p = read(&cpu()).unwrap();
     assert_eq!(p.format(), "pprof");
@@ -176,6 +212,11 @@ fn paths_run_outermost_first_through_inlined_lines() {
     assert_eq!(
         (&*leaf.module, &*leaf.file, leaf.line),
         ("app", "/src/app/main.go", 30)
+    );
+    assert_eq!(p.frame_location(deep.path), Some(("/src/app/main.go", 99)));
+    assert_eq!(
+        p.frame_location(p.parent(deep.path)),
+        Some(("/src/app/main.go", 99))
     );
     let costs = Costs::of(&Selection::track(&p, p.preferred().unwrap()));
     assert_eq!(costs.total(), 40_000_000);
