@@ -41,14 +41,16 @@ type openRegion struct {
 
 type options struct {
 	syscalls bool
+	wakes    bool
 }
 
 type converter struct {
-	opts           options
-	open           map[trace.GoID][]openRegion
-	syscalls       map[trace.GoID]interval
-	unmatchedExits int
-	missingStacks  int
+	opts                 options
+	open                 map[trace.GoID][]openRegion
+	pending              map[trace.GoID]interval
+	unmatchedExits       int
+	syscallsWithoutStack int
+	wakesWithoutStack    int
 
 	// keep only the encoded events until the reader validates the last
 	// generation. a trace.Event would also keep its stack and string tables.
@@ -62,7 +64,7 @@ func newConverter(opts options) *converter {
 	return &converter{
 		opts:      opts,
 		open:      make(map[trace.GoID][]openRegion),
-		syscalls:  make(map[trace.GoID]interval),
+		pending:   make(map[trace.GoID]interval),
 		remaining: maxBytes - len(header) - len(footer),
 	}
 }
@@ -113,7 +115,7 @@ func timestamp(t trace.Time) json.Number {
 }
 
 func (c *converter) accept(e trace.Event) error {
-	if c.opts.syscalls && e.Kind() == trace.EventStateTransition {
+	if (c.opts.syscalls || c.opts.wakes) && e.Kind() == trace.EventStateTransition {
 		return c.transition(e)
 	}
 	if e.Kind() != trace.EventRegionBegin && e.Kind() != trace.EventRegionEnd {
@@ -124,9 +126,9 @@ func (c *converter) accept(e trace.Event) error {
 		return errors.New("invalid Go region goroutine or timestamp")
 	}
 	// Chrome ends always pop the innermost frame. a crossing region
-	// would close the syscall stack at the wrong timestamp.
-	if _, active := c.syscalls[g]; active {
-		return fmt.Errorf("region boundary during syscall on goroutine %d", g)
+	// would close the state stack at the wrong timestamp.
+	if s, active := c.pending[g]; active {
+		return fmt.Errorf("region boundary during %s on goroutine %d", s.state, g)
 	}
 	stack := c.open[g]
 	if e.Kind() == trace.EventRegionBegin {
@@ -165,11 +167,20 @@ func (c *converter) finish(out, diag io.Writer) error {
 	if unmatched != 0 || c.unmatchedEnds != 0 {
 		fmt.Fprintf(diag, "go-trace: skipped incomplete regions (unmatched begins=%d, unmatched ends=%d)\n", unmatched, c.unmatchedEnds)
 	}
-	for _, s := range c.syscalls {
+	var syscalls, wakes int
+	for _, s := range c.pending {
 		clear(c.events[s.first : s.first+s.depth])
+		if s.state == trace.GoSyscall {
+			syscalls++
+		} else {
+			wakes++
+		}
 	}
-	if len(c.syscalls) != 0 || c.unmatchedExits != 0 || c.missingStacks != 0 {
-		fmt.Fprintf(diag, "go-trace: syscalls (unmatched entries=%d, unmatched exits=%d, complete without stack=%d)\n", len(c.syscalls), c.unmatchedExits, c.missingStacks)
+	if syscalls != 0 || c.unmatchedExits != 0 || c.syscallsWithoutStack != 0 {
+		fmt.Fprintf(diag, "go-trace: syscalls (unmatched entries=%d, unmatched exits=%d, complete without stack=%d)\n", syscalls, c.unmatchedExits, c.syscallsWithoutStack)
+	}
+	if wakes != 0 || c.wakesWithoutStack != 0 {
+		fmt.Fprintf(diag, "go-trace: wake-to-run (incomplete wakes=%d, complete without stack=%d)\n", wakes, c.wakesWithoutStack)
 	}
 	if !c.hasEnd {
 		return errors.New("no complete Go intervals")
@@ -213,6 +224,7 @@ func convert(in io.Reader, out, diag io.Writer, opts options) error {
 func main() {
 	var opts options
 	flag.BoolVar(&opts.syscalls, "syscalls", false, "include syscall intervals and entry stacks")
+	flag.BoolVar(&opts.wakes, "wakes", false, "include wake-to-run delays and waking stacks")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: go-trace [options] < input.trace > events.json")
 		flag.PrintDefaults()

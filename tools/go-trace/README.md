@@ -3,6 +3,7 @@
 Use this optional converter to find slow calls to `runtime/trace.WithRegion`
 or intervals between `StartRegion` and `End`. A region includes time spent
 asleep, blocked or waiting to run. Its duration measures elapsed time.
+Add `-syscalls`, `-wakes` or both to inspect individual delays.
 
 From the repository root, use Go 1.26 or later to convert an execution
 trace on stdin. The converter uses the pinned `golang.org/x/exp/trace`
@@ -75,6 +76,52 @@ A goroutine already in a syscall at capture start has no observed entry.
 The converter counts unmatched entries and exits on stderr and skips
 those calls. It keeps complete calls without an entry stack as
 `Go syscall` alone and counts them separately.
+
+## Find a slow wake
+
+After recording `wake.trace` with the
+[channel example](https://github.com/cirocosta/ev-profiler/issues/133), run
+
+```sh
+go -C tools/go-trace run . -wakes < wake.trace > wake.json
+target/debug/ev-profiler spans wake.json --track all --during 'Go wake-to-run'
+target/debug/ev-profiler spans wake.json --track all --during main.submit --slowest 1 --json
+```
+
+The occurrence's track identifies the target. Its `tid` is the goroutine
+ID. The start and end of `range_ns` give the wake and next run times
+relative to `recording.origin_ns`. The delay ends when the target starts
+running, even if its `consume` region starts later. To see the waking
+stack, run `stacks` with the same `--during` and `--slowest` options and
+select that track. The `go.wake` frames describe who woke the target.
+The converted begin event also has `args.waker_id` when the reader
+identifies a waking goroutine.
+
+Only `Waiting -> Runnable` starts a wake. The converter pairs it with
+`Runnable -> Running` on that target, including the first run of a
+goroutine already parked at capture start. Creation, yields, syscall
+returns and initial runnable snapshots do not establish a wake. The
+converter reports observed wakes still pending at capture end and drops
+them. It keeps complete delays without a usable stack and counts them
+separately.
+
+In Go 1.26.4 and 1.27.5, `go tool trace -pprof=sched` clips delays to
+each goroutine's first run. In the example, the first wake ends at that
+instant. The exported `main.submit` total includes only the last two
+delays. The converter keeps all three. The scheduler profile can also
+include other ways of becoming runnable.
+
+To check for a concurrent write, keep all tracks in the selected window.
+
+```sh
+go -C tools/go-trace run . -wakes -syscalls < wake.trace > combined.json
+target/debug/ev-profiler top combined.json --track all --during 'Go wake-to-run' \
+  --slowest 1 --sort total --limit 0
+```
+
+A trace writer in a `go.syscall` stack shows overlap with a recorded
+syscall. The converter does not reconstruct all running time. Overlap
+alone cannot establish what caused the delay.
 
 ## Limits and tests
 

@@ -12,6 +12,7 @@ import (
 // these begins are adjacent, even when other goroutines run before the end.
 type interval struct {
 	first, depth int
+	state        trace.GoState
 }
 
 func (c *converter) transition(e trace.Event) error {
@@ -27,43 +28,60 @@ func (c *converter) transition(e trace.Event) error {
 	if g < 0 || e.Time() < 0 {
 		return errors.New("invalid Go transition goroutine or timestamp")
 	}
-	switch {
-	case to == trace.GoSyscall:
-		if _, ok := c.syscalls[g]; ok {
-			return fmt.Errorf("duplicate syscall entry on goroutine %d", g)
+	// a goroutine can have at most one active state interval. only the
+	// target's transition out of that state can close its stack.
+	if s, ok := c.pending[g]; ok {
+		if from != s.state || (from == trace.GoRunnable && to != trace.GoRunning) {
+			return fmt.Errorf("unexpected %s -> %s during %s on goroutine %d", from, to, s.state, g)
 		}
-		begin := event{
-			Phase: "B", G: g, Time: timestamp(e.Time()), Name: "Go syscall", Category: "go.syscall",
-		}
-		s, err := c.beginStack(begin, e.Stack())
-		if err != nil {
-			return err
-		}
-		c.syscalls[g] = s
-	case from == trace.GoSyscall:
-		s, ok := c.syscalls[g]
-		if !ok {
-			c.unmatchedExits++
-			return nil
-		}
-		delete(c.syscalls, g)
+		delete(c.pending, g)
 		if s.depth == 1 {
-			c.missingStacks++
+			if from == trace.GoSyscall {
+				c.syscallsWithoutStack++
+			} else {
+				c.wakesWithoutStack++
+			}
 		}
 		return c.endStack(g, e.Time(), s)
 	}
-	return nil
+
+	var begin event
+	switch {
+	case c.opts.syscalls && to == trace.GoSyscall:
+		begin.Name, begin.Category = "Go syscall", "go.syscall"
+	case c.opts.syscalls && from == trace.GoSyscall:
+		c.unmatchedExits++
+		return nil
+	case c.opts.wakes && from == trace.GoWaiting && to == trace.GoRunnable:
+		begin.Name, begin.Category = "Go wake-to-run", "go.wake"
+		// the event's stack and context belong to the waker. the
+		// transition resource above identifies the goroutine waiting to run.
+		if waker := e.Goroutine(); waker != trace.NoGoroutine {
+			begin.Args = map[string]trace.GoID{"waker_id": waker}
+		}
+	default:
+		return nil
+	}
+	begin.Phase, begin.G, begin.Time = "B", g, timestamp(e.Time())
+	return c.beginStack(begin, e.Stack(), to)
 }
 
-func (c *converter) beginStack(begin event, stack trace.Stack) (interval, error) {
-	frames := slices.Collect(stack.Frames())
+func (c *converter) beginStack(begin event, stack trace.Stack, state trace.GoState) error {
+	// the trace writer can supply a stack with only an empty frame
+	// at PC zero. count it as missing while retaining unresolved PCs.
+	var frames []trace.StackFrame
+	for f := range stack.Frames() {
+		if f != (trace.StackFrame{}) {
+			frames = append(frames, f)
+		}
+	}
 	depth := 1 + len(frames)
 	if err := c.prepare(begin.G, depth); err != nil {
-		return interval{}, err
+		return err
 	}
-	s := interval{len(c.events), depth}
+	c.pending[begin.G] = interval{len(c.events), depth, state}
 	if err := c.emit(begin); err != nil {
-		return interval{}, err
+		return err
 	}
 	// Go reports the leaf first. open callers first at the same instant
 	// so the entire stack accounts for a single interval of elapsed time.
@@ -75,10 +93,10 @@ func (c *converter) beginStack(begin event, stack trace.Stack) (interval, error)
 		if err := c.emit(event{
 			Phase: "B", G: begin.G, Time: begin.Time, Name: name, Category: begin.Category,
 		}); err != nil {
-			return interval{}, err
+			return err
 		}
 	}
-	return s, nil
+	return nil
 }
 
 func (c *converter) endStack(g trace.GoID, at trace.Time, s interval) error {
