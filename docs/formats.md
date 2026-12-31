@@ -86,7 +86,9 @@ One aggregate track per sample type in file order. Use `default_sample_type` or 
 
 Names use function name, then system name, then address. Module comes from mapping filename. The function's file and `start_line` are definitions; inlined lines become frames. Samples with no locations become `[no stack]`. Address fallback notes count distinct used locations with missing names, once across tracks with positive-weight samples.
 
-A nonzero PC in `[memory_start,memory_limit)` can be normalized to `+0xOFFSET (build ID)` if a build ID of 1–96 visible ASCII bytes exists and `address - memory_start + file_offset` fits. Otherwise keep the absolute address. No binary is opened; the recorded ID is used verbatim. Labels are not read (note counted); `time_nanos` and comments are ignored. Duration and period are notes, not a clock. Missing sample types, undefined/duplicate IDs or incorrect value-vector length fail.
+A nonzero PC in `[memory_start,memory_limit)` can be normalized to `+0xOFFSET (build ID)` if a build ID of 1–96 visible ASCII bytes exists and `address - memory_start + file_offset` fits. Otherwise keep the absolute address. No binary is opened; the recorded ID is used verbatim. Labels are not read (note counted); `time_nanos` and comments are ignored. Missing sample types, undefined/duplicate IDs or incorrect value-vector length fail.
+
+The notes show the capture duration to millisecond precision. For the exact duration in nanoseconds and the sampling period, type and unit, read [`recording.pprof` in JSON](json.md#recording-and-track-metadata). These fields do not give aggregate samples a clock.
 
 ```
 $ ev-profiler summary cpu.pprof
