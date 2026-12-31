@@ -651,11 +651,12 @@ fn recorder(
     request: &evp_record::record::Request<'_>,
     template: Option<&std::ffi::OsStr>,
     instrument: Option<&std::ffi::OsStr>,
+    device: Option<&std::ffi::OsStr>,
 ) -> Result<evp_record::record::Recorded, Failure> {
     use evp_record::record::RecordError::{Bundle, Empty};
     let xctrace = xctrace::Xctrace::locate().map_err(|error| at(request.dir, error))?;
     xctrace
-        .record_with_options(request, template, instrument)
+        .record_with_device(request, template, instrument, device)
         .map_err(|error| {
             if matches!(error, Bundle(_) | Empty) {
                 record_import_failure(
@@ -680,6 +681,7 @@ fn recorder(
     request: &evp_record::record::Request<'_>,
     _template: Option<&std::ffi::OsStr>,
     _instrument: Option<&std::ffi::OsStr>,
+    _device: Option<&std::ffi::OsStr>,
 ) -> Result<evp_record::record::Recorded, Failure> {
     let perf = evp_record::perf::Perf::default();
     perf.record(request)
@@ -820,17 +822,18 @@ fn record(
             .map_err(|error| Failure(format!("cannot wait for a signal ({error})")))?;
     }
 
+    let (target, device) = match target {
+        RecordTarget::Launch { program, args } => (Target::Launch { program, args }, None),
+        RecordTarget::Attach { pid, device } => (Target::Attach(*pid), device.as_deref()),
+    };
     let request = Request {
         dir,
-        target: match target {
-            RecordTarget::Launch { program, args } => Target::Launch { program, args },
-            RecordTarget::Attach(pid) => Target::Attach(*pid),
-        },
+        target,
         time_limit,
         stop: &stop,
     };
     let (format, _, export) = RECORDER;
-    let recorded = recorder(&request, template, instrument)?;
+    let recorded = recorder(&request, template, instrument, device)?;
     for warning in &recorded.warnings {
         eprintln!("ev-profiler: warning: {}", text::sanitize(warning));
     }

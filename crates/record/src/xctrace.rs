@@ -397,6 +397,18 @@ impl Xctrace {
         template: Option<&std::ffi::OsStr>,
         instrument: Option<&std::ffi::OsStr>,
     ) -> Result<crate::record::Recorded, crate::record::RecordError> {
+        self.record_with_device(request, template, instrument, None)
+    }
+
+    /// As [`Self::record_with_options`], optionally attaching on a device
+    /// selected by xctrace name or UDID. Omit the device to use the host.
+    pub fn record_with_device(
+        &self,
+        request: &crate::record::Request<'_>,
+        template: Option<&std::ffi::OsStr>,
+        instrument: Option<&std::ffi::OsStr>,
+        device: Option<&std::ffi::OsStr>,
+    ) -> Result<crate::record::Recorded, crate::record::RecordError> {
         use crate::record::{self, Export, RecordError, Recorded, Target};
         let invalid = |value: &std::ffi::OsStr| {
             value.is_empty()
@@ -408,6 +420,9 @@ impl Xctrace {
         }
         if instrument.is_some_and(invalid) {
             return Err(RecordError::InvalidInstrument);
+        }
+        if device.is_some_and(|id| invalid(id) || !matches!(request.target, Target::Attach(_))) {
+            return Err(RecordError::InvalidDevice);
         }
         // the tool takes a program that is not there for the name of
         // an application, fails, and leaves a bundle that holds nothing.
@@ -430,6 +445,9 @@ impl Xctrace {
             .arg(template.unwrap_or(std::ffi::OsStr::new("Time Profiler")));
         if let Some(instrument) = instrument {
             command.arg("--instrument").arg(instrument);
+        }
+        if let Some(device) = device {
+            command.arg("--device").arg(device);
         }
         command.arg("--output").arg(&raw);
         // the tool stops itself at a limit and saves what it has.

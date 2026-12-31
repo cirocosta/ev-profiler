@@ -2,7 +2,7 @@ ev-profiler: read, query and compare profiles
 
 Usage: ev-profiler [COMMAND] [OPTIONS] FILE...
        ev-profiler record DIR [--time-limit TIME] [--template NAME] [--instrument NAME] -- PROGRAM [ARG...]
-       ev-profiler record DIR [--time-limit TIME] [--template NAME] [--instrument NAME] --attach PID
+       ev-profiler record DIR [--time-limit TIME] [--template NAME] [--instrument NAME] [--device ID] --attach PID
 
 Commands:
   summary FILE        the recording, the selection and the hottest functions
@@ -78,6 +78,8 @@ Recording:
                          keep what was recorded
   --attach PID           record: a process that runs already, until it ends,
                          the time limit or Ctrl-C
+  --device ID            record --attach (macOS): xctrace device name or UDID,
+                         for example a booted iOS Simulator (default: host)
   --template NAME        record (macOS): xctrace template name or path;
                          the default is Time Profiler
   --instrument NAME      record (macOS): one additional xctrace instrument

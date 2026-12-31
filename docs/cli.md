@@ -5,7 +5,7 @@ Run `ev-profiler help` for the executable's option list. Start with the [guided 
 ```text
 ev-profiler [COMMAND] [OPTIONS] FILE...
 ev-profiler record DIR [--time-limit TIME] [--template NAME] [--instrument NAME] -- PROGRAM [ARG...]
-ev-profiler record DIR [--time-limit TIME] [--template NAME] [--instrument NAME] --attach PID
+ev-profiler record DIR [--time-limit TIME] [--template NAME] [--instrument NAME] [--device ID] --attach PID
 ```
 
 | Command | Operands | Result |
@@ -50,7 +50,21 @@ optional signposts alone cannot stand in for a CPU profile. A template with othe
 but fail the CPU export; the raw capture is retained. The recorder does not export
 GPU or other instrument tables, or guarantee that a custom template limits
 all of its instruments to the target process. Choose the template deliberately.
-Linux does not accept `--template` or `--instrument`.
+Linux does not accept `--template`, `--instrument` or `--device`.
+
+For an app already running in a booted iOS Simulator, set `udid` to the
+Simulator's UDID and `pid` to the app's process ID on that Simulator.
+
+```sh
+ev-profiler record capture --device "$udid" --attach "$pid" \
+  --template Blank --instrument 'Time Profiler' --time-limit 10s
+ev-profiler top capture --sort total
+```
+
+On macOS, `--device` requires `--attach`. EV Profiler passes the name
+or UDID to xctrace as one argument. Prefer the UDID when names repeat.
+Omit the option to record on the host. If xctrace rejects the device,
+EV Profiler does not retry on the host.
 
 A capture ends on program exit, positive `--time-limit` (e.g. `250ms`, `5s`, unitless milliseconds), or first Ctrl-C/termination signal. The first signal requests a graceful recorder stop and export; a second exits immediately, leaving any saved capture sans export. On macOS the recorded process runs in a separate group and `xctrace` kills a launched target on stop, with no cleanup opportunity. On Linux terminal interrupts reach the target as well as `perf`. A time limit stops a launched program, not an attached process. A successful export returns 0 even if the program exited unsuccessfully or hit a limit; inspect the recorder-status diagnostic rather than interpreting the exit code as the program's status.
 

@@ -340,7 +340,7 @@ pub enum RecordTarget {
         args: Vec<OsString>,
     },
     /// a process that runs already.
-    Attach(u32),
+    Attach { pid: u32, device: Option<OsString> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -375,7 +375,7 @@ ev-profiler: read, query and compare profiles
 
 Usage: ev-profiler [COMMAND] [OPTIONS] FILE...
        ev-profiler record DIR [--time-limit TIME] [--template NAME] [--instrument NAME] -- PROGRAM [ARG...]
-       ev-profiler record DIR [--time-limit TIME] [--template NAME] [--instrument NAME] --attach PID
+       ev-profiler record DIR [--time-limit TIME] [--template NAME] [--instrument NAME] [--device ID] --attach PID
 
 Commands:
   summary FILE        the recording, the selection and the hottest functions
@@ -451,6 +451,8 @@ Recording:
                          keep what was recorded
   --attach PID           record: a process that runs already, until it ends,
                          the time limit or Ctrl-C
+  --device ID            record --attach (macOS): xctrace device name or UDID,
+                         for example a booted iOS Simulator (default: host)
   --template NAME        record (macOS): xctrace template name or path;
                          the default is Time Profiler
   --instrument NAME      record (macOS): one additional xctrace instrument
@@ -798,7 +800,7 @@ fn help_or_version(args: &[OsString]) -> Option<Parsed> {
 }
 
 const RECORD: &str = "expected record DIR [--time-limit TIME] [--template NAME] [--instrument NAME] -- PROGRAM [ARG...] \
-     or record DIR [--time-limit TIME] [--template NAME] [--instrument NAME] --attach PID";
+     or record DIR [--time-limit TIME] [--template NAME] [--instrument NAME] [--device ID] --attach PID";
 
 // Preserve literal Unix bytes even in inline recorder options.
 fn record_option(arg: &OsStr) -> Option<(&str, Option<&OsStr>)> {
@@ -808,6 +810,7 @@ fn record_option(arg: &OsStr) -> Option<(&str, Option<&OsStr>)> {
         for (name, prefix) in [
             ("template", b"--template=".as_slice()),
             ("instrument", b"--instrument=".as_slice()),
+            ("device", b"--device=".as_slice()),
         ] {
             if let Some(value) = arg.as_bytes().strip_prefix(prefix) {
                 return Some((name, Some(OsStr::from_bytes(value))));
@@ -829,8 +832,8 @@ fn parse_record(args: &[OsString]) -> Result<Parsed, UsageError> {
         Some(at) => (&args[..at], Some(&args[at + 1..])),
         None => (args, None),
     };
-    let (mut dir, mut attach, mut time_limit, mut template, mut instrument) =
-        (None, None, None, None, None);
+    let (mut dir, mut attach, mut time_limit) = (None, None, None);
+    let (mut template, mut instrument, mut device) = (None, None, None);
     let mut ours = ours.iter();
     while let Some(arg) = ours.next() {
         let Some((name, value)) = record_option(arg) else {
@@ -841,9 +844,13 @@ fn parse_record(args: &[OsString]) -> Result<Parsed, UsageError> {
             dir = Some(PathBuf::from(arg));
             continue;
         };
-        if !matches!(name, "time-limit" | "attach" | "template" | "instrument") {
-            return usage(format!("record does not take --{name}. {RECORD}"));
-        }
+        let literal = match name {
+            "template" => Some((&mut template, "template name or path")),
+            "instrument" => Some((&mut instrument, "instrument name")),
+            "device" => Some((&mut device, "device name or UDID")),
+            "time-limit" | "attach" => None,
+            _ => return usage(format!("record does not take --{name}. {RECORD}")),
+        };
         let value = match value {
             Some(value) => value,
             None => ours
@@ -851,15 +858,10 @@ fn parse_record(args: &[OsString]) -> Result<Parsed, UsageError> {
                 .map(OsString::as_os_str)
                 .ok_or_else(|| UsageError(format!("--{name} needs a value")))?,
         };
-        if matches!(name, "template" | "instrument") {
+        if let Some((slot, description)) = literal {
             if !cfg!(target_os = "macos") {
                 return usage(format!("record --{name} is supported only on macOS"));
             }
-            let (slot, description) = if name == "template" {
-                (&mut template, "template name or path")
-            } else {
-                (&mut instrument, "instrument name")
-            };
             if slot.is_some() {
                 return usage(format!("record takes --{name} only once"));
             }
@@ -890,7 +892,8 @@ fn parse_record(args: &[OsString]) -> Result<Parsed, UsageError> {
         }
     }
     let target = match (attach, command) {
-        (Some(pid), None) => RecordTarget::Attach(pid),
+        (Some(pid), None) => RecordTarget::Attach { pid, device },
+        (None, _) if device.is_some() => return usage("record --device requires --attach PID"),
         (None, Some([program, args @ ..])) if !program.is_empty() => RecordTarget::Launch {
             program: program.clone(),
             args: args.to_vec(),
@@ -1033,7 +1036,10 @@ mod tests {
             result,
             Parsed::Record {
                 dir: "dir".into(),
-                target: RecordTarget::Attach(42),
+                target: RecordTarget::Attach {
+                    pid: 42,
+                    device: None
+                },
                 time_limit: Some(Duration::from_secs(5)),
                 template: None,
                 instrument: None,
@@ -1042,6 +1048,7 @@ mod tests {
         for (flag, value) in [
             ("--template", "A Custom Template"),
             ("--instrument", "Time Profiler"),
+            ("--device", "iPhone Simulator"),
         ] {
             let inline = format!("{flag}={value}");
             for words in [
@@ -1049,19 +1056,17 @@ mod tests {
                 vec!["record", "dir", &inline, "--attach", "42"],
             ] {
                 if cfg!(target_os = "macos") {
-                    let (template, instrument) = if flag == "--template" {
-                        (Some(value.into()), None)
-                    } else {
-                        (None, Some(value.into()))
-                    };
                     assert_eq!(
                         parsed(&words).unwrap(),
                         Parsed::Record {
                             dir: "dir".into(),
-                            target: RecordTarget::Attach(42),
+                            target: RecordTarget::Attach {
+                                pid: 42,
+                                device: (flag == "--device").then(|| value.into()),
+                            },
                             time_limit: None,
-                            template,
-                            instrument,
+                            template: (flag == "--template").then(|| value.into()),
+                            instrument: (flag == "--instrument").then(|| value.into()),
                         }
                     );
                 } else {
@@ -1090,6 +1095,8 @@ mod tests {
                     "target argument",
                     "--template",
                     "another argument",
+                    "--device",
+                    "child argument",
                 ])
                 .unwrap(),
                 Parsed::Record {
@@ -1100,7 +1107,9 @@ mod tests {
                             "--instrument".into(),
                             "target argument".into(),
                             "--template".into(),
-                            "another argument".into()
+                            "another argument".into(),
+                            "--device".into(),
+                            "child argument".into(),
                         ],
                     },
                     time_limit: Some(Duration::from_millis(1200)),
@@ -1114,7 +1123,8 @@ mod tests {
     #[test]
     fn recording_literal_options_reject_invalid_or_duplicate_values() {
         let parsed = |words: &[&str]| parse(words.iter().copied().map(OsString::from));
-        for flag in ["--template", "--instrument"] {
+        assert!(parsed(&["record", "dir", "--device", "phone", "--", "app"]).is_err());
+        for flag in ["--template", "--instrument", "--device"] {
             let blank = format!("{flag}=   ");
             let option_like = format!("{flag}=--all-processes");
             let duplicate = format!("{flag}=two");
@@ -1136,7 +1146,7 @@ mod tests {
     fn explicit_recording_options_preserve_non_utf8_bytes_in_both_forms() {
         use std::os::unix::ffi::OsStringExt;
         let literal = OsString::from_vec(b"./name-\xff".to_vec());
-        for name in ["template", "instrument"] {
+        for name in ["template", "instrument", "device"] {
             let flag = format!("--{name}");
             let mut inline = format!("{flag}=").into_bytes();
             inline.extend_from_slice(literal.as_encoded_bytes());
@@ -1155,18 +1165,18 @@ mod tests {
                     let Parsed::Record {
                         template,
                         instrument,
+                        target: RecordTarget::Attach { device, .. },
                         ..
                     } = parsed.unwrap()
                     else {
                         panic!("expected record")
                     };
-                    let (expected, other) = if name == "template" {
-                        (template, instrument)
-                    } else {
-                        (instrument, template)
-                    };
-                    assert_eq!(expected, Some(literal.clone()));
-                    assert!(other.is_none());
+                    assert_eq!(template.as_ref(), (name == "template").then_some(&literal));
+                    assert_eq!(
+                        instrument.as_ref(),
+                        (name == "instrument").then_some(&literal)
+                    );
+                    assert_eq!(device.as_ref(), (name == "device").then_some(&literal));
                 } else {
                     assert!(
                         matches!(parsed,Err(UsageError(ref message)) if message.contains("only on macOS"))
