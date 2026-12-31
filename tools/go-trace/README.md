@@ -111,13 +111,20 @@ instant. The exported `main.submit` total includes only the last two
 delays. The converter keeps all three. The scheduler profile can also
 include other ways of becoming runnable.
 
-To check for a concurrent write, keep all tracks in the selected window.
+To check for a concurrent write during the example's longest
+`main.submit` wake, keep the same name and include all tracks.
 
 ```sh
 go -C tools/go-trace run . -wakes -syscalls < wake.trace > combined.json
-target/debug/ev-profiler top combined.json --track all --during 'Go wake-to-run' \
+target/debug/ev-profiler top combined.json --track all --during main.submit \
   --slowest 1 --sort total --limit 0
 ```
+
+Using `--during 'Go wake-to-run'` instead ranks all wakes and can pick a
+different interval. To inspect one exact window, read its `range_ns` with
+`spans` on `combined.json` and replace `--during` and `--slowest` in `top`
+with `--range STARTns..ENDns` using those endpoints. Use the same file
+for both queries because adding syscalls can change the recording origin.
 
 A trace writer in a `go.syscall` stack shows overlap with a recorded
 syscall. The converter does not reconstruct all running time. Overlap
