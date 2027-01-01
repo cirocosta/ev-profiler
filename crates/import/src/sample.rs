@@ -641,6 +641,35 @@ mod tests {
     }
 
     #[test]
+    fn image_marker_uses_last_exact_ascii_match_in_unicode_labels() {
+        for (label, name, image, file, line) in [
+            ("λ (in α) (in β) + 7 (é.rs:27)", "λ (in α)", "β", "é.rs", 27),
+            (
+                "f (inapp) (in β) + 7 (é.rs:27)",
+                "f (inapp)",
+                "β",
+                "é.rs",
+                27,
+            ),
+            ("f (incomplete", "f (incomplete", "", "", 0),
+            ("☃ (in α) (in β)", "☃ (in α)", "β", "", 0),
+        ] {
+            let (sym, observed) = frame(label, 7).unwrap();
+            assert_eq!(
+                (sym.name, sym.module, sym.file, observed),
+                (name, image, file, line)
+            );
+        }
+        let without_marker = "λ (incomplete) ".repeat(4096);
+        let (sym, _) = frame(&without_marker, 7).unwrap();
+        assert_eq!(sym.name, without_marker);
+        assert_eq!(sym.module, "");
+        let broken = "λ (in α) (in β";
+        let error = frame(broken, 7).unwrap_err();
+        assert!(matches!(error, Flaw::Malformed(what) if what == "unclosed image name on line 7"));
+    }
+
+    #[test]
     fn positive_observed_lines_are_separate_from_logical_symbol_locations() {
         for (label, file, expected) in [
             ("main (in app) + 1,024  (a.c:3) [0x100]", "a.c", 3),
