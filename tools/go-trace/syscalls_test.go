@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"strings"
 	"testing"
@@ -34,7 +35,10 @@ func transition(t *testing.T, at trace.Time, actor, target trace.GoID, from, to 
 	return e
 }
 
-func render(t *testing.T, c *converter, events ...trace.Event) ([]byte, string) {
+func render(t *testing.T, c interface {
+	accept(trace.Event) error
+	finish(io.Writer, io.Writer) error
+}, events ...trace.Event) ([]byte, string) {
 	t.Helper()
 	for _, e := range events {
 		if err := c.accept(e); err != nil {

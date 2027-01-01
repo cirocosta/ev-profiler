@@ -3,7 +3,8 @@
 Use this optional converter to find slow calls to `runtime/trace.WithRegion`
 or intervals between `StartRegion` and `End`. A region includes time spent
 asleep, blocked or waiting to run. Its duration measures elapsed time.
-Add `-syscalls`, `-wakes` or both to inspect individual delays.
+Add `-syscalls`, `-wakes` or `-stw` to inspect individual delays and
+recorded stop-the-world ranges.
 
 From the repository root, use Go 1.26 or later to convert an execution
 trace on stdin. The converter uses the pinned `golang.org/x/exp/trace`
@@ -41,7 +42,8 @@ unknown; do not infer a format from the filename alone.
 ## Reading the result
 
 Each goroutine has one Chrome trace track. The synthetic process ID is 1
-and `tid` is the Go goroutine ID. Regions stay together across OS thread
+and `tid` is the Go goroutine ID. The optional STW lane is synthetic,
+not a goroutine. Regions stay together across OS thread
 changes. Begin events retain the Go task ID in `args.task_id` in the
 converted file. EV Profiler reads the intervals and names. It does not
 use task IDs to join goroutines. Selected log points are optional, as described below.
@@ -282,6 +284,56 @@ for both queries because adding syscalls can change the recording origin.
 A trace writer in a `go.syscall` stack shows overlap with a recorded
 syscall. The converter does not reconstruct all running time. Overlap
 alone cannot establish what caused the delay.
+
+## Inspect recorded stop-the-world ranges
+
+Use `-stw` to retain complete `stop-the-world (...)` ranges from the
+Go trace reader. These are the recorded begin/end boundaries, including
+non-GC reasons such as starting the trace. Do not equate this measurement
+with CPU time or a runtime/metrics pause histogram: the [Go runtime
+emits the begin before stopping all processors](https://github.com/golang/go/blob/go1.27.1/src/runtime/proc.go#L1641-L1660)
+and the end during resumption. The GC concurrent mark phase, incremental
+sweep and mark assist ranges are not included.
+
+```sh
+go -C tools/go-trace run . -stw < gc.trace > gc.json
+ev-profiler summary gc.json
+ev-profiler top gc.json --track 1 --json
+ev-profiler spans gc.json --track 1 --during "stop-the-world (GC sweep termination)" --slowest 1
+```
+
+Use the track named `Go stop-the-world` (track 1 here). Every retained
+range spans one synthetic runtime lane (`pid: 1, tid: -1` in Chrome;
+the CLI reports no real goroutine ID). The converter checks matching
+recorded reason and initiating goroutine at both edges, but does not copy
+the range into that goroutine or every other goroutine. It does not
+retain the initiating stack. Incomplete boundaries are counted on
+stderr and excluded; inconsistent overlapping ranges or mismatched
+ends fail conversion. Only complete selected intervals become spans.
+
+One owned native Go 1.27.1 Linux/amd64 trace had three explicit
+`runtime.GC()` calls in a region named `allocate-and-collect`.
+The exact native trace timestamp differences and EV Profiler
+`top --track 1 --json` own weights matched:
+
+| Recorded reason | Ranges | Own elapsed weight (ns) |
+| --- | ---: | ---: |
+| start trace | 1 | 4,544 |
+| GC sweep termination | 3 | 158,464 |
+| GC mark termination | 3 | 52,288 |
+| Total | 7 | 215,296 |
+
+```sh
+ev-profiler top gc.json --track 1 --during allocate-and-collect --json
+```
+
+This selected six ranges and 210,752 ns of overlap with the recorded
+region; the region itself lasted 1,081,152 ns. Overlap does not establish
+that a pause caused a particular request delay. Do not sum the STW and
+goroutine tracks as if they were disjoint process time or count the
+global pause once per goroutine. Adding the opt-in lane can change the
+recording origin, track numbers and default selected track. Compare
+the same lane and capture conditions.
 
 ## Use Go's aggregate pprof projections when a clock is not needed
 
