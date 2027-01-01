@@ -1616,3 +1616,82 @@ fn numeric_inventory_go_fixture_and_input_limits() {
             .contains("requires a pprof")
     );
 }
+
+#[test]
+fn numeric_inventory_read_limit_bounds_initial_stream_read() {
+    use std::io::Read;
+    struct Counted<'a> {
+        bytes: &'a [u8],
+        delivered: usize,
+    }
+    impl Read for Counted<'_> {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.bytes.read(out)?;
+            self.delivered += n;
+            Ok(n)
+        }
+    }
+    let gzip = include_bytes!("../fixtures/pprof/allocs.pprof");
+    let plain = vec![b'x'; 32 * 1024];
+    for bytes in [&plain[..], &gzip[..]] {
+        for limit in [0, 1, 16] {
+            let mut source = Counted {
+                bytes,
+                delivered: 0,
+            };
+            let error = evp_import::read_pprof_num_labels(
+                &mut source,
+                evp_import::NumericLabelsQuery {
+                    key: "bytes",
+                    sample_type: None,
+                },
+                Limits::default(),
+                limit,
+            )
+            .unwrap_err();
+            assert!(matches!(
+                error,
+                ImportError::TooLarge { .. } | ImportError::ExpandsTooLarge { .. }
+            ));
+            assert!(
+                source.delivered as u64 <= limit + 1,
+                "read {} bytes at limit {limit}",
+                source.delivered
+            );
+        }
+    }
+}
+
+#[test]
+fn numeric_inventory_raw_message_cap_counts_zero_negative_and_unmatched() {
+    let label = Message::default().number(1, 11).number(3, 7);
+    let rows = Message::default()
+        .message(1, &value_type(1, 2))
+        .message(2, &sample(&[], &[0]).message(3, &label))
+        .message(2, &sample(&[], &[u64::MAX]));
+    let exact = strings(rows.clone());
+    let excess = strings(rows.message(2, &sample(&[], &[1])));
+    let read = |m: &Message, max| {
+        evp_import::read_pprof_num_labels(
+            m.0.as_slice(),
+            evp_import::NumericLabelsQuery {
+                key: "bytes",
+                sample_type: None,
+            },
+            Limits {
+                records: max,
+                ..Limits::default()
+            },
+            evp_import::MAX_BYTES,
+        )
+    };
+    let out = read(&exact, 2).unwrap();
+    assert_eq!((out.total.messages, out.total.weight), (2, 0));
+    let error = read(&excess, 2).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("more than 2 pprof numeric inventory sample messages")
+    );
+    assert!(read(&exact, 1).is_err());
+}

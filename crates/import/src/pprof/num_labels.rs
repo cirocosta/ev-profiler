@@ -1,7 +1,8 @@
 //! Exact inventory of one raw unitless numeric label and one sample type.
 //! This deliberately does not resolve stack references or build a Profile.
 
-use super::{Fields, Flaw, Limits, NumericMatch, Tables, Unit, numeric_label, scale};
+use super::{Fields, Flaw, Limits, NumericMatch, Tables, Unit, Value, numeric_label, scale};
+use crate::budget::Budget;
 use std::collections::HashMap;
 
 const MAX_GROUPS: usize = 4096;
@@ -137,6 +138,30 @@ fn sample(
     Ok((class, measurement))
 }
 
+/// Claim pprof exactly as the ordinary shape check does, but refuse too
+/// many raw sample messages before reading their tables or measurement
+/// contents. The following passes see the same immutable bytes.
+#[cold]
+#[inline(never)]
+fn check_shape(bytes: &[u8], record_limit: usize) -> Result<(), Flaw> {
+    let mut fields = Fields::new(bytes);
+    let mut budget = Budget::new(record_limit, "pprof numeric inventory sample messages");
+    let (mut types, mut strings) = (false, false);
+    loop {
+        match fields.next() {
+            Ok(Some((1, Value::Bytes(_)))) => types = true,
+            Ok(Some((2, Value::Bytes(_)))) => budget.take(1)?,
+            Ok(Some((3..=5, Value::Bytes(_)))) => {}
+            Ok(Some((6, Value::Bytes(_)))) => strings = true,
+            Ok(Some((1..=6, _))) | Err(_) => break,
+            Ok(Some(_)) => {}
+            Ok(None) if types && strings => return Ok(()),
+            Ok(None) => break,
+        }
+    }
+    Err("numeric label inventory requires a pprof profile".into())
+}
+
 pub(crate) fn inventory(
     bytes: &[u8],
     limits: Limits,
@@ -155,6 +180,7 @@ pub(crate) fn inventory(
             "pprof numeric label inventory needs a nonempty bounded sample type name".into(),
         );
     }
+    check_shape(bytes, limits.records)?;
     let tables = Tables::read(bytes, &limits)?;
     if tables.strings.first().is_none_or(|first| !first.is_empty()) {
         return Err("the string table does not start with an empty string".into());
