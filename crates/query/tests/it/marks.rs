@@ -524,6 +524,12 @@ fn task_filter_scale_comparison() {
             u128::midpoint(query_ns[4], query_ns[5])
         );
     }
+    narrow_task_filter_bench(&p);
+}
+
+fn narrow_task_filter_bench(p: &evp_model::Profile) {
+    use evp_query::mark_rows_for_task;
+    use std::{hint::black_box, time::Instant};
     // A narrow range with no target should not scan the entire context
     // table. Measure the isolated cost of the rejected global precheck.
     let narrow = Some(AskedRange {
@@ -539,7 +545,7 @@ fn task_filter_scale_comparison() {
             if global {
                 black_box(p.contains_go_task_context(3));
             }
-            black_box(mark_rows_for_task(&p, &tracks, narrow, RowLimit::new(20), 3).unwrap());
+            black_box(mark_rows_for_task(p, &tracks, narrow, RowLimit::new(20), 3).unwrap());
             if global {
                 global_ns.push(t.elapsed().as_nanos());
             } else {
