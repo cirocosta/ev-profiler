@@ -413,6 +413,49 @@ and after an empty interval delta. Keep capture mode with the original
 recording. Prefer two full snapshots and EV Profiler's `diff` until signed
 inputs are supported.
 
+### A signed heap delta can reverse the apparent conclusion
+
+The bundled [signed-heap workload](../crates/import/tests/fixtures/pprof/signed-heap-workload/main.go)
+keeps a 512 KiB allocation at one source site, then releases it and
+keeps 256 KiB at a different site. Two full native Go 1.27.1 heap
+snapshots record those changes. The Go tool creates a signed profile
+by subtracting the first snapshot from the second:
+
+```sh
+profiles=crates/import/tests/fixtures/pprof
+go tool pprof -symbolize=none -sample_index=inuse_space -top "$profiles/signed-heap-delta.pprof"
+ev-profiler top "$profiles/signed-heap-delta.pprof" --track prefix:inuse_space --focus main.hold --json
+```
+
+| Allocation site | Native signed live-byte delta | EV Profiler import of signed delta |
+| --- | ---: | ---: |
+| `main.holdFirst` | −524,288 | discarded |
+| `main.holdSecond` | +262,144 | +262,144 |
+
+The native profile also records −1 and +1 live objects respectively.
+EV Profiler's note says it skipped two negative values: one in
+`inuse_objects` and one in `inuse_space`. The note is about the
+imported profile, not only the selected track. The positive retained
+weight alone is **not** net growth. These two sites actually shed
+256 KiB with no net change in object count.
+
+To inspect both directions reliably, query the full snapshots:
+
+```sh
+ev-profiler diff "$profiles/signed-heap-before.pprof" "$profiles/signed-heap-after.pprof" \
+  --track prefix:inuse_space --focus main.hold --sort weight --json
+```
+
+The focused selection has 524,288 bytes before and 262,144 after.
+The diff reports `main.holdFirst` as gone (524,288 → 0) and
+`main.holdSecond` as new (0 → 262,144). The same comparison on
+`prefix:inuse_objects` reports the respective −1/+1 change even
+though both selection totals equal one. The example focuses the two
+workload functions, not all runtime allocations. A full-snapshot
+difference measures changes in recorded retained allocations; it
+does not explain why objects remain reachable or measure process RSS.
+Use `alloc_space` for cumulative allocation activity, not live memory.
+
 ## Symbols and source context
 
 Go's runtime normally produces names and source locations itself, including
