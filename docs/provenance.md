@@ -182,6 +182,15 @@ cannot distinguish names that have already merged during import.
 Neither a mangled name nor its readable form proves build or machine
 identity.
 
+A native Mac Rust 1.100.1 experiment using two versions of an owned
+function compiled from the same `shared.rs:4` reproduced this distinction.
+Both captures used one executable; the native report's two recorded
+spellings moved from 1,289/332 to 339/1,372 observations. The readable
+`proof_shared::work` row reported only 1,621 to 1,711 observations.
+Inspect the original saved `sample` report's recorded labels if this
+matters to your analysis; use the same thread/measurement scope and do
+not infer timing or call counts from those observations.
+
 
 Inspect the optional `diff.recorded_identity_context` in JSON for comparisons
 of compatible image catalogs. For example,
