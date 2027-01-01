@@ -37,7 +37,7 @@ ev-profiler callers "$profiles/mutex.pprof" --track prefix:delay --function sync
 A pprof file is untimed aggregate data. Neither a duration nor a sampling
 period makes it an event timeline. See [recording metadata](json.md#recording-and-track-metadata)
 for exact recorded Unix capture time, duration and period; never multiply CPU weights by their
-sampling period again. [pprof merge](https://github.com/google/pprof/blob/main/profile/merge.go) keeps the earliest nonzero timestamp when combining headers, so use an external capture sequence and do not infer an interval from that timestamp alone. Compare full retained-heap snapshots rather than merging them to calculate growth.
+sampling period again. [pprof merge](https://github.com/google/pprof/blob/main/profile/merge.go) combines capture headers. With known timestamps it keeps the earliest; missing timestamps can change or erase the result. Use an external capture sequence rather than inferring an interval from that timestamp. Compare full retained-heap snapshots rather than merging them to calculate growth.
 
 ## Benchmark and profile separately
 
