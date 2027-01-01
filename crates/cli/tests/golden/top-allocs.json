@@ -71,7 +71,7 @@
     ],
     "preferred": 2,
     "notes": [
-      "Sampled every 4096 bytes of space.",
+      "Period (raw): 4096 bytes of space.",
       "39 samples carry labels. Labels are not used."
     ],
     "pprof": {

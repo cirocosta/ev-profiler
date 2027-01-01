@@ -43,7 +43,7 @@ $ ev-profiler top mutex.pprof --limit 1 --json
     ],
     "preferred": 2,
     "notes": [
-      "Sampled every 1 count of contentions."
+      "Period (raw): 1 count of contentions."
     ],
     "pprof": {
       "capture_time_unix_ns": "1797771990692426000",
