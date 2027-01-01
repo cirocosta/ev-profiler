@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"unicode/utf8"
 
 	"golang.org/x/exp/trace"
@@ -111,7 +112,13 @@ func (c *converter) emit(e event) error {
 
 // Chrome measures microseconds. preserve every nanosecond, even above 2^53.
 func timestamp(t trace.Time) json.Number {
-	return json.Number(fmt.Sprintf("%d.%03d", t/1000, t%1000))
+	// Both region and state-transition callers reject negative timestamps.
+	// Append the exact decimal representation without fmt's interface boxes.
+	var scratch [32]byte
+	b := strconv.AppendInt(scratch[:0], int64(t)/1000, 10)
+	r := t % 1000
+	b = append(b, '.', byte('0'+r/100), byte('0'+r/10%10), byte('0'+r%10))
+	return json.Number(string(b))
 }
 
 func (c *converter) accept(e trace.Event) error {
