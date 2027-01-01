@@ -1916,6 +1916,51 @@ fn sample_cadence_is_advisory_and_diff_warns_only_when_both_known_and_unequal() 
 }
 
 #[test]
+fn name_origin_grouping_is_visible_and_preserves_weights() {
+    let before = "Call graph:\n  10 Thread_1\n    6 0x42 (in app)\n    4 ??? (in app) [0x42]\n";
+    let after = "Call graph:\n  10 Thread_1\n    10 work (in app)\n";
+    let top = run_with(&["top", "-", "--by", "origin", "--json"], before.as_bytes());
+    assert_eq!((top.status, top.err.as_str()), (0, ""));
+    let j: serde_json::Value = serde_json::from_str(&top.out).unwrap();
+    assert_eq!(j["groups"]["by"], "origin");
+    assert_eq!(
+        j["groups"]["rows"],
+        serde_json::json!([
+            {"name":"named","functions":1,"own":6,"total":6},
+            {"name":"absolute","functions":1,"own":4,"total":4}
+        ])
+    );
+    let text = run_with(&["top", "-", "--by", "origin"], before.as_bytes());
+    assert_eq!((text.status, text.err.as_str()), (0, ""));
+    assert!(
+        text.out
+            .contains("Name origin describes the retained label, not verified code identity.")
+    );
+    let path = std::env::temp_dir().join(format!("ev-name-origin-{}.txt", std::process::id()));
+    let mut file = std::fs::File::create_new(&path).unwrap();
+    file.write_all(before.as_bytes()).unwrap();
+    drop(file);
+    let path_str = path.to_str().unwrap();
+    let d = run_with(
+        &["diff", path_str, "-", "--by", "origin", "--json"],
+        after.as_bytes(),
+    );
+    assert_eq!((d.status, d.err.as_str()), (0, ""));
+    let j: serde_json::Value = serde_json::from_str(&d.out).unwrap();
+    assert_eq!(j["diff"]["by"], "origin");
+    assert_eq!(j["diff"]["changed"], 2);
+    assert!(j["diff"].get("raw_addresses").is_none());
+    for cmd in ["diff", "report"] {
+        let text = run_with(&[cmd, path_str, "-", "--by", "origin"], after.as_bytes());
+        assert_eq!((text.status, text.err.as_str()), (0, ""));
+        assert!(text.out.contains(
+            "Name origin changes can reflect symbolization, not changes in executed code."
+        ));
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn diff_reports_coalesced_named_groups_in_all_outputs() {
     let input = |one: u64, two: u64| {
         format!(

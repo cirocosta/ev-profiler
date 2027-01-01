@@ -476,7 +476,7 @@ Output:
   --cost KEY             callers, diff, report of two files: own cost or
                          total with what the function calls (own)
   --by KEY               top, diff, report of two files: group by function,
-                         module or file (function); top also takes line
+                         module, file or origin (function); top also takes line
   --min PERCENT          tree, callers: leave out rows below this share (1)
   --depth N              tree, callers, stacks: at most N levels (64, 8, 12)
   --function TEXT        callers: start at functions whose name contains TEXT
@@ -488,7 +488,7 @@ Comparing:
   --before-run N         the run of BEFORE, where it differs from --run
   --before-range A..B    range of BEFORE, where it differs from --range
   --alias OLD=NEW        read module OLD of BEFORE as NEW; may be repeated;
-                         not with --by file
+                         not with --by file or origin
 
 Recording:
   --time-limit TIME      record: stop after this long, as 5s or 250ms, and
@@ -754,9 +754,10 @@ impl Args {
                     "module" => Some(GroupBy::Module),
                     "file" => Some(GroupBy::File),
                     "line" => Some(GroupBy::Line),
+                    "origin" => Some(GroupBy::Origin),
                     _ => {
                         return usage(format!(
-                            "--by takes function, module, file or line: {value}"
+                            "--by takes function, module, file, line or origin: {value}"
                         ));
                     }
                 };
@@ -823,8 +824,14 @@ impl Args {
         if self.by == Some(GroupBy::Line) && command != Command::Top {
             return usage(evp_query::DiffError::LineGrouping.to_string());
         }
-        if self.by == Some(GroupBy::File) && !self.aliases.is_empty() {
-            return usage(evp_query::DiffError::FileAlias.to_string());
+        if !self.aliases.is_empty() {
+            match self.by {
+                Some(GroupBy::File) => return usage(evp_query::DiffError::FileAlias.to_string()),
+                Some(GroupBy::Origin) => {
+                    return usage(evp_query::DiffError::OriginAlias.to_string());
+                }
+                _ => {}
+            }
         }
         // the file of the spans is a file too.
         let stdin = |file: &&PathBuf| file.as_os_str() == "-";
@@ -1436,7 +1443,7 @@ mod tests {
             ("top x --before-run 2", "top does not take --before-run"),
             (
                 "top x --by crate",
-                "--by takes function, module, file or line: crate",
+                "--by takes function, module, file, line or origin: crate",
             ),
             ("tree x --by module", "tree does not take --by"),
             (
