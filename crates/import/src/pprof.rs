@@ -840,7 +840,6 @@ pub(crate) fn read(
             discarded,
             unresolved,
         });
-        builder.note(format!("Imported only pprof samples with label {}={}: {matched} matched, {discarded} discarded ({unresolved} unresolved).", predicate.key, predicate.value));
     }
     // Go emits a goroutineleak/count snapshot with no sample messages when
     // no leaked goroutines were detected. Do not infer zero from discarded
