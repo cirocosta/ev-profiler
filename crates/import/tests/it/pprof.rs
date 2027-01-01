@@ -229,6 +229,59 @@ fn exact_string_label_filter_distinguishes_samples_sharing_one_path() {
 }
 
 #[test]
+fn independent_string_label_marginals_do_not_define_an_intersection() {
+    // All samples have the same path. Two independent dimensions still
+    // produce different marginal totals, neither of which is their joint cell.
+    let label = |key, value| Message::default().number(1, key).number(2, value);
+    let mut message = Message::default()
+        .message(1, &value_type(1, 2))
+        .message(4, &location(1, 0, 0, &[1]))
+        .message(5, &function(1, 6, 8, 20));
+    for (weight, phase, lane) in [(3, 13, 16), (5, 13, 17), (7, 14, 16), (11, 14, 17)] {
+        let row = sample(&[1], &[weight])
+            .message(3, &label(12, phase))
+            .message(3, &label(15, lane));
+        message = message.message(2, &row);
+    }
+    let message = strings(message.message(2, &sample(&[1], &[2])))
+        .bytes(6, b"phase")
+        .bytes(6, b"parse")
+        .bytes(6, b"render")
+        .bytes(6, b"lane")
+        .bytes(6, b"a")
+        .bytes(6, b"b");
+    let plain = read(&message).unwrap();
+    assert_eq!(plain.tracks()[0].total(), 28);
+    assert_eq!(plain.tracks()[0].samples().len(), 5);
+    for (key, value, weight) in [
+        ("phase", "parse", 8),
+        ("phase", "render", 18),
+        ("lane", "a", 10),
+        ("lane", "b", 16),
+    ] {
+        let selected = decode(
+            "profile.pprof",
+            &message.0,
+            &Options {
+                format: Some(Format::Pprof),
+                pprof_label: Some(LabelPredicate { key, value }),
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(selected.tracks()[0].total(), weight);
+        assert_eq!(selected.symbols(), plain.symbols());
+        assert_eq!(selected.tracks()[0].samples().len(), 2);
+        let scope = selected.pprof().unwrap().label_filter.as_ref().unwrap();
+        assert_eq!((&*scope.key, &*scope.value), (key, value));
+        assert_eq!(
+            (scope.labelled, scope.matched, scope.discarded, scope.unresolved),
+            (4, 2, 3, 0)
+        );
+    }
+}
+
+#[test]
 fn exact_unitless_numeric_label_requires_explicit_signed_value() {
     let num = |value| Message::default().number(1, 11).signed(3, value);
     let rows = [

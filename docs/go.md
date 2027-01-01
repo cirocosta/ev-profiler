@@ -184,6 +184,40 @@ Count operations independently when comparing workload efficiency.
 A selected profile's percentages use its selected weight as denominator;
 Go pprof's tag report displays shares of the original capture.
 
+### Independent label dimensions
+
+A single label selects a marginal, not the intersection of two labels.
+In one Go 1.27.1 goroutine snapshot, 26 labelled goroutines shared the
+same parked stack but carried two independent labels. Two other
+unlabelled goroutines were parked on a separate stack, and the snapshot
+also contained the capturing goroutine (29 goroutines in total):
+
+| Parked stack | lane=a | lane=b | Total |
+| --- | ---: | ---: | ---: |
+| phase=parse | 3 | 5 | 8 |
+| phase=render | 7 | 11 | 18 |
+| Total labelled | 10 | 16 | 26 |
+
+Go records both labels when they are applied to the executing goroutine.
+In this fixture a nested `pprof.Do` replaced the earlier lane label
+without changing the phase. EV Profiler's single-label selections
+reported the marginal totals 8, 18, 10 and 16 respectively.
+
+For the exact fixed fixture labels, Go's pprof tool can first export
+the joint cell, without symbolizing against a local binary:
+
+```sh
+go tool pprof -symbolize=none -tagfocus='^phase:parse$,^lane:a$' -proto multi.pprof > parse-a.pprof
+ev-profiler top parse-a.pprof --json
+```
+
+The exported profile contained exactly three goroutines. The tagfocus
+argument uses Go pprof's regex syntax; this example is specific to the
+literal fixture keys and values, not a general expression for arbitrary
+label text. Preserve the original profile and record the external
+projection predicate separately: EV Profiler reads the resulting
+aggregate, not the external filter or an original-capture denominator.
+
 ### Isolating recorded allocation sizes
 
 Go allocation/heap profiles record `bytes` as a numeric label for the
