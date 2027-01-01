@@ -1220,6 +1220,94 @@ mod tests {
     use super::*;
 
     #[test]
+    fn event_single_digit_ids_keep_delimiters_and_whitespace() {
+        // Exercise both positions for every one-digit ID, and all JSON
+        // whitespace before/after it. Both the comma and closing object
+        // brace belong to the next event-member step, not the ID.
+        for id in 0..=9 {
+            for space in ["", " ", "\t", "\r", "\n"] {
+                for (pid, tid) in [(id, 9 - id), (9 - id, id)] {
+                    let input = format!(
+                        r#"{{"pid":{space}{pid}{space},"ph":"X","ts":1,"dur":2,"tid":{space}{tid}{space}}}"#
+                    );
+                    for known in [false, true] {
+                        let json = Json::new(&input);
+                        let mut json = if known { json.known() } else { json };
+                        let event = Event::read(&mut json).unwrap();
+                        json.end().unwrap();
+                        assert_eq!(event.thread().ok(), Some((pid, tid)), "{input}");
+                        assert_eq!(event.timestamp().ok(), Some(1_000));
+                        assert_eq!(event.end().ok(), Some(3_000));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn event_ids_keep_other_spellings_and_late_member_replacement() {
+        // The integration suite covers whole-profile ID grouping.
+        // At the member boundary, distinguish absent from wrong types and
+        // retain exact i64 extremes, not floating-point approximations.
+        for (raw, expected) in [
+            ("null", Some(0)),
+            ("0", Some(0)),
+            ("-0", Some(0)),
+            ("-9", Some(-9)),
+            ("70", Some(70)),
+            ("7.0", Some(7)),
+            ("7e0", Some(7)),
+            ("7E+1", Some(70)),
+            (r#""7""#, Some(7)),
+            ("9223372036854775807", Some(i64::MAX)),
+            ("-9223372036854775808", Some(i64::MIN)),
+            ("9223372036854775808", None),
+            ("-9223372036854775809", None),
+            ("7.5", None),
+            ("9007199254740994.0", None),
+            (r#""7.0""#, None),
+            (r#""七""#, None),
+            ("true", None),
+            ("[]", None),
+            ("{}", None),
+        ] {
+            let input = format!(r#"{{"pid":9,"pid":{raw},"tid":1,"tid":7}}"#);
+            let mut json = Json::new(&input);
+            let event = Event::read(&mut json).unwrap();
+            json.end().unwrap();
+            assert_eq!(event.thread().ok(), expected.map(|id| (id, 7)), "{input}");
+            match (&event.pid, expected) {
+                (Field::Absent, Some(0)) if raw == "null" => (),
+                (Field::Is(id), Some(expected)) => assert_eq!(*id, expected),
+                (Field::Wrong, None) => (),
+                _ => panic!("unexpected ID kind for {raw}"),
+            }
+            // A later valid occurrence replaces an earlier wrong type.
+            let input = format!(r#"{{"tid":{raw},"tid":9}}"#);
+            let mut json = Json::new(&input);
+            let event = Event::read(&mut json).unwrap();
+            json.end().unwrap();
+            assert_eq!(event.thread().ok(), Some((0, 9)), "{input}");
+        }
+    }
+
+    #[test]
+    fn event_id_number_tokens_still_require_a_complete_value() {
+        for input in [
+            r#"{"pid":01}"#,
+            r#"{"pid":1x}"#,
+            r#"{"tid":1.}"#,
+            r#"{"tid":1e}"#,
+            r#"{"pid":-}"#,
+            r#"{"pid":1"#,
+            r#"{"pid":1 "tid":2}"#,
+        ] {
+            let mut json = Json::new(input).named(EVENTS);
+            assert!(Event::read(&mut json).is_err(), "{input}");
+        }
+    }
+
+    #[test]
     fn event_timestamps_match_exact_microsecond_conversion() {
         let timestamp = |ts| {
             let event = Event {
