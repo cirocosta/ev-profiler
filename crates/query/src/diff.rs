@@ -135,7 +135,27 @@ pub struct Diff<'a> {
     /// Whole-recording advisory identity comparison, independent of selections.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recorded_identity_context: Option<super::RecordedIdentityContext<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sample_period_mismatch: Option<SamplePeriodMismatch>,
     pub rows: Vec<DiffRow<'a>>,
+}
+
+/// Advisory declared sampling cadence, never a change to selected weights.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct SamplePeriodMismatch {
+    pub before_ns: u64,
+    pub after_ns: u64,
+}
+
+impl SamplePeriodMismatch {
+    fn of(before: &evp_model::Profile, after: &evp_model::Profile) -> Option<Self> {
+        let before_ns = before.sample_period_ns()?;
+        let after_ns = after.sample_period_ns()?;
+        (before_ns != after_ns).then_some(Self {
+            before_ns,
+            after_ns,
+        })
+    }
 }
 
 /// own counts leaves without a name for the grouping key. total counts
@@ -419,6 +439,10 @@ pub fn diff_by<'a>(
         raw_addresses: std::num::NonZeroUsize::new(raw_addresses),
         other_builds: std::num::NonZeroUsize::new(other_builds),
         recorded_identity_context: super::recorded_identity::context(
+            before.selection.profile(),
+            after.selection.profile(),
+        ),
+        sample_period_mismatch: SamplePeriodMismatch::of(
             before.selection.profile(),
             after.selection.profile(),
         ),

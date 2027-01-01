@@ -82,6 +82,7 @@ pub struct Builder {
     notes: Vec<String>,
     pprof: Option<Box<crate::PprofMetadata>>,
     images: Option<Box<crate::ImageCatalog>>,
+    sample_period_ns: Option<std::num::NonZeroU64>,
     // the first and last tick declared without a cost.
     clock: Option<(u64, u64)>,
     preferred: Option<TrackId>,
@@ -120,6 +121,7 @@ impl Builder {
             notes: Vec::new(),
             pprof: None,
             images: None,
+            sample_period_ns: None,
             clock: None,
             preferred: None,
         }
@@ -896,6 +898,11 @@ impl Builder {
         catalog.omitted = catalog.omitted.saturating_add(1);
     }
 
+    /// Advisory cadence from the sample report header.
+    pub fn sample_period_ns(&mut self, period: std::num::NonZeroU64) {
+        self.sample_period_ns = Some(period);
+    }
+
     pub fn note(&mut self, message: impl Into<String>) {
         let message = message.into();
         if self.notes.len() < MAX_NOTES && message.len() <= MAX_NOTE_BYTES {
@@ -931,6 +938,7 @@ impl Builder {
             notes,
             pprof,
             images,
+            sample_period_ns,
             clock,
             preferred,
             symbols,
@@ -1001,6 +1009,7 @@ impl Builder {
             notes,
             pprof,
             images,
+            sample_period_ns,
             preferred,
             origin: i128::from(origin),
             duration,

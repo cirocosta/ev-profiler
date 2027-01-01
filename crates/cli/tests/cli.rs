@@ -1862,6 +1862,60 @@ fn diff_matches_a_relocated_address_only_in_the_same_build() {
 }
 
 #[test]
+fn sample_cadence_is_advisory_and_diff_warns_only_when_both_known_and_unequal() {
+    let input =
+        |header: &str| format!("{header}\nCall graph:\n  5 Thread_1\n    5 work (in app)\n");
+    let before = input("Analysis of sampling app (pid 1) every 1 millisecond");
+    let after = input("Analysis of sampling app (pid 2) every 10 milliseconds");
+    let unknown = input("Analysis of sampling app (pid 3) every unknown");
+    let path = std::env::temp_dir().join(format!("ev-sample-cadence-{}.txt", std::process::id()));
+    let mut file = std::fs::File::create_new(&path).unwrap();
+    file.write_all(before.as_bytes()).unwrap();
+    drop(file);
+    let path_str = path.to_str().unwrap();
+    for (other, expected) in [
+        (&after, Some(10_000_000)),
+        (&before, None),
+        (&unknown, None),
+    ] {
+        let result = run_with(&["diff", path_str, "-", "--json"], other.as_bytes());
+        assert_eq!((result.status, result.err.as_str()), (0, ""));
+        let j: serde_json::Value = serde_json::from_str(&result.out).unwrap();
+        assert_eq!(j["diff"]["changed"], 0);
+        assert_eq!(j["diff"]["unchanged"], 1);
+        if let Some(period) = expected {
+            assert_eq!(
+                j["diff"]["sample_period_mismatch"],
+                serde_json::json!({"before_ns": 1_000_000, "after_ns": period})
+            );
+        } else {
+            assert!(j["diff"].get("sample_period_mismatch").is_none());
+        }
+        for command in ["diff", "report"] {
+            let result = run_with(&[command, path_str, "-"], other.as_bytes());
+            assert_eq!((result.status, result.err.as_str()), (0, ""));
+            assert_eq!(
+                result
+                    .out
+                    .contains("Declared sample intervals differ (1 ms before, 10 ms after)."),
+                expected.is_some()
+            );
+        }
+    }
+    let result = run_with(&["summary", "-", "--json"], after.as_bytes());
+    assert_eq!((result.status, result.err.as_str()), (0, ""));
+    let j: serde_json::Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(j["recording"]["sample_period_ns"], 10_000_000);
+    assert_eq!(j["recording"]["duration_ns"], 0);
+    assert_eq!(j["recording"]["tracks"][0]["weight"], 5);
+    let result = run_with(&["summary", "-", "--json"], unknown.as_bytes());
+    assert_eq!((result.status, result.err.as_str()), (0, ""));
+    let j: serde_json::Value = serde_json::from_str(&result.out).unwrap();
+    assert!(j["recording"].get("sample_period_ns").is_none());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn sample_report_diff_warns_for_changed_uuid_without_changing_cost() {
     let input = |uuid: &str| {
         format!(

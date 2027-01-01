@@ -22,6 +22,8 @@ pub struct Recording<'a> {
     pub image_catalog: Option<ImageCatalogRow<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pprof_mappings: Option<PprofMappingsRow<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sample_period_ns: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -170,6 +172,7 @@ impl<'a> Recording<'a> {
                         .collect(),
                     omitted: catalog.omitted(),
                 }),
+            sample_period_ns: profile.sample_period_ns(),
             image_catalog: profile.images().map(|catalog| ImageCatalogRow {
                 entries: catalog
                     .entries()

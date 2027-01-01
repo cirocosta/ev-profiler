@@ -18,6 +18,7 @@ pub struct Profile {
     pub(crate) notes: Vec<String>,
     pub(crate) pprof: Option<Box<PprofMetadata>>,
     pub(crate) images: Option<Box<ImageCatalog>>,
+    pub(crate) sample_period_ns: Option<std::num::NonZeroU64>,
     pub(crate) preferred: Option<TrackId>,
     pub(crate) origin: i128,
     pub(crate) duration: u64,
@@ -105,6 +106,12 @@ impl ImageCatalog {
 }
 
 impl Profile {
+    /// The cadence explicitly declared in a macOS sample report. Not a
+    /// sample clock, measured interval, or CPU time.
+    pub fn sample_period_ns(&self) -> Option<u64> {
+        self.sample_period_ns.map(std::num::NonZeroU64::get)
+    }
+
     pub fn images(&self) -> Option<&ImageCatalog> {
         self.images.as_deref()
     }

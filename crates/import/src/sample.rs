@@ -314,6 +314,34 @@ impl Reader {
     }
 }
 
+/// Read only the recognized first-line header; do not infer cadence from
+/// the sample count, host, or other lines of the report.
+fn sample_period(text: &str) -> Option<std::num::NonZeroU64> {
+    let prefix = text.strip_prefix("Analysis of sampling ")?;
+    // Limit work on malformed first lines without slicing a UTF-8 string at
+    // an arbitrary byte boundary. A native header is short.
+    let end = prefix
+        .as_bytes()
+        .get(..prefix.len().min(4096))?
+        .iter()
+        .position(|&b| b == b'\n')?;
+    let line = prefix.get(..end)?.trim_end_matches('\r');
+    let (process, cadence) = line.rsplit_once(") every ")?;
+    let (name, pid) = process.rsplit_once(" (pid ")?;
+    if name.is_empty() || pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (number, unit) = cadence.split_once(' ')?;
+    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let ms: u32 = number.parse().ok()?;
+    if !matches!((ms, unit), (1, "millisecond") | (2.., "milliseconds")) {
+        return None;
+    }
+    std::num::NonZeroU64::new(u64::from(ms) * 1_000_000)
+}
+
 pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     let mut rows = lines(text).skip_while(|(_, line)| line.trim() != START);
     // this takes the `Call graph:` line. what comes before it is not
@@ -327,6 +355,13 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
         open: Vec::new(),
         no_stack: None,
     };
+    if let Some(period) = sample_period(text) {
+        reader.builder.sample_period_ns(period);
+        reader.builder.note(format!(
+            "Declared sampling interval: {} ms (not elapsed CPU time).",
+            period.get() / 1_000_000
+        ));
+    }
     let mut cache = FrameCache::default();
     let mut margin = None;
     let mut last = 0;
@@ -424,6 +459,72 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_cadence_is_bounded_and_advisory() {
+        for (header, expected) in [
+            (
+                "Analysis of sampling demo (pid 123) every 1 millisecond",
+                Some(1_000_000),
+            ),
+            (
+                "Analysis of sampling demo app (pid 123) every 10 milliseconds",
+                Some(10_000_000),
+            ),
+            (
+                "Analysis of sampling demo (pid 123) every 10 milliseconds\r",
+                Some(10_000_000),
+            ),
+            (
+                "Analysis of sampling demo (pid 123) every 0 milliseconds",
+                None,
+            ),
+            (
+                "Analysis of sampling demo (pid 123) every 4294967296 milliseconds",
+                None,
+            ),
+            (
+                "Analysis of sampling demo (pid 123) every 1 milliseconds",
+                None,
+            ),
+            (
+                "Analysis of sampling demo (pid 123) every 2 millisecond",
+                None,
+            ),
+            (
+                "Analysis of sampling demo (pid 123) every +1 millisecond",
+                None,
+            ),
+            (
+                "Analysis of sampling demo (pid 123) every 1.5 milliseconds",
+                None,
+            ),
+            (
+                "Analysis of sampling demo (pid x) every 1 millisecond",
+                None,
+            ),
+            ("Analysis of sampling demo (pid 123) every 1 second", None),
+            (
+                "Analysis of sampling demo (pid 123) every 1 millisecond garbage",
+                None,
+            ),
+            (
+                "prefix\nAnalysis of sampling demo (pid 123) every 1 millisecond",
+                None,
+            ),
+            ("", None),
+        ] {
+            let text = format!("{header}\nCall graph:\n  5 Thread_1\n    5 work (in demo)\n");
+            let profile = read(&text, Limits::default()).unwrap();
+            assert_eq!(profile.sample_period_ns(), expected, "{header}");
+            assert_eq!(profile.tracks()[0].total(), 5);
+        }
+        let oversized = format!(
+            "Analysis of sampling {} (pid 123) every 1 millisecond\n",
+            "a".repeat(4096)
+        );
+        assert_eq!(sample_period(&oversized), None);
+    }
 
     #[test]
     fn which_labels_are_thread_headers() {
