@@ -29,8 +29,19 @@ fn run_with(args: &[&str], stdin: &[u8]) -> Ran {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(stdin).unwrap();
+    let written = child.stdin.take().unwrap().write_all(stdin);
     let output = child.wait_with_output().unwrap();
+    // An expected usage/import error may exit before reading all its
+    // input. Preserve its actual status and diagnostics for the caller;
+    // a successful child or any other write failure is not acceptable.
+    if let Err(error) = written {
+        assert!(
+            error.kind() == std::io::ErrorKind::BrokenPipe
+                && output.status.code().is_some_and(|code| code != 0),
+            "stdin write failed for {args:?}: {error} (child status {})",
+            output.status
+        );
+    }
     Ran {
         status: output.status.code().unwrap(),
         out: String::from_utf8(output.stdout).unwrap(),
@@ -40,6 +51,30 @@ fn run_with(args: &[&str], stdin: &[u8]) -> Ran {
 
 fn run(args: &[&str]) -> Ran {
     run_with(args, b"")
+}
+
+#[test]
+fn usage_error_can_close_stdin_before_the_test_input_is_written() {
+    // More than a pipe can buffer: this command rejects its option
+    // before opening stdin, so the helper cannot write the entire input.
+    let input = vec![b'x'; 2 * 1024 * 1024];
+    let ran = run_with(&["top", "-", "--depth", "1"], &input);
+    assert_eq!(ran.status, 2);
+    assert_eq!(ran.out, "");
+    assert_eq!(
+        ran.err,
+        "ev-profiler: top does not take --depth\nTry: ev-profiler help\n"
+    );
+}
+
+#[test]
+#[should_panic(expected = "stdin write failed")]
+fn successful_early_exit_does_not_hide_incomplete_test_input() {
+    // formats also exits before reading stdin, but successfully. Keep its
+    // stdout small so this tests stdin rather than pipe capacity. A broken
+    // write must never turn that into a successful test-helper result.
+    let input = vec![b'x'; 2 * 1024 * 1024];
+    run_with(&["formats"], &input);
 }
 
 /// A successful run whose standard output is the golden file `name`.
