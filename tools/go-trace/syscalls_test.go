@@ -11,6 +11,13 @@ import (
 	"golang.org/x/exp/trace"
 )
 
+// Decode only the fields inspected by these tests, not internal encoder types.
+type decodedStateEvent struct {
+	Phase string `json:"ph"`
+	Name  string `json:"name"`
+	Args  any    `json:"args"`
+}
+
 func transition(t *testing.T, at trace.Time, actor, target trace.GoID, from, to trace.GoState, names ...string) trace.Event {
 	t.Helper()
 	var frames []trace.StackFrame
@@ -196,7 +203,7 @@ func TestSourceLineOptInPreservesStateStackIdentity(t *testing.T) {
 		t.Fatal(diag)
 	}
 	var exported struct {
-		Events []event `json:"traceEvents"`
+		Events []decodedStateEvent `json:"traceEvents"`
 	}
 	if err := json.Unmarshal(located, &exported); err != nil {
 		t.Fatal(err)
@@ -282,12 +289,12 @@ func TestStateStackScratchAndDepthBoundary(t *testing.T) {
 			}
 			data, diag := render(t, c, transition(t, 3, 7, 7, trace.GoSyscall, trace.GoRunning))
 			var out struct {
-				Events []event `json:"traceEvents"`
+				Events []decodedStateEvent `json:"traceEvents"`
 			}
 			if err := json.Unmarshal(data, &out); err != nil {
 				t.Fatal(err)
 			}
-			var starts []event
+			var starts []decodedStateEvent
 			for _, ev := range out.Events {
 				if ev.Phase == "B" {
 					starts = append(starts, ev)

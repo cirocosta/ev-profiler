@@ -59,7 +59,8 @@ func TestTimestampMatchesDecimalReference(t *testing.T) {
 	}
 	for _, at := range values {
 		want := fmt.Sprintf("%d.%03d", at/1000, at%1000)
-		if got := string(timestamp(at)); got != want {
+		formatted := timestamp(at)
+		if got := string(formatted.text[:formatted.n]); got != want {
 			t.Fatalf("timestamp(%d) = %q, want %q", at, got, want)
 		}
 	}
