@@ -55,10 +55,9 @@ fn thread_header(label: &str) -> Option<ThreadHeader> {
     Some(ThreadHeader { tid })
 }
 
-/// The source file of a location such as `+ 7  (App.m:27)` or
-/// `App.m:27`. The line is where the sample was taken, not where the
-/// function is defined, so it is left out.
-fn source_file(candidate: &str) -> &str {
+/// The source file and observed line of a location such as
+/// `+ 7  (App.m:27)` or `App.m:27`. The line is not a definition line.
+fn source_location(candidate: &str) -> (&str, u32) {
     let mut text = candidate.trim();
     if let Some(offset) = text.strip_prefix('+') {
         text = offset
@@ -71,15 +70,18 @@ fn source_file(candidate: &str) -> &str {
         .and_then(|inner| inner.strip_suffix(')'))
         .unwrap_or(text);
     match text.rsplit_once(':') {
-        Some((file, line)) if count(line).is_some() => file,
-        _ => text,
+        Some((file, line)) => match count(line) {
+            Some(line) => (file, u32::try_from(line).unwrap_or(0)),
+            None => (text, 0),
+        },
+        None => (text, 0),
     }
 }
 
-/// a frame label as name, image and source file.
-fn frame(label: &str, line_number: usize) -> Result<SymbolRef<'_>, Flaw> {
+/// A frame label as a logical symbol and an optional observed line.
+fn frame(label: &str, line_number: usize) -> Result<(SymbolRef<'_>, u32), Flaw> {
     let Some(at) = label.rfind(" (in ") else {
-        return Ok(SymbolRef::new(label));
+        return Ok((SymbolRef::new(label), 0));
     };
     let mut name = label[..at].trim_end();
     let rest = &label[at + " (in ".len()..];
@@ -124,15 +126,18 @@ fn frame(label: &str, line_number: usize) -> Result<SymbolRef<'_>, Flaw> {
     }
     // only a candidate with a `:` is a location. an offset alone names
     // no file.
-    let file = if candidate.contains(':') {
-        source_file(candidate)
+    let (file, line) = if candidate.contains(':') {
+        source_location(candidate)
     } else {
-        ""
+        ("", 0)
     };
-    Ok(SymbolRef {
-        origin,
-        ..SymbolRef::new(name).module(image).file(file, 0)
-    })
+    Ok((
+        SymbolRef {
+            origin,
+            ..SymbolRef::new(name).module(image).file(file, 0)
+        },
+        line,
+    ))
 }
 
 struct Row {
@@ -249,11 +254,18 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
                     format!("children exceed their parent's count on line {line_number}")
                 })?;
             let above = parent.path;
-            let raw = frame(label, line_number)?;
+            let (raw, line) = frame(label, line_number)?;
             let name = demangle(raw.name);
             let symbol = SymbolRef { name: &name, ..raw };
             let symbol = reader.builder.symbol(symbol).at(line_number)?;
-            reader.builder.push(above, symbol).at(line_number)?
+            if line != 0 && !raw.file.is_empty() {
+                reader
+                    .builder
+                    .push_site(above, symbol, raw.file, line)
+                    .at(line_number)?
+            } else {
+                reader.builder.push(above, symbol).at(line_number)?
+            }
         };
         reader.open.push(Row {
             count: weight,
@@ -334,10 +346,39 @@ mod tests {
             ("semaphore_wait_trap", ("semaphore_wait_trap", "", "")),
             ("f  (in a (in b)) + 1  [0x1]", ("f  (in a", "b", "")),
         ] {
-            let symbol = frame(label, 1).unwrap();
+            let (symbol, _) = frame(label, 1).unwrap();
             assert_eq!(
                 (symbol.name, symbol.module, symbol.file),
                 expected,
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn positive_observed_lines_are_separate_from_logical_symbol_locations() {
+        for (label, file, expected) in [
+            ("main (in app) + 1,024  (a.c:3) [0x100]", "a.c", 3),
+            (
+                "main (in app) + 52 [0x100] 2d_render.c:10",
+                "2d_render.c",
+                10,
+            ),
+            (
+                r"main (in app) + 52 [0x100] C:\src\view.c:21",
+                r"C:\src\view.c",
+                21,
+            ),
+            ("main (in app) + 52 [0x100] a.c:4294967295", "a.c", u32::MAX),
+            ("main (in app) + 52 [0x100] a.c:4294967296", "a.c", 0),
+            ("main (in app) + 52 [0x100] a.c:0", "a.c", 0),
+            ("main (in app) + 52 [0x100] a.c:-1", "a.c:-1", 0),
+            ("main (in app) + 52 [0x100]", "", 0),
+        ] {
+            let (symbol, line) = frame(label, 1).unwrap();
+            assert_eq!(
+                (symbol.file, symbol.line, line),
+                (file, 0, expected),
                 "{label}"
             );
         }

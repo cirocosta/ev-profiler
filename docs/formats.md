@@ -115,7 +115,7 @@ The input has one positive integer weight after the final whitespace of each non
 
 ## sample
 
-Reads only `Call graph:` from the macOS report, one aggregate samples track per thread row (tid recorded, pid absent). The tree contains inclusive counts. Subtract the sum of child counts from each node; positive remainder becomes that node's own sample. Thread-row remainder becomes `[no stack]`. A row such as `main  (in demo) + 52  [0x100003f24]  demo.c:12` gives name, module and file, not line or PC/offset; a bracketed PC substituted for `???` is an absolute address identity. Header, summaries and binary images are ignored. Waiting threads also contribute observations, and default track is the one with most distinct stacks, not necessarily main. Refuse missing/empty graph, child totals exceeding parent, bad counts or odd/skipped indentation.
+Reads only `Call graph:` from the macOS report, one aggregate samples track per thread row (tid recorded, pid absent). The tree contains inclusive counts. Subtract the sum of child counts from each node; positive remainder becomes that node's own sample. Thread-row remainder becomes `[no stack]`. A row such as `main  (in demo) + 52  [0x100003f24]  demo.c:12` gives name, module, file and a recorded positive source line, not PC/offset; the line is kept in physical stacks and line grouping, not a logical function definition; a bracketed PC substituted for `???` is an absolute address identity. Header, summaries and binary images are ignored. Waiting threads also contribute observations, and default track is the one with most distinct stacks, not necessarily main. Refuse missing/empty graph, child totals exceeding parent, bad counts or odd/skipped indentation.
 
 ## perf-script
 
@@ -161,7 +161,7 @@ Reads the XML export(s) of Xcode. `time-profile` provides point tracks per threa
 
 `os-signpost` creates timed span tracks on the same clock. Begin/End with matching process, identifier and name form a span; Begin message is its label. End closes most recent matching Begin, preferring same thread. `Event` becomes a mark (`NAME` or `NAME: MESSAGE`). Crossing spans split into additional `signposts N · <thread>` tracks up to eight. Unmatched pairs, zero-duration intervals and intervals crossing beyond eight levels are omitted with notes. Signpost-aware default track is the sampled track with most samples.
 
-Other tables, cores, thread states and sampled lines are ignored in ordinary CPU/signpost exports. Reject DTD, unexpected root (not `trace-query-result`), multiple time-profile tables, schema-less table rows or absence of useful time-profile/signpost content. Concatenated exports of one run are accepted.
+Other tables, cores and thread states are ignored in ordinary Time Profiler/signpost exports. Reject DTD, unexpected root (not `trace-query-result`), multiple time-profile tables, schema-less table rows or absence of useful time-profile/signpost content. Concatenated exports of one run are accepted.
 
 ```
 $ ev-profiler summary frames.xml.gz
