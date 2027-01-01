@@ -441,6 +441,26 @@ fn sample_report_image_catalog_is_advisory_and_bounded() {
 }
 
 #[test]
+fn sample_footer_search_ignores_false_prefixes_and_handles_crlf() {
+    let base = "Call graph:\r\n  1 Thread_1\r\n    1 work (in app)\r\nTotal number in stack:\r\n";
+    let no_footer = forced(
+        Format::Sample,
+        &format!("{base}Binary Images: not a footer\r\nnoise\r\n"),
+    )
+    .unwrap();
+    assert!(no_footer.images().is_none());
+    let with_footer = format!(
+        "{base}Binary Images: not a footer\r\nnoise\r\nBinary Images:\r\n  0x1 - 0x2 +app (0) <6376EAC4-A4EE-3AA2-A09C-00F2B651018B> /private/path\r\n"
+    );
+    let got = forced(Format::Sample, &with_footer).unwrap();
+    let catalog = got.images().unwrap();
+    assert_eq!(catalog.omitted(), 0);
+    assert_eq!(catalog.entries().len(), 1);
+    assert_eq!(&*catalog.entries()[0].module, "app");
+    assert_eq!(got.tracks()[0].total(), 1);
+}
+
+#[test]
 fn sample_rows_that_do_not_fit() {
     let graph = |rows: &str| {
         forced(
