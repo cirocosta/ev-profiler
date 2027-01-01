@@ -6,8 +6,8 @@ name is a good starting point, not a unique machine-code identity.
 
 A useful lesson from Ghidra's [source map model][ghidra] is that a source
 location is separate from a symbol's name. EV Profiler uses that distinction
-for profiling: it reads recorded measurements and metadata, not executables.
-It does not reconstruct missing instructions, debug information or source maps.
+for profiling: when querying saved exports, it reads recorded measurements and
+metadata, not executables. It does not reconstruct missing instructions, debug information or source maps.
 
 ```mermaid
 flowchart LR
