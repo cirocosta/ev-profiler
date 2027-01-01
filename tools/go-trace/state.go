@@ -98,9 +98,10 @@ func (c *converter) beginStack(begin event, stack trace.Stack, state trace.GoSta
 		// an absent, invalid or unrepresentable location remains unknown.
 		if c.opts.sourceLines && f.Line > 0 && f.Line <= uint64(^uint32(0)) &&
 			len(f.File) > 0 && len(f.File) <= 16<<10 && utf8.ValidString(f.File) {
-			frame.Args = sourceArgs{File: f.File, Line: uint32(f.Line)}
-		}
-		if err := c.emit(frame); err != nil {
+			if err := c.emitSource(frame, f.File, uint32(f.Line)); err != nil {
+				return err
+			}
+		} else if err := c.emit(frame); err != nil {
 			return err
 		}
 	}

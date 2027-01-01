@@ -15,7 +15,7 @@ func TestAppendEventMatchesStandardJSON(t *testing.T) {
 		ascii = append(ascii, string(rune(i)))
 	}
 	names := append(ascii, "", "compute", "quote\"slash\\", "é🚀", "\u2028\u2029", "<tag>&", "bad\xff")
-	args := []any{nil, regionArgs{TaskID: 0}, regionArgs{TaskID: ^trace.TaskID(0)}, wakeArgs{WakerID: 0}, wakeArgs{WakerID: trace.NoGoroutine}, threadNameArgs{Name: "Goroutine"}, threadNameArgs{Name: "<&>\u2028"}, sourceArgs{File: "file.go", Line: ^uint32(0)}, sourceArgs{File: "quote\"<&>", Line: 1}, map[string]int{"other": -1}, (*regionArgs)(nil)}
+	args := []any{nil, regionArgs{TaskID: 0}, regionArgs{TaskID: ^trace.TaskID(0)}, wakeArgs{WakerID: 0}, wakeArgs{WakerID: trace.NoGoroutine}, threadNameArgs{Name: "Goroutine"}, threadNameArgs{Name: "<&>\u2028"}, &sourceArgs{File: "file.go", Line: ^uint32(0)}, &sourceArgs{File: "quote\"<&>", Line: 1}, map[string]int{"other": -1}, (*regionArgs)(nil), (*sourceArgs)(nil)}
 	times := []json.Number{"", "0.000", "0.001", "9223372036854775.807", "-1.003", "1e3", "1", "01.000", "1.00", "1.000false", "NaN"}
 	for _, name := range names {
 		for _, arg := range args {
@@ -74,18 +74,21 @@ func FuzzAppendEventMatchesStandardJSON(f *testing.F) {
 	f.Add("plain", "go.region", "0.000", int64(0), uint64(0), uint8(0))
 	f.Add("quotes\"<>\u2028", "unicode🚀", "-1.3e4", int64(-1), ^uint64(0), uint8(1))
 	f.Add("invalid\xff", "control\x00", "01.000", int64(1<<63-1), uint64(1), uint8(2))
+	f.Add("source", "file\"🚀.go", "0.100", int64(7), uint64(9), uint8(3))
 	f.Fuzz(func(t *testing.T, name, cat, at string, g int64, id uint64, kind uint8) {
 		if len(name) > 4096 || len(cat) > 4096 || len(at) > 128 {
 			t.Skip()
 		}
 		var args any
-		switch kind % 4 {
+		switch kind % 5 {
 		case 0:
 			args = regionArgs{TaskID: trace.TaskID(id)}
 		case 1:
 			args = wakeArgs{WakerID: trace.GoID(g)}
 		case 2:
 			args = threadNameArgs{Name: name}
+		case 3:
+			args = &sourceArgs{File: cat, Line: uint32(id)}
 		}
 		e := event{Phase: "B", PID: 1, G: trace.GoID(g), Name: name, Category: cat, Time: json.Number(at), Args: args}
 		want, err := json.Marshal(e)
@@ -110,5 +113,27 @@ func TestEscapedEventExpansionCannotSpendOutputBudget(t *testing.T) {
 	}
 	if len(c.events) != 1 || c.remaining != 20000 || !bytes.Equal(before, c.chunks[prior.chunk][prior.start:prior.end]) {
 		t.Fatal("over-budget fallback changed committed output")
+	}
+}
+
+func TestSourceScratchIsNotRetainedOrAliased(t *testing.T) {
+	c := newConverter(options{})
+	for _, file := range []string{"first.go", "second.go"} {
+		if err := c.emitSource(event{Phase: "B", G: 7, Name: "work"}, file, 9); err != nil {
+			t.Fatal(err)
+		}
+		if c.sourceScratch != (sourceArgs{}) {
+			t.Fatal("source scratch retains the reader's string")
+		}
+	}
+	for i, want := range []string{"first.go", "second.go"} {
+		r := c.events[i]
+		if !bytes.Contains(c.chunks[r.chunk][r.start:r.end], []byte(want)) {
+			t.Fatalf("stored event %d lost source %s", i, want)
+		}
+	}
+	c.remaining = 1
+	if err := c.emitSource(event{Phase: "B", G: 7, Name: "work"}, "failed.go", 9); err == nil || c.sourceScratch != (sourceArgs{}) {
+		t.Fatal("source scratch retained on failure")
 	}
 }

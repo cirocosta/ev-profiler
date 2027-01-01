@@ -470,9 +470,11 @@ struct Trace<'a> {
     // only appends symbol IDs during event decoding, with fixed limits and no
     // discriminator for these symbols.
     last_symbol: Option<(&'a str, &'a str, SymbolId)>,
-    // Optional Go converter metadata, keyed by begin event order. Do not
-    // enlarge ordinary Edge or Span records or intern unpaired frames.
-    span_sites: HashMap<u32, (Cow<'a, str>, u32)>,
+    // Optional Go converter metadata, appended in strictly increasing
+    // begin event order. Pairing preserves that key even if events sort
+    // differently by time. Do not enlarge ordinary Edge or Span records
+    // or intern unpaired frames.
+    span_sites: Vec<(u32, Cow<'a, str>, u32)>,
     /// the events that are kept.
     event_budget: Budget,
     /// threads and CPU profiles share one budget.
@@ -507,7 +509,7 @@ impl<'a> Trace<'a> {
         Self {
             builder: Builder::with_limits(FORMAT, limits),
             last_symbol: None,
-            span_sites: HashMap::new(),
+            span_sites: Vec::new(),
             event_budget: Budget::new(max_events as usize, "trace events to keep"),
             lane_budget: Budget::new(MAX_LANES, "threads and CPU profiles"),
             name_budget: Budget::new(MAX_NAMES, "named threads and processes"),
@@ -773,9 +775,10 @@ impl<'a> Trace<'a> {
         };
         let order = self.keep()?;
         if begin.is_some()
+            && event.args.is_some()
             && let Some(site) = source_site(event)?
         {
-            self.span_sites.insert(order, site);
+            self.span_sites.push((order, site.0, site.1));
         }
         self.lane(thread)?.edges.push(Edge { at, order, begin });
         Ok(())
@@ -898,8 +901,12 @@ impl<'a> Trace<'a> {
                 // the model bills each stretch of the span to
                 // the innermost span that is open on its track.
                 let track = rows.rows[at].track;
-                if let Some((file, line)) = self.span_sites.remove(&span.order) {
-                    let frame = self.builder.frame_id(span.symbol, &file, line)?;
+                if let Ok(at) = self
+                    .span_sites
+                    .binary_search_by_key(&span.order, |(order, _, _)| *order)
+                {
+                    let (_, file, line) = &self.span_sites[at];
+                    let frame = self.builder.frame_id(span.symbol, file, *line)?;
                     self.builder
                         .span_frame(track, span.start..span.end, frame, None)?;
                 } else {
