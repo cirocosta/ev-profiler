@@ -15,6 +15,11 @@ pub struct MarkRow<'a> {
     pub track: usize,
     pub name: &'a str,
     pub module: &'a str,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "task_id_text"
+    )]
+    pub go_task_id: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -127,5 +132,16 @@ fn row<'p>(profile: &'p Profile, id: TrackId, mark: &Mark) -> MarkRow<'p> {
         track: id.number(),
         name: &label.name,
         module: &label.module,
+        go_task_id: profile.go_mark_task_id(mark),
+    }
+}
+
+fn task_id_text<S: serde::Serializer>(
+    task: &Option<u64>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match task {
+        Some(id) => serializer.collect_str(id),
+        None => serializer.serialize_none(),
     }
 }

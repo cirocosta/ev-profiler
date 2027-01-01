@@ -72,6 +72,7 @@ pub struct Builder {
     nodes: Vec<Node>,
     paths: HashMap<u64, PathId, Seeded>,
     tracks: Vec<Track>,
+    go_mark_tasks: Vec<u64>,
     // Only explicitly located span frames need an auxiliary entry while
     // pending. The finalized Span retains its physical path without growth.
     span_sites: HashMap<TrackId, Vec<(usize, FrameId)>>,
@@ -111,6 +112,7 @@ impl Builder {
             nodes: vec![Node::ROOT],
             paths: HashMap::with_hasher(Seeded::new()),
             tracks: Vec::new(),
+            go_mark_tasks: Vec::new(),
             span_sites: HashMap::new(),
             draws: Vec::new(),
             presentation_source: None,
@@ -649,14 +651,52 @@ impl Builder {
     }
 
     pub fn mark(&mut self, track: TrackId, at: u64, label: SymbolId) -> Result<(), BuildError> {
+        self.mark_value(track, Mark::new(at, label))
+    }
+
+    /// Construct a pending mark with optional recorded Go task provenance.
+    /// Used by decoders that assign tracks after reading the whole event file.
+    pub fn go_task_mark(
+        &mut self,
+        at: u64,
+        label: SymbolId,
+        task_id: u64,
+    ) -> Result<Mark, BuildError> {
         if label.index() >= self.symbols.len() {
             return Err(BuildError::Unknown("symbol"));
+        }
+        if self.go_mark_tasks.len() >= self.limits.records {
+            return Err(over(Limit::Records, self.limits.records));
+        }
+        let index = u32::try_from(self.go_mark_tasks.len())
+            .ok()
+            .and_then(|i| i.checked_add(1))
+            .and_then(std::num::NonZeroU32::new)
+            .ok_or_else(|| over(Limit::Records, self.limits.records))?;
+        self.go_mark_tasks.push(task_id);
+        Ok(Mark {
+            at,
+            label,
+            go_task: Some(index),
+        })
+    }
+
+    /// Retain a mark created for this builder.
+    pub fn mark_value(&mut self, track: TrackId, mark: Mark) -> Result<(), BuildError> {
+        if mark.label.index() >= self.symbols.len() {
+            return Err(BuildError::Unknown("symbol"));
+        }
+        if mark
+            .go_task
+            .is_some_and(|id| id.get() as usize > self.go_mark_tasks.len())
+        {
+            return Err(BuildError::Unknown("mark task"));
         }
         let track = self.reserve(track)?;
         if track.kind == Kind::Aggregate {
             return Err(BuildError::MarkWithoutClock);
         }
-        track.marks.push(Mark { at, label });
+        track.marks.push(mark);
         Ok(())
     }
 
@@ -883,6 +923,7 @@ impl Builder {
         let Self {
             format,
             mut tracks,
+            go_mark_tasks,
             mut draws,
             presentation_source,
             mut multi_presentation,
@@ -952,6 +993,7 @@ impl Builder {
         Ok(Profile {
             format,
             tracks,
+            go_mark_tasks,
             draws,
             presentation_source,
             multi_presentation,

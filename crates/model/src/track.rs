@@ -113,7 +113,23 @@ impl Span {
 pub struct Mark {
     pub at: u64,
     pub label: SymbolId,
+    pub(crate) go_task: Option<NonZeroU32>,
 }
+
+impl Mark {
+    /// A mark without optional recorded task provenance.
+    pub fn new(at: u64, label: SymbolId) -> Self {
+        Self {
+            at,
+            label,
+            go_task: None,
+        }
+    }
+}
+
+// The optional index occupies existing padding on our native platforms.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Mark>() == 16);
 
 /// Which thread a track measured, as far as the recording says.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

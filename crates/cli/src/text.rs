@@ -493,14 +493,25 @@ pub fn mark_rows(out: &mut String, list: &MarkRows<'_>, origin_ns: &str) {
     if list.rows.is_empty() {
         return;
     }
-    let mut table = Table::new(&[true, true, false], &["at ns", "track", "in", "name"]);
+    let tasks = list.rows.iter().any(|row| row.go_task_id.is_some());
+    let mut table = if tasks {
+        Table::new(
+            &[true, true, true, false],
+            &["at ns", "track", "Go task", "in", "name"],
+        )
+    } else {
+        Table::new(&[true, true, false], &["at ns", "track", "in", "name"])
+    };
     for row in &list.rows {
-        table.row(vec![
-            row.at_ns.to_string(),
-            row.track.to_string(),
-            sanitize(row.module),
-            sanitize(row.name),
-        ]);
+        let mut cells = vec![row.at_ns.to_string(), row.track.to_string()];
+        if tasks {
+            cells.push(
+                row.go_task_id
+                    .map_or_else(|| "-".to_owned(), |id| id.to_string()),
+            );
+        }
+        cells.extend([sanitize(row.module), sanitize(row.name)]);
+        table.row(cells);
     }
     table.render(out);
 }
