@@ -149,9 +149,14 @@ retains its existing release code layout and default feature set.
 
 ```sh
 cargo build --locked --release -p evp-cli --bin ev-profiler-pprof-weights --features pprof-weights
-# Run the resulting target/release/ev-profiler-pprof-weights binary:
-ev-profiler-pprof-weights heap-delta.pprof
-ev-profiler-pprof-weights heap-delta.pprof --json
+target/release/ev-profiler-pprof-weights heap-delta.pprof
+target/release/ev-profiler-pprof-weights heap-delta.pprof --json
+```
+
+To put only the companion on your Cargo bin path, use:
+
+```sh
+cargo install --locked --path crates/cli --bin ev-profiler-pprof-weights --features pprof-weights
 ```
 
 No stack references or label contents are resolved, and this is not a
