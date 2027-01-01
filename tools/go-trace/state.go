@@ -70,10 +70,14 @@ func (c *converter) transition(e trace.Event) error {
 func (c *converter) beginStack(begin event, stack trace.Stack, state trace.GoState) error {
 	// the trace writer can supply a stack with only an empty frame
 	// at PC zero. count it as missing while retaining unresolved PCs.
-	// Most state stacks are shallow. Keep their reversed-frame buffer local
-	// to this transition without retaining any reader-owned strings.
-	var scratch [16]trace.StackFrame
-	frames := scratch[:0]
+	// State intervals are decoded sequentially. Reuse the reversed-frame
+	// buffer even for deep stacks, clearing reader-owned strings both on
+	// success and on every early validation/encoding failure.
+	frames := c.frameScratch[:0]
+	defer func() {
+		clear(frames)
+		c.frameScratch = frames[:0]
+	}()
 	for f := range stack.Frames() {
 		if f != (trace.StackFrame{}) {
 			// The synthetic state frame also consumes a depth slot.

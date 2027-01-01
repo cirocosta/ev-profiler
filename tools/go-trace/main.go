@@ -81,6 +81,7 @@ type converter struct {
 	chunks                [][]byte
 	scratch               []byte
 	sourceScratch         sourceArgs
+	frameScratch          []trace.StackFrame
 	remaining             int
 	starts, unmatchedEnds int
 	hasEnd                bool
