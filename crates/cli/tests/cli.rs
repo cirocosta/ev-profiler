@@ -1483,6 +1483,16 @@ fn zero_leak_snapshots_compare_by_weight() {
     assert_eq!(zero["selection"]["samples"], 0);
     assert_eq!(zero["selection"]["weight"], 0);
     assert_eq!(zero["recording"]["duration_ns"], 0);
+    assert!(
+        zero["recording"]["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| {
+                note.as_str()
+                    .is_some_and(|note| note.contains("Only a known full snapshot"))
+            })
+    );
 
     let all = read(&["top", "goroutines.pprof", "--sort", "total", "--json"]);
     assert_eq!(all["selection"]["weight"], 4);

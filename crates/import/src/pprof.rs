@@ -960,9 +960,10 @@ fn read_unfiltered(bytes: &[u8], limits: Limits) -> Result<Profile, Flaw> {
         ..
     } = reader;
     notes(&tables, &mut builder, negative, labelled, unnamed_locations)?;
-    // Go emits a goroutineleak/count snapshot with no sample messages when
-    // no leaked goroutines were detected. Do not infer zero from discarded
-    // sample values, other empty profiles, or a different period.
+    // An empty goroutineleak/count full snapshot means zero detections,
+    // but an interval delta can omit unchanged nonzero rows. Preserve the
+    // recorded zero without inferring its capture mode. Do not infer
+    // zero from discarded sample values, other empty profiles or periods.
     if !saw_sample
         && tables.period == 1
         && let ([(kind, unit)], Some((period_kind, period_unit))) =
@@ -972,7 +973,7 @@ fn read_unfiltered(bytes: &[u8], limits: Limits) -> Result<Profile, Flaw> {
         && tables.raw(period_kind)? == b"goroutineleak"
         && tables.raw(period_unit)? == b"count"
     {
-        builder.note("The goroutineleak snapshot reports zero detected leaked goroutines.");
+        builder.note("The goroutineleak profile has zero recorded weight. Only a known full snapshot means zero detected leaks; an interval delta may cancel nonzero endpoints.");
         return Ok(builder.finish_empty_count_snapshot()?);
     }
     Ok(builder.finish()?)

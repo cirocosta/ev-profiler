@@ -281,8 +281,12 @@ usage. Choose those limits with measured overhead on your own application.
 Go's [HTTP pprof](https://pkg.go.dev/net/http/pprof) also exposes interval
 delta profiles for several profile types. A signed delta may include
 negative sample values. EV Profiler currently skips negatives with a note;
-do not treat such an import as a complete signed change. Prefer two full
-snapshots and EV Profiler's `diff` until signed inputs are supported.
+do not treat such an import as a complete signed change. Even an empty
+`goroutineleak/count` delta can mean unchanged nonzero detections, not zero
+detected leaks: an owned Go 1.27.1 capture had full snapshots of 2 before
+and after an empty interval delta. Keep capture mode with the original
+recording. Prefer two full snapshots and EV Profiler's `diff` until signed
+inputs are supported.
 
 ## Symbols and source context
 
