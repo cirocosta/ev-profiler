@@ -137,7 +137,30 @@ pub struct Diff<'a> {
     pub recorded_identity_context: Option<super::RecordedIdentityContext<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sample_period_mismatch: Option<SamplePeriodMismatch>,
+    /// Named comparison groups merging multiple active model symbols on
+    /// either side, including unchanged and undisplayed groups.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coalesced_named_groups: Option<CoalescedNamedGroups>,
     pub rows: Vec<DiffRow<'a>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct CoalescedNamedGroups {
+    pub before: usize,
+    pub after: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct CoalescedSymbols {
+    pub before: bool,
+    pub after: bool,
+}
+
+impl CoalescedSymbols {
+    fn from_counts(counts: [u8; 2]) -> Option<Self> {
+        let [before, after] = counts.map(|count| count == 2);
+        (before || after).then_some(Self { before, after })
+    }
 }
 
 /// Advisory declared sampling cadence, never a change to selected weights.
@@ -194,6 +217,9 @@ pub struct DiffRow<'a> {
     #[serde(serialize_with = "super::ser::cost")]
     pub after: Cost,
     pub status: Status,
+    /// Multiple already-distinct named model symbols share this key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coalesced_symbols: Option<CoalescedSymbols>,
 }
 
 /// The build in the name of an offset, as the pprof reader writes it:
@@ -359,13 +385,30 @@ pub fn diff_by<'a>(
     // from an address never matches a function of that name.
     let mut keys = HashMap::new();
     let mut names = Vec::new();
-    let mut group = |side: Side<'a>, rename: &mut dyn FnMut(&'a str) -> &'a str| {
+    let mut multiplicity = Vec::<[u8; 2]>::new();
+    let mut coalesced = [0usize; 2];
+    let mut group = |side: Side<'a>,
+                     side_index: usize,
+                     rename: &mut dyn FnMut(&'a str) -> &'a str| {
         let profile = side.selection.profile();
-        let mut intern = |key| {
-            *keys.entry(key).or_insert_with(|| {
+        let mut intern = |key: (&'a str, &'a str, SymbolOrigin)| {
+            let id = *keys.entry(key).or_insert_with(|| {
                 names.push(key);
+                if by.is_none() {
+                    multiplicity.push([0; 2]);
+                }
                 u32::try_from(names.len() - 1).expect("fewer groups than the model limit")
-            })
+            });
+            // The selection visits each active SymbolId once. Count only
+            // named function keys, not address keys or explicit grouping.
+            if by.is_none() && key.2 == SymbolOrigin::Named {
+                let seen = &mut multiplicity[id as usize][side_index];
+                if *seen < 2 {
+                    *seen += 1;
+                    coalesced[side_index] += usize::from(*seen == 2);
+                }
+            }
+            id
         };
         if by == Some(GroupBy::File) && profile.has_sampled_sites() {
             return DiffGroups::Sites(super::functions::site_index(profile, side.costs, |site| {
@@ -383,7 +426,7 @@ pub fn diff_by<'a>(
     // an alias reads a module of the first side under another name,
     // for matching only. one that no function uses is a mistake.
     let mut used = vec![false; aliases.len()];
-    let groups_b = group(before, &mut |module| match aliases
+    let groups_b = group(before, 0, &mut |module| match aliases
         .iter()
         .position(|(old, _)| old == module)
     {
@@ -396,7 +439,7 @@ pub fn diff_by<'a>(
     if let Some(i) = used.iter().position(|used| !used) {
         return Err(DiffError::NoModule(aliases[i].0.clone()));
     }
-    let groups_a = group(after, &mut |module| module);
+    let groups_a = group(after, 1, &mut |module| module);
     let costs_b = groups_b.cost(before, names.len());
     let costs_a = groups_a.cost(after, names.len());
     // the size of each change, in the cost and the measure that were
@@ -446,8 +489,18 @@ pub fn diff_by<'a>(
             before.selection.profile(),
             after.selection.profile(),
         ),
+        coalesced_named_groups: (coalesced != [0, 0]).then_some(CoalescedNamedGroups {
+            before: coalesced[0],
+            after: coalesced[1],
+        }),
         rows: rank_rows(rows, limit, &names)
-            .map(|i| diff_row(names[i], costs_b[i], costs_a[i]))
+            .map(|i| {
+                let evidence = multiplicity
+                    .get(i)
+                    .copied()
+                    .and_then(CoalescedSymbols::from_counts);
+                diff_row(names[i], costs_b[i], costs_a[i], evidence)
+            })
             .collect(),
     })
 }
@@ -456,6 +509,7 @@ fn diff_row<'a>(
     (name, module, origin): (&'a str, &'a str, SymbolOrigin),
     before: Cost,
     after: Cost,
+    coalesced_symbols: Option<CoalescedSymbols>,
 ) -> DiffRow<'a> {
     let status = if before.total == 0 {
         Status::New
@@ -471,6 +525,7 @@ fn diff_row<'a>(
         before,
         after,
         status,
+        coalesced_symbols,
     }
 }
 

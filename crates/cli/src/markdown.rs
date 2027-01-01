@@ -3,9 +3,9 @@
 //! computes nothing itself.
 
 use crate::text::{
-    address_notes, caveats, count, differ_in_weight, group_noun, grouping, listed, narrowed,
-    places, points, record_noun, recorded_identity_note, sample_period_note, share, time,
-    totals_overlap, unknown_note, weight,
+    address_notes, caveats, coalesced_names_note, coalesced_symbols_suffix, count,
+    differ_in_weight, group_noun, grouping, listed, narrowed, places, points, record_noun,
+    recorded_identity_note, sample_period_note, share, time, totals_overlap, unknown_note, weight,
 };
 use evp_model::{SymbolOrigin, Unit};
 use evp_query::{
@@ -366,6 +366,9 @@ fn changes(out: &mut String, diff: &Diff<'_>, change: &Change) {
     if let Some(note) = sample_period_note(diff) {
         let _ = write!(out, "{note}\n\n");
     }
+    if let Some(note) = coalesced_names_note(diff) {
+        let _ = write!(out, "{note}\n\n");
+    }
     if cost == DiffCost::Total {
         let _ = write!(out, "{}\n\n", totals_overlap(diff.by));
     }
@@ -389,6 +392,7 @@ fn changes(out: &mut String, diff: &Diff<'_>, change: &Change) {
             out.push_str(&group_name(row.name));
         } else {
             out.push_str(&code(row.name));
+            out.push_str(coalesced_symbols_suffix(row));
             if row.origin == SymbolOrigin::Absolute {
                 out.push_str(" (absolute)");
             }
@@ -466,9 +470,10 @@ pub fn comparison(before: &Part<'_>, after: &Part<'_>, diff: &Diff<'_>) -> Strin
         } else {
             let _ = writeln!(
                 out,
-                "The largest change in {} cost, by {measure}, is {}: {first}{second}.",
+                "The largest change in {} cost, by {measure}, is {}{}: {first}{second}.",
                 cost.name(),
                 code(row.name),
+                coalesced_symbols_suffix(row),
             );
         }
     } else if let Some(by) = diff.by {
