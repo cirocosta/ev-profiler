@@ -582,13 +582,53 @@ impl<'a> Json<'a> {
         if !self.next(b'}')? {
             return Ok(None);
         }
+        self.key_after_next().map(Some)
+    }
+
+    /// Chrome event keys are commonly two to four lowercase ASCII
+    /// letters, immediately followed by the colon. Only this complete
+    /// lexical token can skip the ordinary string and whitespace reader.
+    /// Other keys use exactly the same continuation after `next`.
+    #[inline]
+    pub fn compact_event_key(&mut self) -> Result<Option<Cow<'a, str>>, Flaw> {
+        if !self.next(b'}')? {
+            return Ok(None);
+        }
+        let start = self.at;
+        let letters = match self.doc.as_bytes().get(start..) {
+            Some([b'"', b'a'..=b'z', b'a'..=b'z', b'"', b':', ..]) => 2,
+            Some([b'"', b'a'..=b'z', b'a'..=b'z', b'a'..=b'z', b'"', b':', ..]) => 3,
+            Some(
+                [
+                    b'"',
+                    b'a'..=b'z',
+                    b'a'..=b'z',
+                    b'a'..=b'z',
+                    b'a'..=b'z',
+                    b'"',
+                    b':',
+                    ..,
+                ],
+            ) => 4,
+            _ => return self.key_after_next().map(Some),
+        };
+        // The matched prefix is ASCII, so both slice boundaries are
+        // UTF-8 boundaries. The full token includes its closing colon.
+        let end = start + letters + 1;
+        self.at = end + 2;
+        self.first = false;
+        Ok(Some(Cow::Borrowed(&self.doc[start + 1..end])))
+    }
+
+    #[inline]
+    fn key_after_next(&mut self) -> Result<Cow<'a, str>, Flaw> {
         let key = self.string()?;
         self.space();
         if self.byte() != Some(b':') {
             return Err(self.invalid());
         }
         self.at += 1;
-        Ok(Some(key))
+        Ok(key)
     }
 
     /// Enter an array. Follow with [`Json::element`] until it is false.
@@ -874,6 +914,75 @@ pub(crate) fn split(text: &str, power: u32, digits: u32) -> Option<(bool, u64, u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_event_keys_match_ordinary_keys_and_offsets() {
+        for doc in [
+            r#"{"ab":1,"abc":2,"abcd":3,"a":4,"abcde":5,"AB":true,"é":"value","":null,"ab":6}"#,
+            r#"{ "ab" : 1, "abc":2, "abcd" :3, "a" : {}, "abcde":[]} "#,
+            r#"{"a\u0062":1,"ab\u0063":2,"abc\u0064":3,"abcdefghijklmnopqrst":true}"#,
+            "{}",
+        ] {
+            for known in [false, true] {
+                let json = Json::new(doc);
+                let mut ordinary = if known { json.known() } else { json };
+                let mut compact = ordinary.clone();
+                ordinary.object().unwrap();
+                compact.object().unwrap();
+                loop {
+                    let expected = ordinary.key().unwrap();
+                    let actual = compact.compact_event_key().unwrap();
+                    assert_eq!(expected, actual, "{doc}");
+                    assert_eq!(ordinary.offset(), compact.offset(), "{doc}");
+                    if expected.is_none() {
+                        break;
+                    }
+                    ordinary.skip().unwrap();
+                    compact.skip().unwrap();
+                    assert_eq!(ordinary.offset(), compact.offset(), "{doc}");
+                }
+                ordinary.end().unwrap();
+                compact.end().unwrap();
+            }
+        }
+        for input in [r#"{"ab" 1}"#, r#"{"abc"#, r#"{"abcd"}"#, r#"{"abcdef""#] {
+            let mut ordinary = Json::new(input);
+            let mut compact = ordinary.clone();
+            ordinary.object().unwrap();
+            compact.object().unwrap();
+            let expected = ordinary.key().unwrap_err().in_format("test").to_string();
+            let actual = compact
+                .compact_event_key()
+                .unwrap_err()
+                .in_format("test")
+                .to_string();
+            assert_eq!(expected, actual, "{input}");
+        }
+    }
+
+    #[test]
+    fn compact_event_key_leaves_value_and_separator_validation_to_reader() {
+        for input in [r#"{"ab":}"#, r#"{"abc":"#, r#"{"abcd":1 "ef":2}"#] {
+            let mut ordinary = Json::new(input);
+            let mut compact = ordinary.clone();
+            ordinary.object().unwrap();
+            compact.object().unwrap();
+            assert_eq!(
+                ordinary.key().unwrap(),
+                compact.compact_event_key().unwrap()
+            );
+            assert_eq!(ordinary.offset(), compact.offset());
+            let expected = ordinary.skip().and_then(|()| ordinary.key().map(|_| ()));
+            let actual = compact
+                .skip()
+                .and_then(|()| compact.compact_event_key().map(|_| ()));
+            assert_eq!(
+                expected.unwrap_err().in_format("test").to_string(),
+                actual.unwrap_err().in_format("test").to_string(),
+                "{input}"
+            );
+        }
+    }
 
     #[test]
     fn a_sum_is_rounded_once() {

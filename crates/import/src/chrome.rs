@@ -219,7 +219,7 @@ impl<'a> Event<'a> {
         let mut event = Self::default();
         json.object()?;
         // a member that comes twice is replaced.
-        while let Some(key) = json.key()? {
+        while let Some(key) = json.compact_event_key()? {
             match &*key {
                 // exactly one character.
                 "ph" => {
@@ -1266,9 +1266,8 @@ mod tests {
             ordinary.object().unwrap();
             let expected = ordinary.key().unwrap_err();
             let mut event = Json::new(input).named(EVENTS);
-            let actual = match Event::read(&mut event) {
-                Err(error) => error,
-                Ok(_) => panic!("an incomplete member was accepted"),
+            let Err(actual) = Event::read(&mut event) else {
+                panic!("an incomplete member was accepted");
             };
             assert_eq!(
                 actual.in_format(FORMAT).to_string(),
