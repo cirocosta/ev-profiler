@@ -189,6 +189,8 @@ The header identifies the recording and whole-track counts (selected tracks mark
 
 `top --by line` reports own-weight source-line evidence across the selected data: observed frame sites, symbol metadata fallback, and unknown. These partition the selection even when some rows are omitted; inclusive line weights can overlap. An empty selection prints the usual no-samples message (JSON still reports zero evidence weights).
 
+`top --by inline` groups physical frames into `recorded_inline` (positive recorder-reported evidence) and `unknown` (no positive evidence, not a verified non-inlined call). Own weights partition the selection by its leaf. Inclusive weights count each stack once per class it contains, so they can overlap; multiple marked frames do not multiply a stack's contribution. The evidence summary covers all selected weights even with a row limit. These are weights, not call counts or verified machine identities. Only `top` supports this grouping.
+
 Source locations in physical stack listings are observed sites if recorded; a known line from symbol metadata instead is marked `(symbol line)` in text and Markdown; function summaries, trees and callers retain logical identity rather than claiming those are definition lines. Stacks and single-recording report exemplars explicitly mark recorder-reported inline frames as `(recorded inline)`; an unmarked frame is not proof of a non-inlined call. Text function tables disambiguate collisions among visible rows with just enough parent directories. Trees, callers and stacks show the file name alone; JSON retains the full path. Control characters, U+2028/U+2029 and bidi control marks (U+061C, U+200E/U+200F, U+202A–U+202E, U+2066–U+2069) are replaced by U+FFFD in text, errors and folded output, escaped in Markdown and preserved raw only in JSON.
 
 ## Toolkit presentation feedback
@@ -231,7 +233,7 @@ defines the separate optional report.
 | `--json` | Reading commands except folded/report; also formats | Text otherwise; [schema](json.md) |
 | `--limit N` | All reading commands except folded and presentation | 20; tree/callers 60; spans 40; stacks/report 10; 0 = no limit |
 | `--sort KEY` | Top | `own`, `total`, `name`; default own |
-| `--by KEY` | Top, diff, two-file report | function/module/file/origin; top additionally line |
+| `--by KEY` | Top, diff, two-file report | function/module/file/origin; top additionally line/inline |
 | `--min PERCENT` | Tree, callers | 1%; 0–100 with up to four decimals, optional `%` |
 | `--depth N` | Tree, callers, stacks | 64/8/12 respectively, positive |
 | `--function TEXT` | Callers | Starting function-name substring; otherwise all with own cost |
