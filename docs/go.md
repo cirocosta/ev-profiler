@@ -184,6 +184,23 @@ Count operations independently when comparing workload efficiency.
 A selected profile's percentages use its selected weight as denominator;
 Go pprof's tag report displays shares of the original capture.
 
+Go CPU profiling can record profiling-buffer overflow as a weighted
+`runtime/pprof.lostProfileEvent` row with no workload labels (see the
+[Go runtime overflow record](https://github.com/golang/go/blob/go1.27.1/src/runtime/profbuf.go#L315-L331)
+and [pprof encoder](https://github.com/golang/go/blob/go1.27.1/src/runtime/pprof/proto.go#L328-L338)).
+A label-filtered selection can therefore exclude this evidence of loss.
+Inspect the original, unfiltered CPU profile separately:
+
+```sh
+ev-profiler top worker.pprof --track prefix:samples --focus runtime/pprof.lostProfileEvent --sort own --limit 0
+```
+
+The focus matches substrings; inspect the exact marker row and its own
+sample count. An empty selection means no matching retained stacks, not
+proof the capture was complete. Do not attribute lost samples to a
+particular workload label or use them to rescale the selected weight:
+the missing stacks and labels are unknown.
+
 ### Independent label dimensions
 
 A single label selects a marginal, not the intersection of two labels.
