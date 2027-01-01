@@ -463,39 +463,33 @@ fn task_filter_scale_comparison() {
     }
     let p = b.finish().unwrap();
     for task in [1, 2, 3] {
-        let reference = || {
-            let mut matches: Vec<_> = p
-                .track_ids()
-                .flat_map(|id| {
-                    p.track(id)
-                        .marks()
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(idx, m)| {
-                            (p.go_mark_task_id(m) == Some(&task)).then_some((m.at, id, idx))
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .collect();
-            let total = matches.len();
-            matches.sort_unstable();
-            let rows: Vec<_> = matches
-                .into_iter()
-                .take(20)
-                .map(|(at, id, i)| {
-                    let mark = &p.track(id).marks()[i];
-                    let label = p.symbol(mark.label);
-                    MarkRow {
-                        at_ns: at,
-                        track: id.number(),
-                        name: &label.name,
-                        module: &label.module,
-                        go_task_id: p.go_mark_task_id(mark).map(GoTaskId),
-                    }
-                })
-                .collect();
-            (total, rows)
-        };
+        let reference =
+            || {
+                let mut matches = Vec::new();
+                for id in p.track_ids() {
+                    matches.extend(p.track(id).marks().iter().enumerate().filter_map(
+                        |(idx, m)| (p.go_mark_task_id(m) == Some(&task)).then_some((m.at, id, idx)),
+                    ));
+                }
+                let total = matches.len();
+                matches.sort_unstable();
+                let rows: Vec<_> = matches
+                    .into_iter()
+                    .take(20)
+                    .map(|(at, id, i)| {
+                        let mark = &p.track(id).marks()[i];
+                        let label = p.symbol(mark.label);
+                        MarkRow {
+                            at_ns: at,
+                            track: id.number(),
+                            name: &label.name,
+                            module: &label.module,
+                            go_task_id: p.go_mark_task_id(mark).map(GoTaskId),
+                        }
+                    })
+                    .collect();
+                (total, rows)
+            };
         let query = || mark_rows_for_task(&p, &Tracks::All, None, RowLimit::new(20), task).unwrap();
         let expected = reference();
         let actual = query();
