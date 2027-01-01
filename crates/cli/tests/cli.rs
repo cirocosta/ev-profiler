@@ -664,6 +664,92 @@ const PPROF_SAMPLE: &[u8] = b"\x0a\x04\x08\x01\x10\x02\x12\x04\x08\x01\x10\x01\
                               \x22\x04\x08\x01\x18\x42\x32\x00\x32\x03cpu\x32\x0bnanoseconds";
 
 #[test]
+fn pprof_keep_label_is_an_input_scope_not_a_stack_filter() {
+    // Same physical location: an original unlabeled sample of weight 1,
+    // then a labeled sample of weight 7 with key "phase", value "parse".
+    let input = [
+        PPROF_SAMPLE,
+        &b"\x12\x0a\x08\x01\x10\x07\x1a\x04\x08\x03\x10\x04\x32\x05phase\x32\x05parse"[..],
+    ]
+    .concat();
+    let plain = run_with(&["top", "-", "--json"], &input);
+    assert_eq!((plain.status, plain.err.as_str()), (0, ""));
+    let plain: serde_json::Value = serde_json::from_str(&plain.out).unwrap();
+    assert_eq!(plain["selection"]["weight"], 8);
+    assert!(plain["recording"]["pprof"].get("label_filter").is_none());
+    let selected = run_with(
+        &["top", "-", "--pprof-keep-label", "phase=parse", "--json"],
+        &input,
+    );
+    assert_eq!((selected.status, selected.err.as_str()), (0, ""));
+    let selected: serde_json::Value = serde_json::from_str(&selected.out).unwrap();
+    assert_eq!(selected["selection"]["weight"], 7);
+    assert_eq!(
+        selected["functions"]["rows"][0]["name"],
+        plain["functions"]["rows"][0]["name"]
+    );
+    assert_eq!(
+        selected["recording"]["pprof"]["label_filter"],
+        serde_json::json!({
+            "key":"phase","value":"parse","labelled":1,"matched":1,"discarded":1,"unresolved":0
+        })
+    );
+    let missing = run_with(&["top", "-", "--pprof-keep-label", "phase=render"], &input);
+    assert_eq!(missing.status, 1);
+    assert!(missing.out.is_empty());
+    assert!(missing.err.contains("no pprof sample messages match"));
+    let wrong = run_with(
+        &["top", "-", "--pprof-keep-label", "phase=parse"],
+        b"main;work 2\n",
+    );
+    assert_eq!(wrong.status, 1);
+    assert!(wrong.err.contains("requires pprof input"));
+    for args in [
+        vec!["top", "-", "--pprof-keep-label", "phase="],
+        vec!["top", "-", "--pprof-keep-label", "=parse"],
+        vec!["top", "-", "--pprof-keep-label", "phase"],
+        vec![
+            "top",
+            "-",
+            "--format",
+            "folded",
+            "--pprof-keep-label",
+            "phase=parse",
+        ],
+        vec![
+            "summary",
+            "-",
+            "--hitches-run",
+            "1",
+            "--pprof-keep-label",
+            "phase=parse",
+        ],
+    ] {
+        let invalid = run(&args);
+        assert_eq!(invalid.status, 2, "{args:?}: {}", invalid.err);
+    }
+    let before = std::env::temp_dir().join(format!("ev-pprof-label-{}.pprof", std::process::id()));
+    let mut file = std::fs::File::create_new(&before).unwrap();
+    file.write_all(&input).unwrap();
+    drop(file);
+    let diff = run_with(
+        &[
+            "diff",
+            before.to_str().unwrap(),
+            "-",
+            "--pprof-keep-label",
+            "phase=parse",
+            "--json",
+        ],
+        &input,
+    );
+    std::fs::remove_file(before).unwrap();
+    assert_eq!((diff.status, diff.err.as_str()), (0, ""));
+    let diff: serde_json::Value = serde_json::from_str(&diff.out).unwrap();
+    assert_eq!(diff["diff"]["changed"], 0);
+}
+
+#[test]
 fn zero_leak_snapshots_compare_by_weight() {
     let read = |args: &[&str]| {
         let ran = run(args);

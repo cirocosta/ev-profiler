@@ -82,6 +82,26 @@ The new directory is private to its owner. Captures can contain symbols, paths, 
 
 A directory produced by `record` is read as its export, portable across operating systems with no run selection. Other directory inputs must be Instruments `.trace` bundles, which require macOS and Xcode. The tool invokes `xctrace export` for the Time Profiler and signposts. `--run N` (one-based) selects a bundle run; a multi-run bundle requires it and otherwise lists runs. `--before-run N` overrides the selection for BEFORE. `--run` without a bundle is an error. `--format instruments` is the only explicit format accepted for bundles. If signpost export fails but Time Profiler succeeds, the query continues with a warning.
 
+### Import by pprof string label
+
+`--pprof-keep-label KEY=VALUE` keeps only pprof sample messages with one
+unambiguous recorded string label exactly matching the nonempty key and value.
+It is an **input filter**, not a stack-path or time-window filter: all reading
+commands use the resulting subset and percentages have that subset as their
+denominator. For a diff, the same predicate applies to both input profiles.
+
+```sh
+ev-profiler top cpu.pprof --pprof-keep-label phase=parse
+ev-profiler diff before.pprof after.pprof --pprof-keep-label phase=parse
+```
+
+Labels may contain private request or workload information. Only the requested
+pair and message counts are retained; numeric labels, empty values, duplicate
+requested keys and malformed label metadata cannot match. No regular expressions
+or value coercion are applied. No matching messages or no positive matching
+measurements is an error. Go runtime context labels currently apply to CPU and
+goroutine profiles; other pprof producers can record their own string labels.
+
 ## Selecting
 
 Selections apply track, range, occurrence windows, then stack filters. See [model](model.md#select-before-counting) for their exact meaning.
