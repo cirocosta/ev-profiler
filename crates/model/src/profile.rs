@@ -37,6 +37,19 @@ pub struct PprofMetadata {
     pub period_type: Option<Box<str>>,
     pub period_unit: Option<Box<str>>,
     pub mappings: Option<Box<PprofMappingCatalog>>,
+    pub label_filter: Option<Box<PprofLabelFilter>>,
+}
+
+/// Explicit input-scope filter. Counts refer to sample messages, not
+/// measurements, because one message may contain several sample types.
+#[derive(Debug)]
+pub struct PprofLabelFilter {
+    pub key: Box<str>,
+    pub value: Box<str>,
+    pub matched: u64,
+    pub labelled: u64,
+    pub discarded: u64,
+    pub unresolved: u64,
 }
 
 /// Advisory mapping definitions observed in pprof, not a proof of local artifact identity.

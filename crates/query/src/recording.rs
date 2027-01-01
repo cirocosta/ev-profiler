@@ -58,6 +58,18 @@ pub struct PprofRow<'a> {
     pub period: Option<u64>,
     pub period_type: Option<&'a str>,
     pub period_unit: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label_filter: Option<PprofLabelFilterRow<'a>>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PprofLabelFilterRow<'a> {
+    pub key: &'a str,
+    pub value: &'a str,
+    pub matched: u64,
+    pub labelled: u64,
+    pub discarded: u64,
+    pub unresolved: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -135,6 +147,14 @@ impl<'a> Recording<'a> {
                 period: p.period,
                 period_type: p.period_type.as_deref(),
                 period_unit: p.period_unit.as_deref(),
+                label_filter: p.label_filter.as_ref().map(|filter| PprofLabelFilterRow {
+                    key: &filter.key,
+                    value: &filter.value,
+                    matched: filter.matched,
+                    labelled: filter.labelled,
+                    discarded: filter.discarded,
+                    unresolved: filter.unresolved,
+                }),
             }),
             pprof_mappings: profile
                 .pprof()

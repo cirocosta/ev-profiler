@@ -7,7 +7,7 @@ mod text;
 
 use args::{Args, Command, Parsed, RecordTarget, UsageError};
 use evp_analysis::{Costs, Sort};
-use evp_import::{Format, Options};
+use evp_import::{Format, LabelPredicate, Options};
 use evp_model::Profile;
 use evp_query as query;
 use evp_query::{
@@ -75,15 +75,25 @@ fn unexported(dir: &Path) -> Option<String> {
 /// directory that `record` made, an Instruments `.trace` bundle for
 /// another directory, and else a file. `run` is the run of a bundle,
 /// and a mistake for anything else.
-fn load(path: &Path, format: Option<Format>, run: Option<u32>) -> Result<Profile, Failure> {
+fn load(
+    path: &Path,
+    format: Option<Format>,
+    run: Option<u32>,
+    label: Option<&(String, String)>,
+) -> Result<Profile, Failure> {
+    let pprof_label = label.map(|(key, value)| LabelPredicate { key, value });
     let options = Options {
         format,
+        pprof_label,
         ..Options::default()
     };
     let export = if path.is_dir() { export_of(path) } else { None };
     if path.as_os_str() == "-" {
         evp_import::read_from("", io::stdin().lock(), &options)
     } else if path.is_dir() && export.is_none() {
+        if pprof_label.is_some() {
+            return Err(at(path, "pprof label filter requires pprof input"));
+        }
         if let Some(why) = unexported(path) {
             return Err(at(path, why));
         }
@@ -470,7 +480,7 @@ fn load_all(args: &Args) -> Result<Vec<Loaded>, Failure> {
             path: path.to_string_lossy().into_owned(),
             profile: match args.hitches_run.filter(|_| args.spans.is_none()) {
                 Some(run) => load_hitches(path, run)?,
-                None => load(path, args.format, run)?,
+                None => load(path, args.format, run, args.pprof_keep_label.as_ref())?,
             },
         });
     }
@@ -500,7 +510,7 @@ fn run(args: &Args) -> Result<io::Result<()>, Failure> {
             path: path.to_string_lossy().into_owned(),
             profile: match args.hitches_run {
                 Some(run) => load_hitches(path, run)?,
-                None => load(path, None, None)?,
+                None => load(path, None, None, None)?,
             },
         }),
         None => None,

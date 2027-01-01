@@ -3,7 +3,7 @@
 #![allow(clippy::many_single_char_names)]
 
 use evp_analysis::{Costs, Selection};
-use evp_import::{Format, ImportError, Limits, decode_as};
+use evp_import::{Format, ImportError, LabelPredicate, Limits, Options, decode, decode_as};
 use evp_model::{Kind, Profile, Unit};
 
 /// A protobuf writer for the tests.
@@ -129,6 +129,142 @@ fn flaw(m: &Message) -> String {
 
 fn names(p: &Profile, path: evp_model::PathId) -> Vec<&str> {
     p.frames(path).iter().map(|&s| &*p.symbol(s).name).collect()
+}
+
+#[test]
+fn exact_string_label_filter_distinguishes_samples_sharing_one_path() {
+    // All samples share location 1, even when their labels differ. A
+    // stack-path filter could not produce these two independent answers.
+    let parse = Message::default().number(1, 12).number(2, 13);
+    let render = Message::default().number(1, 12).number(2, 14);
+    let other_numeric = Message::default().number(1, 15).number(3, 7);
+    let wrong_index = Message::default().number(1, 999).number(2, 13);
+    let requested_numeric = Message::default().number(1, 12).number(3, 13);
+    let mixed = parse.clone().number(3, 9);
+    let empty = Message::default().number(1, 12).number(2, 0);
+    let rows = [
+        sample(&[1], &[3, 30]).message(3, &parse),
+        sample(&[1], &[2, 20]).message(3, &render),
+        sample(&[1], &[1, 10]),
+        sample(&[1], &[4, 40])
+            .message(3, &parse)
+            .message(3, &other_numeric),
+        sample(&[1], &[5, 50]).message(3, &parse).message(3, &parse),
+        sample(&[1], &[6, 60])
+            .message(3, &parse)
+            .message(3, &wrong_index),
+        sample(&[1], &[7, 70]).message(3, &requested_numeric),
+        sample(&[1], &[8, 80]).message(3, &mixed),
+        sample(&[1], &[0, 0]).message(3, &parse),
+        sample(&[1], &[u64::MAX, u64::MAX]).message(3, &parse),
+        sample(&[1], &[1, 10]).message(3, &empty),
+    ];
+    let m = strings(
+        rows.iter().fold(
+            Message::default()
+                .message(1, &value_type(1, 2))
+                .message(1, &value_type(3, 4))
+                .message(4, &location(1, 0, 0, &[1]))
+                .message(5, &function(1, 6, 8, 20)),
+            |m, row| m.message(2, row),
+        ),
+    )
+    .bytes(6, b"phase")
+    .bytes(6, b"parse")
+    .bytes(6, b"render")
+    .bytes(6, b"other");
+    let selected = |value| {
+        decode(
+            "profile.pprof",
+            &m.0,
+            &Options {
+                format: Some(Format::Pprof),
+                pprof_label: Some(LabelPredicate {
+                    key: "phase",
+                    value,
+                }),
+                ..Options::default()
+            },
+        )
+    };
+    let plain = read(&m).unwrap();
+    assert!(plain.pprof().unwrap().label_filter.is_none());
+    assert_eq!(plain.tracks()[0].total(), 37);
+    let p = selected("parse").unwrap();
+    assert_eq!(p.symbols(), plain.symbols());
+    assert_eq!(
+        p.tracks().iter().map(|t| t.total()).collect::<Vec<_>>(),
+        [7, 70]
+    );
+    let first = p.tracks()[1].samples()[0].path;
+    assert!(p.tracks()[1].samples().iter().all(|s| s.path == first));
+    let f = p.pprof().unwrap().label_filter.as_ref().unwrap();
+    assert_eq!(
+        (&*f.key, &*f.value, f.matched, f.discarded, f.unresolved),
+        ("phase", "parse", 4, 7, 3)
+    );
+    let render = selected("render").unwrap();
+    assert_eq!(
+        render
+            .tracks()
+            .iter()
+            .map(|t| t.total())
+            .collect::<Vec<_>>(),
+        [2, 20]
+    );
+    assert!(
+        selected("missing")
+            .unwrap_err()
+            .to_string()
+            .contains("no pprof sample messages match")
+    );
+}
+
+#[test]
+fn pprof_label_rejects_nonmatching_empty_measurements_and_other_formats() {
+    let m = strings(Message::default().message(1, &value_type(3, 4)).message(
+        2,
+        &sample(&[], &[0]).message(3, &Message::default().number(1, 12).number(2, 13)),
+    ))
+    .bytes(6, b"phase")
+    .bytes(6, b"parse");
+    let opts = Options {
+        format: Some(Format::Pprof),
+        pprof_label: Some(LabelPredicate {
+            key: "phase",
+            value: "parse",
+        }),
+        ..Options::default()
+    };
+    assert!(
+        decode("profile.pprof", &m.0, &opts)
+            .unwrap_err()
+            .to_string()
+            .contains("no positive measurements")
+    );
+    let empty = Options {
+        pprof_label: Some(LabelPredicate {
+            key: "phase",
+            value: "",
+        }),
+        ..opts
+    };
+    assert!(
+        decode("profile.pprof", &m.0, &empty)
+            .unwrap_err()
+            .to_string()
+            .contains("nonempty")
+    );
+    let other = Options {
+        format: Some(Format::Folded),
+        ..opts
+    };
+    assert!(
+        decode("folded", b"work 2\n", &other)
+            .unwrap_err()
+            .to_string()
+            .contains("requires pprof input")
+    );
 }
 
 #[test]

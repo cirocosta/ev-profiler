@@ -676,8 +676,10 @@ pub(crate) fn read(
     limits: Limits,
     predicate: Option<LabelPredicate<'_>>,
 ) -> Result<Profile, Flaw> {
-    if predicate.is_some_and(|p| p.key.is_empty() || p.value.is_empty()) {
-        return Err("pprof label requires a nonempty key and value".into());
+    if predicate.is_some_and(|p| {
+        p.key.is_empty() || p.value.is_empty() || p.key.len().saturating_add(p.value.len()) > 4096
+    }) {
+        return Err("pprof label requires a nonempty key and value (at most 4096 bytes)".into());
     }
     let tables = Tables::read(bytes, &limits)?;
     if tables.sample_types.is_empty() {
@@ -791,6 +793,14 @@ pub(crate) fn read(
         unnamed_locations,
     )?;
     if let Some(predicate) = predicate {
+        builder.pprof_label_filter(evp_model::PprofLabelFilter {
+            key: predicate.key.into(),
+            value: predicate.value.into(),
+            matched,
+            labelled,
+            discarded,
+            unresolved,
+        });
         builder.note(format!("Imported only pprof samples with label {}={}: {matched} matched, {discarded} discarded ({unresolved} unresolved).", predicate.key, predicate.value));
     }
     // Go emits a goroutineleak/count snapshot with no sample messages when

@@ -94,6 +94,7 @@ impl Command {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Opt {
     Format,
+    PprofKeepLabel,
     Run,
     BeforeRun,
     HitchesRun,
@@ -122,8 +123,9 @@ enum Opt {
 }
 
 impl Opt {
-    const ALL: [Self; 26] = [
+    const ALL: [Self; 27] = [
         Self::Format,
+        Self::PprofKeepLabel,
         Self::Run,
         Self::BeforeRun,
         Self::HitchesRun,
@@ -155,6 +157,7 @@ impl Opt {
     fn name(self) -> &'static str {
         match self {
             Self::Format => "format",
+            Self::PprofKeepLabel => "pprof-keep-label",
             Self::Run => "run",
             Self::BeforeRun => "before-run",
             Self::HitchesRun => "hitches-run",
@@ -196,6 +199,7 @@ impl Opt {
         let reads = !matches!(command, Formats | Help);
         match self {
             Self::Format
+            | Self::PprofKeepLabel
             | Self::Run
             | Self::Track
             | Self::Range
@@ -245,6 +249,7 @@ pub struct Args {
     pub command: Command,
     pub files: Vec<PathBuf>,
     pub format: Option<Format>,
+    pub pprof_keep_label: Option<(String, String)>,
     /// the run of a `.trace` bundle.
     pub run: Option<u32>,
     pub before_run: Option<u32>,
@@ -304,6 +309,7 @@ impl Args {
             command,
             files: Vec::new(),
             format: None,
+            pprof_keep_label: None,
             run: None,
             before_run: None,
             hitches_run: None,
@@ -400,6 +406,7 @@ directory of a recording or an Instruments .trace bundle.
 
 Reading:
   --format NAME          read the files as this format instead of detecting it
+  --pprof-keep-label KEY=VALUE  import only pprof samples with this exact string label
   --run N                the run of an Instruments .trace bundle to read
 
 Selecting:
@@ -604,6 +611,12 @@ impl Args {
                     ))
                 })?);
             }
+            Opt::PprofKeepLabel => {
+                let (key, value) = value.split_once('=')
+                    .filter(|(key, value)| !key.is_empty() && !value.is_empty() && key.len().saturating_add(value.len()) <= 4096)
+                    .ok_or_else(|| UsageError("--pprof-keep-label takes a nonempty KEY=VALUE pair (at most 4096 bytes)".to_owned()))?;
+                self.pprof_keep_label = Some((key.to_owned(), value.to_owned()));
+            }
             Opt::Run => self.run = Some(parse_run(name, &value)?),
             Opt::BeforeRun => self.before_run = Some(parse_run(name, &value)?),
             Opt::HitchesRun => self.hitches_run = Some(parse_run(name, &value)?),
@@ -726,6 +739,14 @@ impl Args {
                 (_, 0) => format!("{} needs a file", command.name()),
                 (_, _) => format!("{} takes one file", command.name()),
             });
+        }
+        if self.pprof_keep_label.is_some() {
+            if self.format.is_some_and(|format| format != Format::Pprof) {
+                return usage("--pprof-keep-label requires pprof input");
+            }
+            if self.hitches_run.is_some() || self.run.is_some() || self.before_run.is_some() {
+                return usage("--pprof-keep-label cannot select trace bundle runs");
+            }
         }
         if self.by == Some(GroupBy::Line) && command != Command::Top {
             return usage(evp_query::DiffError::LineGrouping.to_string());

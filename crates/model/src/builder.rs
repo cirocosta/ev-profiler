@@ -751,7 +751,16 @@ impl Builder {
             period_type,
             period_unit,
             mappings: None,
+            label_filter: None,
         }));
+    }
+
+    /// Record the explicit pprof import scope; a predicate is bounded by
+    /// the importer, not part of the measurement's sample or symbol data.
+    pub fn pprof_label_filter(&mut self, filter: crate::PprofLabelFilter) {
+        if let Some(metadata) = &mut self.pprof {
+            metadata.label_filter = Some(Box::new(filter));
+        }
     }
 
     /// Keep the first mapping definitions, without reading binaries or altering

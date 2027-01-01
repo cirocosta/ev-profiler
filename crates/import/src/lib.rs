@@ -28,6 +28,7 @@ pub use error::{ImportError, PERF_EXPORT};
 pub use evp_model::Limits;
 pub use source::{MAX_BYTES, MAX_PERF_BYTES};
 
+use error::Flaw;
 use evp_model::Profile;
 use json::Json;
 use source::{BLOCK, Blocks};
