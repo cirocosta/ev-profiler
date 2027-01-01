@@ -235,8 +235,8 @@ impl Profile {
         (path != PathId::ROOT).then(|| self.nodes[path.index()].frame)
     }
 
-    /// Observed source location if present, otherwise the function's
-    /// definition location when known, and its logical symbol.
+    /// Observed source location if present, otherwise the symbol's
+    /// source metadata when known, and its logical symbol.
     pub fn site(&self, frame: FrameId) -> FrameSite<'_> {
         let id = if let Some(sites) = &self.sites {
             let site = sites.frames[frame.index()];
@@ -261,7 +261,7 @@ impl Profile {
         }
     }
 
-    /// Observed source location, otherwise the definition if known.
+    /// Observed source location, otherwise the symbol's source metadata if known.
     /// The root has no location.
     pub fn frame_location(&self, path: PathId) -> Option<(&str, u32)> {
         let site = self.site(self.frame_site(path)?);

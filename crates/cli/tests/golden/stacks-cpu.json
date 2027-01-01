@@ -91,31 +91,36 @@
             "name": "crypto/internal/fips140/sha256.blockSHA2",
             "module": "workload",
             "file": "crypto/internal/fips140/sha256/sha256block_arm64.s",
-            "line": 24
+            "line": 24,
+            "source_line_origin": "observed"
           },
           {
             "name": "crypto/internal/fips140/sha256.block",
             "module": "workload",
             "file": "crypto/internal/fips140/sha256/sha256block_arm64.go",
-            "line": 25
+            "line": 25,
+            "source_line_origin": "observed"
           },
           {
             "name": "crypto/internal/fips140/sha256.(*Digest).Write",
             "module": "workload",
             "file": "crypto/internal/fips140/sha256/sha256.go",
-            "line": 179
+            "line": 179,
+            "source_line_origin": "observed"
           },
           {
             "name": "crypto/internal/fips140/sha256.(*Digest).checkSum",
             "module": "workload",
             "file": "crypto/internal/fips140/sha256/sha256.go",
-            "line": 227
+            "line": 227,
+            "source_line_origin": "observed"
           },
           {
             "name": "crypto/internal/fips140/sha256.(*Digest).Sum",
             "module": "workload",
             "file": "crypto/internal/fips140/sha256/sha256.go",
-            "line": 204
+            "line": 204,
+            "source_line_origin": "observed"
           }
         ],
         "omitted": 4
@@ -127,31 +132,36 @@
             "name": "crypto/internal/fips140/sha256.(*Digest).Write",
             "module": "workload",
             "file": "crypto/internal/fips140/sha256/sha256.go",
-            "line": 172
+            "line": 172,
+            "source_line_origin": "observed"
           },
           {
             "name": "crypto/sha256.Sum256",
             "module": "workload",
             "file": "crypto/sha256/sha256.go",
-            "line": 58
+            "line": 58,
+            "source_line_origin": "observed"
           },
           {
             "name": "main.hash",
             "module": "workload",
             "file": "example.com/workload/main.go",
-            "line": 29
+            "line": 29,
+            "source_line_origin": "observed"
           },
           {
             "name": "main.main",
             "module": "workload",
             "file": "example.com/workload/main.go",
-            "line": 94
+            "line": 94,
+            "source_line_origin": "observed"
           },
           {
             "name": "runtime.main",
             "module": "workload",
             "file": "runtime/proc.go",
-            "line": 302
+            "line": 302,
+            "source_line_origin": "observed"
           }
         ],
         "omitted": 0
@@ -163,31 +173,36 @@
             "name": "crypto/internal/fips140/sha256.blockSHA2",
             "module": "workload",
             "file": "crypto/internal/fips140/sha256/sha256block_arm64.s",
-            "line": 92
+            "line": 92,
+            "source_line_origin": "observed"
           },
           {
             "name": "crypto/internal/fips140/sha256.block",
             "module": "workload",
             "file": "crypto/internal/fips140/sha256/sha256block_arm64.go",
-            "line": 25
+            "line": 25,
+            "source_line_origin": "observed"
           },
           {
             "name": "crypto/internal/fips140/sha256.(*Digest).Write",
             "module": "workload",
             "file": "crypto/internal/fips140/sha256/sha256.go",
-            "line": 179
+            "line": 179,
+            "source_line_origin": "observed"
           },
           {
             "name": "crypto/internal/fips140/sha256.(*Digest).checkSum",
             "module": "workload",
             "file": "crypto/internal/fips140/sha256/sha256.go",
-            "line": 227
+            "line": 227,
+            "source_line_origin": "observed"
           },
           {
             "name": "crypto/internal/fips140/sha256.(*Digest).Sum",
             "module": "workload",
             "file": "crypto/internal/fips140/sha256/sha256.go",
-            "line": 204
+            "line": 204,
+            "source_line_origin": "observed"
           }
         ],
         "omitted": 4
