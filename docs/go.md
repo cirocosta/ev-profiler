@@ -39,6 +39,59 @@ period makes it an event timeline. See [recording metadata](json.md#recording-an
 for exact recorded Unix capture time, duration and period; never multiply CPU weights by their
 sampling period again. [pprof merge](https://github.com/google/pprof/blob/main/profile/merge.go) combines capture headers. With known timestamps it keeps the earliest; missing timestamps can change or erase the result. Use an external capture sequence rather than inferring an interval from that timestamp. Compare full retained-heap snapshots rather than merging them to calculate growth.
 
+## Diagnose lock contention without confusing the observer with the workload
+
+Use both profiles from the checked-in [contention workload](../crates/import/tests/fixtures/pprof/workload/main.go).
+The same four worker goroutines acquire a mutex, sleep while holding it and
+release it. The block profile describes where the waiters blocked; the
+mutex profile attributes approximate cumulative waiting to the releasing
+stack. They have the same track names, not the same semantics.
+
+```sh
+profiles=crates/import/tests/fixtures/pprof
+ev-profiler stacks "$profiles/block.pprof" --track prefix:delay --limit 0
+ev-profiler stacks "$profiles/mutex.pprof" --track prefix:delay --limit 0
+```
+
+These saved native Go profiles report the following exact elapsed weights
+(`--json` exposes integer nanoseconds, and recorded source lines appear in
+`stacks`):
+
+| Profile | Leaf and caller | Own delay (ns) |
+| --- | --- | ---: |
+| block | `runtime.chanrecv1` ← `runtime/pprof.StopCPUProfile` | 88,106,585 |
+| block | `sync.(*Mutex).Lock` ← `main.contend.func1` at line 60 | 38,254,885 |
+| block | `sync.(*WaitGroup).Wait` ← `main.contend` at line 66 | 21,790,666 |
+| mutex | `sync.(*Mutex).Unlock` ← `main.contend.func1` at line 62 | 38,324,111 |
+
+The largest single block-profile stack here is the profiler stopping the
+CPU capture, not the worker locking a mutex. It represents 59.47% of the
+148,157,470 ns block total. That follows from the workload calling
+`StopCPUProfile` while block profiling is enabled. The
+[Go implementation](https://github.com/golang/go/blob/go1.27.1/src/runtime/pprof/pprof.go#L947-L957)
+waits for the CPU profile writer to finish. Inspect actual caller stacks
+before acting on a high-ranking synchronization primitive; where possible,
+collect contention and CPU profiles in separate matched runs.
+
+To isolate the worker stacks in these specific saved profiles:
+
+```sh
+ev-profiler top "$profiles/block.pprof" --track prefix:delay --focus main.contend.func1 --json
+ev-profiler top "$profiles/mutex.pprof" --track prefix:delay --focus main.contend.func1 --json
+ev-profiler top "$profiles/block.pprof" --track prefix:contentions --focus main.contend.func1 --json
+ev-profiler top "$profiles/mutex.pprof" --track prefix:contentions --focus main.contend.func1 --json
+```
+
+The focused delay weights are 38,254,885 and 38,324,111 ns respectively;
+both focused count tracks report 775. Each selected count is represented
+by one aggregate stack, not 775 separate rows. `--focus` matches a substring
+in the stack and changes the selected denominator; it does not identify a
+mutex instance, pair a waiter with a holder, or establish contention for
+an individual lock acquisition. The small difference between these two
+recorded weights is not a speed change. Do not add the profiles' delays or
+compare their percentages as if they measured disjoint work. For before/after
+measurements, compare like profile kinds with matched sampling settings.
+
 ## Benchmark and profile separately
 
 [Go's benchmark tools](https://go.googlesource.com/perf/) cover statistical
