@@ -327,6 +327,13 @@ impl Change {
     }
 }
 
+fn diff_group_name(row: &evp_query::DiffRow<'_>) -> String {
+    match row.line {
+        Some(line) => code(&format!("{}:{line}", row.name)),
+        None => group_name(row.name),
+    }
+}
+
 fn group_name(name: &str) -> String {
     if name.is_empty() {
         "(unknown)".to_owned()
@@ -373,10 +380,8 @@ fn changes(out: &mut String, diff: &Diff<'_>, change: &Change) {
     if let Some(note) = coalesced_names_note(diff) {
         let _ = write!(out, "{note}\n\n");
     }
-    if diff.by == Some(GroupBy::Origin) {
-        out.push_str(
-            "Name origin changes can reflect symbolization, not changes in executed code.\n\n",
-        );
+    if let Some(note) = crate::text::grouping_caution(diff.by) {
+        let _ = write!(out, "{note}\n\n");
     }
     if cost == DiffCost::Total {
         let _ = write!(out, "{}\n\n", totals_overlap(diff.by));
@@ -387,6 +392,7 @@ fn changes(out: &mut String, diff: &Diff<'_>, change: &Change) {
             Some(GroupBy::Module) => ("Module", "---"),
             Some(GroupBy::File) => ("File", "---"),
             Some(GroupBy::Line) => ("Line", "---"),
+            Some(GroupBy::ObservedLine) => ("Observed line", "---"),
             Some(GroupBy::Origin) => ("Name origin", "---"),
             Some(GroupBy::Inline) => unreachable!("inline grouping is rejected for comparisons"),
         };
@@ -400,7 +406,7 @@ fn changes(out: &mut String, diff: &Diff<'_>, change: &Change) {
         let (b, a) = (cost.of(row.before), cost.of(row.after));
         let _ = write!(out, "| {} | ", i + 1);
         if diff.by.is_some() {
-            out.push_str(&group_name(row.name));
+            out.push_str(&diff_group_name(row));
         } else {
             out.push_str(&code(row.name));
             out.push_str(coalesced_symbols_suffix(row));
@@ -469,7 +475,7 @@ pub fn comparison(before: &Part<'_>, after: &Part<'_>, diff: &Diff<'_>) -> Strin
                 "The largest change in {} cost{} by {measure} is {} with {first}{second}.",
                 cost.name(),
                 grouping(diff.by),
-                group_name(row.name)
+                diff_group_name(row)
             );
         } else if row.origin == SymbolOrigin::Absolute {
             let _ = writeln!(

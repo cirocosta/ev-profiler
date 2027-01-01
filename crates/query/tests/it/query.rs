@@ -2926,3 +2926,193 @@ fn sparse_inline_groups_count_each_symbol_once_in_each_physical_class() {
     assert_eq!(out.rows[0].functions, 1);
     assert_eq!(out.rows[1].functions, 1);
 }
+
+#[test]
+fn observed_line_does_not_widen_diff_rows() {
+    // The new optional line fits the former row layout: do not grow
+    // the ordinary ranking/serialization result.
+    #[allow(dead_code)]
+    struct PriorDiffRow<'a> {
+        name: &'a str,
+        module: &'a str,
+        origin: evp_model::SymbolOrigin,
+        before: Cost,
+        after: Cost,
+        status: Status,
+        coalesced_symbols: Option<evp_query::CoalescedSymbols>,
+    }
+    assert_eq!(
+        std::mem::size_of::<evp_query::DiffRow<'_>>(),
+        std::mem::size_of::<PriorDiffRow<'_>>()
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // One fixture exercises the same comparison across result forms.
+fn observed_line_comparison_keeps_unobserved_cost_and_real_inclusive_weight() {
+    use evp_model::PathId;
+    use evp_query::{GroupBy, diff_by, groups};
+    let profile = |line, fallback_weight| {
+        let mut b = Builder::new("observed lines");
+        let t = b
+            .track(track("all", Kind::Aggregate, Unit::Samples))
+            .unwrap();
+        let f = b.symbol(SymbolRef::new("work").file("same.rs", 7)).unwrap();
+        let parent = b.symbol(SymbolRef::new("caller")).unwrap();
+        let p = b.push_site(PathId::ROOT, parent, "same.rs", 7).unwrap();
+        let q = b.push_site(p, f, "same.rs", line).unwrap();
+        b.add(t, 8, q).unwrap();
+        // A definition with the exact same display file and line is not
+        // observed evidence, nor is a frame with no source location.
+        let fallback = b.push(PathId::ROOT, f).unwrap();
+        b.add(t, fallback_weight, fallback).unwrap();
+        let missing = b.push(PathId::ROOT, parent).unwrap();
+        b.add(t, 1, missing).unwrap();
+        b.finish().unwrap()
+    };
+    let before = profile(7, 3);
+    let after = profile(9, 3);
+    let pb = pick(&before, &Pick::default()).unwrap();
+    let pa = pick(&after, &Pick::default()).unwrap();
+    let cb = Costs::of(&pb.selection);
+    let ca = Costs::of(&pa.selection);
+    let compare = |limit, cost, aliases| {
+        diff_by(
+            side(&pb, &cb),
+            side(&pa, &ca),
+            aliases,
+            DiffSort::Share,
+            cost,
+            limit,
+            Some(GroupBy::ObservedLine),
+        )
+    };
+    let answer = compare(RowLimit::NONE, DiffCost::Own, &[]).unwrap();
+    assert_eq!((answer.changed, answer.unchanged), (2, 1));
+    let unknown = answer.unknown.unwrap();
+    assert_eq!((unknown.before.own, unknown.after.own), (4, 4));
+    assert_eq!(
+        answer
+            .rows
+            .iter()
+            .map(|r| (
+                r.name,
+                r.line.map(std::num::NonZeroU32::get),
+                r.before,
+                r.after,
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "same.rs",
+                Some(7),
+                Cost { own: 8, total: 8 },
+                Cost { own: 0, total: 8 }
+            ),
+            (
+                "same.rs",
+                Some(9),
+                Cost { own: 0, total: 0 },
+                Cost { own: 8, total: 8 }
+            ),
+        ]
+    );
+    let limited = compare(RowLimit::new(1), DiffCost::Own, &[]).unwrap();
+    assert_eq!(limited.rows, answer.rows[..1]);
+    assert_eq!(limited.unknown, answer.unknown);
+    assert_eq!((limited.changed, limited.unchanged), (2, 1));
+    assert_eq!(
+        compare(RowLimit::NONE, DiffCost::Total, &[]).unwrap_err(),
+        DiffError::ObservedLineCost
+    );
+    assert_eq!(
+        compare(RowLimit::NONE, DiffCost::Own, &[("a".into(), "b".into())]).unwrap_err(),
+        DiffError::ObservedLineAlias
+    );
+    let same = diff(
+        side(&pb, &cb),
+        side(&pa, &ca),
+        &[],
+        DiffSort::Share,
+        DiffCost::Own,
+        RowLimit::NONE,
+    )
+    .unwrap();
+    assert_eq!(same.changed, 0);
+    let grouped = groups(
+        &before,
+        &cb,
+        GroupBy::ObservedLine,
+        Sort::Name,
+        RowLimit::NONE,
+    );
+    assert_eq!(
+        grouped
+            .rows
+            .iter()
+            .map(|r| (r.name, r.line, r.own, r.total))
+            .collect::<Vec<_>>(),
+        [("", Some(0), 4, 4), ("same.rs", Some(7), 8, 8)]
+    );
+    assert_eq!(
+        grouped.source_line_evidence,
+        Some(evp_query::SourceLineEvidence {
+            observed: 8,
+            symbol: 3,
+            unknown: 1
+        })
+    );
+
+    // All three groups change; a near-full limit must still trim the
+    // fully sorted result (the small-prefix selection branch is skipped).
+    let after = profile(9, 4);
+    let selected = pick(&after, &Pick::default()).unwrap();
+    let costs = Costs::of(&selected.selection);
+    let compare = |limit| {
+        diff_by(
+            side(&pb, &cb),
+            side(&selected, &costs),
+            &[],
+            DiffSort::Weight,
+            DiffCost::Own,
+            limit,
+            Some(GroupBy::ObservedLine),
+        )
+        .unwrap()
+    };
+    let all = compare(RowLimit::NONE);
+    let prefix = compare(RowLimit::new(2));
+    assert_eq!((all.changed, all.unchanged), (3, 0));
+    assert_eq!(all.rows.len(), 3);
+    assert_eq!((prefix.changed, prefix.unchanged), (3, 0));
+    assert_eq!(prefix.rows, all.rows[..2]);
+    assert_eq!(prefix.unknown, all.unknown);
+
+    // A profile without any physical sites must not treat definition
+    // metadata as evidence, and can still be compared by weight.
+    let no_sites = stacks(&[("work", 12)]);
+    let p = pick(&no_sites, &Pick::default()).unwrap();
+    let c = Costs::of(&p.selection);
+    let grouped = groups(
+        &no_sites,
+        &c,
+        GroupBy::ObservedLine,
+        Sort::Own,
+        RowLimit::NONE,
+    );
+    assert_eq!((grouped.rows[0].name, grouped.rows[0].own), ("", 12));
+    let answer = diff_by(
+        side(&p, &c),
+        side(&pa, &ca),
+        &[],
+        DiffSort::Weight,
+        DiffCost::Own,
+        RowLimit::NONE,
+        Some(GroupBy::ObservedLine),
+    )
+    .unwrap();
+    assert_eq!(
+        (answer.unknown.unwrap().before.own, answer.rows.len()),
+        (12, 2)
+    );
+}

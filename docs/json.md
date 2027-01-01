@@ -332,6 +332,16 @@ $ ev-profiler diff mutex.pprof block.pprof --by file --limit 1 --json
         "status": "changed"
 ...
 ```
+When comparing with `--by observed-line`, `diff.by` is `"observed-line"`.
+Each observed row has a recorded file in `name` and positive integer `line`;
+the unobserved row has empty `name` and no `line`. Symbol-derived locations
+are unobserved. Existing `diff.unknown` describes that bucket even if
+unchanged or undisplayed; its absence means zero unobserved weight. Shares
+use each entire selection's weight, including unobserved weight. Real
+inclusive costs are included, but only own cost is compared. Exact matching
+coordinates are not evidence of verified source or build identity.
+The ordinary function comparison and top's mixed `--by line` are unchanged.
+
 When grouping with `--by origin`, names are `named`, `build_offset`, and `absolute`, reflecting the retained symbol label origin. Own weights partition the selected measurements; total costs count a stack once per visited category. Named includes generated or missing-stack labels and does not establish verified source or code identity. A comparison groups by these categories rather than matching addresses or function names; a change may reflect symbolization. Module aliases are not accepted.
 
 For function comparisons, optional `diff.coalesced_named_groups` contains `before` and `after` counts of named comparison keys combining multiple distinct active model symbols (inclusive cost greater than zero; after aliases; includes unchanged and undisplayed groups). A displayed affected row has `coalesced_symbols` booleans `before` and `after`. The diagnostic is absent when no such key exists or when explicitly grouping; address-derived symbols are excluded. Multiple physical sites of one model symbol do not qualify. This is a warning about the existing name-based comparison, not a count of lost raw symbols or proof of machine-code identity. It preserves weights and matching.

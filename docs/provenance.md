@@ -146,6 +146,18 @@ The recorded source coordinates are not a stable identity across edits or
 builds, even when the logical function name remains the same. An equal
 reported image identifier is advisory rather than source verification.
 
+When you have established matching source coordinates, compare the observed
+sites directly:
+
+```sh
+ev-profiler diff before.pprof after.pprof --by observed-line --focus main.work --sort weight
+```
+
+Only observed positive lines participate under their recorded file and line;
+the unobserved group remains in the selection denominator. This is an
+own-cost comparison, not a verified source or executable identity.
+
+
 ### Sampling context
 
 A pprof capture can declare a sampling period, type and unit. Go heap

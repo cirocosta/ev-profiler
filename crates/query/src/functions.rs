@@ -142,6 +142,8 @@ pub enum GroupBy {
     Module,
     File,
     Line,
+    #[serde(rename = "observed-line")]
+    ObservedLine,
     Origin,
     Inline,
 }
@@ -233,7 +235,7 @@ pub fn groups<'a>(
         return inline_groups(profile, costs, sort, limit);
     }
     let mut groups = group_rows(profile, costs, by, sort, limit);
-    if by == GroupBy::Line {
+    if matches!(by, GroupBy::Line | GroupBy::ObservedLine) {
         groups.source_line_evidence = Some(line_evidence(profile, costs));
     }
     groups
@@ -246,6 +248,17 @@ fn group_rows<'a>(
     sort: Sort,
     limit: RowLimit,
 ) -> Groups<'a> {
+    if by == GroupBy::ObservedLine {
+        return groups_by_site(
+            profile,
+            costs,
+            by,
+            sort,
+            limit,
+            observed_line_key,
+            |(name, line)| (name, Some(line)),
+        );
+    }
     if profile.has_sampled_sites() {
         match by {
             GroupBy::File => {
@@ -271,7 +284,9 @@ fn group_rows<'a>(
                 );
             }
             GroupBy::Module | GroupBy::Origin => {}
-            GroupBy::Inline => unreachable!("inline groups handled separately"),
+            GroupBy::Inline | GroupBy::ObservedLine => {
+                unreachable!("physical groups handled separately")
+            }
         }
     }
     match by {
@@ -303,7 +318,9 @@ fn group_rows<'a>(
             |(name, line)| (name, Some(line)),
         ),
         GroupBy::Origin => origin_groups(profile, costs, sort, limit),
-        GroupBy::Inline => unreachable!("inline groups handled separately"),
+        GroupBy::Inline | GroupBy::ObservedLine => {
+            unreachable!("physical groups handled separately")
+        }
     }
 }
 
@@ -549,6 +566,15 @@ pub(crate) fn site_index<'a>(
         index.group(frame, || group_for(profile.site(frame)));
     }
     index
+}
+
+/// Only producer-observed positive source lines, without definition fallback.
+pub(crate) fn observed_line_key(site: FrameSite<'_>) -> (&str, u32) {
+    if site.source_file.is_some() && !site.file.is_empty() && site.line != 0 {
+        (site.file, site.line)
+    } else {
+        ("", 0)
+    }
 }
 
 fn groups_by_site<'a, K: Copy + std::hash::Hash + Eq>(
