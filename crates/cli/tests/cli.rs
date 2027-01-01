@@ -4653,3 +4653,32 @@ fn instruments_recorded_inline_is_only_a_physical_stack_annotation() {
         assert_eq!(ran.out.matches("(recorded inline)").count(), 1);
     }
 }
+
+#[test]
+fn perf_recorded_inline_is_only_a_physical_stack_annotation() {
+    let input = b"task 7 1.0: cycles:\n  1 work (inlined)\n  2 outer ([unknown])\ntask 7 2.0: cycles:\n  1 work\n  ??:0 (inlined)\n  2 outer ([unknown])\ntask 7 3.0: cycles:\n  1 work ([unknown])\n  2 outer ([unknown])\n";
+    let ran = run_with(&["stacks", "-", "--json"], input);
+    assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+    let json: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+    let rows = json["stacks"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["own"], 2);
+    assert_eq!(rows[0]["frames"][0]["recorded_inline"], true);
+    assert_eq!(rows[1]["own"], 1);
+    assert!(rows[1]["frames"][0].get("recorded_inline").is_none());
+    for row in rows {
+        assert!(row["frames"][1].get("recorded_inline").is_none());
+    }
+    let top = run_with(&["top", "-", "--json"], input);
+    assert_eq!((top.status, top.err.as_str()), (0, ""));
+    let json: serde_json::Value = serde_json::from_str(&top.out).unwrap();
+    let rows = json["functions"]["rows"].as_array().unwrap();
+    let work = rows.iter().find(|r| r["name"] == "work").unwrap();
+    assert_eq!(work["own"], 3);
+    assert!(work.get("recorded_inline").is_none());
+    for command in ["stacks", "report"] {
+        let ran = run_with(&[command, "-"], input);
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        assert_eq!(ran.out.matches("(recorded inline)").count(), 1);
+    }
+}

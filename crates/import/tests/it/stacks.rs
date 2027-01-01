@@ -793,6 +793,95 @@ task 7 1.0: cycles:
 }
 
 #[test]
+fn perf_recorded_inline_context_preserves_logical_identity_and_cache_separation() {
+    use evp_analysis::{Costs, Selection, Sort};
+    use evp_query::{GroupBy, RowLimit, groups};
+
+    let text = "\
+task 7 1.0: cycles:
+  1 work (/bin/app)
+  a.rs:7
+  2 outer (/bin/app)
+task 7 2.0: cycles:
+  1 work
+  a.rs:7 (inlined)
+  2 outer (/bin/app)
+task 7 3.0: cycles:
+  1 work (/bin/app)
+  a.rs:7
+  3 other (/bin/app)
+task 7 4.0: cycles:
+  1 work
+  a.rs:7 (inlined)
+  3 other (/bin/app)
+task 7 5.0: cycles:
+  1 work (inlined)
+  2 outer ([unknown])
+task 7 6.0: cycles:
+  1 work ([unknown])
+  2 outer ([unknown])
+task 7 7.0: cycles:
+  1 work
+  ??:0 (inlined)
+  2 outer ([unknown])
+task 7 8.0: cycles:
+  1 work (inlined)
+  2 outer ([unknown])
+";
+    let p = read("capture", text).unwrap();
+    let [t] = p.tracks() else { panic!() };
+    let paths: Vec<_> = t.samples().iter().map(|s| s.path).collect();
+    assert_eq!(paths.len(), 8);
+    for (&path, expected) in paths
+        .iter()
+        .zip([false, true, false, true, true, false, true, true])
+    {
+        let site = p.site(p.frame_site(path).unwrap());
+        assert_eq!(site.recorded_inlined, expected);
+        assert!(
+            !p.site(p.frame_site(p.parent(path)).unwrap())
+                .recorded_inlined
+        );
+    }
+    for [ordinary, inline] in [[0, 1], [2, 3], [5, 4]] {
+        assert_ne!(paths[ordinary], paths[inline]);
+        assert_eq!(
+            p.logical_path(paths[ordinary]),
+            p.logical_path(paths[inline])
+        );
+        assert_eq!(
+            p.frame_location(paths[ordinary]),
+            p.frame_location(paths[inline])
+        );
+    }
+    assert_eq!(paths[4], paths[6]);
+    assert_eq!(paths[4], paths[7]);
+    assert_eq!(p.frame_location(paths[4]), Some(("", 0)));
+    for &path in &paths[..4] {
+        assert_eq!(p.frame_location(path), Some(("a.rs", 7)));
+        assert_eq!(p.symbol(p.leaf(path).unwrap()).module.as_ref(), "app");
+    }
+    for &path in &paths[4..] {
+        assert!(p.symbol(p.leaf(path).unwrap()).module.is_empty());
+    }
+    let costs = Costs::of(&Selection::track(&p, p.track_ids().next().unwrap()));
+    assert_eq!(costs.total(), 8);
+    assert_eq!(costs.function(p.leaf(paths[0]).unwrap()).own, 4);
+    assert_eq!(costs.function(p.leaf(paths[4]).unwrap()).own, 4);
+    for by in [GroupBy::File, GroupBy::Line] {
+        let grouped = groups(&p, &costs, by, Sort::Name, RowLimit::NONE);
+        assert_eq!(
+            grouped
+                .rows
+                .iter()
+                .map(|r| (r.name, r.own, r.total))
+                .collect::<Vec<_>>(),
+            [("", 4, 8), ("a.rs", 4, 4)]
+        );
+    }
+}
+
+#[test]
 fn perf_a_source_line_without_debug_info_is_an_image_and_an_address() {
     // the name before the address is perf's short name of the image,
     // which is not always the name in the frame.
@@ -893,7 +982,7 @@ fn perf_a_line_that_comes_again_reads_as_it_does_alone() {
         format!("{leaf}{}", caller.replace("one", "two")),
     ];
     let sample = |i: usize| format!("task 7 {i}.0: cycles:\n{}\n", chains[i]);
-    let places = |p: &Profile, sample: usize| -> Vec<Symbol> {
+    let places = |p: &Profile, sample: usize| -> Vec<(Symbol, bool)> {
         let path = p.tracks()[0].samples()[sample].path;
         std::iter::successors(Some(path), |&path| Some(p.parent(path)))
             .take_while(|&path| path != PathId::ROOT)
@@ -902,7 +991,7 @@ fn perf_a_line_that_comes_again_reads_as_it_does_alone() {
                 let mut symbol = p.symbol(site.symbol).clone();
                 symbol.file = site.file.into();
                 symbol.line = site.line;
-                symbol
+                (symbol, site.recorded_inlined)
             })
             .collect()
     };
