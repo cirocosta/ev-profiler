@@ -207,6 +207,12 @@ fn perf_lines_group_recursive_sites_and_unknown_locations() {
     let result = query(&["top", "-", "--json", "--by", "line", "--limit", "0"]);
     assert_eq!(result["schema"], 2);
     assert_eq!(result["groups"]["by"], "line");
+    assert_eq!(
+        result["groups"]["source_line_evidence"],
+        serde_json::json!({
+            "observed": 11, "symbol": 0, "unknown": 2
+        })
+    );
     let rows = result["groups"]["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 7);
     for (name, line, functions, own, total) in [
@@ -228,6 +234,7 @@ fn perf_lines_group_recursive_sites_and_unknown_locations() {
     }
     let text = run_with(&["top", "-", "--by", "line"], input.as_bytes());
     assert_eq!(text.status, 0);
+    assert!(text.out.contains("Own source-line evidence:"));
     assert!(text.out.contains("work.rs:?"));
     assert!(text.out.contains("(unknown)"));
 
@@ -243,9 +250,14 @@ fn perf_lines_group_recursive_sites_and_unknown_locations() {
             let rows = full["groups"]["rows"].as_array().unwrap();
             assert_eq!(short["groups"]["rows"].as_array().unwrap(), &rows[..n]);
             assert_eq!(short["groups"]["count"], 7);
+            assert_eq!(
+                short["groups"]["source_line_evidence"],
+                full["groups"]["source_line_evidence"]
+            );
         }
     }
     let files = query(&["top", "-", "--json", "--by", "file"]);
+    assert!(files["groups"].get("source_line_evidence").is_none());
     let rows = files["groups"]["rows"].as_array().unwrap();
     assert!(rows.iter().all(|row| row.get("line").is_none()));
     let input = query(&["top", "-", "--json"]);
@@ -485,6 +497,12 @@ fn line_numbers_without_a_file_are_one_unknown_group() {
     let ran = run_with(&["top", "-", "--json", "--by", "line"], input);
     assert_eq!((ran.status, ran.err.as_str()), (0, ""));
     let value: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!(
+        value["groups"]["source_line_evidence"],
+        serde_json::json!({
+            "observed": 0, "symbol": 0, "unknown": 3
+        })
+    );
     let rows = value["groups"]["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["name"], "");

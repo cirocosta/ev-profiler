@@ -1866,6 +1866,101 @@ fn observed_and_definition_files_share_one_cumulative_group() {
 }
 
 #[test]
+fn line_evidence_partitions_own_weight_with_same_line_and_unknown_sites() {
+    use evp_model::PathId;
+    use evp_query::{GroupBy, SourceLineEvidence, groups};
+    for physical in [false, true] {
+        let mut b = Builder::new("evidence");
+        let f = b
+            .symbol(SymbolRef::new("known-hot").file("same.rs", 7))
+            .unwrap();
+        let unknown_file = b.symbol(SymbolRef::new("no-file").file("", 9)).unwrap();
+        let unknown_line = b
+            .symbol(SymbolRef::new("no-line").file("same.rs", 0))
+            .unwrap();
+        let parent = b.push(PathId::ROOT, f).unwrap();
+        let recursive = if physical {
+            b.push_site(parent, f, "same.rs", 7).unwrap()
+        } else {
+            b.push(parent, f).unwrap()
+        };
+        let a = b.push(PathId::ROOT, unknown_file).unwrap();
+        let z = b.push(recursive, unknown_line).unwrap();
+        let first = b.track(track("first", Kind::Points, Unit::Bytes)).unwrap();
+        let second = b.track(track("second", Kind::Points, Unit::Bytes)).unwrap();
+        for (t, time, path, weight) in [
+            (first, 0, parent, 2),
+            (first, 1, recursive, 3),
+            (first, 2, a, 5),
+            (first, 3, z, 7),
+            (second, 4, recursive, 11),
+        ] {
+            b.point(t, time, weight, path).unwrap();
+        }
+        let p = b.finish().unwrap();
+        let expect = |observed, symbol, unknown| {
+            if physical {
+                SourceLineEvidence {
+                    observed,
+                    symbol,
+                    unknown,
+                }
+            } else {
+                SourceLineEvidence {
+                    observed: 0,
+                    symbol: observed + symbol,
+                    unknown,
+                }
+            }
+        };
+        for (asked, wanted) in [
+            (
+                Pick {
+                    tracks: Tracks::All,
+                    ..Pick::default()
+                },
+                expect(14, 2, 12),
+            ),
+            (
+                Pick {
+                    tracks: Tracks::Numbers(vec![1]),
+                    ..Pick::default()
+                },
+                expect(3, 2, 12),
+            ),
+            (
+                Pick {
+                    tracks: Tracks::All,
+                    focus: Some("known-hot"),
+                    ..Pick::default()
+                },
+                expect(14, 2, 7),
+            ),
+            (
+                Pick {
+                    tracks: Tracks::All,
+                    focus: Some("absent"),
+                    ..Pick::default()
+                },
+                expect(0, 0, 0),
+            ),
+        ] {
+            let costs = Costs::of(&pick(&p, &asked).unwrap().selection);
+            for sort in [Sort::Own, Sort::Total, Sort::Name] {
+                for limit in [RowLimit::NONE, RowLimit::new(1)] {
+                    let out = groups(&p, &costs, GroupBy::Line, sort, limit);
+                    assert_eq!(out.source_line_evidence, Some(wanted));
+                    assert_eq!(
+                        costs.total(),
+                        wanted.observed + wanted.symbol + wanted.unknown
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_cut_logical_row_counts_omitted_children_once_across_sites() {
     use evp_model::PathId;
     let mut b = Builder::new("aliased root");
