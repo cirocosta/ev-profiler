@@ -849,6 +849,72 @@ fn pprof_comparison_can_select_distinct_recorded_labels() {
 }
 
 #[test]
+fn report_no_change_names_the_actual_measure() {
+    let named =
+        std::env::temp_dir().join(format!("ev-report-measure-{}.folded", std::process::id()));
+    let mut file = std::fs::File::create_new(&named).unwrap();
+    file.write_all(b"main;work 7\n").unwrap();
+    drop(file);
+    let path = named.to_str().unwrap();
+    let report = |samples: &[u8], sort: &str| {
+        let ran = run_with(
+            &["report", path, "-", "--format", "folded", "--sort", sort],
+            samples,
+        );
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        ran.out
+    };
+    let share = report(b"main;work 11\n", "share");
+    assert!(share.contains("No function changed in share of own cost."));
+    let weight = report(b"main;work 11\n", "weight");
+    assert!(weight.contains("The largest change in own cost, by weight"));
+    let same = report(b"main;work 7\n", "weight");
+    assert!(same.contains("No function changed in weight of own cost."));
+    let grouped = run_with(
+        &["report", path, "-", "--format", "folded", "--by", "module"],
+        b"main;work 11\n",
+    );
+    assert_eq!((grouped.status, grouped.err.as_str()), (0, ""));
+    assert!(
+        grouped
+            .out
+            .contains("No module names were recorded in either selection.")
+    );
+    std::fs::remove_file(named).unwrap();
+
+    let raw = label_comparison_fixture("headline");
+    let path = raw.to_str().unwrap();
+    let report = |before, after, sort| {
+        let ran = run(&[
+            "report",
+            path,
+            path,
+            "--before-pprof-keep-label",
+            before,
+            "--pprof-keep-label",
+            after,
+            "--sort",
+            sort,
+        ]);
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        ran.out
+    };
+    assert!(
+        report("phase=parse", "phase=render", "share")
+            .contains("No function or address changed in share of own cost.")
+    );
+    assert!(
+        report("phase=parse", "phase=render", "weight")
+            .contains("The largest change in own cost by weight is at absolute address")
+    );
+    assert!(
+        report("phase=parse", "phase=parse", "weight")
+            .contains("No function or address changed in weight of own cost.")
+    );
+    std::fs::remove_file(raw).unwrap();
+}
+
+#[test]
 fn pprof_comparison_refuses_unmatched_or_non_pprof_sides() {
     let path = label_comparison_fixture("invalid");
     let path_str = path.to_str().unwrap();
