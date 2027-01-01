@@ -60,8 +60,8 @@ func TestRangeStoragePreservesOrderingAcrossBoundaries(t *testing.T) {
 	}
 	// One metadata event and 2047 pairs leave the unmatched parent's begin
 	// at ordinal 4095, immediately before its complete child at ordinal 4096.
-	if len(c.events) != 4095 {
-		t.Fatalf("unexpected first boundary: %d", len(c.events))
+	if c.events.len() != 4095 {
+		t.Fatalf("unexpected first boundary: %d", c.events.len())
 	}
 	boundary(begin, 7, 2, "cut-parent", false)
 	complete(7, "retained-child <é>")
@@ -71,8 +71,8 @@ func TestRangeStoragePreservesOrderingAcrossBoundaries(t *testing.T) {
 	track(8)
 	// A pending syscall emits the state plus two stack frames at ordinals
 	// 8191, 8192 and 8193. Drop all three at finish, across the boundary.
-	if len(c.events) != 8191 {
-		t.Fatalf("unexpected second boundary: %d", len(c.events))
+	if c.events.len() != 8191 {
+		t.Fatalf("unexpected second boundary: %d", c.events.len())
 	}
 	accept(transition(t, at, 8, 8, trace.GoRunning, trace.GoSyscall, "pending-leaf", "pending-root"))
 	at++
@@ -111,8 +111,8 @@ func TestRangeStorageNoCompleteIntervalsAcrossBoundary(t *testing.T) {
 		}
 	}
 	// 4096 region starts and four track metadata events, all incomplete.
-	if len(c.events) != 4100 {
-		t.Fatalf("unexpected event count: %d", len(c.events))
+	if c.events.len() != 4100 {
+		t.Fatalf("unexpected event count: %d", c.events.len())
 	}
 	var out, diag bytes.Buffer
 	err := c.finish(&out, &diag)
@@ -122,5 +122,37 @@ func TestRangeStorageNoCompleteIntervalsAcrossBoundary(t *testing.T) {
 	wantDiag := "go-trace: skipped incomplete regions (unmatched begins=4096, unmatched ends=0)\n"
 	if diag.String() != wantDiag {
 		t.Fatalf("diagnostics = %q, want %q", diag.String(), wantDiag)
+	}
+}
+
+func (r *eventRanges) at(i int) eventRange {
+	return r.block(i / eventRangeBlockSize)[i%eventRangeBlockSize]
+}
+
+func TestEventRangesDiscardKeepsOrdinals(t *testing.T) {
+	var ranges eventRanges
+	const size = eventRangeBlockSize
+	const count = 2*size + 2
+	for i := range count {
+		ranges.append(eventRange{chunk: uint32(i), end: uint32(i + 1)})
+	}
+	if ranges.len() != count || len(ranges.first) != size || len(ranges.rest) != 2 || cap(ranges.rest[0]) != size || cap(ranges.rest[1]) != size {
+		t.Fatalf("unexpected range storage: length=%d, first=%d, rest=%d", ranges.len(), len(ranges.first), len(ranges.rest))
+	}
+	ranges.discard(0, 1)
+	ranges.discard(size-1, 3)
+	ranges.discard(2*size-1, 3)
+	for i := range count {
+		want := eventRange{chunk: uint32(i), end: uint32(i + 1)}
+		if i == 0 || (i >= size-1 && i < size+2) || i >= 2*size-1 {
+			want = eventRange{}
+		}
+		if got := ranges.at(i); got != want {
+			t.Fatalf("ordinal %d = %+v, want %+v", i, got, want)
+		}
+	}
+	ranges.append(eventRange{chunk: 17, end: 1})
+	if ranges.len() != count+1 || ranges.at(count) != (eventRange{chunk: 17, end: 1}) {
+		t.Fatal("discarded ranges were reused")
 	}
 }

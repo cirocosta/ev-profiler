@@ -78,8 +78,8 @@ func TestNegativeTimestampRejectsBeforeEventEncoding(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newConverter(tc.opts)
-			if err := c.accept(tc.event); err == nil || len(c.events) != 0 || len(c.pending) != 0 || len(c.open) != 0 {
-				t.Fatalf("negative timestamp: err=%v events=%d pending=%v open=%v", err, len(c.events), c.pending, c.open)
+			if err := c.accept(tc.event); err == nil || c.events.len() != 0 || len(c.pending) != 0 || len(c.open) != 0 {
+				t.Fatalf("negative timestamp: err=%v events=%d pending=%v open=%v", err, c.events.len(), c.pending, c.open)
 			}
 		})
 	}

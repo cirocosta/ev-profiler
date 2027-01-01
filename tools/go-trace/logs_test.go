@@ -166,8 +166,8 @@ func TestLogPointsRefuseBoundsAndInvalidCoordinates(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newConverter(options{logPoints: points})
 			tc.setup(c)
-			if err := c.accept(tc.e); err == nil || c.marks != 0 || len(c.events) != 0 {
-				t.Fatalf("accepted %s: marks=%d events=%d err=%v", tc.name, c.marks, len(c.events), err)
+			if err := c.accept(tc.e); err == nil || c.marks != 0 || c.events.len() != 0 {
+				t.Fatalf("accepted %s: marks=%d events=%d err=%v", tc.name, c.marks, c.events.len(), err)
 			}
 		})
 	}
@@ -178,11 +178,11 @@ func TestLogPointsRefuseBoundsAndInvalidCoordinates(t *testing.T) {
 	}
 	// Unselected logs are not validated or retained.
 	c = newConverter(options{logPoints: points})
-	if err := c.accept(logEvent(t, -1, -1, 1, "other", "secret")); err != nil || len(c.events) != 0 {
+	if err := c.accept(logEvent(t, -1, -1, 1, "other", "secret")); err != nil || c.events.len() != 0 {
 		t.Fatal("unselected log affected result", err)
 	}
 	for _, pair := range []logKey{{"", "sent"}, {"phase", ""}, {"phase", strings.Repeat("x", 64<<10)}, {strings.Repeat("c", maxLogSelectorBytes), "sent"}} {
-		if err := c.accept(logEvent(t, -1, -1, 1, pair.category, pair.message)); err != nil || len(c.events) != 0 {
+		if err := c.accept(logEvent(t, -1, -1, 1, pair.category, pair.message)); err != nil || c.events.len() != 0 {
 			t.Fatal("impossible-to-match log affected result", err)
 		}
 	}
@@ -362,12 +362,12 @@ func TestWarmedLogPointDoesNotAllocatePerRecord(t *testing.T) {
 	c := newConverter(options{logPoints: selectedLogs(t, "phase=sent")})
 	c.open[7] = nil
 	c.chunks = [][]byte{make([]byte, 0, 1024)}
-	c.events = make([]eventRange, 0, 4)
+	c.events.first = make([]eventRange, 0, 4)
 	c.scratch = make([]byte, 0, 512)
 	e := logEvent(t, 7, 10, 1<<40, "phase", "sent")
 	allocs := testing.AllocsPerRun(1000, func() {
 		c.chunks[0] = c.chunks[0][:0]
-		c.events = c.events[:0]
+		c.events.first = c.events.first[:0]
 		c.remaining = maxBytes - len(header) - len(footer)
 		c.marks = 0
 		if err := c.accept(e); err != nil {

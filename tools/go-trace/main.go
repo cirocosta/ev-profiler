@@ -51,11 +51,6 @@ type sourceArgs struct {
 	Line uint32 `json:"ev_profiler_source_line"`
 }
 
-// Encoded events are kept by offsets, not separately allocated byte slices.
-type eventRange struct {
-	chunk, start, end uint32
-}
-
 type openRegion struct {
 	region trace.Region
 	index  int
@@ -79,7 +74,7 @@ type converter struct {
 
 	// keep only the encoded events until the reader validates the last
 	// generation. a trace.Event would also keep its stack and string tables.
-	events                []eventRange
+	events                eventRanges
 	chunks                [][]byte
 	scratch               []byte
 	sourceScratch         sourceArgs
@@ -169,7 +164,7 @@ func (c *converter) emit(e event) error {
 	}
 	start := len(c.chunks[last])
 	c.chunks[last] = append(c.chunks[last], data...)
-	c.events = append(c.events, eventRange{uint32(last), uint32(start), uint32(len(c.chunks[last]))})
+	c.events.append(eventRange{uint32(last), uint32(start), uint32(len(c.chunks[last]))})
 	c.remaining -= len(data) + 1
 	if e.Phase == "E" {
 		c.hasEnd = true
@@ -250,7 +245,7 @@ func (c *converter) accept(e trace.Event) error {
 		if err := c.prepare(g, 1); err != nil {
 			return err
 		}
-		c.open[g] = append(stack, openRegion{region, len(c.events)})
+		c.open[g] = append(stack, openRegion{region, c.events.len()})
 		return c.emitTask(event{
 			Phase: "B", G: g, Time: timestamp(e.Time()), Name: region.Type, Category: "go.region",
 		}, region.Task)
@@ -275,7 +270,7 @@ func (c *converter) finish(out, diag io.Writer) error {
 	for _, stack := range c.open {
 		unmatched += len(stack)
 		for _, r := range stack {
-			c.events[r.index] = eventRange{}
+			c.events.discard(r.index, 1)
 		}
 	}
 	if unmatched != 0 || c.unmatchedEnds != 0 {
@@ -283,7 +278,7 @@ func (c *converter) finish(out, diag io.Writer) error {
 	}
 	var syscalls, wakes int
 	for _, s := range c.pending {
-		clear(c.events[s.first : s.first+s.depth])
+		c.events.discard(s.first, s.depth)
 		if s.state == trace.GoSyscall {
 			syscalls++
 		} else {
@@ -307,11 +302,17 @@ func (c *converter) finish(out, diag io.Writer) error {
 	}
 	w := bufio.NewWriter(out)
 	w.WriteString(header)
-	for _, e := range c.events {
-		if e.end != 0 {
-			w.WriteByte(',')
-			w.Write(c.chunks[e.chunk][e.start:e.end])
+	writeBlock := func(block []eventRange) {
+		for _, e := range block {
+			if e.end != 0 {
+				w.WriteByte(',')
+				w.Write(c.chunks[e.chunk][e.start:e.end])
+			}
 		}
+	}
+	writeBlock(c.events.first)
+	for _, block := range c.events.rest {
+		writeBlock(block)
 	}
 	w.WriteString(footer)
 	return w.Flush()

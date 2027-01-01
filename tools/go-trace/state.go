@@ -91,7 +91,7 @@ func (c *converter) beginStack(begin event, stack trace.Stack, state trace.GoSta
 	if err := c.prepare(begin.G, depth); err != nil {
 		return err
 	}
-	c.pending[begin.G] = interval{len(c.events), depth, state}
+	c.pending[begin.G] = interval{c.events.len(), depth, state}
 	if err := c.emit(begin); err != nil {
 		return err
 	}

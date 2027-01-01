@@ -279,8 +279,8 @@ func TestStateStackScratchAndDepthBoundary(t *testing.T) {
 				}
 			}
 			if depth == maxDepth {
-				if err == nil || !strings.Contains(err.Error(), "span depth exceeds 1024") || len(c.events) != 0 || c.starts != 0 || len(c.pending) != 0 {
-					t.Fatalf("over-limit mutation: err=%v events=%d starts=%d pending=%v", err, len(c.events), c.starts, c.pending)
+				if err == nil || !strings.Contains(err.Error(), "span depth exceeds 1024") || c.events.len() != 0 || c.starts != 0 || len(c.pending) != 0 {
+					t.Fatalf("over-limit mutation: err=%v events=%d starts=%d pending=%v", err, c.events.len(), c.starts, c.pending)
 				}
 				return
 			}

@@ -73,7 +73,8 @@ func TestEventSlabsPreserveRangesAndBudget(t *testing.T) {
 	if len(c.chunks) < 2 {
 		t.Fatal("large event did not create a new slab")
 	}
-	for i, r := range c.events {
+	for i := range c.events.len() {
+		r := c.events.at(i)
 		if got := c.chunks[r.chunk][r.start:r.end]; !bytes.Equal(got, want[i]) {
 			t.Fatalf("range %d does not match", i)
 		}
@@ -87,8 +88,8 @@ func TestEventSlabsPreserveRangesAndBudget(t *testing.T) {
 	if err := c.emit(e); err != nil || c.remaining != 0 {
 		t.Fatalf("exact fit: %v, remaining=%d", err, c.remaining)
 	}
-	prior := len(c.events)
-	if err := c.emit(e); err == nil || len(c.events) != prior {
+	prior := c.events.len()
+	if err := c.emit(e); err == nil || c.events.len() != prior {
 		t.Fatal("over-budget event was retained")
 	}
 }
@@ -137,14 +138,14 @@ func TestEscapedEventExpansionCannotSpendOutputBudget(t *testing.T) {
 	if err := c.emit(event{Phase: "B", G: 7, Name: "before"}); err != nil {
 		t.Fatal(err)
 	}
-	prior := c.events[0]
+	prior := c.events.at(0)
 	before := bytes.Clone(c.chunks[prior.chunk][prior.start:prior.end])
 	c.remaining = 20000
 	// The raw name fits, but default JSON HTML escaping expands it 6x.
 	if err := c.emit(event{Phase: "B", G: 7, Name: strings.Repeat("<", 10000)}); err == nil {
 		t.Fatal("escaped event over budget was accepted")
 	}
-	if len(c.events) != 1 || c.remaining != 20000 || !bytes.Equal(before, c.chunks[prior.chunk][prior.start:prior.end]) {
+	if c.events.len() != 1 || c.remaining != 20000 || !bytes.Equal(before, c.chunks[prior.chunk][prior.start:prior.end]) {
 		t.Fatal("over-budget fallback changed committed output")
 	}
 }
@@ -160,7 +161,7 @@ func TestSourceScratchIsNotRetainedOrAliased(t *testing.T) {
 		}
 	}
 	for i, want := range []string{"first.go", "second.go"} {
-		r := c.events[i]
+		r := c.events.at(i)
 		if !bytes.Contains(c.chunks[r.chunk][r.start:r.end], []byte(want)) {
 			t.Fatalf("stored event %d lost source %s", i, want)
 		}
@@ -186,14 +187,14 @@ func TestTaskScratchDoesNotAliasPreviousPoint(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := c.events[i]
+		r := c.events.at(i)
 		if got := c.chunks[r.chunk][r.start:r.end]; !bytes.Equal(got, want) {
 			t.Fatalf("point %d: got %s want %s", i, got, want)
 		}
 	}
 	// The previous output must still contain its original ID after reuse.
 	for i, id := range []trace.TaskID{0, 1 << 40, ^trace.TaskID(0)} {
-		r := c.events[i]
+		r := c.events.at(i)
 		var got struct{ Args regionArgs }
 		if err := json.Unmarshal(c.chunks[r.chunk][r.start:r.end], &got); err != nil || got.Args.TaskID != id {
 			t.Fatalf("point %d lost task: %+v %v", i, got, err)
