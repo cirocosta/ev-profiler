@@ -69,6 +69,8 @@ Output:
   --function TEXT        callers: start at functions whose name contains TEXT
 
 Comparing:
+  --before-pprof-keep-label KEY=VALUE
+                         override the pprof label predicate on BEFORE
   --before-track SEL     tracks of BEFORE, where they differ from --track
   --before-run N         the run of BEFORE, where it differs from --run
   --before-range A..B    range of BEFORE, where it differs from --range

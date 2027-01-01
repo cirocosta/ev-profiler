@@ -88,7 +88,10 @@ A directory produced by `record` is read as its export, portable across operatin
 unambiguous recorded string label exactly matching the nonempty key and value.
 It is an **input filter**, not a stack-path or time-window filter: all reading
 commands use the resulting subset and percentages have that subset as their
-denominator. For a diff, the same predicate applies to both input profiles.
+denominator. For a diff or two-file report, the same predicate applies to both
+input profiles unless explicitly overridden with `--before-pprof-keep-label KEY=VALUE`.
+That override requires `--pprof-keep-label` to define the AFTER scope. The
+recordings may be the same file; each side has its own denominator and recorded label.
 Capture headers and image catalog still describe the entire input; an aggregate
 profile cannot identify the elapsed time spent in a matching phase. Folded text
 provides only stacks and weights, so preserve the predicate separately.
@@ -96,6 +99,7 @@ provides only stacks and weights, so preserve the predicate separately.
 ```sh
 ev-profiler top cpu.pprof --pprof-keep-label phase=parse
 ev-profiler diff before.pprof after.pprof --pprof-keep-label phase=parse
+ev-profiler diff cpu.pprof cpu.pprof --before-pprof-keep-label phase=parse --pprof-keep-label phase=render
 ```
 
 Labels may contain private request or workload information. Only the requested
