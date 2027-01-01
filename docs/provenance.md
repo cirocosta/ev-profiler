@@ -178,6 +178,16 @@ build ID and a recorded filename still do not establish the contents of
 the source file currently at that path. EV Profiler does not open those
 paths or check their contents.
 
+Native Go pprof supplies coordinates and mapping identifiers, not the
+separate [Go build information](https://go.dev/src/runtime/debug/mod.go)
+or a digest of each source file. Debug-prefix remapping can deliberately
+change a recorded label: in an owned Swift 6.4.4 build, an explicit
+`-debug-prefix-map` produced a synthetic source path in the matching
+dSYM, while the native sample report retained only the basename.
+Ghidra also models [path transforms][ghidra-path-transform] separately
+from source identifiers. Keep any mapping you used as part of your
+build settings rather than rewriting the recording's labels.
+
 For an experiment with your own program, retain the source revision,
 build command/settings, and the actual source snapshot (including relevant
 generated files) with the binary and profile. For one explicitly chosen
@@ -216,6 +226,7 @@ new line. File paths embedded in a recording are labels, not instructions
 to open local files.
 
 [ghidra-source-file]: https://github.com/NationalSecurityAgency/ghidra/blob/60a7d049b119ec50433f0b29a407c30719ee1f49/Ghidra/Framework/SoftwareModeling/src/main/java/ghidra/program/database/sourcemap/SourceFile.java
+[ghidra-path-transform]: https://github.com/NationalSecurityAgency/ghidra/blob/master/Ghidra/Framework/SoftwareModeling/src/main/java/ghidra/program/model/sourcemap/SourcePathTransformer.java
 
 ### Compare source sites within a known source revision
 
