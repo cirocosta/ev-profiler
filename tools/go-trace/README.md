@@ -85,8 +85,9 @@ timestamp, not track number or relative clock across different exports.
 They do not create a sample or change an interval's own elapsed weight.
 The raw JSON retains the original task ID; `ev-profiler marks` exposes
 valid recorded IDs as decimal text; `ev-profiler marks two.json --go-task 1`
-selects one raw ID across tracks but does not pair log points by task. A task ID is scoped to one trace; background
-(0) and no-task (18446744073709551615) IDs are not unique request identities.
+selects one raw ID across tracks but does not pair log points by task. A
+task ID is scoped to one recording for queries; background (0) and no-task
+(18446744073709551615) IDs are not unique request identities.
 Read the raw JSON with a parser that preserves 64-bit integers, not a
 floating-point approximation. A missing endpoint or multiple candidates
 cannot establish a duration. Do not join
@@ -115,6 +116,26 @@ other tasks. Both endpoint options are required and each may be specified
 once. The optional checker retains state for at most 100,000 distinct
 task IDs and refuses a larger check before writing JSON. No pairing
 state is retained without these flags.
+
+FlightRecorder snapshots can contain the **same** point. For example, write
+snapshot A after `phase=sent`, then B after `phase=reply` on a different
+goroutine, before the first point ages out. Convert each file independently
+with the same selectors and checker:
+
+```text
+A: complete=0, start-only=1
+B: complete=1, start-only=0
+```
+
+Both contain the identical start point. Combining them as new observations
+would duplicate the start. Even an independent process running the same Go
+binary can reuse the same numeric task ID. The converter's process ID 1
+is a synthetic grouping label, not an OS process identity. A matching
+build, task ID or converted PID does not establish cross-file identity.
+Retain external capture/process provenance if comparing rolling snapshots;
+do not sum overlapping observations or infer an endpoint across files.
+The native test exercises the overlapping captures and queries each
+import separately.
 
 
 ## Find the region that paid for a syscall

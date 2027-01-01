@@ -2,8 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
+	runtimeTrace "runtime/trace"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/exp/trace"
 )
@@ -114,4 +118,93 @@ func TestPairCheckOnRecordedTasksDoesNotChangeJSON(t *testing.T) {
 	if !strings.Contains(diag.String(), "complete=2, start-only=0, end-only=0, duplicate=0, reversed=0, unattributed points=0") {
 		t.Fatal(diag.String())
 	}
+}
+
+func TestFlightRecorderLogPairsAreSnapshotLocal(t *testing.T) {
+	var first, second bytes.Buffer
+	func() {
+		fr := runtimeTrace.NewFlightRecorder(runtimeTrace.FlightRecorderConfig{MinAge: time.Minute, MaxBytes: 4 << 20})
+		if err := fr.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer fr.Stop()
+		ctx, task := runtimeTrace.NewTask(context.Background(), "flight-request")
+		runtimeTrace.Log(ctx, "phase", "sent")
+		_, err := fr.WriteTo(&first)
+		if err != nil {
+			task.End()
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() {
+			runtimeTrace.Log(ctx, "phase", "reply")
+			close(done)
+		}()
+		<-done
+		task.End()
+		if _, err := fr.WriteTo(&second); err != nil {
+			t.Fatal(err)
+		}
+	}()
+
+	o := options{logPoints: selectedLogs(t, "phase=sent", "phase=reply")}
+	if err := o.setPairCheck("phase=sent", "phase=reply"); err != nil {
+		t.Fatal(err)
+	}
+	var a, b []logJSON
+	var outputs [2][]byte
+	for i, raw := range []*bytes.Buffer{&first, &second} {
+		var out, diag bytes.Buffer
+		if err := convert(bytes.NewReader(raw.Bytes()), &out, &diag, o); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{
+			"complete=0, start-only=1, end-only=0, duplicate=0, reversed=0, unattributed points=0",
+			"complete=1, start-only=0, end-only=0, duplicate=0, reversed=0, unattributed points=0",
+		}[i]
+		if !strings.Contains(diag.String(), want) {
+			t.Fatalf("snapshot %d: %s", i, &diag)
+		}
+		var marks []logJSON
+		for _, e := range logJSONEvents(t, out.Bytes()) {
+			if e.Ph == "i" {
+				marks = append(marks, e)
+			}
+		}
+		if i == 0 {
+			a = marks
+		} else {
+			b = marks
+		}
+		outputs[i] = out.Bytes()
+	}
+	if len(a) != 1 || len(b) != 2 || a[0].Name != "phase=sent" || b[1].Name != "phase=reply" ||
+		a[0] != b[0] || b[0].Args.Task != b[1].Args.Task || b[0].Tid == b[1].Tid ||
+		b[0].Args.Task == trace.BackgroundTask || b[0].Args.Task == trace.NoTask {
+		t.Fatalf("unexpected overlap/identity: first=%+v second=%+v", a, b)
+	}
+	t.Run("each import keeps only this snapshot", func(t *testing.T) {
+		id := strconv.FormatUint(uint64(a[0].Args.Task), 10)
+		for i, raw := range outputs {
+			var result struct {
+				Marks struct {
+					Total  int
+					GoTask string `json:"go_task"`
+					Rows   []struct {
+						Name     string
+						GoTaskID string `json:"go_task_id"`
+					}
+				}
+			}
+			query(t, raw, &result, "marks", "--go-task", id)
+			if result.Marks.Total != i+1 || len(result.Marks.Rows) != i+1 || result.Marks.GoTask != id {
+				t.Fatalf("snapshot %d: %+v", i, result.Marks)
+			}
+			for j, row := range result.Marks.Rows {
+				if row.GoTaskID != id || row.Name != b[j].Name {
+					t.Fatalf("snapshot %d row %d: %+v", i, j, row)
+				}
+			}
+		}
+	})
 }
