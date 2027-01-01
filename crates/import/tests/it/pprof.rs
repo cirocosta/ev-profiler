@@ -1399,3 +1399,220 @@ fn mapping_catalog_bounds_unused_long_strings_and_preserves_basename() {
     assert_eq!(catalog.entries()[1].build_id.as_deref().unwrap().len(), 256);
     assert_eq!(p.tracks()[0].total(), 5);
 }
+
+fn inventory(
+    message: &Message,
+    key: &str,
+    sample_type: Option<&str>,
+) -> Result<evp_import::NumericLabelInventory, ImportError> {
+    evp_import::read_pprof_num_labels(
+        message.0.as_slice(),
+        evp_import::NumericLabelsQuery { key, sample_type },
+        Limits::default(),
+        evp_import::MAX_BYTES,
+    )
+}
+
+#[test]
+fn numeric_inventory_partitions_messages_and_positive_weights_without_locations() {
+    use evp_import::NumericWeight;
+    let num = |n| Message::default().number(1, 11).signed(3, n);
+    let rows = [
+        sample(&[999], &[1, 10]).message(3, &num(0)), // unresolved stack deliberately not read
+        sample(&[], &[2, 20]).message(3, &num(0).number(4, 0)),
+        sample(&[], &[3, 0]).message(3, &num(-7)),
+        sample(&[], &[4, u64::MAX]).message(3, &num(i64::MIN)),
+        sample(&[], &[5, 5]).message(3, &num(i64::MAX)),
+        sample(&[], &[6, 6]).message(3, &Message::default().number(1, 11)),
+        sample(&[], &[7, 7]).message(3, &Message::default().number(1, 11).number(2, 12)),
+        sample(&[], &[8, 8]).message(3, &num(0).number(4, 13)),
+        sample(&[], &[9, 9]).message(3, &num(0)).message(3, &num(0)),
+        sample(&[], &[10, 10]).message(3, &num(0).number(2, 0)),
+        sample(&[], &[11, 11]).message(3, &num(0).number(4, 999)),
+        sample(&[], &[12, 12]).message(3, &Message::default().number(1, 11).bytes(3, b"0")),
+        sample(&[], &[13, 13])
+            .message(3, &num(0))
+            .message(3, &Message::default().number(3, 0)),
+        sample(&[], &[14, 14]),
+    ];
+    let m = strings(
+        rows.iter().fold(
+            Message::default()
+                .message(1, &value_type(1, 2))
+                .message(1, &value_type(3, 4)),
+            |m, row| m.message(2, row),
+        ),
+    )
+    .bytes(6, b"0")
+    .bytes(6, b"kilobytes");
+    let out = inventory(&m, "bytes", None).unwrap();
+    assert_eq!(
+        (&*out.sample_type, out.sample_type_number, out.unit),
+        ("cpu", 2, Unit::Time)
+    );
+    let cost = |messages, weight| NumericWeight { messages, weight };
+    assert_eq!(out.total, cost(14, 125));
+    assert_eq!(out.matched, cost(6, 48));
+    assert_eq!(out.unmatched, cost(4, 35));
+    assert_eq!(out.unresolved, cost(4, 42));
+    assert_eq!((out.zero_messages, out.negative_messages), (1, 1));
+    assert_eq!(
+        out.rows
+            .iter()
+            .map(|r| (r.value, r.cost.messages, r.cost.weight))
+            .collect::<Vec<_>>(),
+        [(0, 3, 43), (i64::MAX, 1, 5), (i64::MIN, 1, 0), (-7, 1, 0)]
+    );
+    let selected = inventory(&m, "bytes", Some("samples")).unwrap();
+    assert_eq!(
+        (
+            selected.sample_type_number,
+            selected.unit,
+            selected.total.weight
+        ),
+        (1, Unit::Samples, 105)
+    );
+    assert_eq!(selected.matched.weight, 28);
+    let unknown = inventory(&m, "unrecorded", None).unwrap();
+    assert_eq!(unknown.rows.len(), 0);
+    assert_eq!(
+        (
+            unknown.matched.weight,
+            unknown.unmatched.weight,
+            unknown.unresolved.weight
+        ),
+        (0, 92, 33)
+    );
+    assert!(inventory(&m, "bytes", Some("missing")).is_err());
+    assert!(inventory(&m, "", None).is_err());
+}
+
+#[test]
+fn numeric_inventory_default_and_explicit_raw_sample_type() {
+    let label = Message::default().number(1, 11).number(3, 4);
+    let m = strings(
+        Message::default()
+            .message(1, &value_type(1, 2))
+            .message(1, &value_type(3, 4))
+            .message(1, &value_type(1, 2))
+            .message(2, &sample(&[], &[5, 7, 9]).message(3, &label))
+            .number(14, 1),
+    );
+    let default = inventory(&m, "bytes", None).unwrap();
+    assert_eq!((default.sample_type_number, default.total.weight), (3, 9));
+    assert!(
+        inventory(&m, "bytes", Some("samples"))
+            .unwrap_err()
+            .to_string()
+            .contains("ambiguous")
+    );
+    let distinct = inventory(&m, "bytes", Some("cpu")).unwrap();
+    assert_eq!((distinct.sample_type_number, distinct.total.weight), (2, 7));
+}
+
+#[test]
+fn numeric_inventory_bounds_exact_cardinality_and_checks_measurement_overflow() {
+    let rows = (0..4096u64).fold(Message::default().message(1, &value_type(1, 2)), |m, n| {
+        m.message(
+            2,
+            &sample(&[], &[1]).message(3, &Message::default().number(1, 11).number(3, n)),
+        )
+    });
+    let valid = strings(rows.clone().message(
+        2,
+        &sample(&[], &[2]).message(3, &Message::default().number(1, 11).number(3, 0)),
+    ));
+    let out = inventory(&valid, "bytes", None).unwrap();
+    assert_eq!(out.rows.len(), 4096);
+    assert_eq!(
+        (out.rows[0].value, out.rows[0].cost.weight, out.total.weight),
+        (0, 3, 4098)
+    );
+    let excess = strings(rows.message(
+        2,
+        &sample(&[], &[0]).message(3, &Message::default().number(1, 11).number(3, 4096)),
+    ));
+    assert!(
+        inventory(&excess, "bytes", None)
+            .unwrap_err()
+            .to_string()
+            .contains("4096 distinct")
+    );
+    let label = Message::default().number(1, 11).number(3, 8);
+    let overflow = strings(
+        Message::default()
+            .message(1, &value_type(3, 12))
+            .message(2, &sample(&[], &[u64::MAX >> 1]).message(3, &label)),
+    )
+    .bytes(6, b"seconds");
+    assert!(
+        inventory(&overflow, "bytes", None)
+            .unwrap_err()
+            .to_string()
+            .contains("overflows")
+    );
+    let overflow_total = strings(
+        (0..3).fold(Message::default().message(1, &value_type(1, 2)), |m, _| {
+            m.message(2, &sample(&[], &[u64::MAX >> 1]).message(3, &label))
+        }),
+    );
+    assert!(
+        inventory(&overflow_total, "bytes", None)
+            .unwrap_err()
+            .to_string()
+            .contains("overflows")
+    );
+    let wrong_width = strings(
+        Message::default()
+            .message(1, &value_type(3, 4))
+            .message(2, &sample(&[], &[1, 2])),
+    );
+    assert!(
+        inventory(&wrong_width, "bytes", None)
+            .unwrap_err()
+            .to_string()
+            .contains("2 values")
+    );
+}
+
+#[test]
+fn numeric_inventory_go_fixture_and_input_limits() {
+    let bytes = include_bytes!("../fixtures/pprof/allocs.pprof");
+    let query = evp_import::NumericLabelsQuery {
+        key: "bytes",
+        sample_type: Some("inuse_space"),
+    };
+    let read = |data: &[u8], limit| {
+        evp_import::read_pprof_num_labels(data, query, Limits::default(), limit)
+    };
+    let out = read(bytes, evp_import::MAX_BYTES).unwrap();
+    assert_eq!(out.rows.len(), 29);
+    assert_eq!((out.total.messages, out.total.weight), (39, 8_254_603));
+    assert_eq!(
+        (out.matched, out.unmatched, out.unresolved),
+        (
+            out.total,
+            evp_import::NumericWeight::default(),
+            evp_import::NumericWeight::default()
+        )
+    );
+    assert_eq!(
+        out.rows.iter().filter(|row| row.cost.weight != 0).count(),
+        8
+    );
+    assert_eq!(
+        (
+            out.rows[0].value,
+            out.rows[0].cost.messages,
+            out.rows[0].cost.weight
+        ),
+        (4096, 2, 8_151_558)
+    );
+    assert!(read(bytes, 1).is_err());
+    assert!(
+        read(b"root;work 2\n", evp_import::MAX_BYTES)
+            .unwrap_err()
+            .to_string()
+            .contains("requires a pprof")
+    );
+}

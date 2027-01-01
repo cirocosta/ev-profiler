@@ -94,7 +94,54 @@ impl Format {
     }
 }
 
-pub use pprof::{LabelPredicate, NumericLabelPredicate};
+pub use pprof::{
+    LabelPredicate, NumericLabelInventory, NumericLabelPredicate, NumericLabelRow,
+    NumericLabelsQuery, NumericWeight,
+};
+
+/// Inventory exact numeric label values in a pprof file without resolving stacks.
+pub fn open_pprof_num_labels(
+    path: &Path,
+    query: NumericLabelsQuery<'_>,
+    limits: Limits,
+    max_bytes: u64,
+) -> Result<NumericLabelInventory, ImportError> {
+    let meta = path.metadata()?;
+    let size = meta.is_file().then_some(meta.len());
+    pprof_num_labels_stream(std::fs::File::open(path)?, size, query, limits, max_bytes)
+}
+
+/// Inventory a stream, possibly gzip compressed, without constructing a Profile.
+pub fn read_pprof_num_labels(
+    input: impl Read,
+    query: NumericLabelsQuery<'_>,
+    limits: Limits,
+    max_bytes: u64,
+) -> Result<NumericLabelInventory, ImportError> {
+    pprof_num_labels_stream(input, None, query, limits, max_bytes)
+}
+
+fn pprof_num_labels_stream(
+    mut input: impl Read,
+    size: Option<u64>,
+    query: NumericLabelsQuery<'_>,
+    limits: Limits,
+    max_bytes: u64,
+) -> Result<NumericLabelInventory, ImportError> {
+    if size.is_some_and(|size| size > max_bytes) {
+        return Err(ImportError::TooLarge { limit: max_bytes });
+    }
+    let head = source::start(&mut input, size, BLOCK)?;
+    let bytes = source::rest(head, input, max_bytes, size)?;
+    // The ordinary payload accepts one gzip layer and strips its BOM.
+    let bytes = detect::strip_bom(&bytes);
+    if !pprof::looks_like(bytes) {
+        return Err(
+            Flaw::from("numeric label inventory requires a pprof profile").in_format(pprof::FORMAT),
+        );
+    }
+    pprof::inventory(bytes, limits, query).map_err(|flaw| flaw.in_format(pprof::FORMAT))
+}
 
 /// How to read a recording.
 #[derive(Clone, Copy, Debug)]

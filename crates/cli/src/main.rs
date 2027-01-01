@@ -3,6 +3,7 @@
 
 mod args;
 mod markdown;
+mod num_labels;
 mod text;
 
 use args::{Args, Command, Parsed, PprofLabelArg, RecordTarget, UsageError};
@@ -497,6 +498,9 @@ fn load_all(args: &Args) -> Result<Vec<Loaded>, Failure> {
 }
 
 fn run(args: &Args) -> Result<io::Result<()>, Failure> {
+    if args.command == Command::PprofNumLabels {
+        return num_labels::reply(args).map(|reply| write_answer(reply.as_bytes()));
+    }
     // For a shared bundle, don't let an implicit or different CPU run be
     // joined to these explicitly selected hitch intervals. Separate XML
     // inputs still need the caller to verify capture provenance and clocks.
@@ -559,7 +563,14 @@ fn run(args: &Args) -> Result<io::Result<()>, Failure> {
         (Command::Callers, _) => one()?.reply(args, View::Callers),
         (Command::Stacks, _) => one()?.reply(args, View::Stacks),
         // `help` is answered before anything is read.
-        (Command::Diff | Command::Help | Command::Presentation | Command::Marks, _) => {
+        (
+            Command::Diff
+            | Command::Help
+            | Command::Presentation
+            | Command::Marks
+            | Command::PprofNumLabels,
+            _,
+        ) => {
             unreachable!("the parser counts the files")
         }
     };

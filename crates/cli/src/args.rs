@@ -18,6 +18,7 @@ pub enum Command {
     Stacks,
     Spans,
     Marks,
+    PprofNumLabels,
     Diff,
     Report,
     Folded,
@@ -26,7 +27,7 @@ pub enum Command {
 }
 
 impl Command {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::Summary,
         Self::Presentation,
         Self::Top,
@@ -35,6 +36,7 @@ impl Command {
         Self::Stacks,
         Self::Spans,
         Self::Marks,
+        Self::PprofNumLabels,
         Self::Diff,
         Self::Report,
         Self::Folded,
@@ -52,6 +54,7 @@ impl Command {
             Self::Stacks => "stacks",
             Self::Spans => "spans",
             Self::Marks => "marks",
+            Self::PprofNumLabels => "pprof-num-labels",
             Self::Diff => "diff",
             Self::Report => "report",
             Self::Folded => "folded",
@@ -101,6 +104,8 @@ enum Opt {
     BeforePprofKeepLabel,
     PprofKeepNumLabel,
     BeforePprofKeepNumLabel,
+    LabelKey,
+    SampleType,
     Run,
     BeforeRun,
     HitchesRun,
@@ -130,12 +135,14 @@ enum Opt {
 }
 
 impl Opt {
-    const ALL: [Self; 31] = [
+    const ALL: [Self; 33] = [
         Self::Format,
         Self::PprofKeepLabel,
         Self::BeforePprofKeepLabel,
         Self::PprofKeepNumLabel,
         Self::BeforePprofKeepNumLabel,
+        Self::LabelKey,
+        Self::SampleType,
         Self::Run,
         Self::BeforeRun,
         Self::HitchesRun,
@@ -172,6 +179,8 @@ impl Opt {
             Self::BeforePprofKeepLabel => "before-pprof-keep-label",
             Self::PprofKeepNumLabel => "pprof-keep-num-label",
             Self::BeforePprofKeepNumLabel => "before-pprof-keep-num-label",
+            Self::LabelKey => "label-key",
+            Self::SampleType => "sample-type",
             Self::Run => "run",
             Self::BeforeRun => "before-run",
             Self::HitchesRun => "hitches-run",
@@ -208,6 +217,12 @@ impl Opt {
     /// Whether `command` takes the option, whatever its files.
     fn goes_with(self, command: Command) -> bool {
         use Command::{Callers, Diff, Folded, Formats, Help, Report, Stacks, Top, Tree};
+        if command == Command::PprofNumLabels {
+            return matches!(
+                self,
+                Self::LabelKey | Self::SampleType | Self::Limit | Self::Json
+            );
+        }
         if command == Command::Presentation {
             return matches!(self, Self::Format | Self::Run | Self::Json);
         }
@@ -246,7 +261,7 @@ impl Opt {
             Self::Min => matches!(command, Tree | Callers),
             Self::Depth => matches!(command, Tree | Callers | Stacks),
             Self::Function => command == Callers,
-            Self::GoTask => false,
+            Self::GoTask | Self::LabelKey | Self::SampleType => false,
             Self::Cost => matches!(command, Callers | Diff | Report),
             Self::BeforePprofKeepLabel
             | Self::BeforePprofKeepNumLabel
@@ -287,6 +302,7 @@ pub struct Args {
     pub format: Option<Format>,
     pub pprof_keep_label: Option<PprofLabelArg>,
     pub before_pprof_keep_label: Option<PprofLabelArg>,
+    pub numeric_labels: Option<Box<NumericLabelsArgs>>,
     /// the run of a `.trace` bundle.
     pub run: Option<u32>,
     pub before_run: Option<u32>,
@@ -322,6 +338,13 @@ pub struct Args {
     pub aliases: Vec<(String, String)>,
 }
 
+/// Opt-in inventory arguments: do not widen the ordinary Args by two strings.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NumericLabelsArgs {
+    pub key: String,
+    pub sample_type: Option<String>,
+}
+
 /// `--min` when it is not given, 1% in millionths.
 const DEFAULT_MIN_MILLIONTHS: u32 = 10_000;
 
@@ -349,6 +372,7 @@ impl Args {
             format: None,
             pprof_keep_label: None,
             before_pprof_keep_label: None,
+            numeric_labels: None,
             run: None,
             before_run: None,
             hitches_run: None,
@@ -433,6 +457,7 @@ Commands:
   stacks FILE         the call stacks with the largest own cost
   spans FILE          the names of the spans; with --during, its occurrences
   marks FILE          retained instant marks, by time, across clocked tracks
+  pprof-num-labels FILE   exact unitless numeric label inventory for one sample type
   diff BEFORE AFTER   what changed between two recordings
   report FILE         a Markdown document about one recording,
   report BEFORE AFTER   or about what changed between two
@@ -452,6 +477,8 @@ Reading:
   --pprof-keep-num-label KEY=INTEGER
                          import only pprof samples with this exact unitless signed label
   --run N                the run of an Instruments .trace bundle to read
+  --label-key KEY        pprof-num-labels: required exact numeric label key
+  --sample-type NAME     pprof-num-labels: exact raw sample type (default from capture)
 
 Selecting:
   --track SELECTOR       track numbers joined by commas; all: every track
@@ -774,6 +801,27 @@ impl Args {
         Ok(())
     }
 
+    fn set_numeric_inventory(&mut self, opt: Opt, value: String) -> Result<(), UsageError> {
+        let limit = if opt == Opt::LabelKey {
+            4096
+        } else {
+            evp_import::Limits::default().label_bytes
+        };
+        if value.is_empty() || value.len() > limit {
+            return usage(format!(
+                "--{} needs nonempty text (at most {limit} bytes)",
+                opt.name()
+            ));
+        }
+        let args = self.numeric_labels.get_or_insert_with(Box::default);
+        if opt == Opt::LabelKey {
+            args.key = value;
+        } else {
+            args.sample_type = Some(value);
+        }
+        Ok(())
+    }
+
     /// Take the value of one option. `Opt::Json` has none and is not
     /// set here.
     fn set(&mut self, opt: Opt, value: String) -> Result<(), UsageError> {
@@ -791,6 +839,7 @@ impl Args {
             | Opt::PprofKeepNumLabel
             | Opt::BeforePprofKeepLabel
             | Opt::BeforePprofKeepNumLabel => self.set_pprof_label(opt, value)?,
+            Opt::LabelKey | Opt::SampleType => self.set_numeric_inventory(opt, value)?,
             Opt::Run => self.run = Some(parse_run(name, &value)?),
             Opt::BeforeRun => self.before_run = Some(parse_run(name, &value)?),
             Opt::HitchesRun => self.hitches_run = Some(parse_run(name, &value)?),
@@ -886,23 +935,7 @@ impl Args {
         Ok(())
     }
 
-    /// What can be said only when every argument was read: how many
-    /// files the command takes, that at most one of them is standard
-    /// input, and the options that depend on the files or on each
-    /// other. `given` are the options in the order they were written.
-    fn validate(&self, given: &[Opt]) -> Result<(), UsageError> {
-        let command = self.command;
-        let (least, most) = command.files();
-        if !(least..=most).contains(&self.files.len()) {
-            return usage(match (command, self.files.len()) {
-                (Command::Diff, _) => "diff takes two files: BEFORE AFTER".to_owned(),
-                (Command::Report, _) => "report takes one file, or two: BEFORE AFTER".to_owned(),
-                (Command::Formats, _) => "formats takes no file".to_owned(),
-                (Command::Help, _) => "help takes at most a command name".to_owned(),
-                (_, 0) => format!("{} needs a file", command.name()),
-                (_, _) => format!("{} takes one file", command.name()),
-            });
-        }
+    fn validate_pprof_scope(&self) -> Result<(), UsageError> {
         if let Some(before) = &self.before_pprof_keep_label
             && self.pprof_keep_label.is_none()
         {
@@ -921,6 +954,37 @@ impl Args {
                 return usage(format!("--{name} cannot select trace bundle runs"));
             }
         }
+        Ok(())
+    }
+
+    /// What can be said only when every argument was read: how many
+    /// files the command takes, that at most one of them is standard
+    /// input, and the options that depend on the files or on each
+    /// other. `given` are the options in the order they were written.
+    fn validate(&self, given: &[Opt]) -> Result<(), UsageError> {
+        let command = self.command;
+        let (least, most) = command.files();
+        if !(least..=most).contains(&self.files.len()) {
+            return usage(match (command, self.files.len()) {
+                (Command::Diff, _) => "diff takes two files: BEFORE AFTER".to_owned(),
+                (Command::Report, _) => "report takes one file, or two: BEFORE AFTER".to_owned(),
+                (Command::Formats, _) => "formats takes no file".to_owned(),
+                (Command::Help, _) => "help takes at most a command name".to_owned(),
+                (_, 0) => format!("{} needs a file", command.name()),
+                (_, _) => format!("{} takes one file", command.name()),
+            });
+        }
+        if command == Command::PprofNumLabels {
+            if self
+                .numeric_labels
+                .as_ref()
+                .is_none_or(|args| args.key.is_empty())
+            {
+                return usage("pprof-num-labels requires --label-key KEY");
+            }
+            return Ok(());
+        }
+        self.validate_pprof_scope()?;
         if command != Command::Top {
             match self.by {
                 Some(GroupBy::Line) => {
