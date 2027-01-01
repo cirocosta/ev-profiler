@@ -48,17 +48,24 @@ with (out / "native.log").open("wb") as log:
                 xtest.XTestFakeButtonEvent(display, button, 0, 0)
             x11.XFlush(display)
             time.sleep(0.4)
-        def red_width(image):
-            return sum(image.getpixel((x, 239)) == (231, 111, 81) for x in range(152, 1128))
         try:
             before = shot("viewer-before.png")
-            click(500, 239)
+            # Locate the fixture's red draw bar at the existing click column.
+            # The header can gain a caption without changing the scene.
+            red = (231, 111, 81)
+            draw_rows = [y for y in range(180, before.height)
+                         if before.getpixel((500, y)) == red]
+            assert draw_rows and draw_rows == list(range(draw_rows[0], draw_rows[-1] + 1))
+            draw_y = draw_rows[len(draw_rows) // 2]
+            def red_width(image):
+                return sum(image.getpixel((x, draw_y)) == red for x in range(152, 1128))
+            click(500, draw_y)
             zoom = shot("viewer-zoom.png")
             # X11 buttons 7/6 are horizontal wheel right/left. Pan within the
             # existing zoom, then reverse to the original visible range.
-            click(500, 239, button=7, count=4)
+            click(500, draw_y, button=7, count=4)
             pan = shot("viewer-pan.png")
-            click(500, 239, button=6, count=4)
+            click(500, draw_y, button=6, count=4)
             reversed_pan = shot("viewer-pan-reversed.png")
             click(374, 142)
             fit = shot("viewer-fit.png")
