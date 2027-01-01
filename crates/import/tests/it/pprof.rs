@@ -1735,10 +1735,13 @@ fn numeric_inventory_repeated_label_bytes_do_not_reuse_sample_class() {
     let data = strings(rows.into_iter().fold(
         Message::default().message(1, &value_type(1, 2)),
         |m, (weight, labels)| {
-            let row = labels.into_iter().fold(sample(&[], &[weight]), |r, label| r.message(3, label));
+            let row = labels
+                .into_iter()
+                .fold(sample(&[], &[weight]), |r, label| r.message(3, label));
             m.message(2, &row)
         },
-    )).bytes(6, b"other");
+    ))
+    .bytes(6, b"other");
     let out = inventory(&data, "bytes", None).unwrap();
     let cost = |messages, weight| NumericWeight { messages, weight };
     assert_eq!(out.total, cost(21, 190));
@@ -1747,7 +1750,10 @@ fn numeric_inventory_repeated_label_bytes_do_not_reuse_sample_class() {
     assert_eq!(out.unresolved, cost(4, 30));
     assert_eq!((out.zero_messages, out.negative_messages), (1, 1));
     assert_eq!(
-        out.rows.iter().map(|row| (row.value, row.cost.messages, row.cost.weight)).collect::<Vec<_>>(),
+        out.rows
+            .iter()
+            .map(|row| (row.value, row.cost.messages, row.cost.weight))
+            .collect::<Vec<_>>(),
         [(64, 6, 53), (0, 4, 31)]
     );
     // Same raw label bytes, a different requested key: decisions must not
@@ -1756,7 +1762,10 @@ fn numeric_inventory_repeated_label_bytes_do_not_reuse_sample_class() {
     assert_eq!(unrelated.matched, cost(4, 60));
     assert_eq!(unrelated.unresolved, cost(4, 33));
     assert_eq!(unrelated.rows.len(), 1);
-    assert_eq!((unrelated.rows[0].value, unrelated.rows[0].cost), (64, cost(4, 60)));
+    assert_eq!(
+        (unrelated.rows[0].value, unrelated.rows[0].cost),
+        (64, cost(4, 60))
+    );
 }
 
 #[test]
@@ -1781,6 +1790,89 @@ fn numeric_inventory_cycling_label_values_keeps_signed_identity_and_exact_totals
     assert_eq!((out.zero_messages, out.negative_messages), (0, 514));
     assert_eq!(out.rows.len(), 257);
     for (expected, row) in (-128i64..=128).zip(&out.rows) {
-        assert_eq!((row.value, row.cost.messages, row.cost.weight), (expected, 4, 3));
+        assert_eq!(
+            (row.value, row.cost.messages, row.cost.weight),
+            (expected, 4, 3)
+        );
+    }
+}
+
+#[test]
+fn numeric_inventory_short_labels_and_fallback_match_exact_filter() {
+    // Cover each canonical length boundary, an explicit zero key
+    // (unrelated), invalid index, and valid noncanonical/reordered forms.
+    // The ordinary numeric filter remains an independent parser oracle.
+    let mut rows = Vec::new();
+    for raw in [
+        0,
+        127,
+        128,
+        16_383,
+        16_384,
+        2_097_151,
+        2_097_152,
+        -1,
+        i64::MAX,
+        i64::MIN,
+    ] {
+        rows.push(Message::default().number(1, 11).signed(3, raw));
+    }
+    rows.extend([
+        Message(vec![8, 11, 24, 128, 0]),                // noncanonical zero
+        Message(vec![8, 139, 0, 24, 127]),               // noncanonical key
+        Message::default().number(3, 128).number(1, 11), // reordered
+        Message::default()
+            .number(1, 11)
+            .number(3, 16_383)
+            .number(4, 0), // explicit unitless
+        Message::default().number(1, 0).number(3, 10),   // unrelated empty key
+        Message::default().number(1, 127).number(3, 10), // unknown key index
+        Message::default().number(1, 11).number(3, 1).number(3, 2), // duplicate
+        Message(vec![8, 11, 24, 128]),                   // truncated varint
+        Message::default().number(1, 11).number(3, 64).number(99, 1), // unknown field
+    ]);
+    let m = strings(rows.iter().enumerate().fold(
+        Message::default().message(1, &value_type(1, 2)),
+        |m, (i, label)| {
+            m.message(
+                2,
+                &sample(&[], &[u64::try_from(i).unwrap() + 1]).message(3, label),
+            )
+        },
+    ));
+    let out = inventory(&m, "bytes", None).unwrap();
+    assert_eq!((out.total.messages, out.total.weight), (19, 190));
+    assert_eq!(
+        (
+            out.matched.messages,
+            out.unmatched.messages,
+            out.unresolved.messages
+        ),
+        (15, 1, 3)
+    );
+    for row in out.rows {
+        let profile = decode(
+            "profile.pprof",
+            &m.0,
+            &Options {
+                pprof_numeric_label: Some(NumericLabelPredicate {
+                    key: "bytes",
+                    value: row.value,
+                }),
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(profile.tracks()[0].total(), row.cost.weight);
+        assert_eq!(
+            profile
+                .pprof()
+                .unwrap()
+                .label_filter
+                .as_ref()
+                .unwrap()
+                .matched,
+            row.cost.messages
+        );
     }
 }
