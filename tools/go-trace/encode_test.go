@@ -349,3 +349,36 @@ func TestEscapedEventSizeAndScratchPreserveCommittedRanges(t *testing.T) {
 	}
 	checkRanges()
 }
+
+func TestWarmedEscapedTypedEventsDoNotAllocate(t *testing.T) {
+	const mixed = "phase=work \"<🚀>&\u2028\u2029\t"
+	for _, tc := range []struct {
+		name string
+		emit func(*converter) error
+	}{
+		{"task", func(c *converter) error {
+			return c.emitTask(event{Phase: "i", Scope: "t", G: 7, Time: timestamp(1001), Name: mixed, Category: "go.log"}, 1<<40)
+		}},
+		{"source", func(c *converter) error {
+			return c.emitSource(event{Phase: "B", G: 7, Time: timestamp(1001), Name: mixed, Category: "go.syscall"}, "file<&>é\u2029.go", 9)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newConverter(options{})
+			c.chunks = [][]byte{make([]byte, 0, 1024)}
+			c.events.first = make([]eventRange, 0, 4)
+			c.scratch = make([]byte, 0, 512)
+			allocs := testing.AllocsPerRun(1000, func() {
+				c.chunks[0] = c.chunks[0][:0]
+				c.events.first = c.events.first[:0]
+				c.remaining = maxBytes - len(header) - len(footer)
+				if err := tc.emit(c); err != nil {
+					panic(err)
+				}
+			})
+			if allocs != 0 {
+				t.Fatalf("warmed escaped event allocated %.2f times per record", allocs)
+			}
+		})
+	}
+}
