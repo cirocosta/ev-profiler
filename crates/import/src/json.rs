@@ -486,6 +486,19 @@ impl<'a> Json<'a> {
         text.parse().map_err(|_| self.invalid_at(start))
     }
 
+    /// Fast path for a known JSON object with just one unsigned member,
+    /// where the caller supplies the exact opening bytes including its key
+    /// and colon. Other shapes must be decoded with object/key.
+    pub fn compact_unsigned_object(&self, prefix: &[u8]) -> Option<u64> {
+        if !self.known || !self.doc.as_bytes().get(self.at..)?.starts_with(prefix) {
+            return None;
+        }
+        let mut value = self.clone();
+        value.at += prefix.len();
+        let number = value.unsigned().ok()?;
+        (value.byte() == Some(b'}')).then_some(number)
+    }
+
     /// A string, with its escapes resolved.
     #[inline]
     pub fn string(&mut self) -> Result<Cow<'a, str>, Flaw> {
