@@ -226,10 +226,21 @@ fn image_identity(mut row: &str) -> Option<(&str, &str)> {
         row = &row[end..];
     }
     let (label, suffix) = row.trim_start().split_once(" <")?;
-    let (module, version) = label.rsplit_once(" (")?;
-    if !version.ends_with(')') {
+    // The version can itself contain parentheses. Match the final
+    // balanced group rather than taking a nested version as part of a name.
+    if !label.ends_with(')') {
         return None;
     }
+    let mut depth = 0usize;
+    let open = label.char_indices().rev().find_map(|(i, c)| {
+        match c {
+            ')' => depth += 1,
+            '(' => depth -= 1,
+            _ => {}
+        }
+        (depth == 0).then_some(i)
+    })?;
+    let module = label[..open].strip_suffix(' ')?.trim_end();
     let module = module.strip_prefix('+').unwrap_or(module).trim();
     let (uuid, _) = suffix.split_once('>')?;
     (!module.is_empty() && !module.contains(['/', '\\']) && !module.chars().any(char::is_control))
@@ -491,6 +502,29 @@ mod tests {
                 (file, 0, expected),
                 "{label}"
             );
+        }
+    }
+
+    #[test]
+    fn sample_image_rows_ignore_private_paths_and_match_balanced_versions() {
+        let uuid = "6376EAC4-A4EE-3AA2-A09C-00F2B651018B";
+        for (label, module) in [
+            ("+workload (0)", "workload"),
+            ("App (Beta) (1.0 (internal))", "App (Beta)"),
+            ("Library Name (version 1 - 2)", "Library Name"),
+        ] {
+            let row = format!("  0x100 - 0x200 {label} <{uuid}> /private/path");
+            assert_eq!(image_identity(&row), Some((module, uuid)), "{row}");
+        }
+        for label in [
+            "app (1.0))",
+            "app (1.0",
+            "app no-version",
+            "/private/app (0)",
+            "C:\\private\\app (0)",
+        ] {
+            let row = format!("  0x100 - 0x200 {label} <{uuid}> /private/path");
+            assert_eq!(image_identity(&row), None, "{row}");
         }
     }
 

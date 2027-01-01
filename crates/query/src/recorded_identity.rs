@@ -142,6 +142,9 @@ pub(crate) fn context<'a>(
                 || entries(a),
             ));
         }
+        if before.format() != "instruments" {
+            return None;
+        }
         let entries = |catalog: &'a evp_model::ImageCatalog| {
             collect(catalog.entries().iter().map(|row| {
                 // An architecture label is needed for a comparable recorded slice.
@@ -268,7 +271,7 @@ mod tests {
             p.omit_recorded_image();
         });
         let native = profile("instruments", |p| {
-            p.recorded_image("app", || (Some(a), Some("arm64")))
+            p.recorded_image("app", || (Some(a), Some("arm64")));
         });
         let result = context(&before, &after).unwrap();
         assert_eq!(result.source, RecordedIdentitySource::SampleMachOUuid);
