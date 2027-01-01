@@ -1072,6 +1072,16 @@ pub fn recorded_identity_note(diff: &Diff<'_>) -> Option<String> {
     ))
 }
 
+/// The requested sampling cadence is capture metadata, not measured time.
+pub fn sample_period_note(diff: &Diff<'_>) -> Option<String> {
+    let context = diff.sample_period_mismatch?;
+    Some(format!(
+        "Declared sample intervals differ ({} ms before, {} ms after). Observation counts can reflect different sampling density, not CPU time; waiting threads are included.",
+        context.before_ns / 1_000_000,
+        context.after_ns / 1_000_000,
+    ))
+}
+
 /// The table of what changed between two selections, in own or in
 /// total cost. A line before it warns when the selections differ in
 /// weight by more than a tenth of the larger: share and weight then
@@ -1103,6 +1113,9 @@ pub fn diff(
         let _ = writeln!(out, "\n{note}");
     }
     if let Some(note) = recorded_identity_note(diff) {
+        let _ = writeln!(out, "\n{note}");
+    }
+    if let Some(note) = sample_period_note(diff) {
         let _ = writeln!(out, "\n{note}");
     }
     if diff.cost == DiffCost::Total {

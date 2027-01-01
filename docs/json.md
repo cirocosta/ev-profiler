@@ -174,6 +174,9 @@ work hulls*, not proof of CPU time, causality or physical FPS.
 | `pprof` | Object, omitted for other formats | Informational capture metadata from the pprof message |
 | `image_catalog` | Object, omitted when no image definitions were read | Advisory Instruments or sample report image identity metadata |
 | `pprof_mappings` | Object, omitted when no mapping definitions were read | Advisory pprof mapping identity metadata |
+| `sample_period_ns` | Integer, omitted when unknown | Declared macOS sample interval in nanoseconds (not a measured clock) |
+
+When comparing two macOS sample reports with known unequal declared intervals, `diff.sample_period_mismatch` has `before_ns` and `after_ns`. It does not normalize counts, change rows or establish CPU time. Equal or unknown intervals omit the diagnostic.
 
 When `--pprof-keep-label KEY=VALUE` is used, `recording.pprof.label_filter`
 contains `key`, `value`, `labelled` (input messages with labels), `matched`, `discarded`, and `unresolved` (a subset of

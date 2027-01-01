@@ -37,6 +37,7 @@ fn own_costs_agree_with_the_tools_own_summary() {
     )
     .unwrap();
     assert_eq!(profile.format(), "sample");
+    assert_eq!(profile.sample_period_ns(), Some(1_000_000));
     let tracks = profile.tracks();
     assert_eq!(tracks.len(), 2);
     for track in tracks {
