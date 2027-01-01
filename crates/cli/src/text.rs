@@ -1127,6 +1127,41 @@ pub fn sample_period_note(diff: &Diff<'_>) -> Option<String> {
     ))
 }
 
+/// Human-only context: JSON already carries both recording headers.
+#[cold]
+#[inline(never)]
+pub fn append_pprof_period_note(
+    out: &mut String,
+    before: &evp_model::PprofMetadata,
+    after: &evp_model::PprofMetadata,
+) {
+    let (Some(before_period), Some(after_period), Some(period_type), Some(period_unit)) = (
+        before.period,
+        after.period,
+        before.period_type.as_deref(),
+        before.period_unit.as_deref(),
+    ) else {
+        return;
+    };
+    // Retained names may contain replacement characters from invalid UTF-8.
+    // Do not infer equal raw names in that case, or normalize unlike units.
+    if before_period == after_period
+        || period_type.is_empty()
+        || period_unit.is_empty()
+        || period_type.contains(char::REPLACEMENT_CHARACTER)
+        || period_unit.contains(char::REPLACEMENT_CHARACTER)
+        || Some(period_type) != after.period_type.as_deref()
+        || Some(period_unit) != after.period_unit.as_deref()
+    {
+        return;
+    }
+    // Only exact integers, not arbitrary recorder labels, enter human output.
+    let _ = writeln!(
+        out,
+        "\nRecorded pprof sampling periods differ ({before_period} before, {after_period} after in the same recorded type and unit). Sampling density or uncertainty may differ; selected weights are unchanged."
+    );
+}
+
 /// The table of what changed between two selections, in own or in
 /// total cost. A line before it warns when the selections differ in
 /// weight by more than a tenth of the larger: share and weight then

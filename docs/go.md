@@ -220,6 +220,15 @@ It matches explicitly encoded unitless numeric labels only, not string
 labels or labels whose producer supplied a nonempty unit.
 Neither is an elapsed per-job timeline.
 
+When comparing heap or allocation profiles, keep the sampling rate consistent.
+Go records its memory profile rate as a `space/bytes` period and already
+scales sampled measurements to estimate unsampled allocations. A differing
+recorded period can imply different sampling density or uncertainty, not a
+change in measured workload cost. EV Profiler's text and Markdown comparisons disclose a differing period
+when the retained valid type and unit match; JSON retains both headers. It never rescales the weights again.
+Equal reported periods do not establish comparable capture conditions;
+merged pprof profiles may report the maximum period from their inputs.
+
 ## Longer-running applications
 
 Keep a bounded series of periodic full snapshots and short CPU recordings,

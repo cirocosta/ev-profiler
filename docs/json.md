@@ -178,6 +178,13 @@ work hulls*, not proof of CPU time, causality or physical FPS.
 
 When comparing two macOS sample reports with known unequal declared intervals, `diff.sample_period_mismatch` has `before_ns` and `after_ns`. It does not normalize counts, change rows or establish CPU time. Equal or unknown intervals omit the diagnostic.
 
+For pprof comparisons, the existing `before.recording.pprof` and
+`after.recording.pprof` headers expose the recorded period, type and unit.
+Text and Markdown comparisons disclose unequal positive periods when both
+retained valid names match. JSON preserves the independent recording headers
+without a derived comparison member. This context is whole-capture metadata,
+not selected sample weights or proof of comparable capture conditions.
+
 When an explicit pprof label predicate is used, `recording.pprof.label_filter`
 contains `key`, `value`, `labelled` (input messages with labels), `matched`, `discarded`, and `unresolved` (a subset of
 discarded). Counts refer to input sample messages, not the number of positive
