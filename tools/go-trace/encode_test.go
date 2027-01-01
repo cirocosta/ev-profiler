@@ -382,3 +382,49 @@ func TestWarmedEscapedTypedEventsDoNotAllocate(t *testing.T) {
 		})
 	}
 }
+
+// Reference for the fast-path eligibility predicate, not JSON validity:
+// DEL and all non-ASCII bytes deliberately fall back to the string encoder.
+func scalarPlainJSON(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < ' ' || s[i] > '~' || strings.ContainsRune("\"\\<>&", rune(s[i])) {
+			return false
+		}
+	}
+	return true
+}
+
+func TestPlainJSONEveryByteAcrossWordBoundaries(t *testing.T) {
+	for _, n := range []int{0, 1, 7, 8, 9, 15, 16, 17, 23, 24, 31, 32, 33, 64, 65} {
+		for _, fill := range []byte{' ', 'A', '~'} {
+			s := bytes.Repeat([]byte{fill}, n)
+			if !plainJSON(string(s)) {
+				t.Fatalf("plain fill %#x length %d rejected", fill, n)
+			}
+			for i := range s {
+				for b := 0; b < 256; b++ {
+					s[i] = byte(b)
+					v := string(s)
+					if got, want := plainJSON(v), scalarPlainJSON(v); got != want {
+						t.Fatalf("length %d fill %#x index %d byte %#x: got %v want %v", n, fill, i, b, got, want)
+					}
+				}
+				s[i] = fill
+			}
+		}
+	}
+	// A carry or borrow across byte lanes cannot hide a disallowed byte.
+	buf := bytes.Repeat([]byte{'A'}, 24)
+	for _, i := range []int{6, 7, 8, 14, 15, 16} {
+		for a := 0; a < 256; a++ {
+			for b := 0; b < 256; b++ {
+				buf[i], buf[i+1] = byte(a), byte(b)
+				s := string(buf)
+				if got, want := plainJSON(s), scalarPlainJSON(s); got != want {
+					t.Fatalf("index %d pair %#x %#x: got %v want %v", i, a, b, got, want)
+				}
+			}
+		}
+		buf[i], buf[i+1] = 'A', 'A'
+	}
+}
