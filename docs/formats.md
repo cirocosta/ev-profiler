@@ -96,6 +96,14 @@ A nonzero PC in `[memory_start,memory_limit)` can be normalized to `+0xOFFSET (b
 
 A Go `goroutineleak/count` profile with a matching period of one and no sample messages retains one aggregate count track with zero recorded weight. Only a known full snapshot reports zero leaks detected by Go's profiler (not proof that no leak exists). An HTTP pprof interval delta can also be empty when unchanged nonzero endpoint weights cancel. The file's type and period do not distinguish these capture modes. Compare known full snapshots with `diff --sort weight`, because a zero total has no defined share. Other empty profiles and profiles whose sample values were discarded still fail.
 
+The optional `ev-profiler-pprof-weights` companion inventories raw signed measurement
+values per declared sample type, including zero and sample-free
+declarations. It does not resolve call stacks, combine types, convert units
+or create a profile. This permits checking signed gross weights and net
+without changing the ordinary positive-weight import rules. An empty raw
+inventory is not a usable zero-weight stack profile and cannot establish
+collector settings or capture mode.
+
 The notes show the capture duration to millisecond precision. For the exact duration in nanoseconds and the sampling period, type and unit, read [`recording.pprof` in JSON](json.md#recording-and-track-metadata). These fields do not give aggregate samples a clock. All named positive periods are reported as recorded metadata, without inferring actual sampling frequency. Go block and mutex profiles can report the same `contentions/count` period despite different configured rates. [Go trace projections](../tools/go-trace/README.md#use-gos-aggregate-pprof-projections-when-a-clock-is-not-needed) can share a generic trace/count header despite differing event selections.
 
 ```

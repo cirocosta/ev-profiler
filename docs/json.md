@@ -193,6 +193,19 @@ imported subset. Capture duration, period, and mapping catalog still describe
 the whole input. For `--pprof-keep-num-label`, `value` is a canonical exact signed decimal string and an additional `numeric_unitless: true` distinguishes it from a string label predicate; this preserves all signed 64-bit integers without JSON floating-point rounding. The member is absent in ordinary imports.
 
 
+The optional `ev-profiler-pprof-weights` companion returns `schema`, `command`,
+`sample_messages` (raw Sample messages), `rows` and a scope `note`. Each
+row contains `sample_type_number` (one-based raw declaration index),
+`sample_type`, `raw_unit`, `positive_messages`, `negative_messages`,
+`zero_messages`, `positive_weight`, `negative_magnitude` and
+`net_weight`. The three weight fields are exact decimal **strings** in
+the declared unit: nonnegative positive total, nonnegative negative
+magnitude, and signed algebraic net. Message counts partition all input
+Sample messages for each measurement. Rows remain separate even with
+duplicate names. A declared sample-free input gives zero counts and
+totals, not an inferred capture or a valid zero-weight stack profile.
+No stack or label content is resolved, no period scaling is applied.
+
 The separate `pprof-num-labels` command returns a top-level object with
 `schema`, `command`, `label_key`, `sample_type` (selected raw name),
 `sample_type_number` (one-based raw index, not normalized track number),

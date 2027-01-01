@@ -5,11 +5,26 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 description = "read, query and compare profiles from the command line"
+default-run = "ev-profiler"
 
 [[bin]]
 name = "ev-profiler"
 path = "src/main.rs"
 doctest = false
+
+[[bin]]
+name = "ev-profiler-pprof-weights"
+path = "src/signed_weights.rs"
+required-features = ["pprof-weights"]
+doctest = false
+
+[[test]]
+name = "weights"
+path = "tests/weights.rs"
+required-features = ["pprof-weights"]
+
+[features]
+pprof-weights = ["evp-import/pprof-weights"]
 
 [dependencies]
 evp-model = { workspace = true }

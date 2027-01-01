@@ -17,10 +17,13 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 mod num_labels;
+#[cfg(feature = "pprof-weights")]
 mod weights;
 pub(crate) use num_labels::inventory;
 pub use num_labels::{NumericLabelInventory, NumericLabelRow, NumericLabelsQuery, NumericWeight};
+#[cfg(feature = "pprof-weights")]
 pub(crate) use weights::weights;
+#[cfg(feature = "pprof-weights")]
 pub use weights::{WeightInventory, WeightRow, WeightTotals};
 
 pub(crate) const FORMAT: &str = "pprof";

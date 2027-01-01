@@ -439,7 +439,23 @@ imported profile, not only the selected track. The positive retained
 weight alone is **not** net growth. These two sites actually shed
 256 KiB with no net change in object count.
 
-To inspect both directions reliably, query the full snapshots:
+If only the signed interval recording remains, inspect all its raw
+measurement totals without constructing a stack profile:
+
+```sh
+ev-profiler-pprof-weights "$profiles/signed-heap-delta.pprof" --json
+```
+
+For `inuse_space` in this **entire** recording, the positive total is
+270,704 bytes, negative magnitude is 524,288 bytes, and signed net is
+−253,584 bytes. The difference from the focused −256 KiB workload
+change is other runtime/profiler allocations. This inventory does not
+identify which functions released memory or establish a capture mode;
+it reports the signed values actually recorded. The four empty
+contention profiles from the earlier example also report zero input
+Sample messages and zero raw totals here, without implying no waiting.
+
+To inspect both directions by function reliably, query the full snapshots:
 
 ```sh
 ev-profiler diff "$profiles/signed-heap-before.pprof" "$profiles/signed-heap-after.pprof" \

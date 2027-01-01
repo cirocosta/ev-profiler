@@ -1,0 +1,113 @@
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+struct Ran {
+    status: i32,
+    out: String,
+    err: String,
+}
+
+fn run_with(args: &[&str], stdin: &[u8]) -> Ran {
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../import/tests/fixtures/pprof");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ev-profiler-pprof-weights"))
+        .args(args)
+        .current_dir(fixtures)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(stdin).unwrap();
+    let output = child.wait_with_output().unwrap();
+    Ran {
+        status: output.status.code().unwrap(),
+        out: String::from_utf8(output.stdout).unwrap(),
+        err: String::from_utf8(output.stderr).unwrap(),
+    }
+}
+
+fn run(args: &[&str]) -> Ran {
+    run_with(args, b"")
+}
+
+#[test]
+fn pprof_weights_preserves_native_signed_totals_and_empty_measurements() {
+    let read = |ran: Ran| {
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        serde_json::from_str::<serde_json::Value>(&ran.out).unwrap()
+    };
+    let signed = read(run(&["signed-heap-delta.pprof", "--json"]));
+    assert_eq!(signed["command"], "pprof-weights");
+    assert_eq!(signed["sample_messages"], 122);
+    let rows = signed["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    for (i, (name, unit, positive, negative, net, p, n, z)) in [
+        ("alloc_objects", "count", "485", "0", "485", 121, 0, 1),
+        ("alloc_space", "bytes", "1201096", "0", "1201096", 121, 0, 1),
+        ("inuse_objects", "count", "5", "1", "4", 5, 1, 116),
+        (
+            "inuse_space",
+            "bytes",
+            "270704",
+            "524288",
+            "-253584",
+            5,
+            1,
+            116,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let row = &rows[i];
+        assert_eq!(row["sample_type_number"], i + 1);
+        assert_eq!(row["sample_type"], name);
+        assert_eq!(row["raw_unit"], unit);
+        assert_eq!(row["positive_weight"], positive);
+        assert_eq!(row["negative_magnitude"], negative);
+        assert_eq!(row["net_weight"], net);
+        assert_eq!(row["positive_messages"], p);
+        assert_eq!(row["negative_messages"], n);
+        assert_eq!(row["zero_messages"], z);
+    }
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../import/tests/fixtures/pprof/signed-heap-delta.pprof");
+    let compressed = std::fs::read(fixture).unwrap();
+    assert_eq!(read(run_with(&["-", "--json"], &compressed)), signed);
+
+    for mode in ["idle", "disabled"] {
+        for kind in ["block", "mutex"] {
+            let path = format!("contention-{mode}-{kind}.pprof");
+            let empty = read(run(&[&path, "--json"]));
+            assert_eq!(empty["sample_messages"], 0);
+            let rows = empty["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), 2);
+            for (row, name, unit) in [
+                (&rows[0], "contentions", "count"),
+                (&rows[1], "delay", "nanoseconds"),
+            ] {
+                assert_eq!(row["sample_type"], name);
+                assert_eq!(row["raw_unit"], unit);
+                assert_eq!(row["net_weight"], "0");
+                assert_eq!(row["positive_messages"], 0);
+                assert_eq!(row["negative_messages"], 0);
+                assert_eq!(row["zero_messages"], 0);
+            }
+        }
+    }
+    for (kind, count, delay) in [("block", "80", "337420023"), ("mutex", "79", "250412942")] {
+        let path = format!("contention-contended-{kind}.pprof");
+        let positive = read(run(&[&path, "--json"]));
+        assert_eq!(positive["rows"][0]["net_weight"], count);
+        assert_eq!(positive["rows"][1]["net_weight"], delay);
+    }
+    assert_eq!(
+        run(&["signed-heap-delta.pprof", "--track", "all"]).status,
+        2
+    );
+    assert_eq!(
+        run(&["signed-heap-delta.pprof", "--sample-type", "inuse_space"]).status,
+        2
+    );
+}

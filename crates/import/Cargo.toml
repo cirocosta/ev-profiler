@@ -9,6 +9,9 @@ description = "profile import: one decoder per format, detection, gzip"
 [lib]
 doctest = false
 
+[features]
+pprof-weights = []
+
 [dependencies]
 evp-model.workspace = true
 flate2 = "1"

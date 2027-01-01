@@ -133,6 +133,33 @@ for BEFORE unless explicitly overridden. The label values are recorded context,
 not additional samples or exact unsampled allocation counts.
 
 
+### Inspect raw signed pprof measurements
+
+`ev-profiler-pprof-weights FILE [--json]` reports the original sample-type declarations
+in file order, even when names repeat or there are no Sample messages.
+For each type it counts positive, negative and zero messages, sums positive
+weights and the magnitude of negative weights separately, and reports the
+signed algebraic net. The values are in the **raw declared unit**: no
+unit conversion or period-dependent scaling. The command is intentionally
+separate from stack queries and accepts only the file (or stdin) and
+`--json`.
+
+The companion is opt-in: build it separately so the ordinary profiler
+retains its existing release code layout and default feature set.
+
+```sh
+cargo build --locked --release -p evp-cli --bin ev-profiler-pprof-weights --features pprof-weights
+# Run the resulting target/release/ev-profiler-pprof-weights binary:
+ev-profiler-pprof-weights heap-delta.pprof
+ev-profiler-pprof-weights heap-delta.pprof --json
+```
+
+No stack references or label contents are resolved, and this is not a
+complete profile validation or signed function-level diff. The inventory
+cannot identify capture mode or prove that no real activity occurred when
+the input is sample-free or has net zero. Ordinary profile imports retain
+their existing positive-only weight behavior.
+
 ### Discover numeric pprof labels
 
 `pprof-num-labels FILE --label-key KEY` lists exact signed unitless numeric

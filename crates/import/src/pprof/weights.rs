@@ -108,10 +108,17 @@ pub(crate) fn weights(bytes: &[u8], limits: Limits) -> Result<WeightInventory, F
         );
     }
     let mut rows = Vec::with_capacity(types.len());
+    let mut text = Budget::new(limits.text_bytes, "pprof measurement text bytes");
     for (kind, unit) in types {
+        let name = string(&strings, kind, limits.label_bytes)?;
+        let unit = string(&strings, unit, limits.label_bytes)?;
+        // A compact string table can be referenced by many declarations.
+        // Bound all retained copies, rather than only their source bytes.
+        text.take(name.len())?;
+        text.take(unit.len())?;
         rows.push(WeightRow {
-            sample_type: string(&strings, kind, limits.label_bytes)?.into(),
-            raw_unit: string(&strings, unit, limits.label_bytes)?.into(),
+            sample_type: name.into(),
+            raw_unit: unit.into(),
             totals: WeightTotals::default(),
         });
     }
@@ -160,16 +167,174 @@ mod tests {
     #[test]
     fn exact_signed_and_unsigned_totals() {
         let mut totals = WeightTotals::default();
-        for raw in [i64::MIN as u64, i64::MAX as u64, 0, 1] {
+        for raw in [i64::MIN.cast_unsigned(), i64::MAX.cast_unsigned(), 0, 1] {
             assert!(totals.add(raw));
         }
         assert_eq!(totals.positive_weight, 1u128 << 63);
         assert_eq!(totals.negative_magnitude, 1u128 << 63);
         assert_eq!(totals.net_decimal(), "0");
-        assert!(totals.add(i64::MIN as u64));
+        assert!(totals.add(i64::MIN.cast_unsigned()));
         assert_eq!(totals.net_decimal(), "-9223372036854775808");
         assert_eq!(totals.positive_messages, 2);
         assert_eq!(totals.negative_messages, 2);
         assert_eq!(totals.zero_messages, 1);
+    }
+    fn varint(out: &mut Vec<u8>, mut n: u64) {
+        while n >= 128 {
+            out.push(u8::try_from(n & 127).unwrap() | 128);
+            n >>= 7;
+        }
+        out.push(u8::try_from(n).unwrap());
+    }
+
+    fn number(out: &mut Vec<u8>, field: u64, n: u64) {
+        varint(out, field << 3);
+        varint(out, n);
+    }
+
+    fn bytes_field(out: &mut Vec<u8>, field: u64, bytes: &[u8]) {
+        varint(out, field << 3 | 2);
+        varint(out, bytes.len() as u64);
+        out.extend_from_slice(bytes);
+    }
+
+    fn declaration(out: &mut Vec<u8>, kind: u64, unit: u64) {
+        let mut value = Vec::new();
+        number(&mut value, 1, kind);
+        number(&mut value, 2, unit);
+        bytes_field(out, 1, &value);
+    }
+
+    fn sample(out: &mut Vec<u8>, values: &[i64], packed: bool) {
+        let mut row = Vec::new();
+        number(&mut row, 1, 123); // unresolved location, valid wire encoding
+        if packed {
+            let mut payload = Vec::new();
+            for &value in values {
+                varint(&mut payload, u64::from_ne_bytes(value.to_ne_bytes()));
+            }
+            bytes_field(&mut row, 2, &payload);
+        } else {
+            for &value in values {
+                number(&mut row, 2, u64::from_ne_bytes(value.to_ne_bytes()));
+            }
+        }
+        bytes_field(out, 2, &row);
+    }
+
+    fn strings(out: &mut Vec<u8>, first: &[u8]) {
+        for value in [first, b"measure", b"raw-unit"] {
+            bytes_field(out, 6, value);
+        }
+    }
+
+    #[test]
+    fn raw_rows_keep_duplicates_and_exact_signed_extremes() {
+        let mut profile = Vec::new();
+        // Duplicate names are separate declarations in file order.
+        declaration(&mut profile, 1, 2);
+        declaration(&mut profile, 1, 2);
+        sample(&mut profile, &[i64::MIN, i64::MAX], true);
+        sample(&mut profile, &[i64::MIN, 1], false);
+        sample(&mut profile, &[0, i64::MAX], true);
+        strings(&mut profile, b"");
+        let result = weights(&profile, Limits::default()).unwrap();
+        assert_eq!(result.sample_messages, 3);
+        assert_eq!(result.rows.len(), 2);
+        assert_eq!(result.rows[0].sample_type, "measure");
+        assert_eq!(result.rows[0].raw_unit, "raw-unit");
+        assert_eq!(result.rows[0].totals.negative_messages, 2);
+        assert_eq!(result.rows[0].totals.zero_messages, 1);
+        assert_eq!(result.rows[0].totals.negative_magnitude, 1u128 << 64);
+        assert_eq!(result.rows[0].totals.net_decimal(), "-18446744073709551616");
+        assert_eq!(result.rows[1].totals.positive_messages, 3);
+        assert_eq!(result.rows[1].totals.net_decimal(), "18446744073709551615");
+    }
+
+    #[test]
+    fn declared_empty_measurement_and_invalid_shapes() {
+        let mut empty = Vec::new();
+        declaration(&mut empty, 1, 2);
+        strings(&mut empty, b"");
+        let result = weights(&empty, Limits::default()).unwrap();
+        assert_eq!(result.sample_messages, 0);
+        assert_eq!(result.rows[0].totals, WeightTotals::default());
+
+        let mut wrong_count = empty.clone();
+        sample(&mut wrong_count, &[1, 2], true);
+        assert!(weights(&wrong_count, Limits::default()).is_err());
+        let mut no_values = empty.clone();
+        sample(&mut no_values, &[], false);
+        assert!(weights(&no_values, Limits::default()).is_err());
+        let mut malformed = empty.clone();
+        bytes_field(&mut malformed, 2, &[0x12, 1, 0x80]);
+        assert!(weights(&malformed, Limits::default()).is_err());
+
+        for (kind, unit, first) in [(9, 2, b"".as_slice()), (1, 9, b""), (1, 2, b"x")] {
+            let mut invalid = Vec::new();
+            declaration(&mut invalid, kind, unit);
+            strings(&mut invalid, first);
+            assert!(weights(&invalid, Limits::default()).is_err());
+        }
+        let mut invalid_utf8 = Vec::new();
+        declaration(&mut invalid_utf8, 1, 2);
+        bytes_field(&mut invalid_utf8, 6, b"");
+        bytes_field(&mut invalid_utf8, 6, &[0xff]);
+        bytes_field(&mut invalid_utf8, 6, b"count");
+        assert!(weights(&invalid_utf8, Limits::default()).is_err());
+    }
+
+    #[test]
+    fn repeated_declarations_charge_aggregate_retained_text() {
+        let mut profile = Vec::new();
+        declaration(&mut profile, 1, 2);
+        declaration(&mut profile, 1, 2);
+        strings(&mut profile, b"");
+        let exactly = Limits {
+            text_bytes: 30,
+            ..Limits::default()
+        };
+        assert_eq!(weights(&profile, exactly).unwrap().rows.len(), 2);
+        let below = Limits {
+            text_bytes: 29,
+            ..Limits::default()
+        };
+        let error = weights(&profile, below)
+            .unwrap_err()
+            .in_format(super::super::FORMAT);
+        assert_eq!(
+            error.to_string(),
+            "pprof: more than 29 pprof measurement text bytes"
+        );
+    }
+
+    #[test]
+    fn inventory_limits_and_arithmetic_failure() {
+        let mut profile = Vec::new();
+        declaration(&mut profile, 1, 2);
+        sample(&mut profile, &[1], true);
+        strings(&mut profile, b"");
+
+        for limits in [
+            Limits {
+                records: 0,
+                ..Limits::default()
+            },
+            Limits {
+                tracks: 0,
+                ..Limits::default()
+            },
+            Limits {
+                label_bytes: 3,
+                ..Limits::default()
+            },
+        ] {
+            assert!(weights(&profile, limits).is_err());
+        }
+        let mut too_large = WeightTotals {
+            positive_weight: u128::MAX,
+            ..WeightTotals::default()
+        };
+        assert!(!too_large.add(1));
     }
 }

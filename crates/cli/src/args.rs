@@ -19,7 +19,6 @@ pub enum Command {
     Spans,
     Marks,
     PprofNumLabels,
-    PprofWeights,
     Diff,
     Report,
     Folded,
@@ -28,7 +27,7 @@ pub enum Command {
 }
 
 impl Command {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 14] = [
         Self::Summary,
         Self::Presentation,
         Self::Top,
@@ -38,7 +37,6 @@ impl Command {
         Self::Spans,
         Self::Marks,
         Self::PprofNumLabels,
-        Self::PprofWeights,
         Self::Diff,
         Self::Report,
         Self::Folded,
@@ -57,7 +55,6 @@ impl Command {
             Self::Spans => "spans",
             Self::Marks => "marks",
             Self::PprofNumLabels => "pprof-num-labels",
-            Self::PprofWeights => "pprof-weights",
             Self::Diff => "diff",
             Self::Report => "report",
             Self::Folded => "folded",
@@ -220,9 +217,6 @@ impl Opt {
     /// Whether `command` takes the option, whatever its files.
     fn goes_with(self, command: Command) -> bool {
         use Command::{Callers, Diff, Folded, Formats, Help, Report, Stacks, Top, Tree};
-        if command == Command::PprofWeights {
-            return matches!(self, Self::Json);
-        }
         if command == Command::PprofNumLabels {
             return matches!(
                 self,
@@ -464,7 +458,6 @@ Commands:
   spans FILE          the names of the spans; with --during, its occurrences
   marks FILE          retained instant marks, by time, across clocked tracks
   pprof-num-labels FILE   exact unitless numeric label inventory for one sample type
-  pprof-weights FILE      raw signed totals for each declared pprof sample type
   diff BEFORE AFTER   what changed between two recordings
   report FILE         a Markdown document about one recording,
   report BEFORE AFTER   or about what changed between two
@@ -991,9 +984,6 @@ impl Args {
             {
                 return usage("pprof-num-labels requires --label-key KEY");
             }
-            return Ok(());
-        }
-        if command == Command::PprofWeights {
             return Ok(());
         }
         self.validate_pprof_scope()?;
