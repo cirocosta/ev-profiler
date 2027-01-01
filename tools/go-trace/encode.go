@@ -46,6 +46,11 @@ func appendStandardEvent(dst []byte, e event) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The converter supplies empty scratch; keep Marshal's result directly
+	// so an escaped large event isn't copied a second time before budget validation.
+	if len(dst) == 0 {
+		return data, nil
+	}
 	return append(dst, data...), nil
 }
 
