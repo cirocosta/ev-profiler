@@ -3116,3 +3116,75 @@ fn observed_line_comparison_keeps_unobserved_cost_and_real_inclusive_weight() {
         (12, 2)
     );
 }
+
+/// Exact observed coordinates can be shared by otherwise distinct stacks.
+/// A definition fallback may have the same file/line, and an ancestor may
+/// have the coordinate even when the actual leaf does not.
+fn observed_leaf_fixture() -> Profile {
+    use evp_model::PathId;
+    let mut b = Builder::new("leaf selection");
+    let t = b.track(track("all", Kind::Aggregate, Unit::Bytes)).unwrap();
+    let file = "project:module/main.go";
+    let work = b.symbol(SymbolRef::new("work").file(file, 7)).unwrap();
+    let caller_one = b.symbol(SymbolRef::new("callerOne")).unwrap();
+    let caller_two = b.symbol(SymbolRef::new("callerTwo")).unwrap();
+    let other = b.symbol(SymbolRef::new("other")).unwrap();
+    let one = b.push(PathId::ROOT, caller_one).unwrap();
+    let two = b.push(PathId::ROOT, caller_two).unwrap();
+    let one_site = b.push_site(one, work, file, 7).unwrap();
+    let two_site = b.push_site(two, work, file, 7).unwrap();
+    let other_line = b.push_site(two, work, file, 9).unwrap();
+    let other_file = b.push_site(two, work, "other/main.go", 7).unwrap();
+    let fallback = b.push(two, work).unwrap();
+    let ancestor_only = b.push(one_site, other).unwrap();
+    for (path, own) in [
+        (one_site, 9),
+        (two_site, 2),
+        (other_line, 3),
+        (other_file, 6),
+        (fallback, 4),
+        (ancestor_only, 5),
+    ] {
+        b.add(t, own, path).unwrap();
+    }
+    b.finish().unwrap()
+}
+
+#[test]
+fn full_stack_rows_are_an_exact_observed_leaf_oracle() {
+    use evp_query::SourceLineOrigin;
+    let p = observed_leaf_fixture();
+    let picked = pick(
+        &p,
+        &Pick {
+            focus: Some("work"),
+            ..Pick::default()
+        },
+    )
+    .unwrap();
+    let costs = Costs::of(&picked.selection);
+    let full = evp_query::stacks(&p, &costs, RowLimit::NONE, 8);
+    assert_eq!(costs.total(), 29);
+    assert_eq!(full.count, 6);
+    // A post-filter on the full stack rows is the existing reference:
+    // inspect only the leaf, only a positive observed coordinate.
+    let selected: Vec<_> = full
+        .rows
+        .iter()
+        .filter(|row| {
+            row.frames.first().is_some_and(|leaf| {
+                leaf.source_line_origin == Some(SourceLineOrigin::Observed)
+                    && leaf.file == "project:module/main.go"
+                    && leaf.line == 7
+            })
+        })
+        .collect();
+    assert_eq!(selected.iter().map(|row| row.own).sum::<u64>(), 11);
+    assert_eq!(
+        selected
+            .iter()
+            .map(|row| (row.frames[1].name, row.own))
+            .collect::<Vec<_>>(),
+        [("callerOne", 9), ("callerTwo", 2)]
+    );
+}

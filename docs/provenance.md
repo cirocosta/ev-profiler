@@ -199,6 +199,40 @@ the unobserved group remains in the selection denominator. This is an
 own-cost comparison, not a verified source or executable identity.
 
 
+### Inspect the callers of one observed leaf line
+
+For one recording, first find an observed coordinate in `top --by observed-line`.
+The exact recorded filename is the group name in JSON; it is not a file to
+open. Set the recording and matching source label, then inspect all physical
+stack rows, matching the innermost frame's evidence and coordinate:
+
+```sh
+ev-profiler stacks "$profile" --focus "$symbol" --limit 0 --json > stacks.json
+python3 - "$recorded_file" 7 <<'PYCODE'
+import json, sys
+with open('stacks.json') as f:
+    result = json.load(f)
+for row in result['stacks']['rows']:
+    leaf = row['frames'][0] if row['frames'] else {}
+    if (leaf.get('source_line_origin') == 'observed'
+            and leaf.get('file') == sys.argv[1]
+            and leaf.get('line') == int(sys.argv[2])):
+        print(row['own'], [frame['name'] for frame in row['frames'][1:]])
+PYCODE
+```
+
+Python preserves exact integer weights. Stack frames are ordered innermost first; increase `--depth` if the
+outer callers are truncated. The predicate excludes a
+symbol-definition fallback with the same file and line, as well as a stack
+with that coordinate only in an ancestor. Sum the retained `own` weights
+to get the matching leaf cost; the original selection's weight is still the
+whole pre-predicate selection, not this narrowed denominator. Use the
+recorded unit and remember that equal coordinates do not establish source
+or executable identity. A row limit before this external predicate would
+hide matching stacks; the unrestricted export can be large for a deeply
+sampled recording.
+
+
 ### Sampling context
 
 A pprof capture can declare a sampling period, type and unit. Go heap
