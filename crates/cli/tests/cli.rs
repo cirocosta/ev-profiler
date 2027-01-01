@@ -5349,3 +5349,134 @@ fn observed_line_top_discloses_unknown_bucket() {
         )
     );
 }
+
+#[test]
+fn same_file_comparison_keeps_independent_track_and_range_selections() {
+    let input = br#"[{"name":"work","ph":"X","ts":0,"dur":8,"pid":1,"tid":1},
+        {"name":"work","ph":"X","ts":10,"dur":12,"pid":1,"tid":2}]"#;
+    let temp = |side| {
+        std::env::temp_dir().join(format!(
+            "ev-same-file-comparison-{}-{side}.json",
+            std::process::id()
+        ))
+    };
+    let before = temp("before");
+    let duplicate = temp("duplicate");
+    for path in [&before, &duplicate] {
+        let mut file = std::fs::File::create_new(path).unwrap();
+        file.write_all(input).unwrap();
+    }
+    let file = before.to_str().unwrap();
+    let other = duplicate.to_str().unwrap();
+    let scope = [
+        "--before-track",
+        "1",
+        "--track",
+        "2",
+        "--before-range",
+        "0ns..4000ns",
+        "--range",
+        "10000ns..17000ns",
+        "--sort",
+        "weight",
+    ];
+    for (command, json) in [("diff", true), ("diff", false), ("report", false)] {
+        let compare = |after| {
+            let mut args = vec![command, file, after];
+            args.extend_from_slice(&scope);
+            if json {
+                args.push("--json");
+            }
+            run(&args)
+        };
+        let same = compare(file);
+        let separate = compare(other);
+        assert_eq!((same.status, same.err.as_str()), (0, ""));
+        assert_eq!((separate.status, separate.err.as_str()), (0, ""));
+        assert_eq!(same.out, separate.out.replace(other, file));
+        if json {
+            let value: serde_json::Value = serde_json::from_str(&same.out).unwrap();
+            assert_eq!(value["before"]["selection"]["weight"], 4000);
+            assert_eq!(value["after"]["selection"]["weight"], 7000);
+            assert_eq!(value["diff"]["changed"], 1);
+            assert_eq!(value["diff"]["rows"][0]["before"]["own"], 4000);
+            assert_eq!(value["diff"]["rows"][0]["after"]["own"], 7000);
+        }
+    }
+    // A run is an error for a saved JSON file; reuse must not hide it.
+    // A missing track on either side must also fail on that side.
+    for options in [
+        &["--run", "1"][..],
+        &["--before-run", "1"],
+        &["--before-track", "99"],
+        &["--track", "99"],
+    ] {
+        let compare = |after| {
+            let mut args = vec!["diff", file, after];
+            args.extend_from_slice(options);
+            run(&args)
+        };
+        let same = compare(file);
+        let separate = compare(other);
+        assert_eq!(same.status, 1);
+        assert_eq!(same.status, separate.status);
+        assert_eq!(same.out, "");
+        assert_eq!(separate.out, "");
+        assert_eq!(same.err, separate.err.replace(other, file));
+    }
+    let stdin = run_with(&["diff", file, "-", "--json"], input);
+    assert_eq!((stdin.status, stdin.err.as_str()), (0, ""));
+    let same = run(&["diff", file, file, "--json"]);
+    assert_eq!((same.status, same.err.as_str()), (0, ""));
+    let mut stdin: serde_json::Value = serde_json::from_str(&stdin.out).unwrap();
+    let same: serde_json::Value = serde_json::from_str(&same.out).unwrap();
+    stdin["after"]["recording"]["path"] = same["after"]["recording"]["path"].clone();
+    assert_eq!(stdin, same);
+    std::fs::remove_file(before).unwrap();
+    std::fs::remove_file(duplicate).unwrap();
+}
+
+#[test]
+fn same_file_comparison_matches_duplicate_file_for_equal_pprof_filters() {
+    let before = label_comparison_fixture("same-file-before");
+    let duplicate = label_comparison_fixture("same-file-duplicate");
+    let file = before.to_str().unwrap();
+    let other = duplicate.to_str().unwrap();
+    for (before_label, after_label) in [
+        ("phase=render", "phase=render"),
+        ("phase=parse", "phase=render"),
+    ] {
+        for (command, json) in [("diff", true), ("diff", false), ("report", false)] {
+            let compare = |after| {
+                let mut args = vec![
+                    command,
+                    file,
+                    after,
+                    "--before-pprof-keep-label",
+                    before_label,
+                    "--pprof-keep-label",
+                    after_label,
+                    "--sort",
+                    "weight",
+                ];
+                if json {
+                    args.push("--json");
+                }
+                run(&args)
+            };
+            let same = compare(file);
+            let separate = compare(other);
+            assert_eq!((same.status, same.err.as_str()), (0, ""));
+            assert_eq!((separate.status, separate.err.as_str()), (0, ""));
+            assert_eq!(same.out, separate.out.replace(other, file));
+            if json {
+                let value: serde_json::Value = serde_json::from_str(&same.out).unwrap();
+                let weight = if before_label == after_label { 11 } else { 7 };
+                assert_eq!(value["before"]["selection"]["weight"], weight);
+                assert_eq!(value["after"]["selection"]["weight"], 11);
+            }
+        }
+    }
+    std::fs::remove_file(before).unwrap();
+    std::fs::remove_file(duplicate).unwrap();
+}
