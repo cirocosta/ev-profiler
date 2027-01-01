@@ -428,3 +428,43 @@ func TestPlainJSONEveryByteAcrossWordBoundaries(t *testing.T) {
 		buf[i], buf[i+1] = 'A', 'A'
 	}
 }
+
+func TestMixedEncodedSlabRanges(t *testing.T) {
+	c := newConverter(options{})
+	cases := []event{
+		{Phase: "B", G: 1, Name: "region", Category: "go.region", Args: regionArgs{TaskID: ^trace.TaskID(0)}},
+		{Phase: "B", G: 2, Name: "source", Args: &sourceArgs{File: "a<&>🚀.go", Line: ^uint32(0)}},
+		{Phase: "i", G: 3, Name: "log", Category: "go.log", Scope: "t", Args: &regionArgs{TaskID: 0}},
+		{Phase: "B", G: 4, Name: strings.Repeat("x", 5000), Args: map[string]string{"other": "é"}},
+		{Phase: "M", G: 5, Name: "thread_name", Args: threadNameArgs{Name: "Goroutine"}},
+		{Phase: "B", G: 6, Name: "wake", Category: "go.wake", Args: wakeArgs{WakerID: trace.NoGoroutine}},
+		{Phase: "E", G: 7},
+	}
+	var want [][]byte
+	var encoded int
+	for i := range 200 {
+		e := cases[i%len(cases)]
+		e.PID = 1
+		if e.Phase != "M" {
+			e.Time = timestamp(trace.Time(i))
+		}
+		data, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.emit(e); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, data)
+		encoded += len(data) + 1
+	}
+	if len(c.chunks) < 2 || c.remaining != maxBytes-len(header)-len(footer)-encoded {
+		t.Fatalf("chunks=%d remaining=%d", len(c.chunks), c.remaining)
+	}
+	for i, data := range want {
+		r := c.events.at(i)
+		if c.chunks[r.chunk][r.start-1] != ',' || !bytes.Equal(c.chunks[r.chunk][r.start:r.end], data) {
+			t.Fatalf("event %d does not match the standard encoder", i)
+		}
+	}
+}
