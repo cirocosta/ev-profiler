@@ -1802,6 +1802,17 @@ fn observed_and_definition_files_share_one_cumulative_group() {
         ("other.rs", 1, 1, 1)
     );
     let lines = groups(&p, &costs, GroupBy::Line, Sort::Name, RowLimit::NONE);
+    for limit in [RowLimit::NONE, RowLimit::new(1)] {
+        assert_eq!(
+            groups(&p, &costs, GroupBy::Line, Sort::Name, limit).source_line_evidence,
+            Some(evp_query::SourceLineEvidence {
+                observed: 6,
+                symbol: 1,
+                unknown: 0
+            }),
+        );
+    }
+    assert!(files.source_line_evidence.is_none());
     let locations = lines
         .rows
         .iter()

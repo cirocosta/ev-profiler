@@ -149,6 +149,43 @@ pub struct Groups<'a> {
     /// how many groups have a cost, shown or not.
     pub count: usize,
     pub rows: Vec<GroupRow<'a>>,
+    /// Own weight across the entire selection, independent of row limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_line_evidence: Option<SourceLineEvidence>,
+}
+
+/// A partition of selection weight, not inclusive per-line totals.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct SourceLineEvidence {
+    pub observed: u64,
+    pub symbol: u64,
+    pub unknown: u64,
+}
+
+fn line_evidence(profile: &Profile, costs: &Costs) -> SourceLineEvidence {
+    let mut evidence = SourceLineEvidence::default();
+    if profile.has_sampled_sites() {
+        for path in costs.leaves() {
+            let site = profile.site(profile.frame_site(path).expect("not root"));
+            if !site.file.is_empty() && site.line != 0 {
+                let own = costs.path(path).own;
+                if site.source_file.is_some() {
+                    evidence.observed += own;
+                } else {
+                    evidence.symbol += own;
+                }
+            }
+        }
+    } else {
+        for &id in costs.hot() {
+            let symbol = profile.symbol(id);
+            if !symbol.file.is_empty() && symbol.line != 0 {
+                evidence.symbol += costs.function(id).own;
+            }
+        }
+    }
+    evidence.unknown = costs.total() - evidence.observed - evidence.symbol;
+    evidence
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -167,6 +204,20 @@ pub struct GroupRow<'a> {
 /// The functions of a selection added up by module, file or source line.
 /// A group's total counts a stack once, however many of its functions are on it.
 pub fn groups<'a>(
+    profile: &'a Profile,
+    costs: &Costs,
+    by: GroupBy,
+    sort: Sort,
+    limit: RowLimit,
+) -> Groups<'a> {
+    let mut groups = group_rows(profile, costs, by, sort, limit);
+    if by == GroupBy::Line {
+        groups.source_line_evidence = Some(line_evidence(profile, costs));
+    }
+    groups
+}
+
+fn group_rows<'a>(
     profile: &'a Profile,
     costs: &Costs,
     by: GroupBy,
@@ -492,6 +543,7 @@ fn ranked_groups<'a, K: Copy>(
         sort,
         count,
         rows,
+        source_line_evidence: None,
     }
 }
 

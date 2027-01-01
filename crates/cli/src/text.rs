@@ -641,6 +641,15 @@ pub fn groups(out: &mut String, list: &Groups<'_>, selected: &SelectionSummary<'
         ]);
     }
     table.render(out);
+    if let Some(evidence) = list.source_line_evidence {
+        let _ = writeln!(
+            out,
+            "Own source-line evidence: {} observed, {} symbol metadata, {} unknown",
+            weight(selected.unit, evidence.observed),
+            weight(selected.unit, evidence.symbol),
+            weight(selected.unit, evidence.unknown),
+        );
+    }
 }
 
 /// The cells of a row that only says what was left out. It is said
