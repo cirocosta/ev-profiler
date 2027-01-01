@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
+	"strings"
 	"testing"
 
 	"golang.org/x/exp/trace"
@@ -154,5 +157,85 @@ func TestEventRangesDiscardKeepsOrdinals(t *testing.T) {
 	ranges.append(eventRange{chunk: 17, end: 1})
 	if ranges.len() != count+1 || ranges.at(count) != (eventRange{chunk: 17, end: 1}) {
 		t.Fatal("discarded ranges were reused")
+	}
+}
+
+// A valid io.Writer that accepts exactly a specified prefix before failing.
+// Its behavior depends on the byte position, not the converter's write sizes.
+type prefixFailureWriter struct {
+	buf       bytes.Buffer
+	remaining int
+	err       error
+}
+
+func (w *prefixFailureWriter) Write(p []byte) (int, error) {
+	n := min(len(p), w.remaining)
+	w.buf.Write(p[:n])
+	w.remaining -= n
+	if n < len(p) {
+		return n, w.err
+	}
+	return n, nil
+}
+
+func TestFinishPreservesExactBytesAndWriterFailureAcrossSlabGaps(t *testing.T) {
+	c := newConverter(options{})
+	var want bytes.Buffer
+	want.WriteString(header)
+	for i, row := range []struct {
+		phase, name string
+		keep        bool
+	}{
+		{"B", "short", true},
+		{"B", "discard within slab", false},
+		{"E", "", true},
+		{"B", strings.Repeat("long <é> ", 1024), true},
+		{"E", "", true},
+		{"B", "last", true},
+		{"E", "", true},
+		{"B", "discard at end", false},
+	} {
+		e := event{Phase: row.phase, PID: 1, G: 7, Name: row.name, Time: timestamp(trace.Time(i + 1))}
+		data, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		remaining := c.remaining
+		if err := c.emit(e); err != nil {
+			t.Fatal(err)
+		}
+		if c.remaining != remaining-len(data)-1 {
+			t.Fatal("encoded event did not spend exactly its bytes plus one separator")
+		}
+		r := c.events.at(i)
+		if !bytes.Equal(c.chunks[r.chunk][r.start:r.end], data) {
+			t.Fatalf("event range %d does not match standard JSON", i)
+		}
+		if row.keep {
+			want.WriteByte(',')
+			want.Write(data)
+		} else {
+			c.events.discard(i, 1)
+		}
+	}
+	want.WriteString(footer)
+	if len(c.chunks) < 2 {
+		t.Fatal("fixture did not cross a slab boundary")
+	}
+	// The complete output and every valid failure prefix must be identical
+	// regardless of buffering or grouping individual event writes.
+	var out bytes.Buffer
+	if err := c.finish(&out, io.Discard); err != nil || !bytes.Equal(out.Bytes(), want.Bytes()) {
+		t.Fatalf("finish: %v, output bytes=%d want=%d", err, out.Len(), want.Len())
+	}
+	fail := errors.New("fixture writer failed")
+	for _, offset := range []int{0, len(header), len(header) + 1, 4096, want.Len() - 1} {
+		w := &prefixFailureWriter{remaining: offset, err: fail}
+		if err := c.finish(w, io.Discard); !errors.Is(err, fail) {
+			t.Fatalf("failure at offset %d: %v", offset, err)
+		}
+		if !bytes.Equal(w.buf.Bytes(), want.Bytes()[:offset]) {
+			t.Fatalf("writer received the wrong prefix at offset %d: %d bytes", offset, w.buf.Len())
+		}
 	}
 }
