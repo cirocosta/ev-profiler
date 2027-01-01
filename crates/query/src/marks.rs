@@ -15,11 +15,29 @@ pub struct MarkRow<'a> {
     pub track: usize,
     pub name: &'a str,
     pub module: &'a str,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "task_id_text"
-    )]
-    pub go_task_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub go_task_id: Option<GoTaskId<'a>>,
+}
+
+/// A raw recorded ID, borrowed from the profile and printed as decimal
+/// text so a JSON consumer need not round it through a floating point value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct GoTaskId<'a>(pub &'a u64);
+
+const _: () =
+    assert!(std::mem::size_of::<Option<GoTaskId<'static>>>() == std::mem::size_of::<&u64>());
+
+impl std::fmt::Display for GoTaskId<'_> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(out)
+    }
+}
+
+impl Serialize for GoTaskId<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -132,16 +150,6 @@ fn row<'p>(profile: &'p Profile, id: TrackId, mark: &Mark) -> MarkRow<'p> {
         track: id.number(),
         name: &label.name,
         module: &label.module,
-        go_task_id: profile.go_mark_task_id(mark),
-    }
-}
-
-fn task_id_text<S: serde::Serializer>(
-    task: &Option<u64>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    match task {
-        Some(id) => serializer.collect_str(id),
-        None => serializer.serialize_none(),
+        go_task_id: profile.go_mark_task_id(mark).map(GoTaskId),
     }
 }

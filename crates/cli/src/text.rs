@@ -503,7 +503,8 @@ pub fn mark_rows(out: &mut String, list: &MarkRows<'_>, origin_ns: &str) {
         Table::new(&[true, true, false], &["at ns", "track", "in", "name"])
     };
     for row in &list.rows {
-        let mut cells = vec![row.at_ns.to_string(), row.track.to_string()];
+        let mut cells = Vec::with_capacity(if tasks { 5 } else { 4 });
+        cells.extend([row.at_ns.to_string(), row.track.to_string()]);
         if tasks {
             cells.push(
                 row.go_task_id

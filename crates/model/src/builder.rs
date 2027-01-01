@@ -681,7 +681,8 @@ impl Builder {
         })
     }
 
-    /// Retain a mark created for this builder.
+    /// Retain a mark created for this builder. Its symbol and optional
+    /// provenance indices are local to this builder, like path indices.
     pub fn mark_value(&mut self, track: TrackId, mark: Mark) -> Result<(), BuildError> {
         if mark.label.index() >= self.symbols.len() {
             return Err(BuildError::Unknown("symbol"));

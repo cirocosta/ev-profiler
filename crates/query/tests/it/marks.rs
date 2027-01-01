@@ -220,7 +220,9 @@ fn mark_prefix_scale_comparison() {
                     track: id.number(),
                     name: &label.name,
                     module: &label.module,
-                    go_task_id: p.go_mark_task_id(&p.track(id).marks()[index]),
+                    go_task_id: p
+                        .go_mark_task_id(&p.track(id).marks()[index])
+                        .map(evp_query::GoTaskId),
                 }
             })
             .collect()
