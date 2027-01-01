@@ -16,6 +16,10 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 
+mod num_labels;
+pub(crate) use num_labels::inventory;
+pub use num_labels::{NumericLabelInventory, NumericLabelRow, NumericLabelsQuery, NumericWeight};
+
 pub(crate) const FORMAT: &str = "pprof";
 
 // bounds on the tables, taken before a row is kept. an empty field is
@@ -215,46 +219,59 @@ impl LabelPredicate<'_> {
 }
 impl ClassifyLabel for NumericLabelPredicate<'_> {
     fn classify(self, bytes: &[u8], tables: &Tables<'_>) -> LabelMatch {
-        self.parse(bytes, tables).unwrap_or(LabelMatch::Invalid)
+        match numeric_label(self.key, bytes, tables).unwrap_or(NumericMatch::Invalid) {
+            NumericMatch::Other => LabelMatch::Other,
+            NumericMatch::Requested(value) => LabelMatch::Requested(value == Some(self.value)),
+            NumericMatch::Invalid => LabelMatch::Invalid,
+        }
     }
 }
 
-impl NumericLabelPredicate<'_> {
-    fn parse(self, bytes: &[u8], tables: &Tables<'_>) -> Result<LabelMatch, Flaw> {
-        let mut fields = Fields::new(bytes);
-        let (mut key, mut string, mut number, mut unit) = (None, None, None, None);
-        while let Some((field, value)) = fields.next()? {
-            let slot = match field {
-                1 => &mut key,
-                2 => &mut string,
-                3 => &mut number,
-                4 => &mut unit,
-                _ => continue,
-            };
-            if slot.replace(value.signed()?).is_some() {
-                return Ok(LabelMatch::Invalid);
-            }
+#[derive(Clone, Copy)]
+enum NumericMatch {
+    Other,
+    Requested(Option<i64>),
+    Invalid,
+}
+
+fn numeric_label(
+    requested_key: &str,
+    bytes: &[u8],
+    tables: &Tables<'_>,
+) -> Result<NumericMatch, Flaw> {
+    let mut fields = Fields::new(bytes);
+    let (mut key, mut string, mut number, mut unit) = (None, None, None, None);
+    while let Some((field, value)) = fields.next()? {
+        let slot = match field {
+            1 => &mut key,
+            2 => &mut string,
+            3 => &mut number,
+            4 => &mut unit,
+            _ => continue,
+        };
+        if slot.replace(value.signed()?).is_some() {
+            return Ok(NumericMatch::Invalid);
         }
-        // Protobuf's default string index is zero. Go allows empty label
-        // keys, so an omitted or explicit zero key is simply unrelated
-        // to the required nonempty predicate, not an invalid sample.
-        let key = tables.raw(key.unwrap_or(0))?;
-        if string.is_some() && (number.is_some() || unit.is_some()) {
-            return Ok(LabelMatch::Invalid);
-        }
-        if let Some(index) = string {
-            tables.raw(index)?;
-        }
-        let unit = unit.map(|index| tables.raw(index)).transpose()?;
-        if key != self.key.as_bytes() {
-            return Ok(LabelMatch::Other);
-        }
-        // Require explicit num, including zero: an omitted field could
-        // instead be an empty string. Do not infer or convert units.
-        Ok(LabelMatch::Requested(
-            number == Some(self.value) && unit.is_none_or(<[u8]>::is_empty),
-        ))
     }
+    // Protobuf's default string index is zero. Go allows empty label
+    // keys, so an omitted or explicit zero key is simply unrelated
+    // to the required nonempty predicate, not an invalid sample.
+    let key = tables.raw(key.unwrap_or(0))?;
+    if string.is_some() && (number.is_some() || unit.is_some()) {
+        return Ok(NumericMatch::Invalid);
+    }
+    if let Some(index) = string {
+        tables.raw(index)?;
+    }
+    let unit = unit.map(|index| tables.raw(index)).transpose()?;
+    if key != requested_key.as_bytes() {
+        return Ok(NumericMatch::Other);
+    }
+    // Require explicit num, including zero: an omitted field could
+    // instead be an empty string. Do not infer or convert units.
+    Ok(NumericMatch::Requested(
+        number.filter(|_| unit.is_none_or(<[u8]>::is_empty)),
+    ))
 }
 
 fn value_type(bytes: &[u8]) -> Result<(i64, i64), Flaw> {

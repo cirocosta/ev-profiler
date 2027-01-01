@@ -4934,3 +4934,150 @@ fn top_inline_groups_report_complete_evidence_only_when_requested() {
         assert!(error.err.contains("--by inline is available for top only"));
     }
 }
+
+#[test]
+fn pprof_numeric_inventory_reports_exact_values_and_totals_before_limit() {
+    let input = numeric_label_fixture();
+    for limit in ["0", "1"] {
+        let ran = run_with(
+            &[
+                "pprof-num-labels",
+                "-",
+                "--label-key",
+                "bytes",
+                "--limit",
+                limit,
+                "--json",
+            ],
+            &input,
+        );
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        let json: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+        assert_eq!(json["command"], "pprof-num-labels");
+        assert_eq!(json["label_key"], "bytes");
+        assert_eq!(json["sample_type"], "cpu");
+        assert_eq!(json["sample_type_number"], 1);
+        assert_eq!(json["unit"], "time");
+        assert_eq!(json["total"], serde_json::json!({"messages":4,"weight":20}));
+        assert_eq!(
+            json["matched"],
+            serde_json::json!({"messages":2,"weight":10})
+        );
+        assert_eq!(
+            json["unmatched"],
+            serde_json::json!({"messages":2,"weight":10})
+        );
+        assert_eq!(
+            json["unresolved"],
+            serde_json::json!({"messages":0,"weight":0})
+        );
+        assert_eq!(json["count"], 2);
+        let rows = json["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), if limit == "0" { 2 } else { 1 });
+        assert_eq!(
+            rows[0],
+            serde_json::json!({"value":"64","messages":1,"weight":7})
+        );
+        if limit == "0" {
+            assert_eq!(
+                rows[1],
+                serde_json::json!({"value":"32","messages":1,"weight":3})
+            );
+        }
+    }
+    let text = run_with(
+        &[
+            "pprof-num-labels",
+            "-",
+            "--label-key",
+            "bytes",
+            "--sample-type",
+            "cpu",
+        ],
+        &input,
+    );
+    assert_eq!((text.status, text.err.as_str()), (0, ""));
+    assert!(text.out.contains("weights in ns"));
+    assert!(text.out.contains("Stack references are not resolved."));
+    let empty = run_with(
+        &["pprof-num-labels", "-", "--label-key", "unknown", "--json"],
+        &input,
+    );
+    assert_eq!((empty.status, empty.err.as_str()), (0, ""));
+    let json: serde_json::Value = serde_json::from_str(&empty.out).unwrap();
+    assert_eq!(json["count"], 0);
+    assert_eq!(json["unmatched"]["weight"], 20);
+    let missing_type = run_with(
+        &[
+            "pprof-num-labels",
+            "-",
+            "--label-key",
+            "bytes",
+            "--sample-type",
+            "missing",
+        ],
+        &input,
+    );
+    assert_eq!(missing_type.status, 1);
+    assert!(missing_type.err.contains("not recorded"));
+    let folded = run_with(
+        &["pprof-num-labels", "-", "--label-key", "bytes"],
+        b"work 2\n",
+    );
+    assert_eq!(folded.status, 1);
+    assert!(folded.err.contains("requires a pprof"));
+}
+
+#[test]
+fn pprof_numeric_inventory_only_accepts_its_own_options() {
+    for args in [
+        vec!["pprof-num-labels", "-"],
+        vec!["pprof-num-labels", "-", "--label-key", ""],
+        vec![
+            "pprof-num-labels",
+            "-",
+            "--label-key",
+            "bytes",
+            "--sample-type",
+            "",
+        ],
+        vec![
+            "pprof-num-labels",
+            "-",
+            "--label-key",
+            "bytes",
+            "--label-key",
+            "other",
+        ],
+        vec![
+            "pprof-num-labels",
+            "-",
+            "--label-key",
+            "bytes",
+            "--sample-type",
+            "cpu",
+            "--sample-type",
+            "other",
+        ],
+        vec![
+            "pprof-num-labels",
+            "-",
+            "--label-key",
+            "bytes",
+            "--track",
+            "1",
+        ],
+        vec![
+            "pprof-num-labels",
+            "-",
+            "--label-key",
+            "bytes",
+            "--pprof-keep-num-label",
+            "bytes=64",
+        ],
+        vec!["top", "-", "--label-key", "bytes"],
+        vec!["summary", "-", "--sample-type", "cpu"],
+    ] {
+        assert_eq!(run(&args).status, 2, "{args:?}");
+    }
+}

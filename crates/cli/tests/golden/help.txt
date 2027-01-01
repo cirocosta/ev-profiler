@@ -14,6 +14,7 @@ Commands:
   stacks FILE         the call stacks with the largest own cost
   spans FILE          the names of the spans; with --during, its occurrences
   marks FILE          retained instant marks, by time, across clocked tracks
+  pprof-num-labels FILE   exact unitless numeric label inventory for one sample type
   diff BEFORE AFTER   what changed between two recordings
   report FILE         a Markdown document about one recording,
   report BEFORE AFTER   or about what changed between two
@@ -33,6 +34,8 @@ Reading:
   --pprof-keep-num-label KEY=INTEGER
                          import only pprof samples with this exact unitless signed label
   --run N                the run of an Instruments .trace bundle to read
+  --label-key KEY        pprof-num-labels: required exact numeric label key
+  --sample-type NAME     pprof-num-labels: exact raw sample type (default from capture)
 
 Selecting:
   --track SELECTOR       track numbers joined by commas; all: every track
