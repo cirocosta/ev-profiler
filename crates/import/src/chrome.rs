@@ -1220,6 +1220,81 @@ mod tests {
     use super::*;
 
     #[test]
+    fn event_timestamps_match_exact_microsecond_conversion() {
+        let timestamp = |ts| {
+            let event = Event {
+                ts: Field::Is(ts),
+                ..Event::default()
+            };
+            event.timestamp().ok()
+        };
+        // The native Go converter uses integer microseconds followed by
+        // exactly three fractional digits, including trailing zeros.
+        for digits in 1..=16 {
+            let whole = "9".repeat(digits);
+            let integer = whole.parse::<u64>().unwrap();
+            for fraction in [0, 1, 999] {
+                let text = format!("{whole}.{fraction:03}");
+                let expected = Some(integer * 1_000 + fraction);
+                assert_eq!(micros_to_nanos(&text), expected, "{text}");
+                let event = Event {
+                    ts: Field::Is(&text),
+                    ..Event::default()
+                };
+                assert_eq!(event.timestamp().ok(), expected, "{text}");
+            }
+        }
+        // Preserve the existing number conversion for other spellings,
+        // including rounding once, unsigned magnitude limits, and rejects.
+        for (text, expected) in [
+            ("0.000", Some(0)),
+            ("0.999", Some(999)),
+            ("0012.300", Some(12_300)),
+            ("1", Some(1_000)),
+            ("1.2", Some(1_200)),
+            ("0.0004", Some(0)),
+            ("0.0005", Some(1)),
+            ("1.0000000000000000001", Some(1_000)),
+            ("1e3", Some(1_000_000)),
+            ("1.234E+2", Some(123_400)),
+            ("18446744073709551.615", Some(u64::MAX)),
+            ("18446744073709551.616", None),
+            ("-0.000", None),
+            ("-1.001", None),
+            ("+1.001", None),
+            ("1.٢٣٤", None),
+            ("12.34x", None),
+            ("1e100", None),
+        ] {
+            assert_eq!(micros_to_nanos(text), expected, "{text}");
+            assert_eq!(timestamp(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn complete_event_end_keeps_one_exact_rounding_step() {
+        for (ts, dur, expected_start, expected_end) in [
+            (
+                "11430696440915.264",
+                "0.001",
+                11_430_696_440_915_264,
+                11_430_696_440_915_265,
+            ),
+            ("1.0004", "0.0004", 1_000, 1_001),
+            ("0.0005", "0.0005", 1, 1),
+        ] {
+            let event = Event {
+                ts: Field::Is(ts),
+                dur: Field::Is(dur),
+                ..Event::default()
+            };
+            assert_eq!(event.timestamp().ok(), Some(expected_start));
+            assert_eq!(event.end().ok(), Some(expected_end));
+            assert_eq!(scaled_sum(ts, dur, 3), Some(expected_end));
+        }
+    }
+
+    #[test]
     fn event_keys_preserve_spelling_rules_and_exact_weights() {
         // Compact keys are common in generated traces. The other inputs
         // exercise whitespace, escaped keys, and unknown key spellings.
