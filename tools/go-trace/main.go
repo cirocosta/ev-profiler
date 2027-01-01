@@ -35,6 +35,18 @@ type event struct {
 	Args     any         `json:"args,omitempty"`
 }
 
+// These are the only argument objects emitted by this converter. Typed
+// values preserve zero-valued IDs without allocating one-entry maps.
+type threadNameArgs struct {
+	Name string `json:"name"`
+}
+type regionArgs struct {
+	TaskID trace.TaskID `json:"task_id"`
+}
+type wakeArgs struct {
+	WakerID trace.GoID `json:"waker_id"`
+}
+
 type openRegion struct {
 	region trace.Region
 	index  int
@@ -86,7 +98,7 @@ func (c *converter) prepare(g trace.GoID, depth int) error {
 	}
 	c.open[g] = nil
 	return c.emit(event{
-		Phase: "M", G: g, Name: "thread_name", Args: map[string]string{"name": "Goroutine"},
+		Phase: "M", G: g, Name: "thread_name", Args: threadNameArgs{Name: "Goroutine"},
 	})
 }
 
@@ -145,7 +157,7 @@ func (c *converter) accept(e trace.Event) error {
 		c.open[g] = append(stack, openRegion{region, len(c.events)})
 		return c.emit(event{
 			Phase: "B", G: g, Time: timestamp(e.Time()), Name: region.Type, Category: "go.region",
-			Args: map[string]trace.TaskID{"task_id": region.Task},
+			Args: regionArgs{TaskID: region.Task},
 		})
 	}
 	if len(stack) == 0 {
