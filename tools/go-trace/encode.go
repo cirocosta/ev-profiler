@@ -8,11 +8,22 @@ import (
 	"golang.org/x/exp/trace"
 )
 
+// A byte-indexed table makes eligibility a single bounded lookup per
+// byte. The table is initialized once and contains no heap-owned data.
+var plainJSONByte = func() (allowed [256]bool) {
+	for b := ' '; b <= '~'; b++ {
+		allowed[b] = true
+	}
+	for _, b := range []byte{'"', '\\', '<', '>', '&'} {
+		allowed[b] = false
+	}
+	return allowed
+}()
+
 // These strings can be copied verbatim into a JSON string.
 func plainJSON(s string) bool {
 	for i := range len(s) {
-		b := s[i]
-		if b < 0x20 || b >= 0x7f || b == '"' || b == '\\' || b == '<' || b == '>' || b == '&' {
+		if !plainJSONByte[s[i]] {
 			return false
 		}
 	}
