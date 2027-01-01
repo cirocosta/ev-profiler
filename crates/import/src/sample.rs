@@ -344,8 +344,8 @@ fn sample_period(text: &str) -> Option<std::num::NonZeroU64> {
 
 pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     let mut rows = lines(text).skip_while(|(_, line)| line.trim() != START);
-    // this takes the `Call graph:` line. what comes before it is not
-    // read.
+    // This takes the `Call graph:` line. The prefix is not used for
+    // count attribution; only the recognized cadence is read separately.
     if rows.next().is_none() {
         return Err("the call graph is missing".into());
     }
@@ -480,6 +480,10 @@ mod tests {
                 None,
             ),
             (
+                "Analysis of sampling demo (pid 123) every 4294967295 milliseconds",
+                Some(4_294_967_295_000_000),
+            ),
+            (
                 "Analysis of sampling demo (pid 123) every 4294967296 milliseconds",
                 None,
             ),
@@ -524,6 +528,11 @@ mod tests {
             "a".repeat(4096)
         );
         assert_eq!(sample_period(&oversized), None);
+        let unicode = format!(
+            "Analysis of sampling a{} (pid 123) every 1 millisecond\n",
+            "é".repeat(4096)
+        );
+        assert_eq!(sample_period(&unicode), None);
     }
 
     #[test]
