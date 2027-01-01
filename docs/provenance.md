@@ -76,6 +76,46 @@ stack frame objects, `source_line_origin` distinguishes `observed` and
 Missing fields mean unknown. `top`, `tree` and `callers` ordinarily aggregate
 logical identity rather than split functions by sampled site.
 
+### Locate missing source evidence by module
+
+The global source-line coverage describes the full selection. To find which
+module's own weight lacks observed source sites, aggregate the leaf of every
+physical stack. `--focus` is not an exact leaf-module filter: it matches
+function names anywhere in the stack. Use all rows and depth one (the leaf),
+then verify that the partition sums to the selected weight. Python integers
+preserve the exact base-unit weights.
+
+```sh
+ev-profiler stacks "$mac_profile" --limit 0 --depth 1 --json > stacks.json
+python3 - <<'PYCODE'
+import collections, json
+with open('stacks.json') as f:
+    result = json.load(f)
+modules = collections.defaultdict(lambda: dict(observed=0, symbol=0, unknown=0))
+for row in result['stacks']['rows']:
+    leaf = row['frames'][0] if row['frames'] else {}
+    module = leaf.get('module') or '(unknown module)'
+    origin = leaf.get('source_line_origin', 'unknown')
+    modules[module][origin] += row['own']
+assert sum(sum(v.values()) for v in modules.values()) == result['selection']['weight']
+for module, weights in sorted(modules.items(), key=lambda x: -sum(x[1].values())):
+    print(module, weights)
+PYCODE
+```
+
+For the saved macOS `sample` fixture above, this reports:
+
+```text
+workload {'observed': 850, 'symbol': 0, 'unknown': 0}
+libsystem_kernel.dylib {'observed': 0, 'symbol': 0, 'unknown': 3}
+```
+
+This partitions **own** observations, not inclusive stack visits or function
+calls. A module can contain both observed and unknown leaves. Module names
+are recorded labels, not verified image identities. Use the missing-source
+weight as a guide to attribution quality, not as evidence of a performance
+change. Review the saved JSON for private names before sharing it.
+
 ## Comparing builds
 
 For a performance change, capture the same workload, with the same warmup,
