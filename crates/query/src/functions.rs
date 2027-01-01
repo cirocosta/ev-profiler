@@ -18,6 +18,9 @@ pub struct Function<'a> {
     /// Provenance of a known physical stack location. Absent for logical answers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_line_origin: Option<SourceLineOrigin>,
+    /// Positive recorded inline evidence, only for physical stacks.
+    #[serde(rename = "recorded_inline", skip_serializing_if = "std::ops::Not::not")]
+    pub recorded_inlined: bool,
     /// whether the name is an address that no symbol was found for.
     /// A function that its author named `0x42` is `Named`.
     #[serde(
@@ -47,6 +50,7 @@ impl<'a> Function<'a> {
         let mut function = Self::from(profile.symbol(site.symbol));
         function.file = site.file;
         function.line = site.line;
+        function.recorded_inlined = site.recorded_inlined;
         if !site.file.is_empty() && site.line != 0 {
             function.source_line_origin = Some(if site.source_file.is_some() {
                 SourceLineOrigin::Observed
@@ -66,6 +70,7 @@ impl<'a> From<&'a Symbol> for Function<'a> {
             file: &symbol.file,
             line: symbol.line,
             source_line_origin: None,
+            recorded_inlined: false,
             origin: symbol.origin,
         }
     }

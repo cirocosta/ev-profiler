@@ -261,6 +261,7 @@ impl Profile {
         })
     }
 
+    /// Whether a physical site table exists for source or recorded inline metadata.
     pub fn has_sampled_sites(&self) -> bool {
         self.sites.is_some()
     }
@@ -272,21 +273,23 @@ impl Profile {
     }
 
     /// Observed source location if present, otherwise the symbol's
-    /// source metadata when known, and its logical symbol.
+    /// source metadata when known, its logical symbol, and any positive inline evidence.
     pub fn site(&self, frame: FrameId) -> FrameSite<'_> {
-        let id = if let Some(sites) = &self.sites {
+        let (id, recorded_inlined) = if let Some(sites) = &self.sites {
             let site = sites.frames[frame.index()];
-            if site.file != 0 {
+            let file = site.file();
+            if file != 0 {
                 return FrameSite {
                     symbol: site.symbol,
-                    source_file: Some(SourceFileId(site.file)),
-                    file: &sites.files[site.file as usize],
+                    source_file: Some(SourceFileId(file)),
+                    file: &sites.files[file as usize],
                     line: site.line,
+                    recorded_inlined: site.recorded_inlined(),
                 };
             }
-            site.symbol
+            (site.symbol, site.recorded_inlined())
         } else {
-            SymbolId(frame.0)
+            (SymbolId(frame.0), false)
         };
         let symbol = self.symbol(id);
         FrameSite {
@@ -294,6 +297,7 @@ impl Profile {
             source_file: None,
             file: &symbol.file,
             line: symbol.line,
+            recorded_inlined,
         }
     }
 
@@ -305,7 +309,7 @@ impl Profile {
     }
 
     /// Number of slots in the interned source-file table (including its
-    /// unknown sentinel). Source-free profiles have no table.
+    /// unknown sentinel). Profiles without physical site metadata have no table.
     pub fn source_file_count(&self) -> usize {
         self.sites.as_ref().map_or(0, |sites| sites.files.len())
     }

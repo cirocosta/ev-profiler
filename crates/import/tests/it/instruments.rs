@@ -2696,3 +2696,66 @@ fn observed_line_reread_stays_inside_its_own_source_tag() {
         Some(("v.c", 37))
     );
 }
+
+#[test]
+fn recorded_inline_evidence_is_physical_and_survives_refs() {
+    let frames = [
+        r#"<frame id="21" name="f" inlined="true"><source id="22" line="7"><path>/private/f.rs</path></source></frame>"#,
+        r#"<frame id="23" name="f"><source ref="22"/></frame>"#,
+        r#"<frame ref="21"/>"#,
+        r#"<frame name="f" inlined="false"><source ref="22"/></frame>"#,
+        r#"<frame name="f" inlined="true"><source ref="22"/></frame>"#,
+        r#"<frame id="24" name="g" inlined="true"/>"#,
+        r#"<frame name="g"/>"#,
+        r#"<frame ref="24"/>"#,
+    ];
+    let p = read(&table(&frames.iter().map(|f| stack(f)).collect::<String>())).unwrap();
+    let paths: Vec<_> = p.tracks().iter().map(|t| t.samples()[0].path).collect();
+    assert_eq!(p.symbols().len(), 2);
+    assert_eq!(paths.len(), 8);
+    for (&path, expected) in paths
+        .iter()
+        .zip([true, false, true, false, true, true, false, true])
+    {
+        let site = p.site(p.frame_site(path).unwrap());
+        assert_eq!(site.recorded_inlined, expected);
+        assert_eq!(p.symbol(site.symbol).line, 0);
+    }
+    assert_eq!(paths[0], paths[2]);
+    assert_eq!(paths[0], paths[4]);
+    assert_eq!(paths[1], paths[3]);
+    assert_ne!(paths[0], paths[1]);
+    assert_eq!(p.logical_path(paths[0]), p.logical_path(paths[1]));
+    assert_eq!(paths[5], paths[7]);
+    assert_ne!(paths[5], paths[6]);
+    assert_eq!(p.logical_path(paths[5]), p.logical_path(paths[6]));
+    assert_eq!(p.frame_location(paths[0]), Some(("f.rs", 7)));
+    assert_eq!(p.frame_location(paths[5]), Some(("", 0)));
+    assert_eq!(p.tracks().iter().map(Track::total).sum::<u64>(), 8);
+}
+
+#[test]
+fn invalid_or_duplicate_inline_evidence_is_unknown() {
+    for attrs in [
+        "",
+        "inlined='false'",
+        "inlined='1'",
+        "inlined='TRUE'",
+        "inlined=''",
+        "inlined='tr&#117;e'",
+        "inlined='true' inlined='false'",
+        "inlined='true' inlined='true'",
+        "note='inlined=&quot;true&quot;'",
+    ] {
+        let p = read(&table(&stack(&format!("<frame name='f' {attrs}/>")))).unwrap();
+        let site = p.site(p.frame_site(p.tracks()[0].samples()[0].path).unwrap());
+        assert!(!site.recorded_inlined, "{attrs}");
+        assert!(!p.has_sampled_sites(), "{attrs}");
+    }
+    let p = read(&table(&stack(
+        "<frame name='f' note='>'><binary name='bin' inlined='true'/></frame>",
+    )))
+    .unwrap();
+    let site = p.site(p.frame_site(p.tracks()[0].samples()[0].path).unwrap());
+    assert!(!site.recorded_inlined);
+}

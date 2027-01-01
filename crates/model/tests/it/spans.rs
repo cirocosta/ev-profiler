@@ -389,3 +389,33 @@ fn crossing_on_later_track_still_reports_that_tracks_identity() {
         }
     );
 }
+
+#[test]
+fn source_less_inline_evidence_survives_derived_span_samples() {
+    let mut b = Builder::new("sites");
+    let f = symbol(&mut b, "f");
+    let inline = b.frame_id_with_inline(f, "", 0, true).unwrap();
+    let track = intervals(&mut b, "sites");
+    b.span_frame(track, 0..10, inline, None).unwrap();
+    b.span(track, 10..20, f, None).unwrap();
+    let p = b.finish().unwrap();
+    let samples = p.track(track).samples();
+    assert_eq!(samples.len(), 2);
+    let sites: Vec<_> = samples
+        .iter()
+        .map(|sample| p.site(p.frame_site(sample.path).unwrap()))
+        .collect();
+    assert!(sites[0].recorded_inlined);
+    assert!(!sites[1].recorded_inlined);
+    assert!(
+        sites
+            .iter()
+            .all(|site| site.file.is_empty() && site.source_file.is_none())
+    );
+    assert_ne!(samples[0].path, samples[1].path);
+    assert_eq!(
+        p.logical_path(samples[0].path),
+        p.logical_path(samples[1].path)
+    );
+    assert_eq!(p.track(track).total(), 20);
+}
