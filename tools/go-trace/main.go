@@ -31,6 +31,7 @@ type event struct {
 	Time     eventTime  `json:"ts,omitzero"`
 	Name     string     `json:"name,omitempty"`
 	Category string     `json:"cat,omitempty"`
+	Scope    string     `json:"s,omitempty"`
 	Args     any        `json:"args,omitempty"`
 }
 
@@ -64,6 +65,7 @@ type options struct {
 	syscalls    bool
 	wakes       bool
 	sourceLines bool
+	logPoints   logPoints
 }
 
 type converter struct {
@@ -83,6 +85,7 @@ type converter struct {
 	frameScratch          []trace.StackFrame
 	remaining             int
 	starts, unmatchedEnds int
+	marks                 int
 	hasEnd                bool
 }
 
@@ -103,7 +106,14 @@ func (c *converter) prepare(g trace.GoID, depth int) error {
 	if c.starts+depth > maxSpans {
 		return errors.New("more than 2000000 spans")
 	}
+	if 2*(c.starts+depth)+c.marks > 2*maxSpans {
+		return errors.New("more than 4000000 span boundaries and points")
+	}
 	c.starts += depth
+	return c.ensureTrack(g)
+}
+
+func (c *converter) ensureTrack(g trace.GoID) error {
 	if _, seen := c.open[g]; seen {
 		return nil
 	}
@@ -204,6 +214,9 @@ func (c *converter) accept(e trace.Event) error {
 	if (c.opts.syscalls || c.opts.wakes) && e.Kind() == trace.EventStateTransition {
 		return c.transition(e)
 	}
+	if len(c.opts.logPoints) != 0 && e.Kind() == trace.EventLog {
+		return c.logPoint(e)
+	}
 	if e.Kind() != trace.EventRegionBegin && e.Kind() != trace.EventRegionEnd {
 		return nil
 	}
@@ -268,7 +281,10 @@ func (c *converter) finish(out, diag io.Writer) error {
 	if wakes != 0 || c.wakesWithoutStack != 0 {
 		fmt.Fprintf(diag, "go-trace: wake-to-run (incomplete wakes=%d, complete without stack=%d)\n", wakes, c.wakesWithoutStack)
 	}
-	if !c.hasEnd {
+	if !c.hasEnd && c.marks == 0 {
+		if len(c.opts.logPoints) != 0 {
+			return errors.New("no complete Go intervals or selected log points")
+		}
 		return errors.New("no complete Go intervals")
 	}
 	w := bufio.NewWriter(out)
@@ -312,6 +328,7 @@ func main() {
 	flag.BoolVar(&opts.syscalls, "syscalls", false, "include syscall intervals and entry stacks")
 	flag.BoolVar(&opts.wakes, "wakes", false, "include wake-to-run delays and waking stacks")
 	flag.BoolVar(&opts.sourceLines, "source-lines", false, "retain recorded source paths and lines in state stacks (may include private paths)")
+	flag.Var(&opts.logPoints, "log-point", "retain an exact CATEGORY=MESSAGE log point (repeatable, may include private data)")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: go-trace [options] < input.trace > events.json")
 		flag.PrintDefaults()

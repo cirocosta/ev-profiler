@@ -23,8 +23,9 @@ func referenceEvent(e event, at trace.Time, present bool) ([]byte, error) {
 		Time     json.Number `json:"ts,omitempty"`
 		Name     string      `json:"name,omitempty"`
 		Category string      `json:"cat,omitempty"`
+		Scope    string      `json:"s,omitempty"`
 		Args     any         `json:"args,omitempty"`
-	}{e.Phase, e.PID, e.G, ts, e.Name, e.Category, e.Args})
+	}{e.Phase, e.PID, e.G, ts, e.Name, e.Category, e.Scope, e.Args})
 }
 
 func TestAppendEventMatchesStandardJSON(t *testing.T) {
@@ -113,6 +114,9 @@ func FuzzAppendEventMatchesStandardJSON(f *testing.F) {
 		}
 		at := trace.Time(raw & ((1 << 63) - 1))
 		e := event{Phase: "B", PID: 1, G: trace.GoID(g), Name: name, Category: cat, Args: args}
+		if kind&0x80 != 0 {
+			e.Phase, e.Scope = "i", "t"
+		}
 		if present {
 			e.Time = timestamp(at)
 		}
