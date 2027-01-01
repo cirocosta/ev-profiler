@@ -66,6 +66,25 @@ func TestTimestampMatchesDecimalReference(t *testing.T) {
 	}
 }
 
+func TestNegativeTimestampRejectsBeforeEventEncoding(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		opts  options
+		event trace.Event
+	}{
+		{"region", options{}, region(t, trace.EventRegionBegin, 7, 1, -1, 0, "bad")},
+		{"syscall", options{syscalls: true}, transition(t, -1, 7, 7, trace.GoRunning, trace.GoSyscall, "bad")},
+		{"wake", options{wakes: true}, transition(t, -1, 1, 7, trace.GoWaiting, trace.GoRunnable, "bad")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newConverter(tc.opts)
+			if err := c.accept(tc.event); err == nil || len(c.events) != 0 || len(c.pending) != 0 || len(c.open) != 0 {
+				t.Fatalf("negative timestamp: err=%v events=%d pending=%v open=%v", err, len(c.events), c.pending, c.open)
+			}
+		})
+	}
+}
+
 func TestRegionBoundaries(t *testing.T) {
 	const start = 9_007_199_254_740_993
 	const begin, end = trace.EventRegionBegin, trace.EventRegionEnd
