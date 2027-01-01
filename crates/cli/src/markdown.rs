@@ -483,14 +483,21 @@ pub fn comparison(before: &Part<'_>, after: &Part<'_>, diff: &Diff<'_>) -> Strin
                 cost.name()
             );
         }
-    } else if diff.raw_addresses.is_some() {
+    } else {
+        let measure = match diff.sort {
+            DiffSort::Share => "share",
+            DiffSort::Weight => "weight",
+        };
+        let subject = if diff.raw_addresses.is_some() {
+            "function or address"
+        } else {
+            "function"
+        };
         let _ = writeln!(
             out,
-            "No function or address changed in {} cost.",
+            "No {subject} changed in {measure} of {} cost.",
             cost.name()
         );
-    } else {
-        let _ = writeln!(out, "No function changed in {} cost.", cost.name());
     }
     let _ = write!(out, "\n{CAUTION}\n\n## Selection\n\n");
     selection(&mut out, "before: ", before);
