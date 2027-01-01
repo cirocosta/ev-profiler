@@ -11,7 +11,7 @@ use ev_ui::draw::geom::{Point, Rect};
 use ev_ui::host::{
     Button, Event, Key, KeyState, Modifiers, PointerKind, Scroll, ScrollPhase, ScrollUnit, Waker,
 };
-use ev_ui::{App, Context, EventCx, Id, PaintCx, Role, Sizing, Style, Ui, WindowConfig};
+use ev_ui::{App, Context, EventCx, Id, PaintCx, Role, Sizing, Style, Truncate, Ui, WindowConfig};
 use evp_chart::{
     axis::Axis,
     flame::{Bar, Drawn},
@@ -37,49 +37,92 @@ fn bounded_label(name: &str) -> Cow<'_, str> {
     Cow::Owned(label)
 }
 
-// Only selected bars need provenance. Bound each raw recording label
-// and replace control characters before shaping, without a temporary string.
-const DETAIL_CAPACITY: usize = 2 * LABEL_LIMIT + 128;
+// keep the source tail short enough to leave room for the basename and line
+// in a normal window, without scanning the omitted directories.
+const SOURCE_PATH_LIMIT: usize = 48;
+const DETAIL_CAPACITY: usize = LABEL_LIMIT + SOURCE_PATH_LIMIT + 128;
 
-fn append_detail_label(out: &mut String, label: &str) {
-    let clipped = label.len() > LABEL_LIMIT;
-    let label = if clipped {
-        &label[..label.floor_char_boundary(LABEL_LIMIT - 3)]
-    } else {
-        label
-    };
+fn append_sanitized(out: &mut String, label: &str) {
     for ch in label.chars() {
         out.push(if ch.is_control() { '?' } else { ch });
     }
-    if clipped {
+}
+
+fn append_detail_label(out: &mut String, label: &str) {
+    if label.len() > LABEL_LIMIT {
+        append_sanitized(out, &label[..label.floor_char_boundary(LABEL_LIMIT - 3)]);
         out.push_str("...");
+    } else {
+        append_sanitized(out, label);
     }
 }
 
-fn bar_detail(out: &mut String, profile: &Profile, bar: Bar, unit: &str) {
-    out.clear();
-    write!(out, "{} {} | ", bar.total, unit).unwrap();
-    let Some(frame) = profile.frame_site(bar.path) else {
-        out.push_str("source unknown");
-        return;
-    };
-    let site = profile.site(frame);
-    if site.recorded_inlined {
-        out.push_str("recorded inline | ");
-    }
-    if site.file.is_empty() || site.line == 0 {
-        out.push_str("source unknown");
+fn append_source_path(out: &mut String, path: &str) {
+    let tail = if path.len() > SOURCE_PATH_LIMIT {
+        out.push_str("...");
+        let tail = &path[path.ceil_char_boundary(path.len() - (SOURCE_PATH_LIMIT - 3))..];
+        // Prefer a whole path component. If the basename alone exceeds the
+        // budget, show its tail rather than losing the file extension.
+        &tail[tail.find(['/', '\\']).unwrap_or(0)..]
     } else {
-        out.push_str(if site.source_file.is_some() {
-            "observed "
-        } else {
-            "symbol metadata "
-        });
-        append_detail_label(out, site.file);
-        write!(out, ":{}", site.line).unwrap();
+        path
+    };
+    append_sanitized(out, tail);
+}
+
+struct SelectionDetail {
+    text: String,
+    source_at: usize,
+}
+
+impl SelectionDetail {
+    fn new() -> Self {
+        Self {
+            text: String::with_capacity(DETAIL_CAPACITY),
+            source_at: 0,
+        }
     }
-    out.push_str(" | ");
-    append_detail_label(out, &profile.symbol(site.symbol).name);
+
+    fn clear(&mut self) {
+        self.text.clear();
+        self.source_at = 0;
+    }
+
+    fn captions(&self) -> (&str, &str) {
+        self.text.split_at(self.source_at)
+    }
+
+    fn set(&mut self, profile: &Profile, bar: Bar, unit: &str) {
+        self.clear();
+        let out = &mut self.text;
+        write!(out, "{} {}", bar.total, unit).unwrap();
+        let site = profile
+            .frame_site(bar.path)
+            .map(|frame| profile.site(frame));
+        if let Some(site) = &site {
+            out.push_str(" | ");
+            append_detail_label(out, &profile.symbol(site.symbol).name);
+        }
+        self.source_at = out.len();
+        let Some(site) = site else {
+            out.push_str("source unknown");
+            return;
+        };
+        if site.recorded_inlined {
+            out.push_str("recorded inline | ");
+        }
+        if site.file.is_empty() || site.line == 0 {
+            out.push_str("source unknown");
+        } else {
+            out.push_str(if site.source_file.is_some() {
+                "observed "
+            } else {
+                "symbol metadata "
+            });
+            append_source_path(out, site.file);
+            write!(out, ":{}", site.line).unwrap();
+        }
+    }
 }
 
 fn bar_name(name: &str) -> &str {
@@ -174,7 +217,7 @@ struct Viewer {
     axis: Axis,
     depth: Depth,
     selection: Option<Bar>,
-    selection_detail: String,
+    selection_detail: SelectionDetail,
     presentation: Option<Lane>,
     chronological: bool,
     chronology_track: TrackId,
@@ -218,7 +261,7 @@ impl Viewer {
             axis: Axis::new(0..1),
             depth: Depth::default(),
             selection: None,
-            selection_detail: String::with_capacity(DETAIL_CAPACITY),
+            selection_detail: SelectionDetail::new(),
             chart: Id::new("flame"),
             drawn: Vec::new(),
             hits: Vec::new(),
@@ -361,7 +404,7 @@ impl Viewer {
             .as_ref()
             .and_then(|w| w.current().scope.as_ref()?.tracks.first().copied())
             .map_or("", |t| unit_label(self.profile.track(t).unit()));
-        bar_detail(&mut self.selection_detail, &self.profile, bar, unit);
+        self.selection_detail.set(&self.profile, bar, unit);
         self.selection = Some(bar);
         self.axis.show(bar.span());
     }
@@ -486,16 +529,20 @@ impl App for Viewer {
                     .id();
                 return;
             }
-            let details = if self.selection.is_some() {
-                self.selection_detail.as_str()
+            let (logical, source) = if let Some(error) = &self.error {
+                (error.as_str(), " ")
+            } else if self.selection.is_some() {
+                self.selection_detail.captions()
             } else {
-                "Click a bar to zoom; scroll vertically for depth, horizontally to pan"
+                (
+                    "Click a bar to zoom; scroll vertically for depth, horizontally to pan",
+                    " ",
+                )
             };
-            ui.label_truncated(
-                Id::new("detail"),
-                self.error.as_deref().unwrap_or(details),
-                &caption,
-            );
+            ui.label_truncated(Id::new("detail"), logical, &caption);
+            // reserve the source line even without a selection so clicks do
+            // not move the chart. Middle truncation keeps the line number.
+            ui.label_truncating(Id::new("detail-source"), source, &caption, Truncate::Middle);
             if let Some(lane) = &mut self.presentation
                 && let Some(action) = lane.build(
                     ui,
@@ -965,6 +1012,7 @@ mod tests {
 
     #[test]
     fn selected_physical_bar_details_survive_frames_and_reset() {
+        use ev_draw::text::{FixedShaper, StyleRun, shape};
         use ev_ui::host::Pointer;
         use evp_model::{Builder, Kind, PathId, SymbolRef, TrackSpec};
         type Rig = ev_ui::host::Script<ev_ui::Driver<Viewer, ev_ui::NullPresenter>>;
@@ -979,8 +1027,13 @@ mod tests {
             .symbol(SymbolRef::new("work").file("definition.rs", 7))
             .unwrap();
         let other = b.symbol(SymbolRef::new("other")).unwrap();
-        let one = b.push_site(PathId::ROOT, work, "one.rs", 3).unwrap();
-        let inline = b.frame_id_with_inline(work, "two.rs", 3, true).unwrap();
+        let prefix = "/shared-directory".repeat(90);
+        let one = b
+            .push_site(PathId::ROOT, work, &format!("{prefix}/one.rs"), 3)
+            .unwrap();
+        let inline = b
+            .frame_id_with_inline(work, &format!("{prefix}/two.rs"), 3, true)
+            .unwrap();
         let two = b.push_frame(PathId::ROOT, inline).unwrap();
         let fallback = b.push(PathId::ROOT, work).unwrap();
         let missing = b.push(PathId::ROOT, other).unwrap();
@@ -990,6 +1043,13 @@ mod tests {
         b.add(second, 5, one).unwrap();
         let mut rig = script_viewer(Arc::new(b.finish().unwrap()), first);
         let window = rig.windows()[0];
+        rig.send(
+            window,
+            Event::Resized {
+                size: (800., 720.),
+                scale: 1.,
+            },
+        );
         let settle = |rig: &mut Rig| {
             // Same bounded ready wait as the existing brush exercise.
             for _ in 0..1000 {
@@ -1025,19 +1085,31 @@ mod tests {
             click(rig, (rect.x + rect.w / 2., rect.y + rect.h / 2.));
         };
         settle(&mut rig);
-        let ptr = rig.handler().app().selection_detail.as_ptr();
-        let capacity = rig.handler().app().selection_detail.capacity();
-        for (path, detail) in [
-            (one, "8 samples | observed one.rs:3 | work"),
+        let ptr = rig.handler().app().selection_detail.text.as_ptr();
+        let capacity = rig.handler().app().selection_detail.text.capacity();
+        let chart = rig.handler().app().chart;
+        let chart_rect = rig.handler().geometry().rect(chart).unwrap();
+        let caption = ev_ui::Theme::dark(&FixedShaper).caption;
+        for (path, logical, prefix, suffix) in [
+            (one, "8 samples | work", "observed ...", "one.rs:3"),
             (
                 two,
-                "4 samples | recorded inline | observed two.rs:3 | work",
+                "4 samples | work",
+                "recorded inline | observed ...",
+                "two.rs:3",
             ),
             (
                 fallback,
-                "2 samples | symbol metadata definition.rs:7 | work",
+                "2 samples | work",
+                "symbol metadata ",
+                "definition.rs:7",
             ),
-            (missing, "1 samples | source unknown | other"),
+            (
+                missing,
+                "1 samples | other",
+                "source unknown",
+                "source unknown",
+            ),
         ] {
             let &(rect, _) = rig
                 .handler()
@@ -1048,22 +1120,45 @@ mod tests {
                 .unwrap();
             click(&mut rig, (rect.x + rect.w / 2., rect.y + rect.h / 2.));
             assert_eq!(rig.handler().app().selection.unwrap().path, path);
-            assert_eq!(rig.handler().app().selection_detail, detail);
             let g = rig.handler().geometry();
-            assert!(
-                (0..g.len())
-                    .filter_map(|i| g.node(i))
-                    .any(|n| n.label() == detail)
-            );
+            let nodes = || (0..g.len()).filter_map(|i| g.node(i));
+            let source = nodes()
+                .find(|n| n.label().starts_with(prefix) && n.label().ends_with(suffix))
+                .unwrap_or_else(|| panic!("missing source caption for {logical} at {suffix}"));
+            let logical = nodes()
+                .find(|n| n.label() == logical)
+                .unwrap_or_else(|| panic!("missing logical caption: {logical}"));
+            // Geometry's label is the untruncated accessibility text. Compare
+            // its shaped width to the layout to also check that it fits.
+            for node in [source, logical] {
+                let text = node.label();
+                let shaped = shape(
+                    &FixedShaper,
+                    text,
+                    &[StyleRun {
+                        len: u32::try_from(text.len()).unwrap(),
+                        style: caption,
+                    }],
+                );
+                // Committed geometry snaps both edges to device pixels.
+                assert!(
+                    shaped.width() <= node.rect().w + 1.0 && shaped.width() < chart_rect.w,
+                    "caption clips at 800 px: {text}"
+                );
+            }
+            assert_eq!(g.rect(chart).unwrap(), chart_rect);
+            let detail = rig.handler().app().selection_detail.text.clone();
             for _ in 0..10 {
                 rig.frame_now(window);
-                assert_eq!(rig.handler().app().selection_detail, detail);
-                assert_eq!(rig.handler().app().selection_detail.as_ptr(), ptr);
-                assert_eq!(rig.handler().app().selection_detail.capacity(), capacity);
+                let cached = &rig.handler().app().selection_detail.text;
+                assert_eq!(*cached, detail);
+                assert_eq!(cached.as_ptr(), ptr);
+                assert_eq!(cached.capacity(), capacity);
             }
             button(&mut rig, "Fit");
             assert!(rig.handler().app().selection.is_none());
-            assert!(rig.handler().app().selection_detail.is_empty());
+            assert_eq!(rig.handler().app().selection_detail.captions(), ("", ""));
+            assert_eq!(rig.handler().geometry().rect(chart).unwrap(), chart_rect);
         }
         let &(rect, _) = rig
             .handler()
@@ -1073,22 +1168,32 @@ mod tests {
             .find(|(_, bar)| bar.path == one)
             .unwrap();
         click(&mut rig, (rect.x + rect.w / 2., rect.y + rect.h / 2.));
-        // Pan while zoomed, keeping the same selected physical path.
+        // Move content left by half the chart width, toward larger weights.
+        let zoomed = rig.handler().app().axis.shown().clone();
+        let detail = rig.handler().app().selection_detail.text.clone();
         rig.send(
             window,
-            Event::Scroll(Scroll::new((2.0, 0.0), ScrollUnit::Lines)),
+            Event::Scroll(
+                Scroll::new((-chart_rect.w / 2., 0.), ScrollUnit::Pixels).with_position((
+                    chart_rect.x + chart_rect.w / 2.,
+                    chart_rect.y + chart_rect.h / 2.,
+                )),
+            ),
         );
+        let panned = rig.handler().app().axis.shown();
+        assert!(panned.start > zoomed.start, "pan did not move the axis");
+        assert_eq!(panned.end - panned.start, zoomed.end - zoomed.start);
         rig.frame_now(window);
-        assert_eq!(
-            rig.handler().app().selection_detail,
-            "8 samples | observed one.rs:3 | work"
-        );
-        assert_eq!(rig.handler().app().selection_detail.as_ptr(), ptr);
+        let app = rig.handler().app();
+        assert_eq!(app.selection.unwrap().path, one);
+        assert_eq!(app.selection_detail.text, detail);
+        assert_eq!(app.selection_detail.text.as_ptr(), ptr);
+        assert_eq!(app.selection_detail.text.capacity(), capacity);
         button(&mut rig, "Next track");
         settle(&mut rig);
         assert_eq!(rig.handler().app().wanted, second);
         assert!(rig.handler().app().selection.is_none());
-        assert!(rig.handler().app().selection_detail.is_empty());
+        assert_eq!(rig.handler().app().selection_detail.captions(), ("", ""));
         let &(rect, _) = rig
             .handler()
             .app()
@@ -1097,12 +1202,13 @@ mod tests {
             .find(|(_, bar)| bar.path == one)
             .unwrap();
         click(&mut rig, (rect.x + rect.w / 2., rect.y + rect.h / 2.));
-        assert_eq!(
-            rig.handler().app().selection_detail,
-            "5 bytes | observed one.rs:3 | work"
-        );
-        assert_eq!(rig.handler().app().selection_detail.as_ptr(), ptr);
-        assert_eq!(rig.handler().app().selection_detail.capacity(), capacity);
+        let detail = &rig.handler().app().selection_detail;
+        let (logical, source) = detail.captions();
+        assert_eq!(logical, "5 bytes | work");
+        assert!(source.starts_with("observed ..."));
+        assert!(source.ends_with("one.rs:3"));
+        assert_eq!(detail.text.as_ptr(), ptr);
+        assert_eq!(detail.text.capacity(), capacity);
     }
 
     #[test]
@@ -1123,6 +1229,13 @@ mod tests {
         append_detail_label(&mut out, "short\nlabel");
         assert_eq!(out, "short?label");
         assert_eq!(out.as_ptr(), ptr);
+        out.clear();
+        let tail = format!("{}\n調.rs", "x".repeat(SOURCE_PATH_LIMIT - 12));
+        let path = format!("{}調{tail}", "a".repeat(10_000));
+        append_source_path(&mut out, &path);
+        assert_eq!(out, format!("...{}", tail.replace('\n', "?")));
+        assert!(out.len() <= SOURCE_PATH_LIMIT);
+        assert_eq!(out.as_ptr(), ptr);
 
         use evp_model::{Builder, Kind, PathId, SymbolRef, TrackSpec};
         let mut b = Builder::new("bounded selection");
@@ -1140,8 +1253,9 @@ mod tests {
         b.add(track, 1, unknown).unwrap();
         b.add(track, 1, long).unwrap();
         let profile = b.finish().unwrap();
-        bar_detail(
-            &mut out,
+        let mut detail = SelectionDetail::new();
+        let ptr = detail.text.as_ptr();
+        detail.set(
             &profile,
             Bar {
                 path: unknown,
@@ -1151,11 +1265,13 @@ mod tests {
             "count",
         );
         assert_eq!(
-            out,
-            "1 count | recorded inline | source unknown | inline source-less"
+            detail.captions(),
+            (
+                "1 count | inline source-less",
+                "recorded inline | source unknown"
+            )
         );
-        bar_detail(
-            &mut out,
+        detail.set(
             &profile,
             Bar {
                 path: long,
@@ -1164,12 +1280,14 @@ mod tests {
             },
             "count",
         );
-        assert!(out.starts_with("18446744073709551615 count | recorded inline | observed "));
-        assert!(out.contains("...:4294967295 | "));
-        assert!(out.ends_with("..."));
-        assert!(out.len() <= DETAIL_CAPACITY);
-        assert_eq!(out.as_ptr(), ptr);
-        assert_eq!(out.capacity(), DETAIL_CAPACITY);
+        let (logical, source) = detail.captions();
+        assert!(logical.starts_with("18446744073709551615 count | "));
+        assert!(logical.ends_with("..."));
+        assert!(source.starts_with("recorded inline | observed ..."));
+        assert!(source.ends_with(":4294967295"));
+        assert!(detail.text.len() <= DETAIL_CAPACITY);
+        assert_eq!(detail.text.as_ptr(), ptr);
+        assert_eq!(detail.text.capacity(), DETAIL_CAPACITY);
     }
 
     #[test]
