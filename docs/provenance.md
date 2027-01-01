@@ -182,7 +182,7 @@ For an experiment with your own program, retain the source revision,
 build command/settings, and the actual source snapshot (including relevant
 generated files) with the binary and profile. For one explicitly chosen
 file, record a digest **before building**; this works on macOS and Linux
-with `shasum`:
+if `shasum` is installed:
 
 ```sh
 # From the known project directory, before building:
@@ -197,7 +197,7 @@ saved profile and executable, then inserted a comment in the original
 fixture's source after the build:
 
 ```text
-recorded source file: main.go
+recorded source file (basename): main.go
 at build: 04be41f9...        now: 879097cf...
 profile digest: 44bc4faa...   unchanged
 JSON output digest: 811b46db... unchanged
