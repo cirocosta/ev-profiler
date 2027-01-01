@@ -70,6 +70,57 @@ func TestCatalogLimitsPublishNothing(t *testing.T) {
 	}
 }
 
+// The second sync batch's wall seconds continuation bit consumes the
+// nanosecond field. x/exp returns bare EOF before the stream has ended.
+func TestCatalogRejectsEarlyReaderEOF(t *testing.T) {
+	in, err := os.ReadFile("../samples/testdata/flight/second.trace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in[10813]&0x80 != 0 {
+		t.Fatal("unexpected fixture byte")
+	}
+	in[10813] |= 0x80
+	for _, data := range [][]byte{in, in[:10818]} {
+		var out bytes.Buffer
+		if err := convert(bytes.NewReader(data), &out, maxBytes, maxAnchors); err == nil || out.Len() != 0 {
+			t.Fatalf("early EOF accepted: %v %q", err, out.String())
+		}
+		if err := convert(&dataEOF{data: data}, &out, maxBytes, maxAnchors); err == nil || out.Len() != 0 {
+			t.Fatalf("early EOF accepted with final data+EOF: %v %q", err, out.String())
+		}
+	}
+}
+
+// An io.Reader may return final data and EOF together. It is still valid
+// for the consumer to decode all the data before clean EOF.
+type dataEOF struct{ data []byte }
+
+func (r *dataEOF) Read(p []byte) (int, error) {
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	if len(r.data) == 0 {
+		return n, io.EOF
+	}
+	return n, nil
+}
+func TestCatalogDataAndEOF(t *testing.T) {
+	in, err := os.ReadFile("../samples/testdata/flight/second.trace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ordinary, combined bytes.Buffer
+	if err := convert(bytes.NewReader(in), &ordinary, maxBytes, maxAnchors); err != nil {
+		t.Fatal(err)
+	}
+	if err := convert(&dataEOF{data: in}, &combined, maxBytes, maxAnchors); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(ordinary.Bytes(), combined.Bytes()) {
+		t.Fatal("data+EOF changed valid catalog")
+	}
+}
+
 func TestCatalogNoAnchorsAndExactComponents(t *testing.T) {
 	c := newCatalog()
 	if err := c.addSync(1, 1, nil, maxAnchors); err != nil {

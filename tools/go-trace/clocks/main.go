@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -64,10 +65,39 @@ func (c *catalog) addSync(n int, at trace.Time, snapshot *trace.ClockSnapshot, l
 	return nil
 }
 
+// x/exp may propagate io.EOF from inside an invalid batch. Track actual
+// stream exhaustion rather than accepting every reader EOF as healthy.
+// Normalize a final read returning both data and EOF so buffered bytes
+// cannot establish exhaustion before they have been consumed.
+type eofReader struct {
+	source             io.Reader
+	pending, exhausted bool
+}
+
+func (r *eofReader) Read(p []byte) (int, error) {
+	if r.pending || r.exhausted {
+		r.exhausted = true
+		return 0, io.EOF
+	}
+	n, err := r.source.Read(p)
+	if err == io.EOF {
+		if n > 0 {
+			r.pending = true
+			return n, nil
+		}
+		r.exhausted = true
+	}
+	return n, err
+}
+
 // Validate the saved recording to EOF before publishing any metadata.
 func convert(in io.Reader, out io.Writer, inputLimit int64, anchorLimit int) error {
 	input := &io.LimitedReader{R: in, N: inputLimit + 1}
-	reader, err := trace.NewReader(input)
+	end := &eofReader{source: input}
+	// The pinned trace reader calls bufio.NewReader; passing an existing
+	// default-sized Reader reuses this buffer rather than hiding unread bytes.
+	buffered := bufio.NewReader(end)
+	reader, err := trace.NewReader(buffered)
 	if err != nil {
 		return err
 	}
@@ -78,6 +108,9 @@ func convert(in io.Reader, out io.Writer, inputLimit int64, anchorLimit int) err
 			return errors.New("Go trace exceeds input byte limit")
 		}
 		if err == io.EOF {
+			if !end.exhausted || buffered.Buffered() != 0 {
+				return errors.New("Go trace reader stopped before stream exhaustion")
+			}
 			break
 		}
 		if err != nil {
