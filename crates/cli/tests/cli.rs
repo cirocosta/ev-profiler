@@ -557,6 +557,7 @@ fn pprof_capture_metadata_is_informational() {
     assert_eq!(
         cpu["recording"]["pprof"],
         serde_json::json!({
+            "capture_time_unix_ns": "1797771988661946000",
             "capture_duration_ns": 2_028_542_791_u64,
             "period": 10_000_000,
             "period_type": "cpu",
@@ -572,6 +573,7 @@ fn pprof_capture_metadata_is_informational() {
     assert_eq!(
         heap["recording"]["pprof"],
         serde_json::json!({
+            "capture_time_unix_ns": "1797771990691669000",
             "capture_duration_ns": null,
             "period": 4096,
             "period_type": "space",
@@ -605,6 +607,68 @@ fn pprof_capture_metadata_is_informational() {
     assert_eq!(invalid.status, 1);
     assert_eq!(invalid.out, "");
     assert!(invalid.err.contains("a range needs a clock"));
+}
+
+#[test]
+fn pprof_capture_time_is_exact_advisory_and_conservative() {
+    let field = |value: i64| {
+        let mut v = u64::from_ne_bytes(value.to_ne_bytes());
+        let mut data = vec![0x48];
+        while v >= 128 {
+            data.push(u8::try_from(v & 127).unwrap() | 128);
+            v >>= 7;
+        }
+        data.push(u8::try_from(v).unwrap());
+        data
+    };
+    for value in [1, -1, i64::MIN, i64::MAX, 1_797_771_988_661_946_001] {
+        let data = [PPROF_SAMPLE, field(value).as_slice()].concat();
+        let result = run_with(&["summary", "-", "--json"], &data);
+        assert_eq!((result.status, result.err.as_str()), (0, ""));
+        let json: serde_json::Value = serde_json::from_str(&result.out).unwrap();
+        assert_eq!(
+            json["recording"]["pprof"]["capture_time_unix_ns"],
+            value.to_string()
+        );
+        assert_eq!(json["recording"]["duration_ns"], 0);
+        assert_eq!(json["recording"]["origin_ns"], "0");
+        assert_eq!(json["selection"]["weight"], 1);
+    }
+    for extra in [
+        vec![],
+        field(0),
+        b"\x4a\x00".to_vec(),
+        [field(1), field(1)].concat(),
+        [field(1), field(2)].concat(),
+        [field(1), b"\x4a\x00".to_vec()].concat(),
+        [b"\x4a\x00".to_vec(), field(1)].concat(),
+    ] {
+        let data = [PPROF_SAMPLE, extra.as_slice()].concat();
+        let ran = run_with(&["summary", "-", "--json"], &data);
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        let json: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+        assert!(
+            json["recording"]["pprof"]
+                .get("capture_time_unix_ns")
+                .is_none()
+        );
+        assert_eq!(json["selection"]["weight"], 1);
+    }
+    let data = [PPROF_SAMPLE, field(i64::MAX).as_slice()].concat();
+    let diff = run_with(
+        &["diff", "cpu.pprof", "-", "--sort", "weight", "--json"],
+        &data,
+    );
+    assert_eq!((diff.status, diff.err.as_str()), (0, ""));
+    let json: serde_json::Value = serde_json::from_str(&diff.out).unwrap();
+    assert_eq!(
+        json["before"]["recording"]["pprof"]["capture_time_unix_ns"],
+        "1797771988661946000"
+    );
+    assert_eq!(
+        json["after"]["recording"]["pprof"]["capture_time_unix_ns"],
+        i64::MAX.to_string()
+    );
 }
 
 #[test]

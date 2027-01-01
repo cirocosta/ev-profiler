@@ -51,6 +51,9 @@ pub struct PprofMappingRow<'a> {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct PprofRow<'a> {
+    /// Decimal text preserves signed nanoseconds even in JS consumers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capture_time_unix_ns: Option<String>,
     pub capture_duration_ns: Option<u64>,
     pub period: Option<u64>,
     pub period_type: Option<&'a str>,
@@ -127,6 +130,7 @@ impl<'a> Recording<'a> {
             preferred: profile.preferred().map(TrackId::number),
             notes: profile.notes(),
             pprof: profile.pprof().map(|p| PprofRow {
+                capture_time_unix_ns: p.capture_time_unix_ns.map(|n| n.to_string()),
                 capture_duration_ns: p.capture_duration_ns,
                 period: p.period,
                 period_type: p.period_type.as_deref(),

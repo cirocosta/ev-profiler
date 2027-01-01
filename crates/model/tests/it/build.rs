@@ -900,9 +900,10 @@ fn pprof_metadata_does_not_exceed_text_limits_or_extend_the_clock() {
         let path = b.path(&[f]).unwrap();
         let t = b.track(track("t", Kind::Aggregate, Unit::Time)).unwrap();
         b.add(t, 1, path).unwrap();
-        b.pprof_metadata(50, 10, kind, unit);
+        b.pprof_metadata(Some(-42), 50, 10, kind, unit);
         let profile = b.finish().unwrap();
         let metadata = profile.pprof().unwrap();
+        assert_eq!(metadata.capture_time_unix_ns, Some(-42));
         assert_eq!(metadata.capture_duration_ns, Some(50));
         assert_eq!(metadata.period, Some(10));
         assert_eq!(metadata.period_type.as_deref(), expected_kind);

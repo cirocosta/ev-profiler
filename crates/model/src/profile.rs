@@ -30,6 +30,8 @@ pub struct Profile {
 /// Informational pprof capture metadata, separate from the normalized clock.
 #[derive(Debug)]
 pub struct PprofMetadata {
+    /// The recorded Unix timestamp; it does not define a sample clock.
+    pub capture_time_unix_ns: Option<i64>,
     pub capture_duration_ns: Option<u64>,
     pub period: Option<u64>,
     pub period_type: Option<Box<str>>,

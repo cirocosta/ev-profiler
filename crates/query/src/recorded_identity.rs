@@ -242,7 +242,7 @@ mod tests {
         let other_arch = macho(Some("x86_64"));
         let missing_arch = macho(None);
         let pprof = profile("pprof", |b| {
-            b.pprof_metadata(0, 0, "", "");
+            b.pprof_metadata(None, 0, 0, "", "");
             b.pprof_mappings([(Some("app"), Some(uuid))].into_iter());
         });
         assert!(context(&a, &pprof).is_none());

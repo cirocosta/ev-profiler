@@ -45,6 +45,7 @@
         "Sampled every 1 count of contentions."
       ],
       "pprof": {
+        "capture_time_unix_ns": "1797771990692426000",
         "capture_duration_ns": null,
         "period": 1,
         "period_type": "contentions",
@@ -125,6 +126,7 @@
         "Sampled every 1 count of contentions."
       ],
       "pprof": {
+        "capture_time_unix_ns": "1797771990692747000",
         "capture_duration_ns": null,
         "period": 1,
         "period_type": "contentions",
