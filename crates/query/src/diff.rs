@@ -362,6 +362,69 @@ fn group_key<'a>(
     }
 }
 
+type GroupKey<'a> = (&'a str, &'a str, SymbolOrigin);
+
+struct DiffKeys<'a> {
+    by: Option<GroupBy>,
+    index: HashMap<GroupKey<'a>, u32>,
+    names: Vec<GroupKey<'a>>,
+    multiplicity: Vec<[u8; 2]>,
+    coalesced: [usize; 2],
+}
+
+impl<'a> DiffKeys<'a> {
+    fn new(by: Option<GroupBy>) -> Self {
+        Self {
+            by,
+            index: HashMap::new(),
+            names: Vec::new(),
+            multiplicity: Vec::new(),
+            coalesced: [0; 2],
+        }
+    }
+
+    fn intern(&mut self, key: GroupKey<'a>, side_index: usize) -> u32 {
+        let id = *self.index.entry(key).or_insert_with(|| {
+            self.names.push(key);
+            if self.by.is_none() {
+                self.multiplicity.push([0; 2]);
+            }
+            u32::try_from(self.names.len() - 1).expect("fewer groups than the model limit")
+        });
+        // Each active SymbolId is visited once per side. Count only named
+        // function keys, not address keys or explicit grouping.
+        if self.by.is_none() && key.2 == SymbolOrigin::Named {
+            let seen = &mut self.multiplicity[id as usize][side_index];
+            if *seen < 2 {
+                *seen += 1;
+                self.coalesced[side_index] += usize::from(*seen == 2);
+            }
+        }
+        id
+    }
+
+    fn group(
+        &mut self,
+        side: Side<'a>,
+        side_index: usize,
+        rename: &mut dyn FnMut(&'a str) -> &'a str,
+    ) -> DiffGroups {
+        let profile = side.selection.profile();
+        if self.by == Some(GroupBy::File) && profile.has_sampled_sites() {
+            return DiffGroups::Sites(super::functions::site_index(profile, side.costs, |site| {
+                self.intern((site.file, "", SymbolOrigin::Named), side_index)
+            }));
+        }
+        let mut group_of = vec![u32::MAX; profile.symbols().len()];
+        for &id in side.costs.functions() {
+            let symbol = profile.symbol(id);
+            let key = group_key(symbol, self.by, rename);
+            group_of[id.index()] = self.intern(key, side_index);
+        }
+        DiffGroups::Symbols(group_of)
+    }
+}
+
 /// As [`diff`], optionally combining functions by the same key as
 /// [`super::groups`]. A stack contributes once to a group's total even
 /// when several of its frames belong to the group.
@@ -381,52 +444,13 @@ pub fn diff_by<'a>(
         return Err(DiffError::FileAlias);
     }
     let (whole_b, whole_a) = comparable(before, after, sort)?;
-    // a function is a name and a module. a name that the reader made
-    // from an address never matches a function of that name.
-    let mut keys = HashMap::new();
-    let mut names = Vec::new();
-    let mut multiplicity = Vec::<[u8; 2]>::new();
-    let mut coalesced = [0usize; 2];
-    let mut group = |side: Side<'a>,
-                     side_index: usize,
-                     rename: &mut dyn FnMut(&'a str) -> &'a str| {
-        let profile = side.selection.profile();
-        let mut intern = |key: (&'a str, &'a str, SymbolOrigin)| {
-            let id = *keys.entry(key).or_insert_with(|| {
-                names.push(key);
-                if by.is_none() {
-                    multiplicity.push([0; 2]);
-                }
-                u32::try_from(names.len() - 1).expect("fewer groups than the model limit")
-            });
-            // The selection visits each active SymbolId once. Count only
-            // named function keys, not address keys or explicit grouping.
-            if by.is_none() && key.2 == SymbolOrigin::Named {
-                let seen = &mut multiplicity[id as usize][side_index];
-                if *seen < 2 {
-                    *seen += 1;
-                    coalesced[side_index] += usize::from(*seen == 2);
-                }
-            }
-            id
-        };
-        if by == Some(GroupBy::File) && profile.has_sampled_sites() {
-            return DiffGroups::Sites(super::functions::site_index(profile, side.costs, |site| {
-                intern((site.file, "", SymbolOrigin::Named))
-            }));
-        }
-        let mut group_of = vec![u32::MAX; profile.symbols().len()];
-        for &id in side.costs.functions() {
-            let symbol = profile.symbol(id);
-            let key = group_key(symbol, by, rename);
-            group_of[id.index()] = intern(key);
-        }
-        DiffGroups::Symbols(group_of)
-    };
+    // A function is a name and a module. Address-derived names never
+    // match ordinary named functions.
+    let mut keys = DiffKeys::new(by);
     // an alias reads a module of the first side under another name,
     // for matching only. one that no function uses is a mistake.
     let mut used = vec![false; aliases.len()];
-    let groups_b = group(before, 0, &mut |module| match aliases
+    let groups_b = keys.group(before, 0, &mut |module| match aliases
         .iter()
         .position(|(old, _)| old == module)
     {
@@ -439,7 +463,13 @@ pub fn diff_by<'a>(
     if let Some(i) = used.iter().position(|used| !used) {
         return Err(DiffError::NoModule(aliases[i].0.clone()));
     }
-    let groups_a = group(after, 1, &mut |module| module);
+    let groups_a = keys.group(after, 1, &mut |module| module);
+    let DiffKeys {
+        names,
+        multiplicity,
+        coalesced,
+        ..
+    } = keys;
     let costs_b = groups_b.cost(before, names.len());
     let costs_a = groups_a.cost(after, names.len());
     // the size of each change, in the cost and the measure that were
