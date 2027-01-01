@@ -912,3 +912,42 @@ fn pprof_metadata_does_not_exceed_text_limits_or_extend_the_clock() {
         assert_eq!(profile.track(t).total(), 1);
     }
 }
+
+#[test]
+fn go_mark_context_is_bounded_and_stays_attached_during_normalization() {
+    let mut b = Builder::with_limits(
+        "go",
+        Limits {
+            records: 2,
+            ..Limits::default()
+        },
+    );
+    let symbol = b.symbol(SymbolRef::new("phase")).unwrap();
+    let track = b
+        .track(TrackSpec::new("go", Kind::Intervals, Unit::Time))
+        .unwrap();
+    let late = b.go_task_mark(20, symbol, u64::MAX).unwrap();
+    let early = b.go_task_mark(10, symbol, 0).unwrap();
+    assert_eq!(b.go_task_mark(30, symbol, 3), limit(Limit::Records, 2));
+    b.mark_value(track, late).unwrap();
+    b.mark_value(track, early).unwrap();
+    let p = b.finish().unwrap();
+    let marks = p.tracks()[0].marks();
+    assert_eq!(marks[0].at, 0);
+    assert_eq!(p.go_mark_task_id(&marks[0]), Some(&0));
+    assert_eq!(marks[1].at, 10);
+    assert_eq!(p.go_mark_task_id(&marks[1]), Some(&u64::MAX));
+
+    let mut b = Builder::new("ordinary");
+    let symbol = b.symbol(SymbolRef::new("mark")).unwrap();
+    let track = b
+        .track(TrackSpec::new("clock", Kind::Intervals, Unit::Time))
+        .unwrap();
+    b.mark(track, 1, symbol).unwrap();
+    assert_eq!(
+        b.mark_value(track, late),
+        Err(BuildError::Unknown("mark task"))
+    );
+    let p = b.finish().unwrap();
+    assert_eq!(p.go_mark_task_id(&p.tracks()[0].marks()[0]), None);
+}

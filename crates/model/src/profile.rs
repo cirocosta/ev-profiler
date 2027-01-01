@@ -144,11 +144,12 @@ impl Profile {
         &self.tracks[id.index()]
     }
 
-    /// Raw task identity supplied with a mark from this recording. This
+    /// Raw task identity supplied with a mark from this recording. The
+    /// mark must belong to this profile, like other model indices. This
     /// does not establish a request, ownership relationship or causal link.
-    pub fn go_mark_task_id(&self, mark: &Mark) -> Option<u64> {
+    pub fn go_mark_task_id(&self, mark: &Mark) -> Option<&u64> {
         let index = mark.go_task?.get() as usize - 1;
-        self.go_mark_tasks.get(index).copied()
+        self.go_mark_tasks.get(index)
     }
 
     pub fn track_ids(&self) -> impl ExactSizeIterator<Item = TrackId> + use<> {

@@ -1624,12 +1624,26 @@ fn go_log_task_identity_is_exact_optional_and_kept_with_ordered_marks() {
         {"ph":"i","ts":1,"pid":1,"tid":7,"name":"negative","cat":"go.log","args":{"task_id":-1}},
         {"ph":"i","ts":1,"pid":1,"tid":7,"name":"overflow","cat":"go.log","args":{"task_id":18446744073709551616}},
         {"ph":"i","ts":1,"pid":1,"tid":7,"name":"other","cat":"other","args":{"task_id":17}},
-        {"ph":"X","ts":1,"dur":0,"pid":1,"tid":7,"name":"zero-span","cat":"go.log","args":{"task_id":18}}
+        {"ph":"i","ts":1,"pid":1,"tid":7,"name":"decimal","cat":"go.log","args":{"task_id":1.0}},
+        {"ph":"i","ts":1,"pid":1,"tid":7,"name":"exponent","cat":"go.log","args":{"task_id":1e0}},
+        {"ph":"i","ts":1,"pid":1,"tid":7,"name":"different-dup","cat":"go.log","args":{"task_id":1,"task_id":2}},
+        {"ph":"i","ts":1,"pid":1,"tid":7,"name":"null","cat":"go.log","args":{"task_id":null}},
+        {"ph":"i","ts":1,"pid":1,"tid":7,"name":"no-args","cat":"go.log"},
+        {"ph":"i","ts":1,"pid":1,"tid":7,"name":"array","cat":"go.log","args":[{"task_id":7}]},
+        {"ph":"X","ts":1,"dur":0,"pid":1,"tid":7,"name":"zero-span","cat":"go.log","args":{"task_id":18}},
+        {"ph":"B","ts":1,"pid":1,"tid":7,"name":"zero-pair","cat":"go.log","args":{"task_id":19}},
+        {"ph":"E","ts":1,"pid":1,"tid":7}
     ]"#).unwrap();
     let rows: Vec<_> = p.tracks()[0]
         .marks()
         .iter()
-        .map(|m| (m.at, p.symbol(m.label).name.as_ref(), p.go_mark_task_id(m)))
+        .map(|m| {
+            (
+                m.at,
+                p.symbol(m.label).name.as_ref(),
+                p.go_mark_task_id(m).copied(),
+            )
+        })
         .collect();
     assert_eq!(
         rows,
@@ -1641,7 +1655,14 @@ fn go_log_task_identity_is_exact_optional_and_kept_with_ordered_marks() {
             (0, "negative", None),
             (0, "overflow", None),
             (0, "other", None),
+            (0, "decimal", None),
+            (0, "exponent", None),
+            (0, "different-dup", None),
+            (0, "null", None),
+            (0, "no-args", None),
+            (0, "array", None),
             (0, "zero-span", None),
+            (0, "zero-pair", None),
             (1000, "max", Some(u64::MAX)),
         ]
     );
