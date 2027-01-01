@@ -54,7 +54,25 @@ pub struct WeightRow {
 #[derive(Debug, PartialEq, Eq)]
 pub struct WeightInventory {
     pub sample_messages: usize,
+    /// Producer-reported header values, not a clock or capture-mode inference.
+    pub capture_time_unix_ns: Option<i64>,
+    pub capture_duration_ns: Option<u64>,
     pub rows: Vec<WeightRow>,
+}
+
+// A malformed or repeated advisory scalar is unknown, not a reason to
+// discard otherwise readable measurements.
+#[derive(Default)]
+struct AdvisoryInt {
+    seen: bool,
+    value: Option<i64>,
+}
+
+impl AdvisoryInt {
+    fn observe(&mut self, value: Result<i64, Flaw>) {
+        self.value = if self.seen { None } else { value.ok() };
+        self.seen = true;
+    }
 }
 
 fn string<'a>(strings: &[&'a [u8]], index: i64, label_limit: usize) -> Result<&'a str, Flaw> {
@@ -78,6 +96,8 @@ pub(crate) fn weights(bytes: &[u8], limits: Limits) -> Result<WeightInventory, F
     let mut types = Vec::new();
     let mut samples = Budget::new(limits.records, "pprof weight inventory sample messages");
     let mut string_budget = Budget::new(MAX_STRINGS, "pprof strings");
+    let mut time = AdvisoryInt::default();
+    let mut duration = AdvisoryInt::default();
     let mut fields = Fields::new(bytes);
     while let Some((field, value)) = fields.next()? {
         match field {
@@ -98,6 +118,8 @@ pub(crate) fn weights(bytes: &[u8], limits: Limits) -> Result<WeightInventory, F
                 string_budget.take(1)?;
                 strings.push(value.bytes()?);
             }
+            9 => time.observe(value.signed()),
+            10 => duration.observe(value.signed()),
             _ => {}
         }
     }
@@ -156,6 +178,11 @@ pub(crate) fn weights(bytes: &[u8], limits: Limits) -> Result<WeightInventory, F
     }
     Ok(WeightInventory {
         sample_messages: samples.taken(),
+        capture_time_unix_ns: time.value.filter(|&n| n != 0),
+        capture_duration_ns: duration
+            .value
+            .and_then(|n| u64::try_from(n).ok())
+            .filter(|&n| n > 0),
         rows,
     })
 }
@@ -267,6 +294,46 @@ mod tests {
         assert_eq!(row.totals.positive_weight, 7);
         assert_eq!(row.totals.negative_magnitude, 3);
         assert_eq!(row.totals.net_decimal(), "4");
+    }
+
+    #[test]
+    fn advisory_capture_headers_preserve_exact_values_and_unknowns() {
+        let mut profile = Vec::new();
+        declaration(&mut profile, 1, 2);
+        strings(&mut profile, b"");
+        let before = weights(&profile, Limits::default()).unwrap();
+        assert_eq!(before.capture_time_unix_ns, None);
+        assert_eq!(before.capture_duration_ns, None);
+
+        let mut exact = profile.clone();
+        number(&mut exact, 9, i64::MIN.cast_unsigned());
+        number(&mut exact, 10, i64::MAX.cast_unsigned());
+        let out = weights(&exact, Limits::default()).unwrap();
+        assert_eq!(out.capture_time_unix_ns, Some(i64::MIN));
+        assert_eq!(out.capture_duration_ns, Some(i64::MAX.cast_unsigned()));
+        assert_eq!(before.rows, out.rows);
+        assert_eq!(before.sample_messages, out.sample_messages);
+
+        for raw in [0, i64::MIN.cast_unsigned(), i64::MAX.cast_unsigned()] {
+            let mut duplicate = exact.clone();
+            number(&mut duplicate, 9, raw);
+            number(&mut duplicate, 10, raw);
+            let out = weights(&duplicate, Limits::default()).unwrap();
+            assert_eq!(out.capture_time_unix_ns, None);
+            assert_eq!(out.capture_duration_ns, None);
+            assert_eq!(before.rows, out.rows);
+        }
+        let mut malformed = profile.clone();
+        bytes_field(&mut malformed, 9, b"not a number");
+        bytes_field(&mut malformed, 10, b"not a number");
+        let result = weights(&malformed, Limits::default()).unwrap();
+        assert_eq!(result, before);
+        for raw in [0, i64::MIN.cast_unsigned()] {
+            let mut invalid = profile.clone();
+            number(&mut invalid, 9, 0);
+            number(&mut invalid, 10, raw);
+            assert_eq!(weights(&invalid, Limits::default()).unwrap(), before);
+        }
     }
 
     #[test]

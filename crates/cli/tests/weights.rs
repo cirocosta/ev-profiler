@@ -40,6 +40,11 @@ fn pprof_weights_preserves_native_signed_totals_and_empty_measurements() {
     let signed = read(run(&["signed-heap-delta.pprof", "--json"]));
     assert_eq!(signed["command"], "pprof-weights");
     assert_eq!(signed["sample_messages"], 122);
+    assert_eq!(signed["capture_time_unix_ns"], "1798829177314296881");
+    assert!(signed.get("capture_duration_ns").is_none());
+    let cpu = read(run(&["cpu.pprof", "--json"]));
+    assert_eq!(cpu["capture_time_unix_ns"], "1797771988661946000");
+    assert_eq!(cpu["capture_duration_ns"], "2028542791");
     let rows = signed["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 4);
     for (i, (name, unit, positive, negative, net, p, n, z)) in [
@@ -81,6 +86,8 @@ fn pprof_weights_preserves_native_signed_totals_and_empty_measurements() {
             let path = format!("contention-{mode}-{kind}.pprof");
             let empty = read(run(&[&path, "--json"]));
             assert_eq!(empty["sample_messages"], 0);
+            assert!(empty["capture_time_unix_ns"].as_str().is_some());
+            assert!(empty.get("capture_duration_ns").is_none());
             let rows = empty["rows"].as_array().unwrap();
             assert_eq!(rows.len(), 2);
             for (row, name, unit) in [

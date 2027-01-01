@@ -205,6 +205,13 @@ Sample messages for each measurement. Rows remain separate even with
 duplicate names. A declared sample-free input gives zero counts and
 totals, not an inferred capture or a valid zero-weight stack profile.
 No stack or label content is resolved, no period scaling is applied.
+Optional `capture_time_unix_ns` and `capture_duration_ns` are exact decimal
+strings for the recorded nonzero signed Unix time and positive duration.
+Missing, zero, duplicate, or structurally valid non-varint fields are
+omitted; negative durations are unknown. These fields belong to the whole
+recording, including empty files. They do not identify the capture mode,
+establish an elapsed time axis or guarantee chronological ordering of
+merged profiles.
 
 The separate `pprof-num-labels` command returns a top-level object with
 `schema`, `command`, `label_key`, `sample_type` (selected raw name),

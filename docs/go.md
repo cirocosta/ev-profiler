@@ -487,6 +487,14 @@ it reports the signed values actually recorded. The four empty
 contention profiles from the earlier example also report zero input
 Sample messages and zero raw totals here, without implying no waiting.
 
+The same inventory reports advisory capture headers. In the checked-in
+native fixtures, the signed delta and first full snapshot have the same
+recorded Unix time, `1798829177314296881` ns; the second full snapshot
+records `1798829177316477559` ns. A separate CPU profile records duration
+`2028542791` ns, while these heap snapshots omit duration. Do not sort
+merged or delta profiles into a chronology from these values alone; keep
+actual capture mode, schedule and run identity alongside saved files.
+
 To inspect both directions by function reliably, query the full snapshots:
 
 ```sh
