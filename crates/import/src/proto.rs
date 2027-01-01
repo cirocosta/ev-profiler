@@ -182,6 +182,37 @@ mod tests {
     }
 
     #[test]
+    fn packed_profile_numbers_preserve_mixed_widths_and_order() {
+        // Profile location IDs and values can occupy different varint widths
+        // within one repeated field. The encoder below is the ordinary
+        // base-128 arithmetic reference, independent of our decoder.
+        let mut expected: Vec<u64> = (0..=127).collect();
+        for bits in (7..64).step_by(7) {
+            let boundary = 1u64 << bits;
+            expected.extend([boundary - 1, boundary, boundary + 1, 0, 7]);
+        }
+        expected.extend([u64::MAX, i64::MAX as u64, 1u64 << 63, 1]);
+        let mut bytes = Vec::new();
+        for &number in &expected {
+            let mut n = number;
+            while n >= 128 {
+                bytes.push((n % 128) as u8 + 128);
+                n /= 128;
+            }
+            bytes.push(n as u8);
+        }
+        let mut got = Vec::new();
+        Value::Bytes(&bytes).numbers(|n| got.push(n)).unwrap();
+        assert_eq!(got, expected);
+        // A scalar stream must produce the same callback order.
+        got.clear();
+        for &n in &expected {
+            Value::Varint(n).numbers(|n| got.push(n)).unwrap();
+        }
+        assert_eq!(got, expected);
+    }
+
+    #[test]
     fn pprof_repeated_numbers_come_packed_or_single() {
         let collect = |value: Value<'_>| {
             let mut out = Vec::new();
