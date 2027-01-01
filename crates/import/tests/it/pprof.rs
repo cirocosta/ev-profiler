@@ -2072,3 +2072,49 @@ fn outer_path_reuse_preserves_filtered_and_zero_sample_validation() {
         "pprof: location 997 is not defined"
     );
 }
+
+#[test]
+fn adjacent_outer_locations_accept_defined_zero_and_reject_undefined_outer_id() {
+    // The existing sparse lookup accepts a defined ID of zero. It is not
+    // a sentinel for an empty cache or a reason to skip location lookup.
+    let m = strings(
+        Message::default()
+            .message(1, &value_type(1, 2))
+            .message(2, &sample(&[2, 1, 1, 1, 0], &[3]))
+            .message(2, &sample(&[3, 1, 1, 1, 0], &[7]))
+            .message(4, &location(0, 0, 0x10, &[1]))
+            .message(4, &location(1, 0, 0x20, &[1]))
+            .message(4, &location(2, 0, 0x30, &[2]))
+            .message(4, &location(3, 0, 0x40, &[3]))
+            .message(5, &function(1, 5, 8, 10))
+            .message(5, &function(2, 6, 8, 20))
+            .message(5, &function(3, 7, 8, 30)),
+    );
+    let p = read(&m).unwrap();
+    let [a, b] = p.tracks()[0].samples() else {
+        panic!()
+    };
+    assert_eq!((a.weight, b.weight), (3, 7));
+    assert_eq!(
+        names(&p, a.path),
+        [
+            "main.main",
+            "main.main",
+            "main.main",
+            "main.main",
+            "main.work"
+        ]
+    );
+    assert_eq!(
+        names(&p, b.path),
+        [
+            "main.main",
+            "main.main",
+            "main.main",
+            "main.main",
+            "main.inlined"
+        ]
+    );
+    let bad = m.message(2, &sample(&[3, 1, 1, 1, 999], &[1]));
+    assert_eq!(flaw(&bad), "location 999 is not defined");
+}
