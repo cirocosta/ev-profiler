@@ -92,7 +92,8 @@ values.
 The input is bounded to 256 MiB and the catalog to 8,192 observed
 anchors. The native reader also uses memory; these limits are not a
 process RSS guarantee. If the reader detects invalid or truncated input,
-the input limit is reached, too many anchors are present, or a decoded
+returns EOF before stream exhaustion, the input exceeds its byte limit,
+too many anchors are present, or a decoded
 wall time is outside UTC years 1–9999, no catalog is written. A supported
 trace with no recorded snapshots yields an empty array, not an inferred
 clock. Older formats may lack the anchor entirely.
