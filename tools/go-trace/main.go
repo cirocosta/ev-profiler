@@ -61,6 +61,7 @@ type options struct {
 	wakes       bool
 	sourceLines bool
 	stw         bool
+	gcAssists   bool
 	logPoints   logPoints
 	pairCheck   *pairSpec
 }
