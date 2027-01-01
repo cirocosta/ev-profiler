@@ -290,9 +290,9 @@ reset these measurements. For memory growth, compare live snapshots. For
 rare latency events, use Go's [flight recorder](https://go.dev/blog/flight-recorder)
 to keep a limited recent execution-trace window, then use the
 [Go trace converter](../tools/go-trace/README.md) to query named regions,
-syscalls, wake-to-run delays and recorded stop-the-world intervals from
-saved traces. The flight recorder is a Go runtime feature; EV Profiler
-does not maintain a continuous capture service.
+syscalls, wake-to-run delays and recorded GC intervals (stop-the-world
+and mark assist) from saved traces. The flight recorder is a Go runtime
+feature; EV Profiler does not maintain a continuous capture service.
 Set independent limits on capture frequency, file size and retained disk
 usage. Choose those limits with measured overhead on your own application.
 

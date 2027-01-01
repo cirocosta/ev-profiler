@@ -23,20 +23,28 @@ type stwRanges struct {
 }
 
 // Keep the optional range state and processing separate from ordinary regions.
-type stwConverter struct {
+type runtimeRangeConverter struct {
 	*converter
-	ranges stwRanges
+	stw     stwRanges
+	assists assistRanges
 }
 
-func (c *stwConverter) accept(e trace.Event) error {
-	if e.Kind() == trace.EventRangeBegin || e.Kind() == trace.EventRangeEnd {
-		return c.acceptSTW(e)
+func (c *runtimeRangeConverter) accept(e trace.Event) error {
+	kind := e.Kind()
+	if kind != trace.EventRangeBegin && kind != trace.EventRangeEnd && kind != trace.EventRangeActive {
+		return c.converter.accept(e)
 	}
-	return c.converter.accept(e)
+	r := e.Range()
+	if c.opts.gcAssists && r.Name == "GC mark assist" {
+		return c.acceptAssist(e, r)
+	}
+	if c.opts.stw && kind != trace.EventRangeActive {
+		return c.acceptSTW(e, r)
+	}
+	return nil
 }
 
-func (c *stwConverter) acceptSTW(e trace.Event) error {
-	r := e.Range()
+func (c *runtimeRangeConverter) acceptSTW(e trace.Event, r trace.Range) error {
 	// The trace reader also emits concurrent GC, per-P sweep and mark
 	// assist ranges. None of those is a stop-the-world interval.
 	if !strings.HasPrefix(r.Name, "stop-the-world (") || !strings.HasSuffix(r.Name, ")") {
@@ -45,13 +53,13 @@ func (c *stwConverter) acceptSTW(e trace.Event) error {
 	if r.Scope.Kind != trace.ResourceGoroutine || r.Scope.Goroutine() < 0 || e.Time() < 0 {
 		return errors.New("invalid stop-the-world scope or timestamp")
 	}
-	s := &c.ranges
+	s := &c.stw
 	actor := r.Scope.Goroutine()
 	if e.Kind() == trace.EventRangeBegin {
 		if s.active {
 			return errors.New("overlapping stop-the-world ranges")
 		}
-		if err := c.ensureSTWTrack(); err != nil {
+		if err := c.ensureRuntimeTrack(stwTrack, "Go stop-the-world"); err != nil {
 			return err
 		}
 		if err := c.prepare(stwTrack, 1); err != nil {
@@ -80,24 +88,24 @@ func (c *stwConverter) acceptSTW(e trace.Event) error {
 	return nil
 }
 
-// Register the dedicated track once; ordinary goroutine tracks keep their
-// existing constructor and metadata. The shared prepare/emit path then
+// Register each dedicated runtime track once; ordinary goroutine tracks
+// keep their existing constructor and metadata. The shared prepare/emit path then
 // charges every range and encoded byte against the existing budgets.
-func (c *stwConverter) ensureSTWTrack() error {
-	if _, seen := c.open[stwTrack]; seen {
+func (c *runtimeRangeConverter) ensureRuntimeTrack(track trace.GoID, label string) error {
+	if _, seen := c.open[track]; seen {
 		return nil
 	}
 	if len(c.open) == maxTracks {
 		return errors.New("more than 8192 goroutine tracks")
 	}
-	c.open[stwTrack] = nil
+	c.open[track] = nil
 	return c.emit(event{
-		Phase: "M", G: stwTrack, Name: "thread_name", Args: threadNameArgs{Name: "Go stop-the-world"},
+		Phase: "M", G: track, Name: "thread_name", Args: threadNameArgs{Name: label},
 	})
 }
 
-func (c *stwConverter) finish(out, diag io.Writer) error {
-	s := &c.ranges
+func (c *runtimeRangeConverter) finish(out, diag io.Writer) error {
+	s := &c.stw
 	unmatched := 0
 	if s.active {
 		c.events.discard(s.index, 1)
@@ -106,13 +114,14 @@ func (c *stwConverter) finish(out, diag io.Writer) error {
 	if unmatched != 0 || s.unmatchedEnds != 0 {
 		fmt.Fprintf(diag, "go-trace: skipped incomplete stop-the-world ranges (unmatched begins=%d, unmatched ends=%d)\n", unmatched, s.unmatchedEnds)
 	}
+	c.finishAssists(diag)
 	return c.converter.finish(out, diag)
 }
 
 // Select the optional loop once. Keep ordinary iteration and converter
 // dispatch unchanged; the same input cap and error precedence apply.
-func convertSTW(input *io.LimitedReader, r *trace.Reader, base *converter, out, diag io.Writer) error {
-	c := stwConverter{converter: base}
+func convertRuntimeRanges(input *io.LimitedReader, r *trace.Reader, base *converter, out, diag io.Writer) error {
+	c := runtimeRangeConverter{converter: base}
 	for {
 		e, err := r.ReadEvent()
 		if input.N == 0 {

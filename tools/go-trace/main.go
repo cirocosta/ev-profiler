@@ -348,8 +348,8 @@ func convert(in io.Reader, out, diag io.Writer, opts options) error {
 		return err
 	}
 	c := newConverter(opts)
-	if opts.stw {
-		return convertSTW(input, r, c, out, diag)
+	if opts.stw || opts.gcAssists {
+		return convertRuntimeRanges(input, r, c, out, diag)
 	}
 	for {
 		e, err := r.ReadEvent()
@@ -370,6 +370,7 @@ func convert(in io.Reader, out, diag io.Writer, opts options) error {
 
 func main() {
 	var opts options
+	flag.BoolVar(&opts.gcAssists, "gc-assists", false, "include recorded GC mark-assist intervals on separate actor lanes")
 	flag.BoolVar(&opts.stw, "stw", false, "include recorded stop-the-world intervals on a separate runtime lane")
 	flag.BoolVar(&opts.syscalls, "syscalls", false, "include syscall intervals and entry stacks")
 	flag.BoolVar(&opts.wakes, "wakes", false, "include wake-to-run delays and waking stacks")

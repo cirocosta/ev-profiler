@@ -3,8 +3,8 @@
 Use this optional converter to find slow calls to `runtime/trace.WithRegion`
 or intervals between `StartRegion` and `End`. A region includes time spent
 asleep, blocked or waiting to run. Its duration measures elapsed time.
-Add `-syscalls`, `-wakes` or `-stw` to inspect individual delays and
-recorded stop-the-world ranges.
+Add `-syscalls`, `-wakes`, `-stw` or `-gc-assists` to inspect individual
+delays and recorded garbage-collection ranges.
 
 From the repository root, use Go 1.26 or later to convert an execution
 trace on stdin. The converter uses the pinned `golang.org/x/exp/trace`
@@ -42,8 +42,8 @@ unknown; do not infer a format from the filename alone.
 ## Reading the result
 
 Each goroutine has one Chrome trace track. The synthetic process ID is 1
-and `tid` is the Go goroutine ID. The optional STW lane is synthetic,
-not a goroutine. Regions stay together across OS thread
+and `tid` is the Go goroutine ID. The optional STW and GC mark-assist lanes are
+synthetic, not additional goroutines. Regions stay together across OS thread
 changes. Begin events retain the Go task ID in `args.task_id` in the
 converted file. EV Profiler reads the intervals and names. It does not
 use task IDs to join goroutines. Selected log points are optional, as described below.
@@ -334,6 +334,67 @@ goroutine tracks as if they were disjoint process time or count the
 global pause once per goroutine. Adding the opt-in lane can change the
 recording origin, track numbers and default selected track. Compare
 the same lane and capture conditions.
+
+## Inspect elapsed GC mark assist by goroutine
+
+A goroutine allocating memory can help the concurrent garbage collector
+mark reachable objects. Use `-gc-assists` to retain the trace reader's
+complete `GC mark assist` ranges, separately from the app's regions and
+the global STW lane. Go's [runtime mark-assist trace events](https://github.com/golang/go/blob/go1.27.1/src/runtime/traceruntime.go#L403-L410)
+mark elapsed boundaries; the goroutine can also be
+[parked waiting for work](https://github.com/golang/go/blob/go1.27.1/src/runtime/mgcmark.go#L822).
+The elapsed interval is not assist CPU time or a count of allocations.
+
+```sh
+go -C tools/go-trace run . -stw -gc-assists < assist.trace > assist.json
+ev-profiler summary assist.json
+ev-profiler top assist.json --track 2 --json
+ev-profiler spans assist.json --track 2 --during "GC mark assist" --slowest 1
+```
+
+Complete assists for each actor appear on a separately named
+`Go GC mark assist (goroutine N)` lane. Its raw Chrome `tid` is
+`-N-2` (the importer presents no real thread ID for synthetic lanes);
+the label preserves the actor ID. This mapping is checked for signed
+integer overflow and is disjoint from nonnegative goroutine IDs and the
+STW lane at -1. Select the named lane from
+`summary`, not a fixed track number; the default selection can change.
+The converter does not copy the initiating stack or infer an allocation site.
+
+Only a matching observed begin and end on the same actor form an
+interval. A reader's `RangeActive` event is a snapshot of an existing
+range, not its true start; it does not replace an observed begin.
+Incomplete beginnings/ends and active events without an observed begin
+are counted separately on stderr (counts of observed events, not
+necessarily distinct missing ranges). Overlapping begins on one actor
+or reversed boundaries fail. Concurrent assists on different actors
+are valid and can overlap. The synthetic lanes share the existing
+track/span/output limits.
+
+An owned Go 1.27.1 Linux/amd64 workload used two goroutines allocating into
+bounded rings, with an isolated `GOGC=25` setting. Native trace parsing and
+EV Profiler on one saved capture had exact matching counts and weights:
+
+| Actor/category | Ranges | Elapsed weight (ns) |
+| --- | ---: | ---: |
+| Assist, goroutine 21 | 412 | 16,072,128 |
+| Assist, goroutine 20 | 469 | 18,163,264 |
+| All recorded assists (sum) | 881 | 34,235,392 |
+| All recorded STW | 191 | 1,924,792 |
+
+The process-wide `/cpu/classes/gc/mark/assist:cpu-seconds` metric changed
+by 19,368,303 ns of CPU time over that experiment. It is a different
+measurement, not expected to match the per-actor elapsed sum. The fixture
+is not a production tuning recommendation. Query one actor lane and
+compare an exact `range_ns` from the same recording to a relevant user
+region; neither overlap nor a long assist alone establishes what caused
+a request's tail latency. Do not sum overlapping lanes or overlapping
+flight-recorder captures as independent process time. Two actual rolling
+Go 1.27.1 snapshots of a bounded allocation workload contained 446 and
+879 complete assist ranges respectively. All 446 first-snapshot
+(actor, begin, end) tuples also appeared in the second; independently
+converted weights were 17,326,335 ns and 34,994,558 ns. These are
+overlapping recordings, not 1,325 new observations.
 
 ## Use Go's aggregate pprof projections when a clock is not needed
 

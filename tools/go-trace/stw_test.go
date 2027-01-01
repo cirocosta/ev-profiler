@@ -98,7 +98,7 @@ func TestStopTheWorldNative(t *testing.T) {
 
 func TestStopTheWorldBoundariesAndTrack(t *testing.T) {
 	const begin, end = trace.EventRangeBegin, trace.EventRangeEnd
-	data, diag := render(t, &stwConverter{converter: newConverter(options{stw: true})},
+	data, diag := render(t, &runtimeRangeConverter{converter: newConverter(options{stw: true})},
 		stwEvent(t, end, 8, 1, "unmatched"),
 		region(t, trace.EventRegionBegin, 7, 1, 10, 0, "work"),
 		stwEvent(t, begin, 7, 11, "GC sweep termination"),
@@ -153,7 +153,7 @@ func TestStopTheWorldOptInAndUnrelatedRanges(t *testing.T) {
 		region(t, trace.EventRegionEnd, 7, 1, 4, 0, "work"),
 	}
 	base, baseDiag := render(t, newConverter(options{}), events...)
-	selected, selectedDiag := render(t, &stwConverter{converter: newConverter(options{stw: true})}, events...)
+	selected, selectedDiag := render(t, &runtimeRangeConverter{converter: newConverter(options{stw: true})}, events...)
 	if !bytes.Equal(base, selected) || baseDiag != selectedDiag {
 		t.Fatal("unrelated GC ranges changed output")
 	}
@@ -175,7 +175,7 @@ func TestRejectInconsistentStopTheWorldRanges(t *testing.T) {
 		"reverse": stwEvent(t, end, 7, 0, "first"),
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := &stwConverter{converter: newConverter(options{stw: true})}
+			c := &runtimeRangeConverter{converter: newConverter(options{stw: true})}
 			if err := c.accept(stwEvent(t, begin, 7, 1, "first")); err != nil {
 				t.Fatal(err)
 			}
@@ -198,7 +198,7 @@ func TestStopTheWorldUsesExistingLimits(t *testing.T) {
 		"bytes": func(c *converter) { c.remaining = 0 },
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := &stwConverter{converter: newConverter(options{stw: true})}
+			c := &runtimeRangeConverter{converter: newConverter(options{stw: true})}
 			setup(c.converter)
 			if err := c.accept(e); err == nil {
 				t.Fatal("accepted an over-limit STW range")
@@ -209,7 +209,7 @@ func TestStopTheWorldUsesExistingLimits(t *testing.T) {
 
 func TestStopTheWorldOnlyAndIncomplete(t *testing.T) {
 	const begin, end = trace.EventRangeBegin, trace.EventRangeEnd
-	data, diag := render(t, &stwConverter{converter: newConverter(options{stw: true})},
+	data, diag := render(t, &runtimeRangeConverter{converter: newConverter(options{stw: true})},
 		stwEvent(t, begin, 7, 1, "GC mark termination"),
 		stwEvent(t, end, 7, 9, "GC mark termination"),
 	)
@@ -218,7 +218,7 @@ func TestStopTheWorldOnlyAndIncomplete(t *testing.T) {
 	}
 	checkStacks(t, data, map[string]int{"stop-the-world (GC mark termination)": 8})
 
-	c := &stwConverter{converter: newConverter(options{stw: true})}
+	c := &runtimeRangeConverter{converter: newConverter(options{stw: true})}
 	if err := c.accept(stwEvent(t, begin, 7, 1, "GC mark termination")); err != nil {
 		t.Fatal(err)
 	}
