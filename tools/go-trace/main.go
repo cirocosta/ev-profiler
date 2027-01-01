@@ -82,6 +82,7 @@ type converter struct {
 	chunks                [][]byte
 	scratch               []byte
 	sourceScratch         sourceArgs
+	taskScratch           regionArgs
 	frameScratch          []trace.StackFrame
 	remaining             int
 	starts, unmatchedEnds int
@@ -106,7 +107,7 @@ func (c *converter) prepare(g trace.GoID, depth int) error {
 	if c.starts+depth > maxSpans {
 		return errors.New("more than 2000000 spans")
 	}
-	if 2*(c.starts+depth)+c.marks > 2*maxSpans {
+	if c.marks != 0 && 2*(c.starts+depth)+c.marks > 2*maxSpans {
 		return errors.New("more than 4000000 span boundaries and points")
 	}
 	c.starts += depth
@@ -169,6 +170,16 @@ func (c *converter) emit(e event) error {
 		c.hasEnd = true
 	}
 	return nil
+}
+
+// Task arguments also live only until synchronous encoding. Reuse their
+// typed storage instead of allocating an interface box for every large ID.
+func (c *converter) emitTask(e event, task trace.TaskID) error {
+	c.taskScratch = regionArgs{TaskID: task}
+	e.Args = &c.taskScratch
+	err := c.emit(e)
+	c.taskScratch = regionArgs{}
+	return err
 }
 
 // Source arguments live only until emit has synchronously encoded the event.
@@ -235,10 +246,9 @@ func (c *converter) accept(e trace.Event) error {
 			return err
 		}
 		c.open[g] = append(stack, openRegion{region, len(c.events)})
-		return c.emit(event{
+		return c.emitTask(event{
 			Phase: "B", G: g, Time: timestamp(e.Time()), Name: region.Type, Category: "go.region",
-			Args: regionArgs{TaskID: region.Task},
-		})
+		}, region.Task)
 	}
 	if len(stack) == 0 {
 		c.unmatchedEnds++

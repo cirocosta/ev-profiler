@@ -611,7 +611,12 @@ impl<'a> Trace<'a> {
             ('P' | 'X' | 'I', "CpuProfile") => self.single_profile(event),
             ('X', _) => self.complete(event),
             ('B' | 'E', _) => self.edge(event, ph == 'B'),
-            ('i' | 'I', name) if name.ends_with(" dispatch") => {
+            // The Go converter's selected log messages are ordinary marks;
+            // their display names can coincidentally end with this suffix.
+            ('i' | 'I', name)
+                if name.ends_with(" dispatch")
+                    && !matches!(&event.cat, Field::Is(category) if category == "go.log") =>
+            {
                 self.legacy_dispatch = true;
                 match self.instant(event) {
                     Ok((thread, at)) => {

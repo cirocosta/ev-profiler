@@ -27,7 +27,7 @@ Each goroutine has one Chrome trace track. The synthetic process ID is 1
 and `tid` is the Go goroutine ID. Regions stay together across OS thread
 changes. Begin events retain the Go task ID in `args.task_id` in the
 converted file. EV Profiler reads the intervals and names. It does not
-use task IDs to join goroutines or import log messages.
+use task IDs to join goroutines. Selected log points are optional, as described below.
 
 The converter preserves the reader's nanosecond timestamps as decimal
 microseconds. Add `recording.origin_ns` to the endpoints of a query's
@@ -42,7 +42,8 @@ Use stack ancestry to distinguish it.
 Only complete pairs become intervals. The converter counts unmatched
 begins and ends on stderr. It keeps complete children of incomplete
 regions. Reader errors, including detected truncation, fail before any
-JSON is written. A trace with no complete selected intervals also fails.
+JSON is written. A trace with no complete selected intervals or explicitly
+selected log points also fails.
 Aggregate pprof exports lack these boundaries and cannot supply a region clock.
 
 Saved [Go flight recorder](https://pkg.go.dev/runtime/trace#FlightRecorder)
@@ -55,6 +56,38 @@ process memory use; the converter independently enforces its input/output
 limits. The integration test takes two actual flight-recorder snapshots,
 one inside an open parent and one after it ends.
 
+
+## Keep selected phase log points
+
+Go's `runtime/trace.Log` records a task ID as well as the goroutine that
+emitted the event. These can differ from the currently open region: a
+callback can emit a point for task A while running inside task B's region.
+Opt in to exactly the category/message pairs that are safe to retain:
+
+```sh
+go -C tools/go-trace run . -log-point phase=sent -log-point phase=reply < two.trace > two.json
+```
+
+Each match becomes one Chrome thread-scoped instant event (`ph: "i"`,
+`s: "t"`) with its exact recorded timestamp, emitting goroutine ID in
+`tid`, name equal to the requested pair, category `go.log`, and original
+task ID in `args.task_id`. Other log messages are not emitted. Selectors
+are literal, case-sensitive, split at the first `=`, with nonempty
+category and message; no regex, wildcard or implicit value discovery.
+The converter accepts up to 32 distinct selectors, each up to 4096 UTF-8
+bytes including the separator. Use only non-sensitive phase labels and
+review the output before sharing.
+
+EV Profiler imports these as ordinary zero-weight marks, including marks
+from a trace with no complete intervals. Points can extend the recording
+extent or add goroutine tracks, so compare by goroutine ID and absolute
+timestamp, not track number or relative clock across different exports.
+They do not create a sample or change an interval's own elapsed weight.
+The raw JSON retains the original task ID; EV Profiler does not yet query
+or pair log points by task. A task ID is scoped to one trace, and a missing
+endpoint or multiple candidates cannot establish a duration. Do not join
+points by their emitting goroutine or infer elapsed time from incomplete
+pairs.
 
 ## Find the region that paid for a syscall
 
@@ -162,6 +195,8 @@ alone cannot establish what caused the delay.
 Input and buffered output are each limited to 256 MiB. This is an encoded-byte limit, not a process heap cap (slab capacity, range tables and the trace reader also consume memory). The converter
 allows up to 8,192 goroutine tracks, 2,000,000 starts and a depth of
 1,024. Pending intervals and each stack frame count toward these limits.
+A selected log point occupies one record; starts reserve two records
+for their edges, and at most 4,000,000 total are allowed.
 The [Chrome and model limits](../../docs/formats.md#limits)
 also apply when loading the result. Check names, stacks and task IDs before
 sharing a converted trace.

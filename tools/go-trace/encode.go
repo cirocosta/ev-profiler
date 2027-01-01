@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"strconv"
+
+	"golang.org/x/exp/trace"
 )
 
 // These strings can be copied verbatim into a JSON string. Let the standard
@@ -45,6 +47,10 @@ func appendEvent(dst []byte, e event) ([]byte, error) {
 	}
 	switch args := e.Args.(type) {
 	case nil, regionArgs, wakeArgs:
+	case *regionArgs:
+		if args == nil {
+			return appendStandardEvent(dst, e)
+		}
 	case *sourceArgs:
 		if args == nil || !plainJSON(args.File) {
 			return appendStandardEvent(dst, e)
@@ -80,9 +86,9 @@ func appendEvent(dst []byte, e event) ([]byte, error) {
 	}
 	switch args := e.Args.(type) {
 	case regionArgs:
-		dst = append(dst, `,"args":{"task_id":`...)
-		dst = strconv.AppendUint(dst, uint64(args.TaskID), 10)
-		dst = append(dst, '}')
+		dst = appendTaskArgs(dst, args.TaskID)
+	case *regionArgs:
+		dst = appendTaskArgs(dst, args.TaskID)
 	case wakeArgs:
 		dst = append(dst, `,"args":{"waker_id":`...)
 		dst = strconv.AppendInt(dst, int64(args.WakerID), 10)
@@ -99,4 +105,10 @@ func appendEvent(dst []byte, e event) ([]byte, error) {
 		dst = append(dst, '}')
 	}
 	return append(dst, '}'), nil
+}
+
+func appendTaskArgs(dst []byte, task trace.TaskID) []byte {
+	dst = append(dst, `,"args":{"task_id":`...)
+	dst = strconv.AppendUint(dst, uint64(task), 10)
+	return append(dst, '}')
 }

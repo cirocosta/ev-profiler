@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -19,7 +20,12 @@ type logKey struct{ category, message string }
 // already validated display names, not strings from the trace reader.
 type logPoints map[logKey]string
 
-func (p *logPoints) String() string { return "" }
+func (p *logPoints) String() string {
+	if p == nil || len(*p) == 0 {
+		return ""
+	}
+	return strconv.Itoa(len(*p)) + " selected log points"
+}
 
 func (p *logPoints) Set(value string) error {
 	category, message, ok := strings.Cut(value, "=")
@@ -42,6 +48,12 @@ func (p *logPoints) Set(value string) error {
 
 func (c *converter) logPoint(e trace.Event) error {
 	log := e.Log()
+	// The reader may reuse a large unrelated string in many Log events.
+	// Reject pairs that cannot match a bounded selector before hashing.
+	if len(log.Category) == 0 || len(log.Category) >= maxLogSelectorBytes ||
+		len(log.Message) == 0 || len(log.Message) > maxLogSelectorBytes-1-len(log.Category) {
+		return nil
+	}
 	name, selected := c.opts.logPoints[logKey{log.Category, log.Message}]
 	if !selected {
 		return nil
@@ -58,10 +70,10 @@ func (c *converter) logPoint(e trace.Event) error {
 	if err := c.ensureTrack(g); err != nil {
 		return err
 	}
-	if err := c.emit(event{
+	if err := c.emitTask(event{
 		Phase: "i", Scope: "t", G: g, Time: timestamp(e.Time()),
-		Name: name, Category: "go.log", Args: regionArgs{TaskID: log.Task},
-	}); err != nil {
+		Name: name, Category: "go.log",
+	}, log.Task); err != nil {
 		return err
 	}
 	c.marks++
