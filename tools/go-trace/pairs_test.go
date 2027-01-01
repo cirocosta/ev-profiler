@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	runtimeTrace "runtime/trace"
 	"strconv"
 	"strings"
@@ -187,11 +188,20 @@ func TestFlightRecorderLogPairsAreSnapshotLocal(t *testing.T) {
 		id := strconv.FormatUint(uint64(a[0].Args.Task), 10)
 		for i, raw := range outputs {
 			var result struct {
+				Recording struct {
+					Origin string `json:"origin_ns"`
+					Tracks []struct {
+						Number int
+						Tid    trace.GoID
+					}
+				}
 				Marks struct {
 					Total  int
 					GoTask string `json:"go_task"`
 					Rows   []struct {
 						Name     string
+						Track    int
+						At       uint64 `json:"at_ns"`
 						GoTaskID string `json:"go_task_id"`
 					}
 				}
@@ -200,9 +210,21 @@ func TestFlightRecorderLogPairsAreSnapshotLocal(t *testing.T) {
 			if result.Marks.Total != i+1 || len(result.Marks.Rows) != i+1 || result.Marks.GoTask != id {
 				t.Fatalf("snapshot %d: %+v", i, result.Marks)
 			}
+			origin, err := strconv.ParseUint(result.Recording.Origin, 10, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
 			for j, row := range result.Marks.Rows {
-				if row.GoTaskID != id || row.Name != b[j].Name {
-					t.Fatalf("snapshot %d row %d: %+v", i, j, row)
+				absolute := origin + row.At
+				timestamp := fmt.Sprintf("%d.%03d", absolute/1000, absolute%1000)
+				var tid trace.GoID
+				for _, tr := range result.Recording.Tracks {
+					if tr.Number == row.Track {
+						tid = tr.Tid
+					}
+				}
+				if row.GoTaskID != id || row.Name != b[j].Name || timestamp != b[j].Ts.String() || tid != b[j].Tid {
+					t.Fatalf("snapshot %d row %d: %+v timestamp=%s tid=%d", i, j, row, timestamp, tid)
 				}
 			}
 		}
