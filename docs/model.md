@@ -97,6 +97,8 @@ The first stack contains `f` twice, but its weight counts once towards the inclu
 
 `top --by module`, `--by file`, and `--by line` group physical frames, using source sites or appropriate definition fallback. Own cost is summed per group and an inclusive group counts each matching stack once. A logical function can contribute to multiple source groups; `functions` counts distinct logical functions with cost in that group. Missing grouping information forms `(unknown)`; a line number alone without a file is not a known source location. Groups use the same ranking with group name and numeric line as final ties.
 
+`top --by inline` uses positive recorder-reported inline evidence on physical frame sites. The same logical function can belong to both `recorded_inline` and `unknown` (no positive evidence). Own weights partition the selection by leaf context. An inclusive weight counts a stack once if any frame has that class; a mixed stack contributes to both inclusive weights but repeated inline frames do not multiply it. These are selection weights, not number of calls, execution time of an inline expansion, or verified machine identity.
+
 `callers` starts from a function's own cost and walks from callee to caller, allocating that cost to the matching caller chains. When a stack ends at a row's outermost caller there is no deeper row, so child rows need not add to the parent. For the folded example `f` has own 6, with callers `g` (4) and `main` (2). `stacks` ranks complete paths by own cost, leaf first. Caller rows and stacks rank by weight then stored order.
 
 ## Spans and coverage
