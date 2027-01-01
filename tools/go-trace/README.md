@@ -266,6 +266,61 @@ A trace writer in a `go.syscall` stack shows overlap with a recorded
 syscall. The converter does not reconstruct all running time. Overlap
 alone cannot establish what caused the delay.
 
+## Use Go's aggregate pprof projections when a clock is not needed
+
+The [Go trace command](https://go.dev/src/cmd/trace/doc.go) can also
+project a saved trace into an aggregate pprof recording:
+
+```sh
+go tool trace -pprof=syscall sync.trace > sync-syscall.pprof
+target/debug/ev-profiler top sync-syscall.pprof --by observed-line --json
+target/debug/ev-profiler top sync-syscall.pprof --track 1 --json
+
+go tool trace -pprof=sched wake.trace > wake-sched.pprof
+go tool trace -pprof=sync wake.trace > wake-sync.pprof
+target/debug/ev-profiler top wake-sched.pprof --by observed-line --json
+target/debug/ev-profiler top wake-sync.pprof --by observed-line --json
+```
+
+The native [projection implementation](https://go.dev/src/cmd/trace/pprof.go)
+sums elapsed state intervals by stack. Its
+[profile writer](https://go.dev/src/internal/trace/traceviewer/pprof.go)
+uses the same `contentions/count` and `delay/nanoseconds` tracks for
+`syscall`, `sched`, `sync` and `net`. Track 1 measures the event count;
+the default last track measures accumulated elapsed time. A single
+sample message can represent many events. The generic `trace/count`
+period does not identify the chosen projection or establish statistical
+sampling, CPU time, or a sample clock. Keep the projection kind with
+the saved filename or capture notes. Compare like projection kinds and
+capture conditions, not just identically named tracks.
+
+A saved Linux Go 1.27.1 synthetic syscall fixture and a separate wake
+fixture demonstrate the distinction (these are measured elapsed event
+weights, not an optimization benchmark):
+
+| Saved trace and selection | Event occurrences | Own delay (ns) |
+| --- | ---: | ---: |
+| Syscall: native `-pprof=syscall` | 60 | 29,312 |
+| Same syscall trace: converter `-syscalls` | 60 | 29,312 |
+| Wake: native `-pprof=sched` | 90 | 37,440 |
+| Same wake trace: converter `-wakes` | 60 | 14,912 |
+| Same wake trace: native `-pprof=sync` | 60 | 25,472 |
+
+The syscall projections agree on both leaves (23,936 ns at
+`zsyscall_linux_amd64.go:964` and 5,376 ns at line 463).
+In the wake fixture, the native scheduler profile includes 22,528 ns
+of additional runnable-state intervals; the converter specifically
+selects wake-to-run pairs, excluding creation and yields. The sync
+projection measures blocking time rather than runnable queue delay.
+Boundary handling can also differ. These examples are not a promise of
+identity for every saved trace.
+
+Use aggregate pprof for a compact stack breakdown. Use the converter
+when you need the goroutine track, timestamps, a region overlap, or the
+individual wake/syscall occurrence. A native projection with no sample
+messages currently fails EV Profiler import as having no usable data;
+it is not a declared zero goroutine-leak snapshot.
+
 ## Limits and tests
 
 Input and buffered output are each limited to 256 MiB. This is an encoded-byte limit, not a process heap cap (slab capacity, range tables and the trace reader also consume memory). The converter

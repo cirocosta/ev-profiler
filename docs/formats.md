@@ -96,7 +96,7 @@ A nonzero PC in `[memory_start,memory_limit)` can be normalized to `+0xOFFSET (b
 
 A Go `goroutineleak/count` profile with a matching period of one and no sample messages is a valid zero-result snapshot. It retains one aggregate count track with weight zero; compare it to another leak snapshot with `diff --sort weight`, because a zero total has no defined share. Other empty profiles and profiles whose sample values were discarded still fail. A zero result reports no leaks detected by Go's profiler, not proof that no leak exists.
 
-The notes show the capture duration to millisecond precision. For the exact duration in nanoseconds and the sampling period, type and unit, read [`recording.pprof` in JSON](json.md#recording-and-track-metadata). These fields do not give aggregate samples a clock.
+The notes show the capture duration to millisecond precision. For the exact duration in nanoseconds and the sampling period, type and unit, read [`recording.pprof` in JSON](json.md#recording-and-track-metadata). These fields do not give aggregate samples a clock. A reported `trace/count` period is described without a sampling-frequency claim; [Go trace projections](../tools/go-trace/README.md#use-gos-aggregate-pprof-projections-when-a-clock-is-not-needed) can share that generic header despite differing event selections.
 
 ```
 $ ev-profiler summary cpu.pprof

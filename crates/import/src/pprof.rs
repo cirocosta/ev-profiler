@@ -715,7 +715,14 @@ fn notes(
     } else {
         (Cow::Borrowed(""), Cow::Borrowed(""))
     };
-    if !kind.is_empty() && !unit.is_empty() {
+    if kind == "trace" && unit == "count" {
+        // Go execution trace projections use this generic period header.
+        // It does not identify the producer or imply statistical sampling.
+        builder.note(format!(
+            "Recorded pprof period: {} count of trace.",
+            tables.period
+        ));
+    } else if !kind.is_empty() && !unit.is_empty() {
         builder.note(format!("Sampled every {} {unit} of {kind}.", tables.period));
     }
     builder.pprof_metadata(
