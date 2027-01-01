@@ -394,7 +394,11 @@ and mark assist) from saved traces. For a trace co-captured with CPU
 profiling, the optional [Go trace sample exporter](../tools/go-trace/samples/README.md)
 retains timestamped CPU stack observations as count points on the original
 trace clock. This is separate from elapsed intervals and pprof aggregate
-weights. The flight recorder is a Go runtime feature; EV Profiler does
+weights. To compare known co-captures, the optional
+[Go trace clock anchor catalog](../tools/go-trace/clocks/README.md)
+reports the recorded trace, monotonic and wall-clock anchors separately;
+it does not automatically align recordings or promise wall-clock precision.
+The flight recorder is a Go runtime feature; EV Profiler does
 not maintain a continuous capture service.
 Set independent limits on capture frequency, file size and retained disk
 usage. Choose those limits with measured overhead on your own application.
