@@ -48,8 +48,9 @@ recorder supplied an inline marker; its absence is unknown, not a confirmed
 machine call. Long source paths are shortened from the left, and narrow
 windows may further truncate the captions. For complete recorded labels, use
 `ev-profiler stacks FILE --json --limit 0 --depth N`, with `N` at least as large
-as the stack depth you need. `top --by observed-line` does not report symbol
-metadata coordinates. These labels do not verify build or source identity;
+as the stack depth you need. Add `--track TRACK_NUMBER` if you selected a
+non-default track in the viewer. `top --by observed-line` does not report
+symbol metadata coordinates. These labels do not verify build or source identity;
 no source files are opened by the viewer.
 
 ## Chronological spans
