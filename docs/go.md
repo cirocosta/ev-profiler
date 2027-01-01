@@ -134,6 +134,7 @@ For a dedicated worker with a known unlabelled base context:
 
 ```go
 base := context.Background()
+pprof.SetGoroutineLabels(base) // clear any inherited worker labels
 for job := range jobs {
     if job.phase == "" {
         work(job)
@@ -146,7 +147,8 @@ for job := range jobs {
 ```
 
 Here `pprof.Do` restores the labels of its **argument context** on return;
-the base context deliberately has no labels so they do not leak into the
+the worker explicitly initializes its base labels, and the base context
+deliberately has no labels so they do not leak into the
 worker's next unlabelled job. If using a per-job context for cancellation
 or deadlines, retain those semantics separately and ensure the worker's
 base labels are restored after the job. Avoid putting request identifiers
