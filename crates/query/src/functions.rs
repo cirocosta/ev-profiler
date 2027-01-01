@@ -313,29 +313,11 @@ fn inline_groups<'a>(
     sort: Sort,
     limit: RowLimit,
 ) -> Groups<'a> {
-    let label = |inlined| {
-        (
-            if inlined {
-                "recorded_inline"
-            } else {
-                "unknown"
-            },
-            None,
-        )
-    };
     // At most two rows, so retain both until the evidence is computed,
     // even when the user limits the table. No sampled sites means every
     // frame is unknown; use the selection totals rather than a path walk.
     let mut result = if profile.has_sampled_sites() {
-        groups_by_site(
-            profile,
-            costs,
-            GroupBy::Inline,
-            sort,
-            RowLimit::NONE,
-            |site| site.recorded_inlined,
-            label,
-        )
+        inline_site_groups(profile, costs, sort)
     } else {
         let total = costs.total();
         ranked_groups(
@@ -345,7 +327,7 @@ fn inline_groups<'a>(
             &[false],
             &[Cost { own: total, total }],
             &[costs.functions().len()],
-            label,
+            inline_label,
         )
     };
     let mut evidence = InlineEvidence::default();
@@ -361,6 +343,63 @@ fn inline_groups<'a>(
     result.inline_evidence = Some(evidence);
     result.rows.truncate(limit.rows());
     result
+}
+
+fn inline_label(inlined: bool) -> (&'static str, Option<u32>) {
+    (
+        if inlined {
+            "recorded_inline"
+        } else {
+            "unknown"
+        },
+        None,
+    )
+}
+
+fn inline_site_groups<'a>(profile: &'a Profile, costs: &Costs, sort: Sort) -> Groups<'a> {
+    let active = costs.functions().len();
+    let symbols = profile.symbols().len();
+    let broad = active >= symbols.div_ceil(2);
+    // A single byte per symbol records membership in both possible classes.
+    // Keep narrow selections sparse rather than clearing the whole profile.
+    let mut dense = broad.then(|| vec![0u8; symbols]);
+    let mut sparse = HashMap::<SymbolId, u8>::with_capacity(if broad { 0 } else { active });
+    let mut groups = [usize::MAX; 2];
+    let mut names = [false; 2];
+    let mut functions = [0usize; 2];
+    let mut used = 0;
+    // The cost fold visits each active path once and deduplicates the
+    // inclusive contribution within each class. Register the two possible
+    // groups in encounter order, and count distinct logical functions here.
+    let grouped = costs.by_growing_path_group(|path| {
+        let frame = profile.frame_site(path).expect("not root");
+        let site = profile.site(frame);
+        let class = usize::from(site.recorded_inlined);
+        let group = &mut groups[class];
+        if *group == usize::MAX {
+            *group = used;
+            names[used] = site.recorded_inlined;
+            used += 1;
+        }
+        let bits = if let Some(dense) = &mut dense {
+            &mut dense[site.symbol.index()]
+        } else {
+            sparse.entry(site.symbol).or_default()
+        };
+        let bit = 1u8 << class;
+        functions[*group] += usize::from(*bits & bit == 0);
+        *bits |= bit;
+        *group
+    });
+    ranked_groups(
+        GroupBy::Inline,
+        sort,
+        RowLimit::NONE,
+        &names[..used],
+        &grouped,
+        &functions[..used],
+        inline_label,
+    )
 }
 
 /// The name form the importer retained, not verified binary identity.
