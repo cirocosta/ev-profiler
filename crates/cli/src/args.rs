@@ -570,6 +570,20 @@ fn parse_tracks(option: &str, text: &str) -> Result<Tracks, UsageError> {
     })
 }
 
+fn parse_pprof_label(name: &str, value: &str) -> Result<(String, String), UsageError> {
+    let (key, value) = value
+        .split_once('=')
+        .filter(|(key, value)| {
+            !key.is_empty() && !value.is_empty() && key.len().saturating_add(value.len()) <= 4096
+        })
+        .ok_or_else(|| {
+            UsageError(format!(
+                "--{name} takes a nonempty KEY=VALUE pair (at most 4096 bytes)"
+            ))
+        })?;
+    Ok((key.to_owned(), value.to_owned()))
+}
+
 fn parse_alias(text: &str) -> Result<(String, String), UsageError> {
     match text.split_once('=') {
         Some((old, new)) if !old.is_empty() && !new.is_empty() => Ok((old.into(), new.into())),
@@ -624,25 +638,9 @@ impl Args {
                     ))
                 })?);
             }
-            Opt::PprofKeepLabel | Opt::BeforePprofKeepLabel => {
-                let (key, value) = value
-                    .split_once('=')
-                    .filter(|(key, value)| {
-                        !key.is_empty()
-                            && !value.is_empty()
-                            && key.len().saturating_add(value.len()) <= 4096
-                    })
-                    .ok_or_else(|| {
-                        UsageError(format!(
-                            "--{name} takes a nonempty KEY=VALUE pair (at most 4096 bytes)"
-                        ))
-                    })?;
-                let pair = Some((key.to_owned(), value.to_owned()));
-                if opt == Opt::BeforePprofKeepLabel {
-                    self.before_pprof_keep_label = pair;
-                } else {
-                    self.pprof_keep_label = pair;
-                }
+            Opt::PprofKeepLabel => self.pprof_keep_label = Some(parse_pprof_label(name, &value)?),
+            Opt::BeforePprofKeepLabel => {
+                self.before_pprof_keep_label = Some(parse_pprof_label(name, &value)?);
             }
             Opt::Run => self.run = Some(parse_run(name, &value)?),
             Opt::BeforeRun => self.before_run = Some(parse_run(name, &value)?),
