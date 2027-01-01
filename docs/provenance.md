@@ -226,7 +226,7 @@ new line. File paths embedded in a recording are labels, not instructions
 to open local files.
 
 [ghidra-source-file]: https://github.com/NationalSecurityAgency/ghidra/blob/60a7d049b119ec50433f0b29a407c30719ee1f49/Ghidra/Framework/SoftwareModeling/src/main/java/ghidra/program/database/sourcemap/SourceFile.java
-[ghidra-path-transform]: https://github.com/NationalSecurityAgency/ghidra/blob/master/Ghidra/Framework/SoftwareModeling/src/main/java/ghidra/program/model/sourcemap/SourcePathTransformer.java
+[ghidra-path-transform]: https://github.com/NationalSecurityAgency/ghidra/blob/60a7d049b119ec50433f0b29a407c30719ee1f49/Ghidra/Framework/SoftwareModeling/src/main/java/ghidra/program/model/sourcemap/SourcePathTransformer.java
 
 ### Compare source sites within a known source revision
 
