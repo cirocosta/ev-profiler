@@ -2084,6 +2084,61 @@ fn diff_matches_a_relocated_address_only_in_the_same_build() {
 }
 
 #[test]
+fn sample_repeated_tid_headings_keep_separate_tracks_and_explicit_selection() {
+    // The same numeric thread ID can appear under multiple report headings.
+    // The default chooses the most distinct stacks, not the most weight.
+    let input = b"Call graph:
+  53 Thread_23: Main Thread
+    50 launch (in demo)
+    1 init (in demo)
+    1 load (in demo)
+    1 setup (in demo)
+  1488 Thread_23   DispatchQueue_1: com.apple.main-thread  (serial)
+    1289 work (in demo)
+    199 finish (in demo)
+  15 Thread_42
+    15 wait (in demo)
+  1 Thread_99999999999999999999
+    1 unknown (in demo)
+";
+    for (track, expected_tracks, weight, stacks) in [
+        (None, vec![1], 53, 4),
+        (Some("2"), vec![2], 1488, 2),
+        (Some("1,2"), vec![1, 2], 1541, 6),
+    ] {
+        let mut args = vec!["summary", "-", "--format", "sample", "--json"];
+        if let Some(track) = track {
+            args.extend(["--track", track]);
+        }
+        let ran = run_with(&args, input);
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        let json: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+        let tracks = json["recording"]["tracks"].as_array().unwrap();
+        assert_eq!(tracks.len(), 4);
+        for (i, (tid, total, distinct)) in [
+            (Some(23), 53, 4),
+            (Some(23), 1488, 2),
+            (Some(42), 15, 1),
+            (None, 1, 1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(tracks[i]["tid"], serde_json::json!(tid));
+            assert_eq!(tracks[i]["weight"], total);
+            assert_eq!(tracks[i]["samples"], distinct);
+        }
+        assert_ne!(tracks[0]["name"], tracks[1]["name"]);
+        assert_eq!(
+            json["selection"]["tracks"],
+            serde_json::json!(expected_tracks)
+        );
+        assert_eq!(json["selection"]["weight"], weight);
+        assert_eq!(json["selection"]["samples"], stacks);
+    }
+}
+
+#[test]
 fn sample_cadence_is_advisory_and_diff_warns_only_when_both_known_and_unequal() {
     let input =
         |header: &str| format!("{header}\nCall graph:\n  5 Thread_1\n    5 work (in app)\n");
