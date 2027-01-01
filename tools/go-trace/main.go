@@ -57,6 +57,7 @@ type openRegion struct {
 }
 
 type options struct {
+	stw         bool
 	syscalls    bool
 	wakes       bool
 	sourceLines bool
