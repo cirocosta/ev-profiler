@@ -186,7 +186,11 @@ fn place(function: &Function<'_>, parents: usize) -> Option<String> {
 
 /// a name and, when it is known, where the function lives.
 fn function(function: &Function<'_>) -> String {
-    located(function, place(function, 0))
+    let mut result = located(function, place(function, 0));
+    if function.recorded_inlined {
+        result.push_str(" (recorded inline)");
+    }
+    result
 }
 
 fn located(function: &Function<'_>, place: Option<String>) -> String {
@@ -1231,6 +1235,7 @@ mod tests {
                     file,
                     line,
                     source_line_origin: None,
+                    recorded_inlined: false,
                     origin: evp_model::SymbolOrigin::Named,
                 },
                 0,
@@ -1259,6 +1264,7 @@ mod tests {
                 file,
                 line,
                 source_line_origin: None,
+                recorded_inlined: false,
                 origin: evp_model::SymbolOrigin::Named,
             },
             own: 1,

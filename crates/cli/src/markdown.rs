@@ -209,6 +209,9 @@ fn stacks(out: &mut String, part: &Part<'_>) {
                         name.push_str(" (symbol line)");
                     }
                 }
+                if frame.recorded_inlined {
+                    name.push_str(" (recorded inline)");
+                }
                 name
             })
             .collect();

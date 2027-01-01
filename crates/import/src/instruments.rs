@@ -796,6 +796,7 @@ enum Element {
     },
     Frame {
         origin: SymbolOrigin,
+        recorded_inlined: bool,
         binary: Option<u32>,
         source: Option<SourceSite>,
     },
@@ -807,7 +808,7 @@ enum Element {
 }
 
 impl Element {
-    fn new(kind: ElementKind, frame_origin: SymbolOrigin) -> Self {
+    fn new(kind: ElementKind, frame_origin: SymbolOrigin, recorded_inlined: bool) -> Self {
         match kind {
             ElementKind::Process => Self::Process { pid: None },
             ElementKind::Thread => Self::Thread {
@@ -820,6 +821,7 @@ impl Element {
             },
             ElementKind::Frame => Self::Frame {
                 origin: frame_origin,
+                recorded_inlined,
                 binary: None,
                 source: None,
             },
@@ -1128,7 +1130,7 @@ struct Decoder<'a> {
     /// frames of the open backtraces, innermost frame first, as the
     /// export lists them.
     frames: Vec<FrameId>,
-    last_sampled_frame: Option<(SymbolId, SourceSite, FrameId)>,
+    last_sampled_frame: Option<(SymbolId, SourceSite, bool, FrameId)>,
     /// the path of a sample without frames, once there is one.
     no_stack: Option<PathId>,
     stackless: u64,
@@ -1361,6 +1363,8 @@ impl<'a> Decoder<'a> {
 
     /// An element opened inside a row.
     fn open_element(&mut self, name: &str, at: usize) -> Result<(), Flaw> {
+        const INLINE_SEEN: u8 = 32;
+        const INLINE_TRUE: u8 = 64;
         // a reference holds nothing.
         if let Some(Role::Reference(_)) = self.open.last().map(|parent| parent.role) {
             return Err(self.reader.flaw(CONFLICT, at));
@@ -1391,6 +1395,17 @@ impl<'a> Decoder<'a> {
                 "name" => 4,
                 "fmt" => 8,
                 "addr" => 16,
+                "inlined" if kind == ElementKind::Frame => {
+                    // Optional metadata never makes a previously accepted
+                    // export fail. Any duplicate makes the evidence unknown.
+                    if seen & INLINE_SEEN == 0 && attribute.raw == "true" {
+                        seen |= INLINE_TRUE;
+                    } else {
+                        seen &= !INLINE_TRUE;
+                    }
+                    seen |= INLINE_SEEN;
+                    continue;
+                }
                 _ => continue,
             };
             // an attribute stands once on an element.
@@ -1430,7 +1445,7 @@ impl<'a> Decoder<'a> {
             }
         };
         self.open.push(OpenElement {
-            element: Element::new(kind, frame_origin),
+            element: Element::new(kind, frame_origin, seen & INLINE_TRUE != 0),
             at,
             id,
             role,
@@ -1524,9 +1539,10 @@ impl<'a> Decoder<'a> {
             },
             Element::Frame {
                 origin,
+                recorded_inlined,
                 binary,
                 source,
-            } => self.define_frame(open, origin, binary, source)?,
+            } => self.define_frame(open, origin, recorded_inlined, binary, source)?,
             Element::Backtrace => {
                 ElementValue::Backtrace(stack(&mut self.builder, frames).map_err(refused)?)
             }
@@ -1702,6 +1718,7 @@ impl<'a> Decoder<'a> {
         &mut self,
         open: &OpenElement,
         origin: SymbolOrigin,
+        recorded_inlined: bool,
         binary: Option<u32>,
         source: Option<SourceSite>,
     ) -> Result<ElementValue, Flaw> {
@@ -1742,21 +1759,26 @@ impl<'a> Decoder<'a> {
         // function. Instruments deliberately exposes only file basenames.
         let frame = match (file, source) {
             (Some((name, _)), Some(site)) if site.line != 0 => {
-                if let Some((previous, previous_site, frame)) = self.last_sampled_frame
+                if let Some((previous, previous_site, previous_inline, frame)) =
+                    self.last_sampled_frame
                     && previous == symbol
                     && previous_site == site
+                    && previous_inline == recorded_inlined
                 {
                     frame
                 } else {
                     let frame = self
                         .builder
-                        .frame_id(symbol, name, site.line)
+                        .frame_id_with_inline(symbol, name, site.line, recorded_inlined)
                         .map_err(refused)?;
-                    self.last_sampled_frame = Some((symbol, site, frame));
+                    self.last_sampled_frame = Some((symbol, site, recorded_inlined, frame));
                     frame
                 }
             }
-            _ => self.builder.frame_id(symbol, "", 0).map_err(refused)?,
+            _ => self
+                .builder
+                .frame_id_with_inline(symbol, "", 0, recorded_inlined)
+                .map_err(refused)?,
         };
         Ok(ElementValue::Frame(frame))
     }

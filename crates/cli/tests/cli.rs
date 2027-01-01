@@ -4622,3 +4622,34 @@ fn explicit_offline_hitch_run_never_falls_back_to_an_xml_input() {
         assert!(result.err.contains(".trace bundle"), "{}", result.err);
     }
 }
+
+#[test]
+fn instruments_recorded_inline_is_only_a_physical_stack_annotation() {
+    let input = br#"<trace-query-result><node><schema name="time-profile"/>
+    <row><sample-time>1</sample-time><thread id="2" fmt="t"/><weight>3</weight>
+    <backtrace><frame name="f" inlined="true"/></backtrace></row>
+    <row><sample-time>2</sample-time><thread ref="2"/><weight>2</weight>
+    <backtrace><frame name="f"/></backtrace></row>
+    </node></trace-query-result>"#;
+    let ran = run_with(&["stacks", "-", "--json"], input);
+    assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+    let json: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+    let rows = json["stacks"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["own"], 3);
+    assert_eq!(rows[0]["frames"][0]["recorded_inline"], true);
+    assert_eq!(rows[1]["own"], 2);
+    assert!(rows[1]["frames"][0].get("recorded_inline").is_none());
+    let top = run_with(&["top", "-", "--json"], input);
+    assert_eq!((top.status, top.err.as_str()), (0, ""));
+    let json: serde_json::Value = serde_json::from_str(&top.out).unwrap();
+    let rows = json["functions"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["own"], 5);
+    assert!(rows[0].get("recorded_inline").is_none());
+    for command in ["stacks", "report"] {
+        let ran = run_with(&[command, "-"], input);
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        assert_eq!(ran.out.matches("(recorded inline)").count(), 1);
+    }
+}

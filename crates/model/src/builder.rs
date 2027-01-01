@@ -4,7 +4,7 @@
 use crate::hash::Seeded;
 use crate::limits::{MAX_NOTE_BYTES, MAX_NOTES};
 use crate::path::{Node, logical_paths, mark_outermost};
-use crate::site::{FrameId, Site, SiteBuilder};
+use crate::site::{FrameId, MAX_SITE_FILE_ID, Site, SiteBuilder};
 use crate::symbol::Interner;
 use crate::{
     BuildError, Draw, Kind, LabelId, Limit, Limits, Mark, PathId, Profile, Sample, Span, SymbolId,
@@ -195,7 +195,7 @@ impl Builder {
         if symbol.index() >= self.symbols.len() {
             return Err(BuildError::Unknown("symbol"));
         }
-        if let Some(frame) = self.find_frame(symbol, file, line) {
+        if let Some(frame) = self.find_frame(symbol, file, line, false) {
             return self.push_frame(parent, frame);
         }
         // A new site cannot extend an existing path. Check the path
@@ -205,15 +205,17 @@ impl Builder {
         self.push_frame(parent, frame)
     }
 
-    fn find_frame(&self, symbol: SymbolId, file: &str, line: u32) -> Option<FrameId> {
+    fn find_frame(
+        &self,
+        symbol: SymbolId,
+        file: &str,
+        line: u32,
+        recorded_inlined: bool,
+    ) -> Option<FrameId> {
         if let Some(sites) = &self.sites {
             let file = sites.file(file)?;
-            sites.get(Site {
-                symbol,
-                file,
-                line: if file == 0 { 0 } else { line },
-            })
-        } else if file.is_empty() {
+            sites.get(Site::new(symbol, file, line, recorded_inlined))
+        } else if file.is_empty() && !recorded_inlined {
             Some(FrameId(symbol.0))
         } else {
             None
@@ -227,10 +229,21 @@ impl Builder {
         file: &str,
         line: u32,
     ) -> Result<FrameId, BuildError> {
+        self.frame_id_with_inline(symbol, file, line, false)
+    }
+
+    /// Intern a physical frame with positive inline evidence from a recording.
+    pub fn frame_id_with_inline(
+        &mut self,
+        symbol: SymbolId,
+        file: &str,
+        line: u32,
+        recorded_inlined: bool,
+    ) -> Result<FrameId, BuildError> {
         let Some(logical) = self.symbols.symbols.get(symbol.index()) else {
             return Err(BuildError::Unknown("symbol"));
         };
-        if let Some(id) = self.find_frame(symbol, file, line) {
+        if let Some(id) = self.find_frame(symbol, file, line, recorded_inlined) {
             return Ok(id);
         }
         if logical
@@ -255,6 +268,13 @@ impl Builder {
             self.sites.as_ref().and_then(|sites| sites.file(file))
         };
         if file_id.is_none() {
+            if self
+                .sites
+                .as_ref()
+                .is_some_and(SiteBuilder::source_files_full)
+            {
+                return Err(over(Limit::Symbols, MAX_SITE_FILE_ID));
+            }
             self.spend_text(file.len())?;
         }
         // All limits passed. Enabling the table and interning the site
@@ -262,11 +282,7 @@ impl Builder {
         self.sampled_sites();
         let sites = self.sites.as_mut().expect("enabled");
         let file = file_id.unwrap_or_else(|| sites.add_file(file));
-        Ok(sites.intern(Site {
-            symbol,
-            file,
-            line: if file == 0 { 0 } else { line },
-        }))
+        Ok(sites.intern(Site::new(symbol, file, line, recorded_inlined)))
     }
 
     fn new_path_depth(&self, parent: PathId) -> Result<u16, BuildError> {
@@ -482,7 +498,7 @@ impl Builder {
         Ok(())
     }
 
-    /// A span with an observed source site. Its symbol identity remains
+    /// A span with an observed source site or recorded inline evidence. Its symbol identity remains
     /// unchanged; only the physical path used for derived samples differs.
     pub fn span_frame(
         &mut self,
@@ -493,7 +509,7 @@ impl Builder {
     ) -> Result<(), BuildError> {
         let (symbol, observed) = if let Some(sites) = &self.sites {
             let site = sites.by_id(frame).ok_or(BuildError::Unknown("frame"))?;
-            (site.symbol, site.file != 0)
+            (site.symbol, site.file() != 0 || site.recorded_inlined())
         } else {
             (SymbolId(frame.0), false)
         };
