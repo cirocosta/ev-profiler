@@ -946,7 +946,7 @@ fn zero_and_negative_values_add_nothing() {
 }
 
 #[test]
-fn only_a_declared_empty_leak_snapshot_is_zero() {
+fn only_a_declared_empty_leak_profile_has_zero_recorded_weight() {
     let profile = |kind: &[u8], period: u64| {
         Message::default()
             .message(1, &value_type(1, 2))
@@ -957,9 +957,19 @@ fn only_a_declared_empty_leak_snapshot_is_zero() {
             .number(12, period)
     };
     let zero = profile(b"goroutineleak", 1);
-    let p = read(&zero).unwrap();
-    assert_eq!(p.tracks().len(), 1);
-    assert_eq!(p.tracks()[0].total(), 0);
+    // A full snapshot and an empty interval delta can have the same
+    // type and period. Retain the declared zero track without inferring
+    // that the endpoints of a delta had no detected leaked goroutines.
+    for m in [zero.clone(), zero.clone().number(10, 1_000_000_000)] {
+        let p = read(&m).unwrap();
+        assert_eq!(p.tracks().len(), 1);
+        assert_eq!(p.tracks()[0].total(), 0);
+        assert!(
+            p.notes()
+                .iter()
+                .any(|note| note.contains("Only a known full snapshot"))
+        );
+    }
 
     for m in [
         profile(b"goroutine", 1),
