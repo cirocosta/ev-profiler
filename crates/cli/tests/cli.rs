@@ -1531,6 +1531,78 @@ fn zero_leak_snapshots_compare_by_weight() {
 }
 
 #[test]
+fn signed_heap_delta_is_not_the_full_snapshot_diff() {
+    let read = |args: &[&str]| {
+        let ran = run(args);
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""), "{args:?}");
+        serde_json::from_str::<serde_json::Value>(&ran.out).unwrap()
+    };
+    for (track, before_weight, after_weight) in [
+        ("prefix:inuse_space", 524_288_u64, 262_144_u64),
+        ("prefix:inuse_objects", 1, 1),
+    ] {
+        let signed = read(&[
+            "top",
+            "signed-heap-delta.pprof",
+            "--track",
+            track,
+            "--focus",
+            "main.hold",
+            "--limit",
+            "0",
+            "--json",
+        ]);
+        assert_eq!(signed["selection"]["weight"], after_weight);
+        assert!(
+            signed["recording"]["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|note| note
+                    .as_str()
+                    .is_some_and(|text| text.contains("Skipped 2 negative values")))
+        );
+        let rows = signed["functions"]["rows"].as_array().unwrap();
+        assert!(
+            rows.iter()
+                .any(|r| r["name"] == "main.holdSecond" && r["own"] == after_weight)
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r["name"] == "main.holdFirst" && r["own"] != 0)
+        );
+
+        let full = read(&[
+            "diff",
+            "signed-heap-before.pprof",
+            "signed-heap-after.pprof",
+            "--track",
+            track,
+            "--focus",
+            "main.hold",
+            "--sort",
+            "weight",
+            "--json",
+        ]);
+        assert_eq!(full["before"]["selection"]["weight"], before_weight);
+        assert_eq!(full["after"]["selection"]["weight"], after_weight);
+        let rows = full["diff"]["rows"].as_array().unwrap();
+        let released = rows.iter().find(|r| r["name"] == "main.holdFirst").unwrap();
+        let retained = rows
+            .iter()
+            .find(|r| r["name"] == "main.holdSecond")
+            .unwrap();
+        assert_eq!(released["status"], "gone");
+        assert_eq!(released["before"]["own"], before_weight);
+        assert_eq!(released["after"]["own"], 0);
+        assert_eq!(retained["status"], "new");
+        assert_eq!(retained["before"]["own"], 0);
+        assert_eq!(retained["after"]["own"], after_weight);
+    }
+}
+
+#[test]
 fn pprof_mapping_catalog_serializes_opaque_build_id() {
     let data = [
         PPROF_SAMPLE,

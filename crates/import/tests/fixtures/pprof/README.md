@@ -75,3 +75,32 @@ Results may vary on regeneration. We replaced the executable path
 in the protobuf string table with `/work/contention-fixture` before
 recompressing. Compare same kinds/settings only; empty disabled profiles
 do not establish an absence of real waiting.
+
+## Signed heap interval delta
+
+`signed-heap-workload/main.go` was built with Go 1.27.1 Linux/amd64 using
+`go build -trimpath -o fixture main.go` in a disposable directory. It
+retains 512 KiB at `holdFirst`, writes a full heap snapshot, releases
+that buffer, retains 256 KiB at `holdSecond`, then writes a second full
+snapshot. The exact memory sampling and forced garbage collections are
+for this laboratory fixture. The native Go tool computed a signed delta:
+
+```sh
+go tool pprof -symbolize=none -proto -base before.pprof after.pprof > delta.pprof
+```
+
+| Profile | `holdFirst` live bytes/objects | `holdSecond` live bytes/objects |
+| --- | ---: | ---: |
+| `signed-heap-before.pprof` | 524,288 / 1 | 0 / 0 |
+| `signed-heap-after.pprof` | 0 / 0 | 262,144 / 1 |
+| `signed-heap-delta.pprof` | −524,288 / −1 | +262,144 / +1 |
+
+These are the two workload allocation sites, not process totals. The
+runtime and profiler themselves allocate other objects. The executable
+mapping path in all three protobuf string tables was replaced by
+`/work/signed-heap-fixture` before recompression; the build ID and all
+measurement rows are unchanged. Go's native pprof raw report and the
+CLI integration test independently exercise the recorded weights.
+EV Profiler's signed import discards the negative values with a
+profile-level note; only comparing the two full snapshots preserves
+both directions of the change.
