@@ -45,7 +45,8 @@ can therefore label different bars. Click a bar to see its recorded source
 coordinate, with **observed**, **symbol metadata**, or **source unknown**
 distinguishing the evidence. A positive **recorded inline** label means the
 recorder supplied an inline marker; its absence is unknown, not a confirmed
-machine call. For a tabular view use the CLI `stacks --json` or
+machine call. Selection details are bounded and may be truncated in narrow
+windows. For complete recorded labels use the CLI `stacks --json` or
 `top --by observed-line`. These labels do not verify build or source identity;
 no source files are opened by the viewer.
 
