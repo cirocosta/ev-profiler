@@ -428,3 +428,44 @@ func TestPlainJSONEveryByteAcrossWordBoundaries(t *testing.T) {
 		buf[i], buf[i+1] = 'A', 'A'
 	}
 }
+
+// Exercise converter-local source eligibility across repeated and alternating
+// keys, not just the stateless appendEvent encoder.
+func TestSourceFileSequenceMatchesStandardJSON(t *testing.T) {
+	c := newConverter(options{sourceLines: true})
+	const a = "/src/a.go"
+	const b = "/src/b.go"
+	const third = "/src/c.go"
+	long := strings.Repeat("x", 257)
+	paths := []string{
+		a, b, a, b, b, third, a, third, b,
+		"/src/<.go", "/src/\\.go", "/src/\".go", "/src/\xff.go", "/src/\x00.go",
+		a, b, "/src/é.go", "/src/\u2028.go", a, b,
+		long, long, long[:256], long[:128], long[:127],
+		long[:256], long[:256] + "<", a, b, a,
+		"", "", b,
+	}
+	var want [][]byte
+	const at trace.Time = 9_007_199_254_740_993
+	for i, file := range paths {
+		e := event{Phase: "B", G: 7, Name: "work", Time: timestamp(at)}
+		line := uint32(i + 1)
+		if err := c.emitSource(e, file, line); err != nil {
+			t.Fatal(err)
+		}
+		e.PID, e.Args = 1, &sourceArgs{File: file, Line: line}
+		standard, err := referenceEvent(e, at, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, standard)
+	}
+	// Inspect all stored events after the repeated keys have been replaced;
+	// previous events must not reflect later scratch or cache mutations.
+	for i, standard := range want {
+		r := c.events.at(i)
+		if got := c.chunks[r.chunk][r.start:r.end]; !bytes.Equal(got, standard) {
+			t.Fatalf("source event %d: got %q want %q", i, got, standard)
+		}
+	}
+}
