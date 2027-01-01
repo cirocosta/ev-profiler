@@ -117,6 +117,10 @@ fn marks_cli_preserves_exact_clock_scope_and_raw_names() {
         text.out
             .contains("Marks by time (4 of 4, range 0..3 ns; no elapsed weight)")
     );
+    assert!(
+        text.out
+            .contains("Original clock origin: 9007199254740993 ns")
+    );
     assert!(!text.out.contains('\u{1b}'));
     assert!(!text.out.contains("control\u{1b}\nrow"));
 }

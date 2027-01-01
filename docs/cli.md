@@ -308,8 +308,8 @@ Rows are chronological with ties in recording track order, then the
 original order within the track. The range is half-open on the common
 recording clock; open bounds use the recording extent. A valid range
 with no marks returns an empty result. The text and JSON show exact
-relative nanoseconds; add the recording's `origin_ns` for the original
-clock. A mark has no elapsed weight and cannot establish a paired
+relative nanoseconds and the exact original clock origin; add that origin
+(`recording.origin_ns` in JSON) for the original clock timestamp. A mark has no elapsed weight and cannot establish a paired
 interval or causal relationship. The command does not calculate sample
 costs. Its default row limit is 20; `--limit 0` asks for all matching
 rows and may produce a large output. Stack filters, span windows and

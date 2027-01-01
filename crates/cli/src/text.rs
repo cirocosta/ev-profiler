@@ -479,8 +479,8 @@ pub fn span_names(out: &mut String, list: &SpanNames<'_>) {
 }
 
 /// Recorded instant points, with exact relative nanoseconds rather than
-/// rounded elapsed cost. The recording header supplies the original clock.
-pub fn mark_rows(out: &mut String, list: &MarkRows<'_>) {
+/// rounded elapsed cost. Display the exact original clock origin too.
+pub fn mark_rows(out: &mut String, list: &MarkRows<'_>, origin_ns: &str) {
     let _ = writeln!(
         out,
         "\nMarks by time ({} of {}, range {}..{} ns; no elapsed weight)",
@@ -489,6 +489,7 @@ pub fn mark_rows(out: &mut String, list: &MarkRows<'_>) {
         list.range_ns[0],
         list.range_ns[1]
     );
+    let _ = writeln!(out, "Original clock origin: {origin_ns} ns");
     if list.rows.is_empty() {
         return;
     }
