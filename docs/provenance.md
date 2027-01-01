@@ -157,6 +157,36 @@ The second shows the redistribution: `one.rs` loses 60 observations,
 files distinguish the symbols; it is not a new identity proof. The warning
 cannot recover information the recorder or importer already collapsed.
 
+### When one recorded thread ID has several headings
+
+A saved native macOS sample of an owned Rust workload contained these two
+call graph sections. Both headings recorded the same numeric thread ID.
+
+| Graph heading | Distinct stacks | Observations |
+| --- | ---: | ---: |
+| Main Thread | 4 | 53 |
+| DispatchQueue_1: com.apple.main-thread (serial) | 2 | 1,488 |
+
+EV Profiler keeps the headings separate. The default summary selected
+track 1, with 53 observations, because it had four distinct stacks rather
+than two. Its hottest frame was dyld startup; the higher-weight workload section
+was track 2. The default selection was not the total observation count.
+
+On such a report, inspect the track list first, then select the relevant
+heading or both headings deliberately:
+
+```sh
+ev-profiler summary report.sample.txt
+ev-profiler top report.sample.txt --track 2
+ev-profiler top report.sample.txt --track 1,2
+```
+
+For the measured example, these selected 53, 1,488 and 1,541 observations
+respectively. The last sum combines the recorded section weights only; it
+does not establish that the sections are disjoint in time, that they
+represent two unique threads, or that their sum is elapsed CPU time.
+The numeric thread IDs are available in `recording.tracks[].tid` in JSON.
+
 ### When distinct recorded spellings collapse before comparison
 
 A readable Rust name deliberately omits its compiler disambiguator. Two
