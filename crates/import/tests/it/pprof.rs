@@ -1695,3 +1695,92 @@ fn numeric_inventory_raw_message_cap_counts_zero_negative_and_unmatched() {
     );
     assert!(read(&exact, 1).is_err());
 }
+
+#[test]
+fn numeric_inventory_repeated_label_bytes_do_not_reuse_sample_class() {
+    use evp_import::NumericWeight;
+    let valid = Message::default().number(1, 11).number(3, 64);
+    let other = Message::default().number(1, 12).number(3, 64);
+    // This extends the valid bytes; matching a prefix would be wrong.
+    let unit = valid.clone().number(4, 12);
+    let invalid = valid.clone().number(3, 64);
+    let omitted = Message::default().number(1, 11);
+    let zero = Message::default().number(1, 11).number(3, 0);
+    // Same bytes consecutively, but duplicate requested keys invalidate a
+    // *sample*, while repeated unrelated keys do not. The next sample starts
+    // with fresh ambiguity state, regardless of its preceding label bytes.
+    let rows = [
+        (1, vec![&valid]),
+        (2, vec![&valid]),
+        (3, vec![&valid, &valid]),
+        (4, vec![&valid]),
+        (5, vec![]),
+        (6, vec![&other, &other]),
+        (7, vec![&other]),
+        (8, vec![&invalid]),
+        (9, vec![&invalid]),
+        (10, vec![&valid, &invalid]),
+        (11, vec![&valid]),
+        (12, vec![&unit]),
+        (13, vec![&unit]),
+        (14, vec![&omitted]),
+        (15, vec![&zero]),
+        (0, vec![&zero]),
+        (u64::MAX, vec![&zero]),
+        (16, vec![&zero, &other]),
+        (17, vec![&valid]),
+        (18, vec![&other, &valid]),
+        (19, vec![&other]),
+    ];
+    let data = strings(rows.into_iter().fold(
+        Message::default().message(1, &value_type(1, 2)),
+        |m, (weight, labels)| {
+            let row = labels.into_iter().fold(sample(&[], &[weight]), |r, label| r.message(3, label));
+            m.message(2, &row)
+        },
+    )).bytes(6, b"other");
+    let out = inventory(&data, "bytes", None).unwrap();
+    let cost = |messages, weight| NumericWeight { messages, weight };
+    assert_eq!(out.total, cost(21, 190));
+    assert_eq!(out.matched, cost(10, 84));
+    assert_eq!(out.unmatched, cost(7, 76));
+    assert_eq!(out.unresolved, cost(4, 30));
+    assert_eq!((out.zero_messages, out.negative_messages), (1, 1));
+    assert_eq!(
+        out.rows.iter().map(|row| (row.value, row.cost.messages, row.cost.weight)).collect::<Vec<_>>(),
+        [(64, 6, 53), (0, 4, 31)]
+    );
+    // Same raw label bytes, a different requested key: decisions must not
+    // survive across inventory operations.
+    let unrelated = inventory(&data, "other", None).unwrap();
+    assert_eq!(unrelated.matched, cost(4, 60));
+    assert_eq!(unrelated.unresolved, cost(4, 33));
+    assert_eq!(unrelated.rows.len(), 1);
+    assert_eq!((unrelated.rows[0].value, unrelated.rows[0].cost), (64, cost(4, 60)));
+}
+
+#[test]
+fn numeric_inventory_cycling_label_values_keeps_signed_identity_and_exact_totals() {
+    // Multiple signed values with identical weights, repeated once in a
+    // later pass and twice consecutively. Negative measurements remain
+    // messages, but never add positive weight.
+    let mut message = Message::default().message(1, &value_type(1, 2));
+    for pass in [1, 2] {
+        for raw in -128i64..=128 {
+            let label = Message::default().number(1, 11).signed(3, raw);
+            message = message
+                .message(2, &sample(&[], &[pass]).message(3, &label))
+                .message(2, &sample(&[], &[u64::MAX]).message(3, &label));
+        }
+    }
+    let data = strings(message);
+    let out = inventory(&data, "bytes", None).unwrap();
+    assert_eq!((out.total.messages, out.total.weight), (1028, 771));
+    assert_eq!(out.matched, out.total);
+    assert_eq!((out.unmatched.messages, out.unresolved.messages), (0, 0));
+    assert_eq!((out.zero_messages, out.negative_messages), (0, 514));
+    assert_eq!(out.rows.len(), 257);
+    for (expected, row) in (-128i64..=128).zip(&out.rows) {
+        assert_eq!((row.value, row.cost.messages, row.cost.weight), (expected, 4, 3));
+    }
+}
