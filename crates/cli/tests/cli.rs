@@ -109,6 +109,41 @@ fn instruments_real_recording_image_identity_is_advisory() {
 }
 
 #[test]
+fn instruments_observed_lines_in_real_export_are_not_function_definitions() {
+    let file = "../instruments/workload.time-profile.xml.gz";
+    let ran = run(&["top", file, "--by", "line", "--limit", "0", "--json"]);
+    assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+    let result: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!(result["recording"]["functions"], 24);
+    assert_eq!(result["selection"]["weight"], 2_489_000_000_u64);
+    let groups = result["groups"]["rows"].as_array().unwrap();
+    assert_eq!(groups.len(), 7);
+    assert_eq!(
+        groups[0],
+        serde_json::json!({
+            "name":"workload.c","line":20,"functions":1,
+            "own":2_479_000_000_u64,"total":2_479_000_000_u64
+        })
+    );
+    assert_eq!(groups[1]["name"], "");
+    assert_eq!(groups[1]["own"], 7_000_000);
+    assert!(
+        !groups
+            .iter()
+            .any(|g| g["name"].as_str().unwrap_or_default().contains("/"))
+    );
+    let logical = run(&["top", file, "--limit", "1", "--json"]);
+    let logical: serde_json::Value = serde_json::from_str(&logical.out).unwrap();
+    assert_eq!(
+        logical["functions"]["rows"][0],
+        serde_json::json!({
+            "name":"mix","module":"workload","file":"workload.c","line":0,
+            "own":2_479_000_000_u64,"total":2_479_000_000_u64
+        })
+    );
+}
+
+#[test]
 fn instruments_frame_address_origin() {
     let ran = run(&[
         "top",
