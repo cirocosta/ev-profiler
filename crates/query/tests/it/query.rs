@@ -1572,7 +1572,7 @@ fn named_group_evidence_counts_active_model_symbols_even_if_unchanged_or_limited
             ("work", "one.rs", 3, if after { 20 } else { 80 }, chosen),
             ("work", "two.rs", 3, if after { 80 } else { 20 }, chosen),
             ("changed", "same.rs", 1, if after { 9 } else { 1 }, chosen),
-            ("changed", "same.rs", 2, if after { 0 } else { 1 }, chosen),
+            ("changed", "same.rs", 2, u64::from(!after), chosen),
             ("bigger", "bigger.rs", 1, if after { 30 } else { 1 }, chosen),
             ("hidden", "one.rs", 3, 10, ignored),
             ("hidden", "two.rs", 3, 10, ignored),
@@ -1661,15 +1661,15 @@ fn alias_can_coalesce_names_but_repeated_paths_do_not() {
         .unwrap()
     };
     assert!(run(&[]).coalesced_named_groups.is_none());
-    let aliased = run(&aliases);
+    let comparison = run(&aliases);
     assert_eq!(
-        aliased.coalesced_named_groups,
+        comparison.coalesced_named_groups,
         Some(CoalescedNamedGroups {
             before: 1,
             after: 0
         })
     );
-    let row = aliased.rows.iter().find(|r| r.name == "work").unwrap();
+    let row = comparison.rows.iter().find(|r| r.name == "work").unwrap();
     assert_eq!((row.before.total, row.after.total), (35, 40));
     assert_eq!(
         row.coalesced_symbols,
@@ -1678,6 +1678,64 @@ fn alias_can_coalesce_names_but_repeated_paths_do_not() {
             after: false
         })
     );
+}
+
+#[test]
+fn named_group_evidence_distinguishes_physical_sites_addresses_and_inclusive_symbols() {
+    use evp_model::{PathId, SymbolOrigin};
+    use evp_query::CoalescedNamedGroups;
+    let mut b = Builder::new("test");
+    let t = b
+        .track(track("all", Kind::Aggregate, Unit::Samples))
+        .unwrap();
+    let sampled = b
+        .symbol(SymbolRef::new("sampled").file("sampled.rs", 1))
+        .unwrap();
+    for line in [2, 3] {
+        let path = b
+            .push_site(PathId::ROOT, sampled, "sampled.rs", line)
+            .unwrap();
+        b.add(t, 5, path).unwrap();
+    }
+    let leaf = b.symbol(SymbolRef::new("leaf")).unwrap();
+    for file in ["one.rs", "two.rs"] {
+        let parent = b.symbol(SymbolRef::new("parent").file(file, 1)).unwrap();
+        let path = b.path(&[parent, leaf]).unwrap();
+        b.add(t, 10, path).unwrap();
+        let address = b
+            .symbol(SymbolRef {
+                origin: SymbolOrigin::Absolute,
+                ..SymbolRef::new("0xff").module("app").file(file, 2)
+            })
+            .unwrap();
+        let path = b.path(&[address]).unwrap();
+        b.add(t, 1, path).unwrap();
+    }
+    let p = b.finish().unwrap();
+    let picked = pick(&p, &Pick::default()).unwrap();
+    let costs = Costs::of(&picked.selection);
+    for cost in [DiffCost::Own, DiffCost::Total] {
+        let answer = diff(
+            side(&picked, &costs),
+            side(&picked, &costs),
+            &[],
+            DiffSort::Weight,
+            cost,
+            RowLimit::NONE,
+        )
+        .unwrap();
+        // Only the two inclusive-only parent symbols share a named key.
+        // Multiple sites of sampled and distinct address symbols do not count.
+        assert_eq!(
+            answer.coalesced_named_groups,
+            Some(CoalescedNamedGroups {
+                before: 1,
+                after: 1
+            })
+        );
+        assert_eq!(answer.raw_addresses.unwrap().get(), 1);
+        assert_eq!(answer.changed, 0);
+    }
 }
 
 #[test]
