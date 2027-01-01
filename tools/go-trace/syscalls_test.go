@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"strings"
 	"testing"
@@ -239,5 +240,95 @@ func TestSourceLineOptInPreservesStateStackIdentity(t *testing.T) {
 	}
 	if want := map[uint32]int{6: 3, 8: 4, 0: 5}; !maps.Equal(got, want) {
 		t.Fatalf("got %v want %v", got, want)
+	}
+}
+
+func TestStateStackScratchAndDepthBoundary(t *testing.T) {
+	for _, depth := range []int{0, 1, 4, 8, 16, 17, 32, maxDepth - 1, maxDepth} {
+		t.Run(fmt.Sprint(depth), func(t *testing.T) {
+			// Empty frames do not consume depth. Nonempty frames are
+			// supplied leaf first, including both unresolved and located.
+			frames := make([]trace.StackFrame, 0, depth+2)
+			frames = append(frames, trace.StackFrame{})
+			for i := 0; i < depth; i++ {
+				frames = append(frames, trace.StackFrame{PC: uint64(i + 1), Func: fmt.Sprintf("frame%d", i), File: "fixture.go", Line: uint64(i + 1)})
+			}
+			frames = append(frames, trace.StackFrame{})
+			e, err := trace.MakeEvent(trace.EventConfig[trace.StateTransition]{
+				Kind: trace.EventStateTransition, Time: 1, Goroutine: 7, Stack: trace.MakeStack(frames),
+				Details: trace.MakeGoStateTransition(7, trace.GoRunning, trace.GoSyscall),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := newConverter(options{syscalls: true, sourceLines: true})
+			err = c.accept(e)
+			if len(c.frameScratch) != 0 {
+				t.Fatal("scratch retains reader-owned stack frames")
+			}
+			for _, frame := range c.frameScratch[:cap(c.frameScratch)] {
+				if frame != (trace.StackFrame{}) {
+					t.Fatalf("scratch retains an old frame: %+v", frame)
+				}
+			}
+			if depth == maxDepth {
+				if err == nil || !strings.Contains(err.Error(), "span depth exceeds 1024") || len(c.events) != 0 || c.starts != 0 || len(c.pending) != 0 {
+					t.Fatalf("over-limit mutation: err=%v events=%d starts=%d pending=%v", err, len(c.events), c.starts, c.pending)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, diag := render(t, c, transition(t, 3, 7, 7, trace.GoSyscall, trace.GoRunning))
+			var out struct {
+				Events []event `json:"traceEvents"`
+			}
+			if err := json.Unmarshal(data, &out); err != nil {
+				t.Fatal(err)
+			}
+			var starts []event
+			for _, ev := range out.Events {
+				if ev.Phase == "B" {
+					starts = append(starts, ev)
+				}
+			}
+			if len(starts) != depth+1 || starts[0].Name != "Go syscall" {
+				t.Fatalf("unexpected stack depth %d, diag %q", len(starts), diag)
+			}
+			for i, ev := range starts[1:] {
+				want := depth - 1 - i
+				if ev.Name != fmt.Sprintf("frame%d", want) || ev.Args.(map[string]any)["ev_profiler_source_line"] != float64(want+1) {
+					t.Fatalf("frame %d: %v", i, ev)
+				}
+			}
+		})
+	}
+}
+
+func TestStateStackScratchClearsAfterReuseAndEmitFailure(t *testing.T) {
+	c := newConverter(options{syscalls: true, sourceLines: true})
+	for i := 0; i < 2; i++ {
+		enter := transition(t, trace.Time(1+2*i), 7, 7, trace.GoRunning, trace.GoSyscall, "leaf", "parent")
+		if err := c.accept(enter); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.accept(transition(t, trace.Time(2+2*i), 7, 7, trace.GoSyscall, trace.GoRunning)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The buffer allocated by the first stack serves the second, and must
+	// not retain frames even when the writer fails its budget check.
+	if cap(c.frameScratch) < 2 || len(c.frameScratch) != 0 {
+		t.Fatal("missing reusable scratch")
+	}
+	c.remaining = 1
+	if err := c.accept(transition(t, 5, 7, 7, trace.GoRunning, trace.GoSyscall, "failed", "parent")); err == nil {
+		t.Fatal("accepted over-budget event")
+	}
+	for _, frame := range c.frameScratch[:cap(c.frameScratch)] {
+		if frame != (trace.StackFrame{}) {
+			t.Fatal("scratch retained frame after error")
+		}
 	}
 }
