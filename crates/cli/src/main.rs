@@ -594,7 +594,7 @@ fn mark_reply(args: &Args, loaded: &Loaded) -> Result<String, Failure> {
     }
     let mut out = String::new();
     text::recording(&mut out, &recording, &marks.tracks, false);
-    text::mark_rows(&mut out, &marks);
+    text::mark_rows(&mut out, &marks, &recording.origin_ns);
     Ok(out)
 }
 
