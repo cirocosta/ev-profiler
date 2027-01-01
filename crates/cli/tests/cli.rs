@@ -71,6 +71,95 @@ fn golden(name: &str, args: &[&str], stdin: &[u8]) {
 }
 
 #[test]
+fn marks_cli_preserves_exact_clock_scope_and_raw_names() {
+    let input = br#"{"traceEvents":[
+      {"ph":"M","pid":1,"tid":7,"name":"thread_name","args":{"name":"one"}},
+      {"ph":"M","pid":1,"tid":8,"name":"thread_name","args":{"name":"two"}},
+      {"ph":"i","pid":1,"tid":7,"ts":9007199254740.993,"name":"phase=sent","cat":"go.log"},
+      {"ph":"i","pid":1,"tid":8,"ts":9007199254740.994,"name":"phase=reply","cat":"go.log"},
+      {"ph":"i","pid":1,"tid":7,"ts":9007199254740.994,"name":"control\u001b\nrow"},
+      {"ph":"i","pid":1,"tid":8,"ts":9007199254740.995,"name":"last"}]}"#;
+    let ran = run_with(&["marks", "-", "--json"], input);
+    assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+    let j: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!(j["schema"], 2);
+    assert_eq!(j["command"], "marks");
+    assert_eq!(j["recording"]["origin_ns"], "9007199254740993");
+    assert!(j.get("selection").is_none());
+    assert_eq!(j["marks"]["tracks"], serde_json::json!([1, 2]));
+    assert_eq!(j["marks"]["range_ns"], serde_json::json!([0, 3]));
+    assert_eq!(j["marks"]["total"], 4);
+    assert_eq!(
+        j["marks"]["rows"],
+        serde_json::json!([
+            {"at_ns":0,"track":1,"name":"phase=sent","module":"go.log"},
+            {"at_ns":1,"track":1,"name":"control\u{1b}\nrow","module":""},
+            {"at_ns":1,"track":2,"name":"phase=reply","module":"go.log"},
+            {"at_ns":2,"track":2,"name":"last","module":""}
+        ])
+    );
+    let selection = run_with(
+        &[
+            "marks", "-", "--track", "2,1,2", "--range", "1ns..2ns", "--limit", "1", "--json",
+        ],
+        input,
+    );
+    assert_eq!((selection.status, selection.err.as_str()), (0, ""));
+    let selected: serde_json::Value = serde_json::from_str(&selection.out).unwrap();
+    assert_eq!(selected["marks"]["total"], 2);
+    assert_eq!(
+        selected["marks"]["rows"],
+        serde_json::json!([j["marks"]["rows"][1]])
+    );
+    let text = run_with(&["marks", "-"], input);
+    assert_eq!((text.status, text.err.as_str()), (0, ""));
+    assert!(
+        text.out
+            .contains("Marks by time (4 of 4, range 0..3 ns; no elapsed weight)")
+    );
+    assert!(!text.out.contains('\u{1b}'));
+    assert!(!text.out.contains("control\u{1b}\nrow"));
+}
+
+#[test]
+fn marks_cli_bounds_default_rows_and_refuses_cost_filters() {
+    let input = format!(
+        "[{}]",
+        (0..25)
+            .map(|i| format!(r#"{{"ph":"i","pid":1,"tid":7,"ts":{i},"name":"point"}}"#))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    for (options, count) in [
+        (vec!["marks", "-", "--json"], 20),
+        (vec!["marks", "-", "--limit", "0", "--json"], 25),
+    ] {
+        let ran = run_with(&options, input.as_bytes());
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        let j: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+        assert_eq!(j["marks"]["total"], 25);
+        assert_eq!(j["marks"]["rows"].as_array().unwrap().len(), count);
+    }
+    for flag in [
+        "--focus",
+        "--ignore",
+        "--during",
+        "--pprof-keep-label",
+        "--cost",
+        "--spans",
+    ] {
+        let ran = run(&["marks", "missing", flag, "name"]);
+        assert_eq!(ran.status, 2, "{flag} {}", ran.err);
+        assert!(ran.err.contains("marks does not take"), "{}", ran.err);
+        assert_eq!(ran.out, "");
+    }
+    let aggregate = run(&["marks", "cpu.pprof", "--json"]);
+    assert_eq!(aggregate.status, 1);
+    assert_eq!(aggregate.out, "");
+    assert!(aggregate.err.contains("mark query needs a clock"));
+}
+
+#[test]
 fn instruments_real_recording_image_identity_is_advisory() {
     let ran = run(&[
         "summary",
