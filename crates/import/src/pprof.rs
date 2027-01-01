@@ -493,6 +493,10 @@ impl Reader<'_> {
             }
         };
         let start = self.frames.len();
+        // The last Line is the containing caller. Earlier entries are
+        // inline expansions in the recording, even without source lines
+        // or a Mapping.has_inline_frames declaration.
+        let mut recorded_inlined = false;
         for &line in tables.lines[location.lines.clone()].iter().rev() {
             let row = tables
                 .functions
@@ -515,8 +519,14 @@ impl Reader<'_> {
             let symbol = self.builder.symbol(symbol.file(&file, definition))?;
             // Unknown sampled lines fall back to the function definition.
             let observed = if line.number == 0 { "" } else { &file };
-            self.frames
-                .push(self.builder.frame_id(symbol, observed, line.number)?);
+            let frame = if recorded_inlined {
+                self.builder
+                    .frame_id_with_inline(symbol, observed, line.number, true)?
+            } else {
+                self.builder.frame_id(symbol, observed, line.number)?
+            };
+            self.frames.push(frame);
+            recorded_inlined = true;
         }
         if location.lines.is_empty() {
             let symbol = self.builder.symbol(fallback())?;

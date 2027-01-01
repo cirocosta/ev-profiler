@@ -455,6 +455,114 @@ fn paths_run_outermost_first_through_inlined_lines() {
 }
 
 #[test]
+fn recorded_inline_frames_split_physical_not_logical_paths() {
+    use evp_analysis::Sort;
+    use evp_query::{GroupBy, RowLimit, groups};
+
+    // Both the recorded inline expansion and separate locations describe
+    // the same logical stack and observed files/lines. The single-line
+    // locations must stay unknown even if their mapping advertises inline
+    // frames; the source-free inline chain still has positive evidence.
+    let m = strings(
+        Message::default()
+            .message(1, &value_type(1, 2))
+            .message(2, &sample(&[1], &[5]))
+            .message(2, &sample(&[2, 3, 4], &[7]))
+            .message(2, &sample(&[1], &[11]))
+            .message(2, &sample(&[5], &[13]))
+            .message(2, &sample(&[6], &[17]))
+            .message(2, &sample(&[7, 4], &[19]))
+            .message(
+                3,
+                &Message::default().number(1, 1).number(5, 9).number(10, 1),
+            )
+            .message(4, &location(1, 1, 0x1000, &[3, 2, 1]).number(5, 1))
+            .message(4, &location(2, 1, 0x1000, &[3]))
+            .message(4, &location(3, 1, 0x1000, &[2]))
+            .message(4, &location(4, 1, 0x1000, &[1]))
+            .message(4, &location(5, 1, 0x5000, &[]))
+            .message(4, &location(6, 1, 0x6000, &[4, 1]))
+            .message(4, &location(7, 1, 0x6000, &[4]))
+            .message(5, &function(1, 5, 8, 10))
+            .message(5, &function(2, 6, 8, 20))
+            .message(5, &function(3, 7, 8, 30))
+            .message(5, &function(4, 7, 0, 0)),
+    );
+    let p = read(&m).unwrap();
+    let [track] = p.tracks() else { panic!() };
+    let [
+        expanded,
+        separate,
+        repeated,
+        unresolved,
+        source_free_inline,
+        source_free_single,
+    ] = track.samples()
+    else {
+        panic!()
+    };
+    let leaf_first = |mut path| {
+        let mut evidence = Vec::new();
+        while let Some(frame) = p.frame_site(path) {
+            evidence.push(p.site(frame).recorded_inlined);
+            path = p.parent(path);
+        }
+        evidence
+    };
+    assert_eq!(leaf_first(expanded.path), [true, true, false]);
+    assert_eq!(leaf_first(separate.path), [false, false, false]);
+    assert_eq!(leaf_first(repeated.path), [true, true, false]);
+    assert_eq!(leaf_first(unresolved.path), [false]);
+    assert_eq!(leaf_first(source_free_inline.path), [true, false]);
+    assert_eq!(leaf_first(source_free_single.path), [false, false]);
+
+    assert_eq!(expanded.path, repeated.path);
+    assert_ne!(expanded.path, separate.path);
+    assert_eq!(p.logical_path(expanded.path), p.logical_path(separate.path));
+    assert_ne!(source_free_inline.path, source_free_single.path);
+    assert_eq!(
+        p.logical_path(source_free_inline.path),
+        p.logical_path(source_free_single.path)
+    );
+    let inline = p.site(p.frame_site(source_free_inline.path).unwrap());
+    assert_eq!(
+        (inline.source_file, inline.file, inline.line),
+        (None, "", 0)
+    );
+
+    let costs = Costs::of(&Selection::track(&p, p.preferred().unwrap()));
+    assert_eq!(costs.total(), 72);
+    assert_eq!(costs.function(p.leaf(expanded.path).unwrap()).own, 23);
+    assert_eq!(
+        costs.function(p.leaf(source_free_inline.path).unwrap()).own,
+        36
+    );
+    let rows = groups(&p, &costs, GroupBy::Line, Sort::Name, RowLimit::NONE);
+    assert_eq!(
+        rows.rows
+            .iter()
+            .map(|r| (r.name, r.line, r.own, r.total))
+            .collect::<Vec<_>>(),
+        [
+            ("", Some(0), 49, 49),
+            ("/src/app/main.go", Some(99), 23, 59)
+        ]
+    );
+}
+
+#[test]
+fn a_multiline_location_still_requires_defined_functions() {
+    let m = strings(
+        Message::default()
+            .message(1, &value_type(1, 2))
+            .message(2, &sample(&[1], &[1]))
+            .message(4, &location(1, 0, 0x1000, &[2, 1]))
+            .message(5, &function(1, 5, 8, 10)),
+    );
+    assert_eq!(flaw(&m), "function 2 is not defined");
+}
+
+#[test]
 fn notes_state_the_period_and_the_duration() {
     let p = read(&cpu()).unwrap();
     assert_eq!(
