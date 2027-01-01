@@ -1558,6 +1558,129 @@ fn diff_lines_do_not_split_a_function_and_an_alias_joins_modules() {
 }
 
 #[test]
+fn named_group_evidence_counts_active_model_symbols_even_if_unchanged_or_limited() {
+    use evp_query::{CoalescedNamedGroups, CoalescedSymbols, GroupBy, diff_by};
+    let profile = |after: bool| {
+        let mut b = Builder::new("test");
+        let chosen = b
+            .track(track("chosen", Kind::Aggregate, Unit::Samples))
+            .unwrap();
+        let ignored = b
+            .track(track("ignored", Kind::Aggregate, Unit::Samples))
+            .unwrap();
+        let rows = [
+            ("work", "one.rs", 3, if after { 20 } else { 80 }, chosen),
+            ("work", "two.rs", 3, if after { 80 } else { 20 }, chosen),
+            ("changed", "same.rs", 1, if after { 9 } else { 1 }, chosen),
+            ("changed", "same.rs", 2, if after { 0 } else { 1 }, chosen),
+            ("bigger", "bigger.rs", 1, if after { 30 } else { 1 }, chosen),
+            ("hidden", "one.rs", 3, 10, ignored),
+            ("hidden", "two.rs", 3, 10, ignored),
+        ];
+        for (name, file, line, weight, t) in rows {
+            let sym = b
+                .symbol(SymbolRef::new(name).module("app").file(file, line))
+                .unwrap();
+            let path = b.path(&[sym]).unwrap();
+            if weight > 0 {
+                b.add(t, weight, path).unwrap();
+            }
+        }
+        b.finish().unwrap()
+    };
+    let before = profile(false);
+    let after = profile(true);
+    let pb = pick(&before, &with(Tracks::Numbers(vec![1]))).unwrap();
+    let pa = pick(&after, &with(Tracks::Numbers(vec![1]))).unwrap();
+    let (cb, ca) = (Costs::of(&pb.selection), Costs::of(&pa.selection));
+    let run = |limit, by| {
+        diff_by(
+            side(&pb, &cb),
+            side(&pa, &ca),
+            &[],
+            DiffSort::Weight,
+            DiffCost::Own,
+            limit,
+            by,
+        )
+        .unwrap()
+    };
+    for limit in [RowLimit::new(1), RowLimit::NONE] {
+        let out = run(limit, None);
+        assert_eq!(out.unchanged, 1); // work: the 100-unit sum was unchanged
+        assert_eq!(
+            out.coalesced_named_groups,
+            Some(CoalescedNamedGroups {
+                before: 2,
+                after: 1
+            })
+        );
+        assert_eq!(out.rows[0].name, "bigger");
+        assert!(out.rows[0].coalesced_symbols.is_none());
+        if limit == RowLimit::NONE {
+            assert_eq!(out.rows[1].name, "changed");
+            assert_eq!(
+                out.rows[1].coalesced_symbols,
+                Some(CoalescedSymbols {
+                    before: true,
+                    after: false
+                })
+            );
+            assert_eq!((out.rows[1].before.own, out.rows[1].after.own), (2, 9));
+        }
+    }
+    for by in [GroupBy::Module, GroupBy::File] {
+        let out = run(RowLimit::NONE, Some(by));
+        assert!(out.coalesced_named_groups.is_none());
+        assert!(out.rows.iter().all(|r| r.coalesced_symbols.is_none()));
+    }
+}
+
+#[test]
+fn alias_can_coalesce_names_but_repeated_paths_do_not() {
+    use evp_query::{CoalescedNamedGroups, CoalescedSymbols};
+    let before = stacks(&[
+        ("root;work@old", 20),
+        ("root;work@new", 10),
+        ("other;work@new", 5),
+    ]);
+    let after = stacks(&[("root;work@new", 40)]);
+    let pb = pick(&before, &Pick::default()).unwrap();
+    let pa = pick(&after, &Pick::default()).unwrap();
+    let (cb, ca) = (Costs::of(&pb.selection), Costs::of(&pa.selection));
+    let aliases = [("old".to_owned(), "new".to_owned())];
+    let run = |aliases| {
+        diff(
+            side(&pb, &cb),
+            side(&pa, &ca),
+            aliases,
+            DiffSort::Weight,
+            DiffCost::Total,
+            RowLimit::NONE,
+        )
+        .unwrap()
+    };
+    assert!(run(&[]).coalesced_named_groups.is_none());
+    let aliased = run(&aliases);
+    assert_eq!(
+        aliased.coalesced_named_groups,
+        Some(CoalescedNamedGroups {
+            before: 1,
+            after: 0
+        })
+    );
+    let row = aliased.rows.iter().find(|r| r.name == "work").unwrap();
+    assert_eq!((row.before.total, row.after.total), (35, 40));
+    assert_eq!(
+        row.coalesced_symbols,
+        Some(CoalescedSymbols {
+            before: true,
+            after: false
+        })
+    );
+}
+
+#[test]
 fn diff_what_cannot_be_compared() {
     let p = threads();
     let flat = stacks(&[("f", 1)]);

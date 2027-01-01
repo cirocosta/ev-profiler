@@ -1072,6 +1072,26 @@ pub fn recorded_identity_note(diff: &Diff<'_>) -> Option<String> {
     ))
 }
 
+/// A logical comparison key can intentionally combine multiple named symbols.
+pub fn coalesced_names_note(diff: &Diff<'_>) -> Option<String> {
+    let context = diff.coalesced_named_groups?;
+    Some(format!(
+        "Named comparison keys combining distinct model symbols: {} before, {} after. Cost may shift within a group without changing its sum; inspect individual top rows or compare --by file.",
+        context.before, context.after,
+    ))
+}
+
+pub fn coalesced_symbols_suffix(row: &evp_query::DiffRow<'_>) -> &'static str {
+    match row.coalesced_symbols {
+        Some(evidence) if evidence.before && evidence.after => {
+            " (multiple symbols before and after)"
+        }
+        Some(evidence) if evidence.before => " (multiple symbols before)",
+        Some(_) => " (multiple symbols after)",
+        None => "",
+    }
+}
+
 /// The requested sampling cadence is capture metadata, not measured time.
 pub fn sample_period_note(diff: &Diff<'_>) -> Option<String> {
     let context = diff.sample_period_mismatch?;
@@ -1116,6 +1136,9 @@ pub fn diff(
         let _ = writeln!(out, "\n{note}");
     }
     if let Some(note) = sample_period_note(diff) {
+        let _ = writeln!(out, "\n{note}");
+    }
+    if let Some(note) = coalesced_names_note(diff) {
         let _ = writeln!(out, "\n{note}");
     }
     if diff.cost == DiffCost::Total {
@@ -1166,6 +1189,7 @@ pub fn diff(
         if row.origin == SymbolOrigin::Absolute {
             name.push_str("  (absolute)");
         }
+        name.push_str(coalesced_symbols_suffix(row));
         match row.status {
             Status::New => name.push_str("  (new)"),
             Status::Gone => name.push_str("  (gone)"),

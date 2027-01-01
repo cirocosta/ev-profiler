@@ -1916,6 +1916,63 @@ fn sample_cadence_is_advisory_and_diff_warns_only_when_both_known_and_unequal() 
 }
 
 #[test]
+fn diff_reports_coalesced_named_groups_in_all_outputs() {
+    let input = |one: u64, two: u64| {
+        format!(
+            "Call graph:\n  {} Thread_1\n    {one} work (in app) + 1 [0x1] one.rs:3\n    {two} work (in app) + 1 [0x2] two.rs:3\n",
+            one + two
+        )
+    };
+    let before = input(80, 20);
+    let unchanged = input(20, 80);
+    let changed = input(20, 81);
+    let path = std::env::temp_dir().join(format!("ev-coalesced-names-{}.txt", std::process::id()));
+    let mut file = std::fs::File::create_new(&path).unwrap();
+    file.write_all(before.as_bytes()).unwrap();
+    drop(file);
+    let path_str = path.to_str().unwrap();
+    for (after, count) in [(&unchanged, 0), (&changed, 1)] {
+        let result = run_with(
+            &["diff", path_str, "-", "--sort", "weight", "--json"],
+            after.as_bytes(),
+        );
+        assert_eq!((result.status, result.err.as_str()), (0, ""));
+        let j: serde_json::Value = serde_json::from_str(&result.out).unwrap();
+        assert_eq!(j["diff"]["changed"], count);
+        assert_eq!(
+            j["diff"]["coalesced_named_groups"],
+            serde_json::json!({"before":1,"after":1})
+        );
+        if count == 1 {
+            assert_eq!(
+                j["diff"]["rows"][0]["coalesced_symbols"],
+                serde_json::json!({"before":true,"after":true})
+            );
+        }
+        for cmd in ["diff", "report"] {
+            let text = run_with(&[cmd, path_str, "-", "--sort", "weight"], after.as_bytes());
+            assert_eq!((text.status, text.err.as_str()), (0, ""));
+            assert!(text.out.contains(
+                "Named comparison keys combining distinct model symbols: 1 before, 1 after."
+            ));
+            assert_eq!(
+                text.out.contains("(multiple symbols before and after)"),
+                count == 1
+            );
+        }
+    }
+    let by_file = run_with(
+        &["diff", path_str, "-", "--by", "file", "--json"],
+        unchanged.as_bytes(),
+    );
+    assert_eq!((by_file.status, by_file.err.as_str()), (0, ""));
+    let j: serde_json::Value = serde_json::from_str(&by_file.out).unwrap();
+    assert_eq!(j["diff"]["changed"], 2);
+    assert!(j["diff"].get("coalesced_named_groups").is_none());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn sample_report_diff_warns_for_changed_uuid_without_changing_cost() {
     let input = |uuid: &str| {
         format!(
