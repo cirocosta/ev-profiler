@@ -183,6 +183,27 @@ The two jobs with `parse` used twice the total recorded CPU of the one
 Count operations independently when comparing workload efficiency.
 A selected profile's percentages use its selected weight as denominator;
 Go pprof's tag report displays shares of the original capture.
+
+### Isolating recorded allocation sizes
+
+Go allocation/heap profiles record `bytes` as a numeric label for the
+allocation size. An exact raw size is not the same as dividing sampled
+bytes by sampled objects: estimated weights can differ due to scaling.
+Use the raw, explicitly numeric size label to compare cost at one size:
+
+```sh
+ev-profiler top allocs.pprof --pprof-keep-num-label bytes=4096
+ev-profiler top allocs.pprof --track prefix:inuse_space --pprof-keep-num-label bytes=4096
+```
+
+The checked-in Go runtime allocation fixture records 1,991 estimated
+allocated objects and 8,158,037 allocated bytes in the raw size 4,096
+class, of which 1,990 estimated objects and 8,151,558 bytes remain in use.
+The unfiltered aggregate has 3,866 allocated objects and 202,702,020
+allocated bytes. The size predicate isolates the class without rescaling
+any measurement or treating one profile message as one allocation.
+It matches explicitly encoded unitless numeric labels only, not string
+labels or labels whose producer supplied a nonempty unit.
 Neither is an elapsed per-job timeline.
 
 ## Longer-running applications

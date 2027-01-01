@@ -82,7 +82,7 @@ The new directory is private to its owner. Captures can contain symbols, paths, 
 
 A directory produced by `record` is read as its export, portable across operating systems with no run selection. Other directory inputs must be Instruments `.trace` bundles, which require macOS and Xcode. The tool invokes `xctrace export` for the Time Profiler and signposts. `--run N` (one-based) selects a bundle run; a multi-run bundle requires it and otherwise lists runs. `--before-run N` overrides the selection for BEFORE. `--run` without a bundle is an error. `--format instruments` is the only explicit format accepted for bundles. If signpost export fails but Time Profiler succeeds, the query continues with a warning.
 
-### Import by pprof string label
+### Import by pprof label
 
 `--pprof-keep-label KEY=VALUE` keeps only pprof sample messages with one
 unambiguous recorded string label exactly matching the nonempty key and value.
@@ -90,7 +90,7 @@ It is an **input filter**, not a stack-path or time-window filter: all reading
 commands use the resulting subset and percentages have that subset as their
 denominator. For a diff or two-file report, the same predicate applies to both
 input profiles unless explicitly overridden with `--before-pprof-keep-label KEY=VALUE`.
-That override requires `--pprof-keep-label` to define the AFTER scope. The
+That override requires a label predicate to define the AFTER scope. The
 recordings may be the same file; each side has its own denominator and recorded label.
 The default diff compares relative shares; use `--sort weight` to compare
 absolute recorded measurements even if the proportions are unchanged.
@@ -105,12 +105,32 @@ ev-profiler diff cpu.pprof cpu.pprof --before-pprof-keep-label phase=parse --ppr
 ```
 
 Labels may contain private request or workload information. Only the requested
-pair and message counts are retained; numeric requested labels, empty values, duplicate
+pair and message counts are retained; numeric labels do not match the string predicate, and empty string values, duplicate
 requested keys and malformed label fields or invalid string indices cannot match.
 An unrelated empty key is not a match and does not invalidate a sample. No regular expressions
 or value coercion are applied. No matching messages or no positive matching
 measurements is an error. Go runtime context labels currently apply to CPU and
 goroutine profiles; other pprof producers can record their own string labels.
+
+`--pprof-keep-num-label KEY=INTEGER` instead selects one exact, explicit
+signed 64-bit numeric label with no recorded nonempty unit. No regular expressions,
+string coercion, ranges or unit conversions are applied. A missing numeric field,
+even if its protobuf default is zero, is not evidence of a numeric zero.
+An explicit zero numeric field can match zero; an absent unit or string-table
+index zero is unitless for this predicate. Numeric labels carrying a nonempty
+unit do not match. The same duplicate/malformed-label safeguards apply.
+For example, Go heap and allocation profiles attach raw `bytes` size labels
+independently of the sampled measurement weights:
+
+```sh
+ev-profiler top allocs.pprof --pprof-keep-num-label bytes=65536
+ev-profiler diff allocs.pprof allocs.pprof --before-pprof-keep-num-label bytes=65536 --pprof-keep-num-label bytes=131072 --sort weight
+```
+
+The numeric form also has a BEFORE override for comparisons; one predicate
+per side, string or numeric, is allowed. The AFTER predicate supplies the default
+for BEFORE unless explicitly overridden. The label values are recorded context,
+not additional samples or exact unsampled allocation counts.
 
 ## Selecting
 

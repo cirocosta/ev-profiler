@@ -112,7 +112,7 @@ Note: The profile covers 2.028 s.
 An explicit `--pprof-keep-label KEY=VALUE` input predicate can retain samples
 with exactly one unambiguous recorded matching string label. This happens
 before stack construction; nonmatching samples' paths are not resolved.
-Default imports do not interpret label contents. Invalid or ambiguous labels
+Alternatively, `--pprof-keep-num-label KEY=INTEGER` matches an explicit raw signed numeric value with absent/empty unit only. An omitted numeric field, string label or nonempty unit does not match; no coercion or unit conversion is applied. Default imports do not interpret label contents. Invalid or ambiguous labels
 in filtered samples are counted as unresolved rather than guessing.
 
 ## folded

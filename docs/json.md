@@ -178,12 +178,12 @@ work hulls*, not proof of CPU time, causality or physical FPS.
 
 When comparing two macOS sample reports with known unequal declared intervals, `diff.sample_period_mismatch` has `before_ns` and `after_ns`. It does not normalize counts, change rows or establish CPU time. Equal or unknown intervals omit the diagnostic.
 
-When `--pprof-keep-label KEY=VALUE` is used, `recording.pprof.label_filter`
+When an explicit pprof label predicate is used, `recording.pprof.label_filter`
 contains `key`, `value`, `labelled` (input messages with labels), `matched`, `discarded`, and `unresolved` (a subset of
 discarded). Counts refer to input sample messages, not the number of positive
 measurements on the selected track. Query weights/percentages describe the
 imported subset. Capture duration, period, and mapping catalog still describe
-the whole input. The member is absent in ordinary imports.
+the whole input. For `--pprof-keep-num-label`, `value` is a canonical exact signed decimal string and an additional `numeric_unitless: true` distinguishes it from a string label predicate; this preserves all signed 64-bit integers without JSON floating-point rounding. The member is absent in ordinary imports.
 
 For Instruments, `recording.image_catalog.entries` lists binary definitions as they close (references do not produce new rows). For macOS sample reports, it lists recorded image rows from the optional Binary Images footer; architecture is null because the process architecture is not per-image. Only the first 1,024 nonblank footer rows are parsed; malformed or unretained rows increase omitted. Each includes `module` (recorded image name, not path), `mach_o_uuid` (canonical uppercase nonzero UUID or null), and `architecture` (recorded ASCII architecture label or null). Invalid, missing or ambiguous identity values remain unknown. Different definitions with identical module names are not deduplicated. At most 1,024 entries and 1 MiB of their text are retained; `omitted` counts definitions not retained. This catalog does not link individual samples to images, change attribution, verify local binaries, or expose image load addresses or paths. It gives you the recording's reported identity; it cannot prove that any local executable or dSYM matches.
 
