@@ -123,6 +123,66 @@ changed. Use `top --by line` separately on each snapshot to inspect recorded
 source sites. Neither establishes why an object is still reachable, nor
 accounts for memory outside the Go heap.
 
+## Distinguish workloads inside one CPU profile
+
+Go's `runtime/pprof.Do` labels the goroutine executing the function and
+new goroutines created within that call. A pre-existing worker does not
+inherit labels from the goroutine enqueueing its next job. Attach the
+labels where the work actually runs, not just where the work is submitted.
+
+For a dedicated worker with a known unlabelled base context:
+
+```go
+base := context.Background()
+for job := range jobs {
+    if job.phase == "" {
+        work(job)
+        continue
+    }
+    pprof.Do(base, pprof.Labels("phase", job.phase), func(context.Context) {
+        work(job)
+    })
+}
+```
+
+Here `pprof.Do` restores the labels of its **argument context** on return;
+the base context deliberately has no labels so they do not leak into the
+worker's next unlabelled job. If using a per-job context for cancellation
+or deadlines, retain those semantics separately and ensure the worker's
+base labels are restored after the job. Avoid putting request identifiers
+or other private, high-cardinality values in labels.
+
+Use Go's tag report to verify what the recording actually contains, then
+isolate or compare phases with EV Profiler:
+
+```sh
+go tool pprof -tags worker.pprof
+ev-profiler top worker.pprof --pprof-keep-label phase=parse
+ev-profiler diff worker.pprof worker.pprof --before-pprof-keep-label phase=parse --pprof-keep-label phase=render --sort weight
+```
+
+An experiment with a worker started before any labelled jobs ran five jobs
+of about 400 ms each: parse, render, unlabelled, parse, unlabelled. Go 1.27.1
+on Linux/amd64 recorded the following CPU weights, independently checked with
+`go tool pprof -top -sample_index=cpu -unit=nanoseconds -tagfocus='phase=^parse$'`
+(and the corresponding render predicate):
+
+| Where labels were applied | Total recorded CPU | parse | render | Without either label |
+| --- | ---: | ---: | ---: | ---: |
+| Producer only | 2.00 s | No match | No match | 2.00 s |
+| Inside the worker | 2.00 s | 800 ms | 400 ms | 800 ms |
+
+EV Profiler refused the unmatched producer-only filters rather than
+returning an empty success. Both tools agreed on the selected weights in
+the worker-labelled capture. Exact measurements can vary on another run.
+
+The two jobs with `parse` used twice the total recorded CPU of the one
+`render` job here; that does not imply higher CPU cost per operation.
+Count operations independently when comparing workload efficiency.
+A selected profile's percentages use its selected weight as denominator;
+Go pprof's tag report displays shares of the original capture.
+Neither is an elapsed per-job timeline.
+
 ## Longer-running applications
 
 Keep a bounded series of periodic full snapshots and short CPU recordings,
