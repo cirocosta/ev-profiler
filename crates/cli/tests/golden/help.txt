@@ -38,6 +38,7 @@ Selecting:
                          for names starting with the literal nonempty TEXT
                          (except marks, tracks must measure the same thing;
                          marks defaults to all clocked tracks)
+  --go-task ID          marks: retain only an exact recorded Go task ID
   --range START..END     part of the recording clock: 1.5s..2s, 250ms.., ..40
                          (a bound without a unit is milliseconds)
   --during NAME          only while a span named NAME was open: a frame, a
