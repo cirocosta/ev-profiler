@@ -245,6 +245,21 @@ pub fn recording(out: &mut String, recording: &Recording<'_>, selected: &[usize]
         count(recording.tracks.len(), "track"),
         count(recording.functions, "function")
     );
+    if let Some(filter) = recording
+        .pprof
+        .as_ref()
+        .and_then(|p| p.label_filter.as_ref())
+    {
+        let _ = writeln!(
+            out,
+            "pprof input label: {}={} ({} matched, {} discarded, {} unresolved)\n",
+            sanitize(filter.key),
+            sanitize(filter.value),
+            filter.matched,
+            filter.discarded,
+            filter.unresolved
+        );
+    }
     let every = all || recording.tracks.len() <= FEW;
     let listed = if every {
         Vec::new()

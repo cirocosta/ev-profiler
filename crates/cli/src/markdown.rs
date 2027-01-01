@@ -70,6 +70,21 @@ fn selection(out: &mut String, label: &str, part: &Part<'_>) {
         let _ = write!(out, ", {} recorded", time(recording.duration_ns));
     }
     out.push('\n');
+    if let Some(filter) = recording
+        .pprof
+        .as_ref()
+        .and_then(|p| p.label_filter.as_ref())
+    {
+        let _ = writeln!(
+            out,
+            "  - pprof input label {}={} ({} matched, {} discarded, {} unresolved)",
+            code(filter.key),
+            code(filter.value),
+            filter.matched,
+            filter.discarded,
+            filter.unresolved
+        );
+    }
     let listed = listed(recording, &selected.tracks);
     for &number in &listed {
         let track = &recording.tracks[number - 1];

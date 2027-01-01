@@ -750,6 +750,28 @@ fn pprof_keep_label_is_an_input_scope_not_a_stack_filter() {
 }
 
 #[test]
+fn pprof_input_scope_is_visible_even_at_predicate_length_limit() {
+    let value = "v".repeat(4091);
+    let selector = format!("phase={value}");
+    let mut input = [
+        PPROF_SAMPLE,
+        &b"\x12\x0a\x08\x01\x10\x07\x1a\x04\x08\x03\x10\x04\x32\x05phase"[..],
+    ]
+    .concat();
+    input.push(0x32);
+    let mut n = value.len();
+    while n >= 128 {
+        input.push((n & 127) as u8 | 128);
+        n >>= 7;
+    }
+    input.push(n as u8);
+    input.extend_from_slice(value.as_bytes());
+    let ran = run_with(&["top", "-", "--pprof-keep-label", &selector], &input);
+    assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+    assert!(ran.out.contains(&format!("pprof input label: {selector}")));
+}
+
+#[test]
 fn zero_leak_snapshots_compare_by_weight() {
     let read = |args: &[&str]| {
         let ran = run(args);

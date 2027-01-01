@@ -89,6 +89,9 @@ unambiguous recorded string label exactly matching the nonempty key and value.
 It is an **input filter**, not a stack-path or time-window filter: all reading
 commands use the resulting subset and percentages have that subset as their
 denominator. For a diff, the same predicate applies to both input profiles.
+Capture headers and image catalog still describe the entire input; an aggregate
+profile cannot identify the elapsed time spent in a matching phase. Folded text
+provides only stacks and weights, so preserve the predicate separately.
 
 ```sh
 ev-profiler top cpu.pprof --pprof-keep-label phase=parse
