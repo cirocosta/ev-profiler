@@ -237,7 +237,7 @@ fn sample_threads_become_tracks_and_counts_become_exclusive() {
         rows(&p, arena),
         [(0, vec!["Thread_9_start", "semaphore_wait_trap"], 5)]
     );
-    // one note, and no clock: the sampling interval is not used.
+    // Declared cadence is advisory; it does not create a clock or weights.
     assert_eq!(
         p.notes(),
         [
