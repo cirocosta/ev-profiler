@@ -131,15 +131,11 @@ fn pprof_num_labels_stream(
     if size.is_some_and(|size| size > max_bytes) {
         return Err(ImportError::TooLarge { limit: max_bytes });
     }
-    let head = source::start(&mut input, size, BLOCK)?;
+    let head_limit = BLOCK.min(usize::try_from(max_bytes.saturating_add(1)).unwrap_or(usize::MAX));
+    let head = source::start(&mut input, size, head_limit)?;
     let bytes = source::rest(head, input, max_bytes, size)?;
     // The ordinary payload accepts one gzip layer and strips its BOM.
     let bytes = detect::strip_bom(&bytes);
-    if !pprof::looks_like(bytes) {
-        return Err(
-            Flaw::from("numeric label inventory requires a pprof profile").in_format(pprof::FORMAT),
-        );
-    }
     pprof::inventory(bytes, limits, query).map_err(|flaw| flaw.in_format(pprof::FORMAT))
 }
 

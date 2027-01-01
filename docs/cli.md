@@ -159,7 +159,7 @@ Zero and negative selected measurements contribute message counts, not
 positive weights.
 
 The inventory refuses more than 4096 distinct eligible values, even when
-a shorter output was requested. It does not resolve stack location IDs,
+a shorter output was requested. At most four million raw input sample messages are scanned (the inventory limit counts messages, not per-track model samples); the input byte limit applies before and after gzip decompression. It does not resolve stack location IDs,
 open binaries, infer allocation counts, or retain values from unrelated
 keys. It is a read-only measurement inventory, not proof of valid stack
 references. Only the requested key and raw numeric values are exposed;
