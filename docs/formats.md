@@ -96,7 +96,7 @@ A nonzero PC in `[memory_start,memory_limit)` can be normalized to `+0xOFFSET (b
 
 A Go `goroutineleak/count` profile with a matching period of one and no sample messages retains one aggregate count track with zero recorded weight. Only a known full snapshot reports zero leaks detected by Go's profiler (not proof that no leak exists). An HTTP pprof interval delta can also be empty when unchanged nonzero endpoint weights cancel. The file's type and period do not distinguish these capture modes. Compare known full snapshots with `diff --sort weight`, because a zero total has no defined share. Other empty profiles and profiles whose sample values were discarded still fail.
 
-The notes show the capture duration to millisecond precision. For the exact duration in nanoseconds and the sampling period, type and unit, read [`recording.pprof` in JSON](json.md#recording-and-track-metadata). These fields do not give aggregate samples a clock. A reported `trace/count` period is described without a sampling-frequency claim; [Go trace projections](../tools/go-trace/README.md#use-gos-aggregate-pprof-projections-when-a-clock-is-not-needed) can share that generic header despite differing event selections.
+The notes show the capture duration to millisecond precision. For the exact duration in nanoseconds and the sampling period, type and unit, read [`recording.pprof` in JSON](json.md#recording-and-track-metadata). These fields do not give aggregate samples a clock. All named positive periods are reported as recorded metadata, without inferring actual sampling frequency. Go block and mutex profiles can report the same `contentions/count` period despite different configured rates. [Go trace projections](../tools/go-trace/README.md#use-gos-aggregate-pprof-projections-when-a-clock-is-not-needed) can share a generic trace/count header despite differing event selections.
 
 ```
 $ ev-profiler summary cpu.pprof
@@ -106,7 +106,7 @@ cpu.pprof: pprof, 2 tracks, 47 functions
      1  aggregate  samples      108     175  samples
   >  2  aggregate  time         108  1.75 s  cpu
 ...
-Note: Sampled every 10000000 nanoseconds of cpu.
+Note: Period (raw): 10000000 nanoseconds of cpu.
 Note: The profile covers 2.028 s.
 ```
 An explicit `--pprof-keep-label KEY=VALUE` input predicate can retain samples

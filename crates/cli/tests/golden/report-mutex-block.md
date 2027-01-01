@@ -47,5 +47,5 @@ The selections differ in weight (38.34 ms, 148.16 ms): share shows the mix, chan
 
 ## Notes
 
-- `mutex.pprof`: `Sampled every 1 count of contentions.`
-- `block.pprof`: `Sampled every 1 count of contentions.`
+- `mutex.pprof`: `Period (raw): 1 count of contentions.`
+- `block.pprof`: `Period (raw): 1 count of contentions.`

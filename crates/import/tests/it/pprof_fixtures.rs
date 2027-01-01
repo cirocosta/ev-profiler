@@ -77,7 +77,7 @@ fn cpu_profile_agrees_with_go_tool_pprof() {
     let p = open(&fixture("cpu.pprof"), &Options::default()).unwrap();
     // the last sample type.
     assert_eq!(p.track(p.preferred().unwrap()).name(), "cpu");
-    assert_eq!(p.notes()[0], "Sampled every 10000000 nanoseconds of cpu.");
+    assert_eq!(p.notes()[0], "Period (raw): 10000000 nanoseconds of cpu.");
     assert!(
         p.notes()[1].starts_with("The profile covers 2."),
         "{:?}",

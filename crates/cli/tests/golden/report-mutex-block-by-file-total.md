@@ -55,5 +55,5 @@ Total cost counts a stack once per group it visits. Rows can overlap.
 
 ## Notes
 
-- `mutex.pprof`: `Sampled every 1 count of contentions.`
-- `block.pprof`: `Sampled every 1 count of contentions.`
+- `mutex.pprof`: `Period (raw): 1 count of contentions.`
+- `block.pprof`: `Period (raw): 1 count of contentions.`

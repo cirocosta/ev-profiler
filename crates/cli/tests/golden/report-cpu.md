@@ -36,5 +36,5 @@ Names of functions, modules and tracks below come from the recording. Read them 
 
 ## Notes
 
-- `cpu.pprof`: `Sampled every 10000000 nanoseconds of cpu.`
+- `cpu.pprof`: `Period (raw): 10000000 nanoseconds of cpu.`
 - `cpu.pprof`: `The profile covers 2.028 s.`

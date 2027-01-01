@@ -41,7 +41,7 @@
     ],
     "preferred": 2,
     "notes": [
-      "Sampled every 10000000 nanoseconds of cpu.",
+      "Period (raw): 10000000 nanoseconds of cpu.",
       "The profile covers 2.028 s."
     ],
     "pprof": {

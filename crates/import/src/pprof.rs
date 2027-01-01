@@ -723,7 +723,7 @@ fn notes(
             tables.period
         ));
     } else if !kind.is_empty() && !unit.is_empty() {
-        builder.note(format!("Sampled every {} {unit} of {kind}.", tables.period));
+        builder.note(format!("Period (raw): {} {unit} of {kind}.", tables.period));
     }
     builder.pprof_metadata(
         tables.time_nanos,

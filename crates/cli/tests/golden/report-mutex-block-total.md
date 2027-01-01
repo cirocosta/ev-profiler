@@ -49,5 +49,5 @@ Total cost includes callees: one change shows in every function above it; rows d
 
 ## Notes
 
-- `mutex.pprof`: `Sampled every 1 count of contentions.`
-- `block.pprof`: `Sampled every 1 count of contentions.`
+- `mutex.pprof`: `Period (raw): 1 count of contentions.`
+- `block.pprof`: `Period (raw): 1 count of contentions.`

@@ -29,5 +29,5 @@ Functions by own cost (20 of 23)
    10.00 ms   0.57%  590.00 ms  33.71%  slices.pdqsortOrdered[go.shape.int]  workload zsortordered.go:63
    10.00 ms   0.57%   10.00 ms   0.57%  internal/byteorder.BEPutUint32  workload byteorder.go:103
 
-Note: Sampled every 10000000 nanoseconds of cpu.
+Note: Period (raw): 10000000 nanoseconds of cpu.
 Note: The profile covers 2.028 s.
