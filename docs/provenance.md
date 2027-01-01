@@ -94,22 +94,23 @@ with open('stacks.json') as f:
 modules = collections.defaultdict(lambda: dict(observed=0, symbol=0, unknown=0))
 for row in result['stacks']['rows']:
     leaf = row['frames'][0] if row['frames'] else {}
-    module = leaf.get('module') or '(unknown module)'
+    module = leaf.get('module') or None
     origin = leaf.get('source_line_origin', 'unknown')
     modules[module][origin] += row['own']
 assert sum(sum(v.values()) for v in modules.values()) == result['selection']['weight']
 for module, weights in sorted(modules.items(), key=lambda x: -sum(x[1].values())):
-    print(module, weights)
+    print(repr(module), weights)
 PYCODE
 ```
 
 For the saved macOS `sample` fixture above, this reports:
 
 ```text
-workload {'observed': 850, 'symbol': 0, 'unknown': 0}
-libsystem_kernel.dylib {'observed': 0, 'symbol': 0, 'unknown': 3}
+'workload' {'observed': 850, 'symbol': 0, 'unknown': 0}
+'libsystem_kernel.dylib' {'observed': 0, 'symbol': 0, 'unknown': 3}
 ```
 
+`None` is a missing module label, distinct from a recorded name.
 This partitions **own** observations, not inclusive stack visits or function
 calls. A module can contain both observed and unknown leaves. Module names
 are recorded labels, not verified image identities. Use the missing-source
