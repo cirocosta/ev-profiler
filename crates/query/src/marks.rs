@@ -166,8 +166,14 @@ pub fn mark_rows_for_task<'p>(
     task: u64,
 ) -> Result<MarkRows<'p>, PickError> {
     let (ids, range) = scope(profile, tracks, asked)?;
-    // An absent raw ID needs no traversal of the mark lists at all.
-    if !profile.contains_go_task_context(task) {
+    // On a whole-recording search, a contiguous context-table scan
+    // can prove absence without walking any mark lists. Do not pay for
+    // that global scan when a narrow track/range would be cheaper.
+    if matches!(tracks, Tracks::Default | Tracks::All)
+        && range.start == 0
+        && range.end == profile.duration()
+        && !profile.contains_go_task_context(task)
+    {
         return Ok(MarkRows {
             tracks: ids.iter().map(|id| id.number()).collect(),
             range_ns: [range.start, range.end],
