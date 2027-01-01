@@ -47,6 +47,11 @@ type wakeArgs struct {
 	WakerID trace.GoID `json:"waker_id"`
 }
 
+// Encoded events are kept by offsets, not separately allocated byte slices.
+type eventRange struct {
+	chunk, start, end uint32
+}
+
 type openRegion struct {
 	region trace.Region
 	index  int
@@ -67,19 +72,22 @@ type converter struct {
 
 	// keep only the encoded events until the reader validates the last
 	// generation. a trace.Event would also keep its stack and string tables.
-	events                [][]byte
+	events                []eventRange
+	chunks                [][]byte
+	scratch               []byte
 	remaining             int
 	starts, unmatchedEnds int
 	hasEnd                bool
 }
 
 func newConverter(opts options) *converter {
-	return &converter{
+	c := &converter{
 		opts:      opts,
 		open:      make(map[trace.GoID][]openRegion),
 		pending:   make(map[trace.GoID]interval),
 		remaining: maxBytes - len(header) - len(footer),
 	}
+	return c
 }
 
 func (c *converter) prepare(g trace.GoID, depth int) error {
@@ -106,16 +114,37 @@ func (c *converter) emit(e event) error {
 	if !utf8.ValidString(e.Name) {
 		return errors.New("event name is not UTF-8")
 	}
+	// A valid UTF-8 name cannot get shorter when JSON encoded. Avoid allocating
+	// scratch for an event that already exceeds the remaining byte budget.
+	if len(e.Name) > c.remaining {
+		return errors.New("converted trace exceeds 256 MiB")
+	}
 	e.PID = 1
-	data, err := json.Marshal(e)
+	data, err := appendEvent(c.scratch[:0], e)
 	if err != nil {
 		return err
 	}
 	if len(data)+1 > c.remaining {
 		return errors.New("converted trace exceeds 256 MiB")
 	}
-	c.remaining -= len(data) + 1 // separator
-	c.events = append(c.events, data)
+	// Reuse encoding scratch for ordinary events; do not retain a large
+	// event's temporary capacity after copying it into its final slab.
+	if cap(data) <= 64<<10 {
+		c.scratch = data[:0]
+	} else {
+		c.scratch = nil
+	}
+	last := len(c.chunks) - 1
+	if last < 0 || len(data) > cap(c.chunks[last])-len(c.chunks[last]) {
+		size := max(len(data), 4096<<min(len(c.chunks), 4))
+		size = min(size, c.remaining)
+		c.chunks = append(c.chunks, make([]byte, 0, size))
+		last++
+	}
+	start := len(c.chunks[last])
+	c.chunks[last] = append(c.chunks[last], data...)
+	c.events = append(c.events, eventRange{uint32(last), uint32(start), uint32(len(c.chunks[last]))})
+	c.remaining -= len(data) + 1
 	if e.Phase == "E" {
 		c.hasEnd = true
 	}
@@ -180,7 +209,7 @@ func (c *converter) finish(out, diag io.Writer) error {
 	for _, stack := range c.open {
 		unmatched += len(stack)
 		for _, r := range stack {
-			c.events[r.index] = nil
+			c.events[r.index] = eventRange{}
 		}
 	}
 	if unmatched != 0 || c.unmatchedEnds != 0 {
@@ -207,9 +236,9 @@ func (c *converter) finish(out, diag io.Writer) error {
 	w := bufio.NewWriter(out)
 	w.WriteString(header)
 	for _, e := range c.events {
-		if e != nil {
+		if e.end != 0 {
 			w.WriteByte(',')
-			w.Write(e)
+			w.Write(c.chunks[e.chunk][e.start:e.end])
 		}
 	}
 	w.WriteString(footer)
