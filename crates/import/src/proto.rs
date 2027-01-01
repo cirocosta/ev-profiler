@@ -191,15 +191,15 @@ mod tests {
             let boundary = 1u64 << bits;
             expected.extend([boundary - 1, boundary, boundary + 1, 0, 7]);
         }
-        expected.extend([u64::MAX, i64::MAX as u64, 1u64 << 63, 1]);
+        expected.extend([u64::MAX, u64::MAX >> 1, 1u64 << 63, 1]);
         let mut bytes = Vec::new();
         for &number in &expected {
             let mut n = number;
             while n >= 128 {
-                bytes.push((n % 128) as u8 + 128);
+                bytes.push(u8::try_from(n % 128).unwrap() + 128);
                 n /= 128;
             }
-            bytes.push(n as u8);
+            bytes.push(u8::try_from(n).unwrap());
         }
         let mut got = Vec::new();
         Value::Bytes(&bytes).numbers(|n| got.push(n)).unwrap();
