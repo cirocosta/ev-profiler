@@ -110,6 +110,34 @@ the same period type and sample types, so preserve the profile kind with
 the original capture. EV Profiler retains the producer's header without
 inferring a sampling rate or rescaling the recorded weights.
 
+### A sample-free contention capture
+
+A block or mutex snapshot can contain no sample messages at all. Use the
+native pprof raw report to distinguish a valid declaration with no recorded
+stack rows from a failed capture or an unsupported file:
+
+```sh
+profiles=crates/import/tests/fixtures/pprof
+go tool pprof -symbolize=none -raw "$profiles/contention-idle-mutex.pprof"
+go tool pprof -symbolize=none -raw "$profiles/contention-disabled-mutex.pprof"
+```
+
+For both saved profiles the report lists `contentions/count` and
+`delay/nanoseconds`, but no samples. The checked-in fixture recorded 79
+contentions and 250,412,942 ns delay in a separate enabled contended run.
+The enabled idle run and the **disabled** contended run both have no sample
+messages despite different settings and work. These are raw profile
+observations, not a performance comparison. An empty interval delta can
+also reflect canceling nonzero endpoints. Zero recorded weight is not
+proof of zero real waiting or that the collector ran.
+
+EV Profiler currently refuses these sample-free two-track profiles
+(`no samples, intervals or marks that can be used`); it cannot compare
+them with a positive recording. Preserve the original file and actual
+capture mode, sampling settings and profile kind; do not synthesize
+samples to make a comparison succeed. See [issue #216](https://github.com/cirocosta/ev-profiler/issues/216)
+for the scoped improvement and the performance criterion.
+
 ## Benchmark and profile separately
 
 [Go's benchmark tools](https://go.googlesource.com/perf/) cover statistical
