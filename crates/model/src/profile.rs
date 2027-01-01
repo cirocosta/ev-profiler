@@ -3,7 +3,7 @@
 use crate::path::{Frame, LogicalPathId, Node};
 use crate::site::Sites;
 use crate::{
-    Draw, FrameId, FrameSite, LabelId, PathId, SourceFileId, Symbol, SymbolId, Track, TrackId,
+    Draw, FrameId, FrameSite, LabelId, Mark, PathId, SourceFileId, Symbol, SymbolId, Track, TrackId,
 };
 use std::ops::Range;
 
@@ -11,6 +11,7 @@ use std::ops::Range;
 pub struct Profile {
     pub(crate) format: &'static str,
     pub(crate) tracks: Vec<Track>,
+    pub(crate) go_mark_tasks: Vec<u64>,
     pub(crate) draws: Vec<Draw>,
     pub(crate) presentation_source: Option<(u64, u64)>,
     pub(crate) multi_presentation: Option<Box<crate::MultiPresentation>>,
@@ -141,6 +142,13 @@ impl Profile {
     #[inline]
     pub fn track(&self, id: TrackId) -> &Track {
         &self.tracks[id.index()]
+    }
+
+    /// Raw task identity supplied with a mark from this recording. This
+    /// does not establish a request, ownership relationship or causal link.
+    pub fn go_mark_task_id(&self, mark: &Mark) -> Option<u64> {
+        let index = mark.go_task?.get() as usize - 1;
+        self.go_mark_tasks.get(index).copied()
     }
 
     pub fn track_ids(&self) -> impl ExactSizeIterator<Item = TrackId> + use<> {

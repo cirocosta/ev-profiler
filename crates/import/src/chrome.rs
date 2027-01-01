@@ -12,7 +12,7 @@ use crate::demangle::demangle;
 use crate::error::Flaw;
 use crate::json::{Json, ValueKind, scaled_sum};
 use evp_model::{
-    BuildError, Builder, Kind, Limits, Profile, SymbolId, SymbolRef, TrackId, TrackSpec, Unit,
+    BuildError, Builder, Kind, Limits, Mark, Profile, SymbolId, SymbolRef, TrackId, TrackSpec, Unit,
 };
 use std::borrow::Cow;
 use std::cmp::Reverse;
@@ -153,6 +153,27 @@ impl From<BuildError> for Skip {
 struct Skipped {
     count: u64,
     first: usize,
+}
+
+/// Only intentionally tagged Go log instants may supply this provenance.
+fn go_log_task(event: &Event<'_>) -> Option<u64> {
+    if !matches!(&event.cat, Field::Is(name) if name == "go.log") {
+        return None;
+    }
+    let mut args = event.args.clone()?;
+    args.object().ok()?;
+    let mut task = None;
+    while let Some(key) = args.key().ok()? {
+        if key == "task_id" {
+            if task.is_some() {
+                return None;
+            }
+            task = Some(args.number().ok()?.parse().ok()?);
+        } else {
+            args.skip().ok()?;
+        }
+    }
+    task
 }
 
 /// the members of one event that some phase reads.
@@ -319,7 +340,7 @@ struct Lane {
     tid: i64,
     spans: Vec<Span>,
     edges: Vec<Edge>,
-    marks: Vec<(u64, SymbolId)>,
+    marks: Vec<Mark>,
 }
 
 /// a CPU profile that arrives as a header and chunks.
@@ -754,7 +775,7 @@ impl<'a> Trace<'a> {
         let order = self.keep()?;
         let lane = self.lane(thread)?;
         if start == end {
-            lane.marks.push((start, symbol));
+            lane.marks.push(Mark::new(start, symbol));
         } else {
             lane.spans.push(Span {
                 start,
@@ -796,7 +817,11 @@ impl<'a> Trace<'a> {
         let at = event.timestamp()?;
         let symbol = self.symbol(event)?;
         self.keep()?;
-        self.lane(thread)?.marks.push((at, symbol));
+        let mark = match go_log_task(event) {
+            Some(task_id) => self.builder.go_task_mark(at, symbol, task_id)?,
+            None => Mark::new(at, symbol),
+        };
+        self.lane(thread)?.marks.push(mark);
         Ok((thread, at))
     }
 
@@ -881,7 +906,10 @@ impl<'a> Trace<'a> {
             let main = self.builder.track(main)?;
             // marks stay on the main track, those of zero-length
             // pairs last.
-            for &(at, symbol) in lane.marks.iter().chain(&zero) {
+            for mark in lane.marks {
+                self.builder.mark_value(main, mark)?;
+            }
+            for &(at, symbol) in &zero {
                 self.builder.mark(main, at, symbol)?;
             }
             // by start, the longer span first, then by place in the file:
