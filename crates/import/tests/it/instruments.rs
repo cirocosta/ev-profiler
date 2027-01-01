@@ -695,7 +695,10 @@ fn xml_equal_frames_are_one_symbol_and_names_are_demangled() {
             ("visit", "other", "v.c", 0),
         ]
     );
-    assert_eq!(p.depth(p.tracks()[0].samples()[0].path), 6);
+    let path = p.tracks()[0].samples()[0].path;
+    assert_eq!(p.depth(path), 6);
+    assert_eq!(p.frame_location(path), Some(("v.c", 3)));
+    assert_eq!(p.frame_location(p.parent(path)), Some(("v.c", 9)));
 }
 
 #[test]
@@ -1462,7 +1465,8 @@ fn xml_the_limits_of_the_model_apply() {
                 symbols: 1,
                 ..Limits::default()
             },
-            "instruments: the recording exceeds 1 symbols, at line 17",
+            // The first observed frame consumes the physical-site budget.
+            "instruments: the recording exceeds 1 symbols, at line 12",
         ),
         (
             Limits {
@@ -2601,4 +2605,75 @@ fn recorded_image_identity_stops_at_its_own_opening_tag() {
     );
     assert_eq!(&*p.symbols()[0].module, "outer");
     assert_eq!(p.tracks()[0].total(), 1);
+}
+
+#[test]
+fn observed_source_lines_survive_references_and_lazy_site_activation() {
+    let frames = [
+        r#"<frame id="10" name="f"><source><path id="21">/private/one/v.c</path></source></frame>"#,
+        r#"<frame id="12" name="f"><source id="13" line="7"><path ref="21"/></source></frame>"#,
+        r#"<frame ref="12"/>"#,
+        r#"<frame name="f"><source ref="13"/></frame>"#,
+        r#"<frame name="f"><source line="9"><path ref="21"/></source></frame>"#,
+        r#"<frame name="f"><source line="7"><path>/private/two/v.c</path></source></frame>"#,
+        r#"<frame ref="10"/>"#,
+    ];
+    let text = frames.iter().map(|f| stack(f)).collect::<String>();
+    let p = read(&table(&text)).unwrap();
+    let paths: Vec<_> = p.tracks().iter().map(|t| t.samples()[0].path).collect();
+    assert_eq!(p.symbols().len(), 2);
+    assert_eq!(paths.len(), 7);
+    for (path, line) in paths.iter().zip([0, 7, 7, 7, 9, 7, 0]) {
+        assert_eq!(p.frame_location(*path), Some(("v.c", line)));
+        assert_eq!(p.symbol(p.leaf(*path).unwrap()).line, 0);
+    }
+    assert_eq!(p.logical_path(paths[0]), p.logical_path(paths[1]));
+    assert_eq!(p.logical_path(paths[1]), p.logical_path(paths[4]));
+    assert_ne!(p.logical_path(paths[1]), p.logical_path(paths[5]));
+    assert_eq!(paths[0], paths[6]);
+    assert_eq!(paths[1], paths[2]);
+    assert_eq!(paths[1], paths[3]);
+    assert_ne!(paths[1], paths[4]);
+    assert_ne!(paths[1], paths[5]);
+    assert_eq!(p.tracks().iter().map(Track::total).sum::<u64>(), 7);
+}
+
+#[test]
+fn invalid_or_missing_observed_lines_stay_unknown() {
+    for attrs in [
+        "",
+        "line='0'",
+        "line=''",
+        "line='-1'",
+        "line='4294967296'",
+        "line='1' line='1'",
+        "line='1' line='2'",
+        "line='&#49;'",
+        "line=' 3'",
+        "line='00000000001'",
+    ] {
+        let text = table(&stack(&format!(
+            "<frame name=\"f\"><source {attrs}><path>/private/v.c</path></source></frame>"
+        )));
+        let p = read(&text).unwrap();
+        let path = p.tracks()[0].samples()[0].path;
+        assert_eq!(p.frame_location(path), Some(("v.c", 0)), "{attrs}");
+        assert!(!p.has_sampled_sites(), "{attrs}");
+    }
+    let p = read(&table(&stack(
+        "<frame name='f'><source line='3'><path>/private/</path></source></frame>",
+    )))
+    .unwrap();
+    assert_eq!(
+        p.frame_location(p.tracks()[0].samples()[0].path),
+        Some(("", 0))
+    );
+    let p = read(&table(&stack(
+        "<frame name='f'><source line='4294967295'><path>/v.c</path></source></frame>",
+    )))
+    .unwrap();
+    assert_eq!(
+        p.frame_location(p.tracks()[0].samples()[0].path),
+        Some(("v.c", u32::MAX))
+    );
 }
