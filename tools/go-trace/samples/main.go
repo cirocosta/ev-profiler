@@ -15,13 +15,15 @@ import (
 )
 
 const (
-	maxBytes   = 256 << 20
-	slabBytes  = 64 << 10
-	maxTracks  = 8192
-	maxSamples = 2_000_000
-	maxDepth   = 1024
-	maxLabel   = 16 << 10
-	header     = "# Go execution trace recorded CPU stack observations; perf-script-compatible text.\n"
+	maxBytes        = 256 << 20
+	slabBytes       = 64 << 10
+	maxTracks       = 8192
+	maxSamples      = 2_000_000
+	maxDepth        = 1024
+	maxLabel        = 16 << 10
+	maxStackCache   = 256
+	stackCacheProbe = 64
+	header          = "# Go execution trace recorded CPU stack observations; perf-script-compatible text.\n"
 )
 
 // Keep encoded output in bounded slabs until the trace reader reaches EOF.
@@ -46,6 +48,23 @@ func (o *output) put(p []byte) error {
 		o.blocks[last] = append(b, p[:n]...)
 		o.used += n
 		p = p[n:]
+	}
+	return nil
+}
+
+// repeat copies an already committed output range without allocating a second
+// encoded stack. Source bytes precede the destination, and put only appends.
+func (o *output) repeat(start, end int) error {
+	if end-start > o.limit-o.used {
+		return errors.New("converted samples exceed output byte limit")
+	}
+	for start < end {
+		block, offset := start/slabBytes, start%slabBytes
+		n := min(end-start, len(o.blocks[block])-offset)
+		if err := o.put(o.blocks[block][offset : offset+n]); err != nil {
+			return err
+		}
+		start += n
 	}
 	return nil
 }
@@ -146,7 +165,7 @@ func appendTime(dst []byte, at trace.Time) []byte {
 	return dst
 }
 
-func (e *exporter) sample(m trace.ThreadID, g trace.GoID, at trace.Time, frames []trace.StackFrame) error {
+func (e *exporter) sampleHeader(m trace.ThreadID, g trace.GoID, at trace.Time) error {
 	if m < 0 || g < trace.NoGoroutine || at < 0 {
 		return errors.New("sample has an unrepresentable recorded thread, goroutine or time")
 	}
@@ -174,13 +193,16 @@ func (e *exporter) sample(m trace.ThreadID, g trace.GoID, at trace.Time, frames 
 	b = append(b, ' ')
 	b = appendTime(b, at)
 	b = append(b, ": go.trace.cpu:\n"...)
-	if err := e.out.put(b); err != nil {
-		return err
-	}
+	e.scratch = b[:0]
+	return e.out.put(b)
+}
+
+func (e *exporter) sampleFrames(frames []trace.StackFrame) (bool, error) {
 	if len(frames) > maxDepth {
-		return errors.New("sample stack depth exceeds 1024")
+		return false, errors.New("sample stack depth exceeds 1024")
 	}
-	usable := 0
+	usable := false
+	b := e.scratch[:0]
 	for _, frame := range frames {
 		// A zero-PC empty frame is a missing stack placeholder, not a call.
 		if frame.PC == 0 && frame.Func == "" {
@@ -193,10 +215,10 @@ func (e *exporter) sample(m trace.ThreadID, g trace.GoID, at trace.Time, frames 
 			// These are reader-owned sentinels, not literal named functions.
 			switch name {
 			case "[unknown]", "??", "???", "[no stack]":
-				return errors.New("ambiguous recorded function name")
+				return false, errors.New("ambiguous recorded function name")
 			}
 			if !safeLabel(name) || hasOffset(name) {
-				return errors.New("unrepresentable recorded function name")
+				return false, errors.New("unrepresentable recorded function name")
 			}
 		}
 		b = append(b[:0], "    "...)
@@ -205,11 +227,11 @@ func (e *exporter) sample(m trace.ThreadID, g trace.GoID, at trace.Time, frames 
 		b = append(b, name...)
 		b = append(b, " ([unknown])\n"...)
 		if err := e.out.put(b); err != nil {
-			return err
+			return false, err
 		}
 		if e.sourceLines && frame.File != "" && frame.Line > 0 && frame.Line <= uint64(^uint32(0)) {
 			if !safeLabel(frame.File) || strings.HasPrefix(frame.File, "#") {
-				return errors.New("unrepresentable recorded source path")
+				return false, errors.New("unrepresentable recorded source path")
 			}
 			b = append(b[:0], "        "...)
 			b = append(b, frame.File...)
@@ -217,19 +239,94 @@ func (e *exporter) sample(m trace.ThreadID, g trace.GoID, at trace.Time, frames 
 			b = strconv.AppendUint(b, frame.Line, 10)
 			b = append(b, '\n')
 			if err := e.out.put(b); err != nil {
-				return err
+				return false, err
 			}
 		}
-		usable++
+		usable = true
 	}
 	if err := e.out.put([]byte{'\n'}); err != nil {
-		return err
+		return false, err
 	}
 	e.scratch = b[:0]
+	return usable, nil
+}
+
+func (e *exporter) finishSample(usable bool) {
 	e.samples++
-	if usable > 0 {
+	if usable {
 		e.withStack++
 	}
+}
+
+// A trace.Stack identity is comparable and equal handles guarantee equal
+// frame sequences. Keep only bounded current-generation references; offsets
+// point into immutable already-encoded output, not the reader's frame strings.
+type stackSuffix struct {
+	start, end int
+	usable     bool
+}
+
+type stackCache struct {
+	entries       map[trace.Stack]stackSuffix
+	frames        []trace.StackFrame
+	hit, disabled bool
+}
+
+func (c *stackCache) reset() {
+	clear(c.entries)
+	c.hit, c.disabled = false, false
+}
+
+func (c *stackCache) sample(e *exporter, m trace.ThreadID, g trace.GoID, at trace.Time, stack trace.Stack) error {
+	if !c.disabled {
+		if suffix, ok := c.entries[stack]; ok {
+			if err := e.sampleHeader(m, g, at); err != nil {
+				return err
+			}
+			if err := e.out.repeat(suffix.start, suffix.end); err != nil {
+				return err
+			}
+			c.hit = true
+			e.finishSample(suffix.usable)
+			return nil
+		}
+	}
+	for frame := range stack.Frames() {
+		if len(c.frames) == maxDepth {
+			clear(c.frames)
+			c.frames = c.frames[:0]
+			return errors.New("sample stack depth exceeds 1024")
+		}
+		c.frames = append(c.frames, frame)
+	}
+	if err := e.sampleHeader(m, g, at); err != nil {
+		clear(c.frames)
+		c.frames = c.frames[:0]
+		return err
+	}
+	start := e.out.used
+	// Single-frame stacks are cheap to encode; allocating a table for a
+	// high-cardinality shallow generation is not worth that cost.
+	eligible := len(c.frames) > 1
+	usable, err := e.sampleFrames(c.frames)
+	clear(c.frames)
+	c.frames = c.frames[:0]
+	if err != nil {
+		return err
+	}
+	if eligible && !c.disabled && len(c.entries) < maxStackCache {
+		if c.entries == nil {
+			c.entries = make(map[trace.Stack]stackSuffix)
+		}
+		c.entries[stack] = stackSuffix{start: start, end: e.out.used, usable: usable}
+		// Stop growing a completely non-reusing generation. The next sync
+		// re-enables caching; misses never change the ordinary encoder.
+		if len(c.entries) == stackCacheProbe && !c.hit {
+			clear(c.entries)
+			c.disabled = true
+		}
+	}
+	e.finishSample(usable)
 	return nil
 }
 
@@ -243,9 +340,8 @@ func convert(in io.Reader, out, diag io.Writer, sourceLines bool) error {
 	if err = e.out.put([]byte(header)); err != nil {
 		return err
 	}
-	// Frame strings borrow the trace reader's tables. Reuse the bounded
-	// slice and clear those references on every completed encoding.
-	var frames []trace.StackFrame
+	// Sync starts a new reader generation. Drop any older table references.
+	var cache stackCache
 	for {
 		ev, err := reader.ReadEvent()
 		if input.N == 0 {
@@ -257,20 +353,15 @@ func convert(in io.Reader, out, diag io.Writer, sourceLines bool) error {
 		if err != nil {
 			return err
 		}
-		if ev.Kind() == trace.EventStackSample {
-			for frame := range ev.Stack().Frames() {
-				if len(frames) == maxDepth {
-					return errors.New("sample stack depth exceeds 1024")
-				}
-				frames = append(frames, frame)
-			}
-			err := e.sample(ev.Thread(), ev.Goroutine(), ev.Time(), frames)
-			clear(frames)
-			frames = frames[:0]
-			if err != nil {
+		switch ev.Kind() {
+		case trace.EventSync:
+			cache.reset()
+		case trace.EventStackSample:
+			if err := cache.sample(e, ev.Thread(), ev.Goroutine(), ev.Time(), ev.Stack()); err != nil {
 				return err
 			}
 		}
+
 	}
 	if e.withStack == 0 {
 		return errors.New("no recorded Go CPU samples with usable stacks")
