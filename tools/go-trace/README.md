@@ -84,7 +84,8 @@ extent or add goroutine tracks, so compare by goroutine ID and absolute
 timestamp, not track number or relative clock across different exports.
 They do not create a sample or change an interval's own elapsed weight.
 The raw JSON retains the original task ID; `ev-profiler marks` exposes
-valid recorded IDs as decimal text but does not pair log points by task. A task ID is scoped to one trace; background
+valid recorded IDs as decimal text; `ev-profiler marks two.json --go-task 1`
+selects one raw ID across tracks but does not pair log points by task. A task ID is scoped to one trace; background
 (0) and no-task (18446744073709551615) IDs are not unique request identities.
 Read the raw JSON with a parser that preserves 64-bit integers, not a
 floating-point approximation. A missing endpoint or multiple candidates

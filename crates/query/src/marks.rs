@@ -166,6 +166,16 @@ pub fn mark_rows_for_task<'p>(
     task: u64,
 ) -> Result<MarkRows<'p>, PickError> {
     let (ids, range) = scope(profile, tracks, asked)?;
+    // An absent raw ID needs no traversal of the mark lists at all.
+    if !profile.contains_go_task_context(task) {
+        return Ok(MarkRows {
+            tracks: ids.iter().map(|id| id.number()).collect(),
+            range_ns: [range.start, range.end],
+            rows: Vec::new(),
+            total: 0,
+            go_task: Some(task.to_string()),
+        });
+    }
     let matches = |mark: &Mark| profile.go_mark_task_id(mark) == Some(&task);
     // Count exactly, including matches beyond the limit. Keep only the
     // first matching cursor per track, not a vector of every matching point.
@@ -176,11 +186,11 @@ pub fn mark_rows_for_task<'p>(
         let kept = track.marks_in(&range);
         let marks = track.marks();
         let mut first = None;
-        for index in kept.clone() {
-            if matches(&marks[index]) {
+        for (offset, mark) in marks[kept.clone()].iter().enumerate() {
+            if matches(mark) {
                 total += 1;
                 if first.is_none() {
-                    first = Some(index);
+                    first = Some(kept.start + offset);
                 }
             }
         }
