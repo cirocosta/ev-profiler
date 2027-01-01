@@ -109,6 +109,26 @@ fn instruments_real_recording_image_identity_is_advisory() {
 }
 
 #[test]
+fn sample_report_image_identity_is_advisory() {
+    let ran = run(&["summary", "../sample/workload.sample.txt", "--json"]);
+    assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+    let result: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+    let catalog = &result["recording"]["image_catalog"];
+    assert_eq!(catalog["omitted"], 0);
+    assert_eq!(catalog["entries"].as_array().unwrap().len(), 5);
+    assert_eq!(
+        catalog["entries"][0],
+        serde_json::json!({
+            "module":"workload",
+            "mach_o_uuid":"BAD79F53-22D5-3A4A-93C9-19A4ED747996",
+            "architecture":null
+        })
+    );
+    assert!(!catalog.to_string().contains("/work/"));
+    assert!(!catalog.to_string().contains("0x1004e4000"));
+}
+
+#[test]
 fn instruments_observed_lines_in_real_export_are_not_function_definitions() {
     let file = "../instruments/workload.time-profile.xml.gz";
     let ran = run(&["top", file, "--by", "line", "--limit", "0", "--json"]);
@@ -1252,6 +1272,44 @@ fn diff_matches_a_relocated_address_only_in_the_same_build() {
                 ran.out
             );
         }
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn sample_report_diff_warns_for_changed_uuid_without_changing_cost() {
+    let input = |uuid: &str| {
+        format!(
+            "Call graph:\n  5 Thread_1\n    5 work (in app) + 1 [0x1] file.rs:7\nBinary Images:\n  0x100 - 0x200 +app (0) <{uuid}> /private/path\n"
+        )
+    };
+    let path = std::env::temp_dir().join(format!("ev-sample-identity-{}.txt", std::process::id()));
+    let mut file = std::fs::File::create_new(&path).unwrap();
+    file.write_all(input("BAD79F53-22D5-3A4A-93C9-19A4ED747996").as_bytes())
+        .unwrap();
+    drop(file);
+    let after = input("6376EAC4-A4EE-3AA2-A09C-00F2B651018B");
+    let path_str = path.to_str().unwrap();
+    let result = run_with(&["diff", path_str, "-", "--json"], after.as_bytes());
+    assert_eq!((result.status, result.err.as_str()), (0, ""));
+    let json: serde_json::Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(json["diff"]["changed"], 0);
+    assert_eq!(
+        json["diff"]["recorded_identity_context"]["source"],
+        "sample_mach_o_uuid"
+    );
+    assert_eq!(
+        json["diff"]["recorded_identity_context"]["shared_basenames"]["different_reported_identity"],
+        serde_json::json!(["app"])
+    );
+    assert!(!result.out.contains("/private/path"));
+    for command in ["diff", "report"] {
+        let text = run_with(&[command, path_str, "-"], after.as_bytes());
+        assert_eq!((text.status, text.err.as_str()), (0, ""));
+        assert!(
+            text.out
+                .contains("Recorded sample report Mach-O UUIDs differ for 1 shared basename.")
+        );
     }
     std::fs::remove_file(path).unwrap();
 }
