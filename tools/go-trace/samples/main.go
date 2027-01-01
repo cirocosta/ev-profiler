@@ -155,14 +155,19 @@ func hasOffset(s string) bool {
 }
 
 // Seconds and exactly nine decimal digits, not a floating-point clock.
+// The caller has rejected negative timestamps. Emit three zero-padded
+// groups of three digits using compile-time constant divisors.
 func appendTime(dst []byte, at trace.Time) []byte {
-	dst = strconv.AppendInt(dst, int64(at)/1_000_000_000, 10)
+	dst = strconv.AppendUint(dst, uint64(at)/1_000_000_000, 10)
 	dst = append(dst, '.')
-	ns := int64(at) % 1_000_000_000
-	for divisor := int64(100_000_000); divisor != 0; divisor /= 10 {
-		dst = append(dst, byte('0'+ns/divisor%10))
-	}
-	return dst
+	ns := uint32(uint64(at) % 1_000_000_000)
+	dst = appendThree(dst, ns/1_000_000)
+	dst = appendThree(dst, ns/1_000%1_000)
+	return appendThree(dst, ns%1_000)
+}
+
+func appendThree(dst []byte, n uint32) []byte {
+	return append(dst, byte('0'+n/100), byte('0'+n/10%10), byte('0'+n%10))
 }
 
 func (e *exporter) sampleHeader(m trace.ThreadID, g trace.GoID, at trace.Time) error {
