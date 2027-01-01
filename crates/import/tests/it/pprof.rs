@@ -1920,3 +1920,155 @@ fn numeric_inventory_short_labels_and_fallback_match_exact_filter() {
         );
     }
 }
+
+#[test]
+fn adjacent_samples_keep_exact_outer_paths_and_inline_sites() {
+    // Location IDs are leaf-first and intentionally sparse. The alternate
+    // root has the same logical function but a different observed line.
+    let m = strings(
+        Message::default()
+            .message(1, &value_type(1, 2))
+            .message(2, &sample(&[17, 300, 100], &[1]))
+            .message(2, &sample(&[2, 300, 100], &[2]))
+            .message(2, &sample(&[100], &[3]))
+            .message(2, &sample(&[17, 300, 100], &[4]))
+            .message(2, &sample(&[], &[5]))
+            .message(2, &sample(&[100, 100], &[6]))
+            .message(2, &sample(&[17, 300, u64::MAX], &[7]))
+            .message(2, &sample(&[300, 100], &[8]))
+            .message(2, &sample(&[300, 100], &[9]))
+            .message(
+                2,
+                &sample(&[17, 100, 100, 100, 100, 100, 100, 100, 100, 100], &[10]),
+            )
+            .message(
+                2,
+                &sample(&[2, 100, 100, 100, 100, 100, 100, 100, 100, 100], &[11]),
+            )
+            .message(2, &sample(&[100], &[12]))
+            .message(
+                2,
+                &sample(&[17, 100, 100, 100, 100, 100, 100, 100, 100, 100], &[13]),
+            )
+            .message(4, &location(100, 0, 0x10, &[1]))
+            .message(4, &location(300, 0, 0x20, &[3, 2]))
+            .message(4, &location(17, 0, 0x30, &[3]))
+            .message(4, &location(2, 0, 0x40, &[2]))
+            .message(
+                4,
+                &location(u64::MAX, 0, 0x50, &[])
+                    .message(4, &Message::default().number(1, 1).number(2, 101)),
+            )
+            .message(5, &function(1, 5, 8, 10))
+            .message(5, &function(2, 6, 8, 20))
+            .message(5, &function(3, 7, 8, 30)),
+    );
+    let p = read(&m).unwrap();
+    let [track] = p.tracks() else { panic!() };
+    let samples = track.samples();
+    assert_eq!(samples.len(), 13);
+    assert_eq!(track.total(), 91);
+    let main = "main.main";
+    let work = "main.work";
+    let inline = "main.inlined";
+    let expected = [
+        vec![main, work, inline, inline],
+        vec![main, work, inline, work],
+        vec![main],
+        vec![main, work, inline, inline],
+        vec!["[no stack]"],
+        vec![main, main],
+        vec![main, work, inline, inline],
+        vec![main, work, inline],
+        vec![main, work, inline],
+        [vec![main; 9], vec![inline]].concat(),
+        [vec![main; 9], vec![work]].concat(),
+        vec![main],
+        [vec![main; 9], vec![inline]].concat(),
+    ];
+    for (index, (sample, expected)) in samples.iter().zip(expected).enumerate() {
+        assert_eq!(sample.weight, index as u64 + 1);
+        assert_eq!(names(&p, sample.path), expected, "sample {index}");
+        let mut path = sample.path;
+        let mut evidence = Vec::new();
+        while let Some(frame) = p.frame_site(path) {
+            let site = p.site(frame);
+            evidence.push((site.line, site.recorded_inlined));
+            path = p.parent(path);
+        }
+        evidence.reverse();
+        if index != 4 {
+            let mut expected = vec![(99, false); expected.len()];
+            if matches!(index, 0 | 1 | 3 | 6 | 7 | 8) {
+                expected[2].1 = true;
+            }
+            if index == 6 {
+                expected[0].0 = 101;
+            }
+            assert_eq!(evidence, expected, "sample {index}");
+        }
+    }
+    for (a, b) in [(0, 3), (7, 8), (2, 11), (9, 12)] {
+        assert_eq!(samples[a].path, samples[b].path);
+    }
+    assert_ne!(samples[0].path, samples[6].path);
+    assert_eq!(
+        p.logical_path(samples[0].path),
+        p.logical_path(samples[6].path)
+    );
+}
+
+#[test]
+fn outer_path_reuse_preserves_filtered_and_zero_sample_validation() {
+    let keep = Message::default().number(1, 12).number(2, 13);
+    let discard = Message::default().number(1, 12).number(2, 14);
+    let base = strings(
+        Message::default()
+            .message(1, &value_type(1, 2))
+            .message(2, &sample(&[2, 1], &[3]).message(3, &keep))
+            .message(2, &sample(&[999, 1], &[5]).message(3, &discard))
+            .message(2, &sample(&[998, 1], &[0]).message(3, &keep))
+            .message(2, &sample(&[3, 1], &[7]).message(3, &keep))
+            .message(4, &location(1, 0, 0x10, &[1]))
+            .message(4, &location(2, 0, 0x20, &[2]))
+            .message(4, &location(3, 0, 0x30, &[3]))
+            .message(5, &function(1, 5, 8, 10))
+            .message(5, &function(2, 6, 8, 20))
+            .message(5, &function(3, 7, 8, 30)),
+    )
+    .bytes(6, b"phase")
+    .bytes(6, b"keep")
+    .bytes(6, b"discard");
+    let selected = |m: &Message, value| {
+        decode(
+            "profile.pprof",
+            &m.0,
+            &Options {
+                format: Some(Format::Pprof),
+                pprof_label: Some(LabelPredicate {
+                    key: "phase",
+                    value,
+                }),
+                ..Options::default()
+            },
+        )
+    };
+    assert_eq!(flaw(&base), "location 999 is not defined");
+    let p = selected(&base, "keep").unwrap();
+    let [first, second] = p.tracks()[0].samples() else {
+        panic!()
+    };
+    assert_eq!((first.weight, second.weight), (3, 7));
+    assert_eq!(names(&p, first.path), ["main.main", "main.work"]);
+    assert_eq!(names(&p, second.path), ["main.main", "main.inlined"]);
+    let label = p.pprof().unwrap().label_filter.as_ref().unwrap();
+    assert_eq!(
+        (label.matched, label.discarded, label.unresolved),
+        (3, 1, 0)
+    );
+    let malformed = base.message(2, &sample(&[997, 1], &[1]).message(3, &keep));
+    assert_eq!(
+        selected(&malformed, "keep").unwrap_err().to_string(),
+        "pprof: location 997 is not defined"
+    );
+}
