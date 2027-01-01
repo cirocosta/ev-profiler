@@ -17,8 +17,11 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 mod num_labels;
+mod weights;
 pub(crate) use num_labels::inventory;
 pub use num_labels::{NumericLabelInventory, NumericLabelRow, NumericLabelsQuery, NumericWeight};
+pub(crate) use weights::weights;
+pub use weights::{WeightInventory, WeightRow, WeightTotals};
 
 pub(crate) const FORMAT: &str = "pprof";
 

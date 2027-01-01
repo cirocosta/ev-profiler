@@ -4,6 +4,7 @@
 mod args;
 mod markdown;
 mod num_labels;
+mod signed_weights;
 mod text;
 
 use args::{Args, Command, Parsed, PprofLabelArg, RecordTarget, UsageError};
@@ -525,6 +526,9 @@ fn same_saved_file(args: &Args) -> Option<&Path> {
 }
 
 fn run(args: &Args) -> Result<io::Result<()>, Failure> {
+    if args.command == Command::PprofWeights {
+        return signed_weights::reply(args).map(|reply| write_answer(reply.as_bytes()));
+    }
     if args.command == Command::PprofNumLabels {
         return num_labels::reply(args).map(|reply| write_answer(reply.as_bytes()));
     }
@@ -607,7 +611,8 @@ fn run(args: &Args) -> Result<io::Result<()>, Failure> {
             | Command::Help
             | Command::Presentation
             | Command::Marks
-            | Command::PprofNumLabels,
+            | Command::PprofNumLabels
+            | Command::PprofWeights,
             _,
         ) => {
             unreachable!("the parser counts the files")

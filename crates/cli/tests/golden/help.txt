@@ -15,6 +15,7 @@ Commands:
   spans FILE          the names of the spans; with --during, its occurrences
   marks FILE          retained instant marks, by time, across clocked tracks
   pprof-num-labels FILE   exact unitless numeric label inventory for one sample type
+  pprof-weights FILE      raw signed totals for each declared pprof sample type
   diff BEFORE AFTER   what changed between two recordings
   report FILE         a Markdown document about one recording,
   report BEFORE AFTER   or about what changed between two
