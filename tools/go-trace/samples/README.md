@@ -90,7 +90,7 @@ ev-profiler top cpu-located.perf.txt --format perf-script --track all --range 0n
 ev-profiler top cpu-located.perf.txt --format perf-script --track all --range 512ns..513ns
 ```
 
-For comparison with the region/GC converter, use the original absolute
+For comparison with the region/GC converter, use the absolute decoded
 trace timestamps (each recording's origin plus its relative time).
 These two exports may have different origins and tracks. A 1 ns query
 window distinguishes decoded points; it does not establish 1 ns clock
@@ -149,8 +149,9 @@ ev-profiler top second.perf.txt --format perf-script --track all \
 For other snapshots of the same known recording, compare the actual
 absolute decoded trace bounds before calculating relative ranges; origins
 may differ, the decoder may normalize tied timestamps differently at
-capture boundaries, and a later snapshot may have evicted older events. A snapshot is not
-guaranteed to be up to date exactly at the call to `WriteTo`. Do not
+capture boundaries, and a later snapshot may have evicted older events.
+A snapshot is not guaranteed to be up to date exactly at the call to
+`WriteTo`. Do not
 assume that equal clocks, thread IDs, goroutine IDs or stack labels from
 independent programs or recorder lifetimes identify the same observation.
 Neither counts nor overlap establish elapsed CPU time.
