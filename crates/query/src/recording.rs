@@ -68,10 +68,22 @@ pub struct PprofRow<'a> {
 pub struct PprofLabelFilterRow<'a> {
     pub key: &'a str,
     pub value: &'a str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub numeric_unitless: bool,
     pub matched: u64,
     pub labelled: u64,
     pub discarded: u64,
     pub unresolved: u64,
+}
+
+impl PprofLabelFilterRow<'_> {
+    pub fn type_suffix(&self) -> &'static str {
+        if self.numeric_unitless {
+            " (unitless numeric)"
+        } else {
+            ""
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -152,6 +164,7 @@ impl<'a> Recording<'a> {
                 label_filter: p.label_filter.as_ref().map(|filter| PprofLabelFilterRow {
                     key: &filter.key,
                     value: &filter.value,
+                    numeric_unitless: filter.numeric_unitless,
                     matched: filter.matched,
                     labelled: filter.labelled,
                     discarded: filter.discarded,

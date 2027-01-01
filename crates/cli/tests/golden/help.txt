@@ -30,6 +30,8 @@ Reading:
   --format NAME          read the files as this format instead of detecting it
   --pprof-keep-label KEY=VALUE
                          import only pprof samples with this exact string label
+  --pprof-keep-num-label KEY=INTEGER
+                         import only pprof samples with this exact unitless signed label
   --run N                the run of an Instruments .trace bundle to read
 
 Selecting:
@@ -74,6 +76,8 @@ Output:
 Comparing:
   --before-pprof-keep-label KEY=VALUE
                          override the pprof label predicate on BEFORE
+  --before-pprof-keep-num-label KEY=INTEGER
+                         override with an exact unitless signed label on BEFORE
   --before-track SEL     tracks of BEFORE, where they differ from --track
   --before-run N         the run of BEFORE, where it differs from --run
   --before-range A..B    range of BEFORE, where it differs from --range

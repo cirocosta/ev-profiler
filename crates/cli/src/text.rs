@@ -256,7 +256,8 @@ pub fn recording(out: &mut String, recording: &Recording<'_>, selected: &[usize]
     {
         let _ = writeln!(
             out,
-            "pprof input label: {}={} ({} matched, {} discarded, {} unresolved)\n",
+            "pprof input label{}: {}={} ({} matched, {} discarded, {} unresolved)\n",
+            filter.type_suffix(),
             sanitize(filter.key),
             sanitize(filter.value),
             filter.matched,

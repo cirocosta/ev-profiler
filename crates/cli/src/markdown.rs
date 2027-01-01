@@ -77,7 +77,8 @@ fn selection(out: &mut String, label: &str, part: &Part<'_>) {
     {
         let _ = writeln!(
             out,
-            "  - pprof input label {}={} ({} matched, {} discarded, {} unresolved)",
+            "  - pprof input label{} {}={} ({} matched, {} discarded, {} unresolved)",
+            filter.type_suffix(),
             code(filter.key),
             code(filter.value),
             filter.matched,

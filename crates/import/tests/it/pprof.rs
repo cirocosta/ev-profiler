@@ -3,7 +3,9 @@
 #![allow(clippy::many_single_char_names)]
 
 use evp_analysis::{Costs, Selection};
-use evp_import::{Format, ImportError, LabelPredicate, Limits, Options, decode, decode_as};
+use evp_import::{
+    Format, ImportError, LabelPredicate, Limits, NumericLabelPredicate, Options, decode, decode_as,
+};
 use evp_model::{Kind, Profile, Unit};
 
 /// A protobuf writer for the tests.
@@ -223,6 +225,164 @@ fn exact_string_label_filter_distinguishes_samples_sharing_one_path() {
             .unwrap_err()
             .to_string()
             .contains("no pprof sample messages match")
+    );
+}
+
+#[test]
+fn exact_unitless_numeric_label_requires_explicit_signed_value() {
+    let num = |value| Message::default().number(1, 11).signed(3, value);
+    let rows = [
+        sample(&[1], &[1]).message(3, &num(0)),
+        sample(&[1], &[2]).message(3, &num(0).number(4, 0)),
+        sample(&[1], &[4]).message(3, &num(-7)),
+        sample(&[1], &[8]).message(3, &num(i64::MIN)),
+        sample(&[1], &[16]).message(3, &num(i64::MAX)),
+        // No numeric value, even if the producer omitted a default zero.
+        sample(&[1], &[32]).message(3, &Message::default().number(1, 11)),
+        // Neither an empty string nor numeric-looking string is a number.
+        sample(&[1], &[64]).message(3, &Message::default().number(1, 11).number(2, 0)),
+        sample(&[1], &[128]).message(3, &Message::default().number(1, 11).number(2, 12)),
+        // A nonempty unit is not the requested raw unitless class.
+        sample(&[1], &[256]).message(3, &num(0).number(4, 13)),
+        // Ambiguity/malformed label cases must not match.
+        sample(&[1], &[512]).message(3, &num(0)).message(3, &num(0)),
+        sample(&[1], &[1024]).message(3, &num(0).number(2, 0)),
+        sample(&[1], &[2048]).message(3, &num(0).number(3, 0)),
+        sample(&[1], &[4096]).message(3, &num(0).number(4, 999)),
+        sample(&[1], &[8192]).message(3, &Message::default().number(1, 11).bytes(3, b"0")),
+        sample(&[1], &[16384])
+            .message(3, &num(0))
+            .message(3, &Message::default().number(3, 0)),
+        sample(&[1], &[0]).message(3, &num(0)),
+        sample(&[1], &[u64::MAX]).message(3, &num(0)),
+        sample(&[1], &[1]),
+    ];
+    let m = strings(
+        rows.iter().fold(
+            Message::default()
+                .message(1, &value_type(1, 2))
+                .message(4, &location(1, 0, 0, &[1]))
+                .message(5, &function(1, 6, 8, 20)),
+            |m, row| m.message(2, row),
+        ),
+    )
+    .bytes(6, b"0")
+    .bytes(6, b"kilobytes");
+    let options = |value| Options {
+        format: Some(Format::Pprof),
+        pprof_numeric_label: Some(NumericLabelPredicate {
+            key: "bytes",
+            value,
+        }),
+        ..Options::default()
+    };
+    let plain = read(&m).unwrap();
+    assert!(plain.pprof().unwrap().label_filter.is_none());
+    for (value, weight) in [(0, 16387), (-7, 4), (i64::MIN, 8), (i64::MAX, 16)] {
+        let p = decode("profile.pprof", &m.0, &options(value)).unwrap();
+        assert_eq!(p.tracks()[0].total(), weight);
+        assert_eq!(p.symbols(), plain.symbols());
+        let f = p.pprof().unwrap().label_filter.as_ref().unwrap();
+        assert_eq!(
+            (&*f.key, &*f.value, f.numeric_unitless),
+            ("bytes", value.to_string().as_str(), true)
+        );
+        if value == 0 {
+            assert_eq!(
+                (f.matched, f.labelled, f.discarded, f.unresolved),
+                (5, 17, 13, 5)
+            );
+        }
+    }
+    assert!(
+        decode("profile.pprof", &m.0, &options(42))
+            .unwrap_err()
+            .to_string()
+            .contains("unitless numeric label")
+    );
+    let both = Options {
+        pprof_label: Some(LabelPredicate {
+            key: "bytes",
+            value: "0",
+        }),
+        ..options(0)
+    };
+    assert!(
+        decode("profile.pprof", &m.0, &both)
+            .unwrap_err()
+            .to_string()
+            .contains("mutually exclusive")
+    );
+    assert!(
+        decode(
+            "folded",
+            b"work 2\n",
+            &Options {
+                format: Some(Format::Folded),
+                ..options(0)
+            }
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("requires pprof input")
+    );
+}
+
+#[test]
+fn numeric_label_bounds_canonical_signed_width() {
+    // The entire typed predicate, including the canonical decimal value,
+    // obeys the same 4096-byte limit as the CLI.
+    let m = cpu();
+    for (len, error) in [
+        (4076, "no pprof sample messages match"),
+        (4077, "at most 4096"),
+    ] {
+        let key = "k".repeat(len);
+        let bounded = Options {
+            format: Some(Format::Pprof),
+            pprof_numeric_label: Some(NumericLabelPredicate {
+                key: &key,
+                value: i64::MIN,
+            }),
+            ..Options::default()
+        };
+        assert!(
+            decode("profile.pprof", &m.0, &bounded)
+                .unwrap_err()
+                .to_string()
+                .contains(error)
+        );
+    }
+}
+
+#[test]
+fn numeric_label_native_allocation_fixture_preserves_each_measurement() {
+    // Runtime Go records raw allocation sizes, but the four profile
+    // measurements are separately sampled estimates. Do not divide them.
+    let bytes = include_bytes!("../fixtures/pprof/allocs.pprof");
+    let p = decode(
+        "allocs.pprof",
+        bytes,
+        &Options {
+            pprof_numeric_label: Some(NumericLabelPredicate {
+                key: "bytes",
+                value: 4096,
+            }),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        p.tracks()
+            .iter()
+            .map(evp_model::Track::total)
+            .collect::<Vec<_>>(),
+        [1991, 8_158_037, 1990, 8_151_558]
+    );
+    let f = p.pprof().unwrap().label_filter.as_ref().unwrap();
+    assert_eq!(
+        (f.matched, f.labelled, f.discarded, f.unresolved),
+        (2, 39, 37, 0)
     );
 }
 
