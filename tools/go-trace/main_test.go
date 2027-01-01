@@ -238,8 +238,12 @@ func TestFlightRecorderSnapshotRetainsCompleteRegions(t *testing.T) {
 			if err := convert(bytes.NewReader(test.raw), &out, &diag, options{}); err != nil {
 				t.Fatal(err)
 			}
-			if got := strings.Contains(diag.String(), "unmatched begins=1, unmatched ends=0"); got != test.incomplete {
-				t.Fatalf("incomplete=%t: %s", got, diag.String())
+			if test.incomplete {
+				if !strings.Contains(diag.String(), "skipped incomplete regions (unmatched begins=1, unmatched ends=0)") {
+					t.Fatalf("missing incomplete-parent diagnostic: %s", diag.String())
+				}
+			} else if strings.Contains(diag.String(), "skipped incomplete regions") {
+				t.Fatalf("completed snapshot has an incomplete-region diagnostic: %s", diag.String())
 			}
 			var raw struct {
 				Events []struct{ Ph, Name string } `json:"traceEvents"`
