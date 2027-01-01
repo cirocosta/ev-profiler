@@ -166,11 +166,11 @@ impl LabelPredicate<'_> {
                 return Ok(LabelMatch::Invalid);
             }
         }
-        let Some(key) = key else {
-            return Ok(LabelMatch::Invalid);
-        };
-        let key = tables.raw(key)?;
-        if key.is_empty() || (string.is_some() && (number.is_some() || unit.is_some())) {
+        // Protobuf's default string index is zero. Go allows empty label
+        // keys, so an omitted or explicit zero key is simply unrelated
+        // to the required nonempty predicate, not an invalid sample.
+        let key = tables.raw(key.unwrap_or(0))?;
+        if string.is_some() && (number.is_some() || unit.is_some()) {
             return Ok(LabelMatch::Invalid);
         }
         let string = string.map(|index| tables.raw(index)).transpose()?;

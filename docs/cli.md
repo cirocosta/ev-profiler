@@ -96,8 +96,9 @@ ev-profiler diff before.pprof after.pprof --pprof-keep-label phase=parse
 ```
 
 Labels may contain private request or workload information. Only the requested
-pair and message counts are retained; numeric labels, empty values, duplicate
-requested keys and malformed label metadata cannot match. No regular expressions
+pair and message counts are retained; numeric requested labels, empty values, duplicate
+requested keys and malformed label fields or invalid string indices cannot match.
+An unrelated empty key is not a match and does not invalidate a sample. No regular expressions
 or value coercion are applied. No matching messages or no positive matching
 measurements is an error. Go runtime context labels currently apply to CPU and
 goroutine profiles; other pprof producers can record their own string labels.
