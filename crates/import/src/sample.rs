@@ -460,6 +460,48 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
 mod tests {
     use super::*;
 
+    const RECORDED_NAME_ONE: &str = "_ZN3foo3bar17h0123456789abcdefE";
+    const RECORDED_NAME_TWO: &str = "_ZN3foo3bar17hfedcba9876543210E";
+
+    fn same_site_recorded_names(one: u64, two: u64) -> String {
+        format!(
+            "Call graph:\n  {} Thread_1\n    {one} {RECORDED_NAME_ONE} (in demo) + 1 shared.rs:4\n    {two} {RECORDED_NAME_TWO} (in demo) + 1 shared.rs:4\n",
+            one + two
+        )
+    }
+
+    #[test]
+    fn default_names_coalesce_distinct_recorded_spellings_at_the_same_site() {
+        for (one, two) in [(80, 20), (20, 80)] {
+            let input = same_site_recorded_names(one, two);
+            let profile = read(&input, Limits::default()).unwrap();
+            assert_eq!(profile.tracks()[0].total(), 100);
+            assert_eq!(profile.symbols().len(), 1);
+            assert_eq!(&*profile.symbols()[0].name, "foo::bar");
+            assert_eq!(&*profile.symbols()[0].module, "demo");
+            let mut paths = profile.path_ids();
+            let path = paths.next().unwrap();
+            assert!(paths.next().is_none());
+            let site = profile.site(profile.frame_site(path).unwrap());
+            assert!(site.source_file.is_some());
+            assert_eq!((site.file, site.line), ("shared.rs", 4));
+            assert_eq!(
+                profile.tracks()[0]
+                    .samples()
+                    .iter()
+                    .map(|sample| sample.weight)
+                    .sum::<u64>(),
+                100
+            );
+            assert!(
+                profile.tracks()[0]
+                    .samples()
+                    .iter()
+                    .all(|sample| sample.path == path)
+            );
+        }
+    }
+
     #[test]
     fn explicit_cadence_is_bounded_and_advisory() {
         for (header, expected) in [

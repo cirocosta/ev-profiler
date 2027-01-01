@@ -157,6 +157,32 @@ The second shows the redistribution: `one.rs` loses 60 observations,
 files distinguish the symbols; it is not a new identity proof. The warning
 cannot recover information the recorder or importer already collapsed.
 
+### When distinct recorded spellings collapse before comparison
+
+A readable Rust name deliberately omits its compiler disambiguator. Two
+recorded names may therefore become one logical symbol even if their
+sampled source coordinate, module, and readable name are identical.
+Neither grouping by file nor observed line can undo that earlier merge.
+
+This small synthetic example uses two distinct recorded spellings at the
+same observed coordinate. The work redistributes while its measured total
+is unchanged.
+
+```bash
+same_site() {
+    printf 'Call graph:\n  100 Thread_1\n    %s _ZN3foo3bar17h0123456789abcdefE (in demo) + 1 shared.rs:4\n    %s _ZN3foo3bar17hfedcba9876543210E (in demo) + 1 shared.rs:4\n' "$1" "$2"
+}
+ev-profiler diff <(same_site 80 20) <(same_site 20 80) --format sample --sort weight
+```
+
+The default comparison has zero changed function keys: both spellings
+became `foo::bar` with the same recorded module and source coordinate.
+Their raw names were distinct, but even the coalesced-key diagnostic
+cannot distinguish names that have already merged during import.
+Neither a mangled name nor its readable form proves build or machine
+identity.
+
+
 Inspect the optional `diff.recorded_identity_context` in JSON for comparisons
 of compatible image catalogs. For example,
 `ev-profiler diff "$go_profile" "$go_profile" --sort weight --json` has
