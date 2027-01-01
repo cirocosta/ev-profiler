@@ -14,7 +14,7 @@ use std::{
 
 const SCHEMA: u32 = 2;
 const USAGE: &str = "usage: ev-profiler-pprof-weights FILE [--json]\nFILE may be - for stdin.\n";
-const NOTE: &str = "Raw recorded values; no unit conversion or period scaling. Stack references and label contents are not resolved. Capture mode is unknown; a zero total is not proof of zero activity.";
+const NOTE: &str = "Raw recorded values; no unit conversion or period scaling. Stack references and label contents are not resolved. Capture headers are advisory; capture mode is unknown, and a zero total is not proof of zero activity.";
 
 #[derive(Serialize)]
 struct Row<'a> {
@@ -35,6 +35,10 @@ struct Out<'a> {
     schema: u32,
     command: &'static str,
     sample_messages: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capture_time_unix_ns: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capture_duration_ns: Option<String>,
     rows: Vec<Row<'a>>,
     note: &'static str,
 }
@@ -62,6 +66,8 @@ fn answer(inventory: &WeightInventory, json: bool) -> String {
             schema: SCHEMA,
             command: "pprof-weights",
             sample_messages: inventory.sample_messages,
+            capture_time_unix_ns: inventory.capture_time_unix_ns.map(|n| n.to_string()),
+            capture_duration_ns: inventory.capture_duration_ns.map(|n| n.to_string()),
             rows: rows.collect(),
             note: NOTE,
         })
@@ -73,6 +79,15 @@ fn answer(inventory: &WeightInventory, json: bool) -> String {
         "pprof raw signed measurement inventory\n{} sample messages\n\n",
         inventory.sample_messages
     );
+    if let Some(n) = inventory.capture_time_unix_ns {
+        let _ = writeln!(out, "Recorded capture time: {n} Unix ns (advisory)");
+    }
+    if let Some(n) = inventory.capture_duration_ns {
+        let _ = writeln!(out, "Recorded capture duration: {n} ns (advisory)");
+    }
+    if inventory.capture_time_unix_ns.is_some() || inventory.capture_duration_ns.is_some() {
+        out.push('\n');
+    }
     for row in rows {
         let _ = writeln!(
             out,

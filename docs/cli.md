@@ -159,6 +159,11 @@ To put only the companion on your Cargo bin path, use:
 cargo install --locked --path crates/cli --bin ev-profiler-pprof-weights --features pprof-weights
 ```
 
+When present and unambiguous, the recorded capture time and duration are
+reported too, even for sample-free or signed files. These are header
+observations, not an inferred time axis, a capture mode or a guarantee
+that two profiles cover sequential intervals.
+
 No stack references or label contents are resolved, and this is not a
 complete profile validation or signed function-level diff. The inventory
 cannot identify capture mode or prove that no real activity occurred when
