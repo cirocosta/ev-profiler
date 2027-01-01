@@ -490,6 +490,9 @@ pub fn mark_rows(out: &mut String, list: &MarkRows<'_>, origin_ns: &str) {
         list.range_ns[1]
     );
     let _ = writeln!(out, "Original clock origin: {origin_ns} ns");
+    if let Some(task) = &list.go_task {
+        let _ = writeln!(out, "Go task filter: {task}");
+    }
     if list.rows.is_empty() {
         return;
     }

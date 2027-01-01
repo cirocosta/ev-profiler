@@ -124,10 +124,11 @@ enum Opt {
     Min,
     Depth,
     Alias,
+    GoTask,
 }
 
 impl Opt {
-    const ALL: [Self; 28] = [
+    const ALL: [Self; 29] = [
         Self::Format,
         Self::PprofKeepLabel,
         Self::BeforePprofKeepLabel,
@@ -156,6 +157,7 @@ impl Opt {
         Self::Min,
         Self::Depth,
         Self::Alias,
+        Self::GoTask,
     ];
 
     /// The name as it is written after `--`.
@@ -189,6 +191,7 @@ impl Opt {
             Self::Min => "min",
             Self::Depth => "depth",
             Self::Alias => "alias",
+            Self::GoTask => "go-task",
         }
     }
 
@@ -205,7 +208,13 @@ impl Opt {
         if command == Command::Marks {
             return matches!(
                 self,
-                Self::Format | Self::Run | Self::Json | Self::Track | Self::Range | Self::Limit
+                Self::Format
+                    | Self::Run
+                    | Self::Json
+                    | Self::Track
+                    | Self::Range
+                    | Self::Limit
+                    | Self::GoTask
             );
         }
         let reads = !matches!(command, Formats | Help);
@@ -230,6 +239,7 @@ impl Opt {
             Self::Min => matches!(command, Tree | Callers),
             Self::Depth => matches!(command, Tree | Callers | Stacks),
             Self::Function => command == Callers,
+            Self::GoTask => false,
             Self::Cost => matches!(command, Callers | Diff | Report),
             Self::BeforePprofKeepLabel
             | Self::BeforeRun
@@ -276,6 +286,7 @@ pub struct Args {
     pub before_track: Option<Tracks>,
     pub range: Option<AskedRange>,
     pub before_range: Option<AskedRange>,
+    pub go_task: Option<u64>,
     /// only while a span of this name was open.
     pub during: Option<String>,
     /// which occurrences of the span.
@@ -336,6 +347,7 @@ impl Args {
             before_track: None,
             range: None,
             before_range: None,
+            go_task: None,
             during: None,
             choice: Choice::default(),
             spans: None,
@@ -436,6 +448,7 @@ Selecting:
                          for names starting with the literal nonempty TEXT
                          (except marks, tracks must measure the same thing;
                          marks defaults to all clocked tracks)
+  --go-task ID          marks: retain only an exact recorded Go task ID
   --range START..END     part of the recording clock: 1.5s..2s, 250ms.., ..40
                          (a bound without a unit is milliseconds)
   --during NAME          only while a span named NAME was open: a frame, a
@@ -635,6 +648,16 @@ fn parse_numbers(text: &str) -> Option<Vec<usize>> {
         .collect()
 }
 
+fn parse_go_task(text: &str) -> Result<u64, UsageError> {
+    if !text.is_empty()
+        && text.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(id) = text.parse::<u64>()
+    {
+        return Ok(id);
+    }
+    usage("--go-task takes an unsigned decimal task ID from 0 to 18446744073709551615")
+}
+
 /// The text is looked for anywhere in a name; empty text would match all.
 fn needle(name: &str, value: String) -> Result<Option<String>, UsageError> {
     if value.is_empty() {
@@ -669,6 +692,7 @@ impl Args {
             Opt::BeforeTrack => self.before_track = Some(parse_tracks(opt.name(), &value)?),
             Opt::Range => self.range = Some(parse_range(opt.name(), &value)?),
             Opt::BeforeRange => self.before_range = Some(parse_range(opt.name(), &value)?),
+            Opt::GoTask => self.go_task = Some(parse_go_task(&value)?),
             Opt::During => self.during = Some(value),
             Opt::Longer => {
                 self.choice.longer = Some(parse_time(&value).ok_or_else(|| {

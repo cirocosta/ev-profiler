@@ -581,8 +581,17 @@ fn mark_reply(args: &Args, loaded: &Loaded) -> Result<String, Failure> {
         recording: Recording<'a>,
         marks: query::MarkRows<'a>,
     }
-    let marks = query::mark_rows(&loaded.profile, &args.track, args.range, args.row_limit())
-        .map_err(|error| at(Path::new(&loaded.path), error))?;
+    let marks = match args.go_task {
+        Some(task) => query::mark_rows_for_task(
+            &loaded.profile,
+            &args.track,
+            args.range,
+            args.row_limit(),
+            task,
+        ),
+        None => query::mark_rows(&loaded.profile, &args.track, args.range, args.row_limit()),
+    }
+    .map_err(|error| at(Path::new(&loaded.path), error))?;
     let recording = Recording::of(&loaded.profile, &loaded.path);
     if args.json {
         return Ok(json(&Out {
