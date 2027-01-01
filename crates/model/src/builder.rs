@@ -72,6 +72,9 @@ pub struct Builder {
     nodes: Vec<Node>,
     paths: HashMap<u64, PathId, Seeded>,
     tracks: Vec<Track>,
+    // Only explicitly located span frames need an auxiliary entry while
+    // pending. The finalized Span retains its physical path without growth.
+    span_sites: HashMap<TrackId, Vec<(usize, FrameId)>>,
     draws: Vec<Draw>,
     presentation_source: Option<(u64, u64)>,
     multi_presentation: Option<Box<crate::MultiPresentation>>,
@@ -108,6 +111,7 @@ impl Builder {
             nodes: vec![Node::ROOT],
             paths: HashMap::with_hasher(Seeded::new()),
             tracks: Vec::new(),
+            span_sites: HashMap::new(),
             draws: Vec::new(),
             presentation_source: None,
             multi_presentation: None,
@@ -474,6 +478,32 @@ impl Builder {
         Ok(())
     }
 
+    /// A span with an observed source site. Its symbol identity remains
+    /// unchanged; only the physical path used for derived samples differs.
+    pub fn span_frame(
+        &mut self,
+        track: TrackId,
+        range: Range<u64>,
+        frame: FrameId,
+        label: Option<&str>,
+    ) -> Result<(), BuildError> {
+        let (symbol, observed) = if let Some(sites) = &self.sites {
+            let site = sites.by_id(frame).ok_or(BuildError::Unknown("frame"))?;
+            (site.symbol, site.file != 0)
+        } else {
+            (SymbolId(frame.0), false)
+        };
+        self.span(track, range, symbol, label)?;
+        if observed {
+            let index = self.tracks[track.index()].spans.len() - 1;
+            self.span_sites
+                .entry(track)
+                .or_default()
+                .push((index, frame));
+        }
+        Ok(())
+    }
+
     /// put the spans of every track in order, find
     /// what is around each, and derive the samples.
     fn nest_spans(&mut self) -> Result<(), BuildError> {
@@ -487,47 +517,84 @@ impl Builder {
             let id = TrackId(u32::try_from(index).expect("the track limit fits u32"));
             let mut spans = std::mem::take(&mut self.tracks[index].spans);
             // in order of start, the outer of two that start together
-            // first. the sort is stable: of two with the same range
-            // the one given first stays first, and is the outer.
-            spans.sort_by_key(|span| (span.start, Reverse(span.end)));
-            debug_assert_eq!(open, []);
-            open.clear();
-            // samples cover the track up to here.
-            let mut written = 0;
-            for span in &mut spans {
-                // what ended before this one starts owned the time
-                // since the track was last written.
-                while let Some(&(end, path)) = open.last()
-                    && end <= span.start
-                {
-                    self.own(id, written..end, path)?;
-                    written = end;
-                    open.pop();
-                }
-                let around = open.last().copied();
-                if let Some((end, path)) = around {
-                    // it starts inside the one around it and ends after
-                    // it: the two cross, and spans of one track nest.
-                    if span.end > end {
-                        return Err(BuildError::Crossing {
-                            track: self.tracks[index].name.to_string(),
-                            at: span.start,
-                        });
-                    }
-                    // the one around it ran until it started.
-                    self.own(id, written..span.start, path)?;
-                }
-                let parent = around.map_or(PathId::ROOT, |(_, path)| path);
-                span.path = self.push(parent, span.symbol)?;
-                span.depth = u32::try_from(open.len()).expect("the depth limit fits u32");
-                open.push((span.end, span.path));
-                written = span.start;
-            }
-            while let Some((end, path)) = open.pop() {
-                self.own(id, written..end, path)?;
-                written = end;
+            // first. Stable sort preserves the order of equal ranges.
+            if let Some(sites) = self.span_sites.remove(&id) {
+                let mut sites = sites.into_iter().peekable();
+                let mut located: Vec<_> = spans
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, span)| {
+                        let frame = if sites.peek().is_some_and(|&(at, _)| at == index) {
+                            sites.next().map(|(_, frame)| frame)
+                        } else {
+                            None
+                        };
+                        (span, frame)
+                    })
+                    .collect();
+                debug_assert!(sites.next().is_none());
+                located.sort_by_key(|(span, _)| (span.start, Reverse(span.end)));
+                self.nest_track_spans(
+                    id,
+                    &mut open,
+                    located.iter_mut().map(|(span, frame)| (span, *frame)),
+                )?;
+                spans = located.into_iter().map(|(span, _)| span).collect();
+            } else {
+                spans.sort_by_key(|span| (span.start, Reverse(span.end)));
+                self.nest_track_spans(id, &mut open, spans.iter_mut().map(|span| (span, None)))?;
             }
             self.tracks[index].spans = spans;
+        }
+        Ok(())
+    }
+
+    fn nest_track_spans<'a>(
+        &mut self,
+        id: TrackId,
+        open: &mut Vec<(u64, PathId)>,
+        spans: impl Iterator<Item = (&'a mut Span, Option<FrameId>)>,
+    ) -> Result<(), BuildError> {
+        debug_assert!(open.is_empty());
+        open.clear();
+        // samples cover the track up to here.
+        let mut written = 0;
+        for (span, frame) in spans {
+            // what ended before this one starts owned the time
+            // since the track was last written.
+            while let Some(&(end, path)) = open.last()
+                && end <= span.start
+            {
+                self.own(id, written..end, path)?;
+                written = end;
+                open.pop();
+            }
+            let around = open.last().copied();
+            if let Some((end, path)) = around {
+                // it starts inside the one around it and ends after
+                // it: the two cross, and spans of one track nest.
+                if span.end > end {
+                    return Err(BuildError::Crossing {
+                        track: self.tracks[id.index()].name.to_string(),
+                        at: span.start,
+                    });
+                }
+                // the one around it ran until it started.
+                self.own(id, written..span.start, path)?;
+            }
+            let parent = around.map_or(PathId::ROOT, |(_, path)| path);
+            span.path = if let Some(frame) = frame {
+                self.push_frame(parent, frame)?
+            } else {
+                self.push(parent, span.symbol)?
+            };
+            span.depth = u32::try_from(open.len()).expect("the depth limit fits u32");
+            open.push((span.end, span.path));
+            written = span.start;
+        }
+        while let Some((end, path)) = open.pop() {
+            self.own(id, written..end, path)?;
+            written = end;
         }
         Ok(())
     }

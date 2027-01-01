@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"maps"
 	"strings"
 	"testing"
@@ -161,5 +162,82 @@ func TestStackLimitsIncludeStateAndFrames(t *testing.T) {
 				t.Fatal("accepted an over-limit stack")
 			}
 		})
+	}
+}
+
+func TestSourceLineOptInPreservesStateStackIdentity(t *testing.T) {
+	enter := func(at trace.Time, line uint64, file string) trace.Event {
+		t.Helper()
+		ev, err := trace.MakeEvent(trace.EventConfig[trace.StateTransition]{
+			Kind: trace.EventStateTransition, Time: at, Goroutine: 7,
+			Stack: trace.MakeStack([]trace.StackFrame{
+				{PC: 1, Func: "syscall.Fsync", File: "syscall.go", Line: 10},
+				{PC: 2, Func: "main.work", File: file, Line: line},
+			}),
+			Details: trace.MakeGoStateTransition(7, trace.GoRunning, trace.GoSyscall),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ev
+	}
+	events := []trace.Event{
+		enter(1, 6, "fixture.go"), transition(t, 4, 7, 7, trace.GoSyscall, trace.GoRunning),
+		enter(5, 8, "fixture.go"), transition(t, 9, 7, 7, trace.GoSyscall, trace.GoRunning),
+		enter(10, uint64(^uint32(0))+1, "fixture.go"), transition(t, 15, 7, 7, trace.GoSyscall, trace.GoRunning),
+	}
+	plain, diag := render(t, newConverter(options{syscalls: true}), events...)
+	if diag != "" || bytes.Contains(plain, []byte("ev_profiler_source_file")) {
+		t.Fatalf("default output: %s", plain)
+	}
+	located, diag := render(t, newConverter(options{syscalls: true, sourceLines: true}), events...)
+	if diag != "" {
+		t.Fatal(diag)
+	}
+	var exported struct {
+		Events []event `json:"traceEvents"`
+	}
+	if err := json.Unmarshal(located, &exported); err != nil {
+		t.Fatal(err)
+	}
+	var lines []float64
+	for _, ev := range exported.Events {
+		if ev.Name == "main.work" {
+			if args, ok := ev.Args.(map[string]any); ok {
+				lines = append(lines, args["ev_profiler_source_line"].(float64))
+			}
+		}
+	}
+	if len(lines) != 2 || lines[0] != 6 || lines[1] != 8 {
+		t.Fatalf("lines: %v", lines)
+	}
+	checkStacks(t, plain, map[string]int{"syscall.Fsync > main.work > Go syscall": 12})
+	checkStacks(t, located, map[string]int{"syscall.Fsync > main.work > Go syscall": 12})
+	var result struct {
+		Stacks struct {
+			Rows []struct {
+				Own    int
+				Frames []struct {
+					Name   string
+					Line   uint32
+					Origin string `json:"source_line_origin"`
+				}
+			}
+		}
+	}
+	query(t, located, &result, "stacks", "--track", "all", "--limit", "0")
+	got := map[uint32]int{}
+	for _, row := range result.Stacks.Rows {
+		for _, frame := range row.Frames {
+			if frame.Name == "main.work" {
+				if frame.Line != 0 && frame.Origin != "observed" {
+					t.Fatal(frame)
+				}
+				got[frame.Line] += row.Own
+			}
+		}
+	}
+	if want := map[uint32]int{6: 3, 8: 4, 0: 5}; !maps.Equal(got, want) {
+		t.Fatalf("got %v want %v", got, want)
 	}
 }

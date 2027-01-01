@@ -69,6 +69,10 @@ impl SiteBuilder {
         self.ids.get(&site).copied()
     }
 
+    pub fn by_id(&self, id: FrameId) -> Option<Site> {
+        self.frames.get(id.index()).copied()
+    }
+
     pub fn len(&self) -> usize {
         self.frames.len()
     }
