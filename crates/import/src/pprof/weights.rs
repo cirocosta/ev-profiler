@@ -252,6 +252,24 @@ mod tests {
     }
 
     #[test]
+    fn time_unit_and_period_are_not_normalized() {
+        let mut profile = Vec::new();
+        declaration(&mut profile, 1, 2);
+        number(&mut profile, 12, 100);
+        sample(&mut profile, &[7], true);
+        sample(&mut profile, &[-3], false);
+        for value in [b"".as_slice(), b"delay", b"milliseconds"] {
+            bytes_field(&mut profile, 6, value);
+        }
+        let result = weights(&profile, Limits::default()).unwrap();
+        let row = &result.rows[0];
+        assert_eq!(row.raw_unit, "milliseconds");
+        assert_eq!(row.totals.positive_weight, 7);
+        assert_eq!(row.totals.negative_magnitude, 3);
+        assert_eq!(row.totals.net_decimal(), "4");
+    }
+
+    #[test]
     fn declared_empty_measurement_and_invalid_shapes() {
         let mut empty = Vec::new();
         declaration(&mut empty, 1, 2);
