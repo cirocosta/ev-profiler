@@ -227,6 +227,95 @@ fn exact_string_label_filter_distinguishes_samples_sharing_one_path() {
 }
 
 #[test]
+fn label_filter_matching_every_sample_keeps_measurements_and_physical_sites() {
+    let label = Message::default().number(1, 12).number(2, 13);
+    let m = strings(
+        Message::default()
+            .message(1, &value_type(1, 2))
+            .message(1, &value_type(3, 4))
+            .message(2, &sample(&[2, 1], &[3, 30]).message(3, &label))
+            .message(2, &sample(&[1], &[2, 20]).message(3, &label))
+            .message(2, &sample(&[1], &[0, u64::MAX]).message(3, &label))
+            .message(4, &location(1, 0, 0, &[1]))
+            .message(4, &location(2, 0, 0, &[2]))
+            .message(5, &function(1, 5, 8, 10))
+            .message(5, &function(2, 6, 8, 20)),
+    )
+    .bytes(6, b"phase")
+    .bytes(6, b"parse");
+    let plain = read(&m).unwrap();
+    let filtered = decode(
+        "profile.pprof",
+        &m.0,
+        &Options {
+            format: Some(Format::Pprof),
+            pprof_label: Some(LabelPredicate {
+                key: "phase",
+                value: "parse",
+            }),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(filtered.symbols(), plain.symbols());
+    assert_eq!(filtered.path_count(), plain.path_count());
+    for (a, b) in plain.tracks().iter().zip(filtered.tracks()) {
+        assert_eq!(a.total(), b.total());
+        assert_eq!(a.samples(), b.samples());
+        for sample in a.samples() {
+            assert_eq!(
+                plain.frame_location(sample.path),
+                filtered.frame_location(sample.path)
+            );
+        }
+    }
+    assert_eq!(
+        filtered
+            .pprof()
+            .unwrap()
+            .label_filter
+            .as_ref()
+            .unwrap()
+            .matched,
+        3
+    );
+}
+
+#[test]
+fn pprof_filter_does_not_resolve_discarded_paths_but_selected_bad_paths_fail() {
+    let parse = Message::default().number(1, 12).number(2, 13);
+    let render = Message::default().number(1, 12).number(2, 14);
+    let m = strings(
+        Message::default()
+            .message(1, &value_type(3, 4))
+            .message(2, &sample(&[1], &[10]).message(3, &parse))
+            .message(2, &sample(&[999], &[20]).message(3, &render))
+            .message(4, &location(1, 0, 0, &[1]))
+            .message(5, &function(1, 6, 8, 20)),
+    )
+    .bytes(6, b"phase")
+    .bytes(6, b"parse")
+    .bytes(6, b"render");
+    assert!(read(&m).is_err());
+    let selected = |value| {
+        decode(
+            "profile.pprof",
+            &m.0,
+            &Options {
+                format: Some(Format::Pprof),
+                pprof_label: Some(LabelPredicate {
+                    key: "phase",
+                    value,
+                }),
+                ..Options::default()
+            },
+        )
+    };
+    assert_eq!(selected("parse").unwrap().tracks()[0].total(), 10);
+    assert!(selected("render").is_err());
+}
+
+#[test]
 fn pprof_label_rejects_nonmatching_empty_measurements_and_other_formats() {
     let m = strings(Message::default().message(1, &value_type(3, 4)).message(
         2,
