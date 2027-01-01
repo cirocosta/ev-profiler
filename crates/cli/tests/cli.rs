@@ -130,7 +130,7 @@ fn instruments_observed_lines_in_real_export_are_not_function_definitions() {
     assert!(
         !groups
             .iter()
-            .any(|g| g["name"].as_str().unwrap_or_default().contains("/"))
+            .any(|g| g["name"].as_str().unwrap_or_default().contains('/'))
     );
     let logical = run(&["top", file, "--limit", "1", "--json"]);
     let logical: serde_json::Value = serde_json::from_str(&logical.out).unwrap();
