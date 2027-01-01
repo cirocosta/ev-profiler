@@ -21,6 +21,8 @@ const END: [&str; 3] = [
 /// The most bytes that may follow ` (in ` in a frame label.
 const MAX_IMAGE_TEXT: usize = 128 * 1024;
 const MAX_DEPTH: usize = 1024;
+/// As with the other recording catalogs, bound parsed image definitions.
+const MAX_IMAGE_DEFINITIONS: usize = 1024;
 
 /// The report starts with `Analysis of sampling `, or one of its lines
 /// is `Call graph:`.
@@ -204,6 +206,9 @@ impl<'a> FrameCache<'a> {
 /// Read only the module label and reported UUID from a Binary Images row.
 /// Ignore its address range, version and path.
 fn image_identity(mut row: &str) -> Option<(&str, &str)> {
+    if row.len() > MAX_IMAGE_TEXT {
+        return None;
+    }
     for field in 0..3 {
         row = row.trim_start();
         let end = row.find(char::is_whitespace)?;
@@ -227,7 +232,8 @@ fn image_identity(mut row: &str) -> Option<(&str, &str)> {
     }
     let module = module.strip_prefix('+').unwrap_or(module).trim();
     let (uuid, _) = suffix.split_once('>')?;
-    (!module.is_empty()).then_some((module, uuid))
+    (!module.is_empty() && !module.contains(['/', '\\']) && !module.chars().any(char::is_control))
+        .then_some((module, uuid))
 }
 
 struct Row {
@@ -367,8 +373,10 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
             .by_ref()
             .any(|(_, line)| line.trim_end() == "Binary Images:")
     {
-        for (_, line) in rows.filter(|(_, line)| !line.trim().is_empty()) {
-            if let Some((module, uuid)) = image_identity(line) {
+        for (index, (_, line)) in rows.filter(|(_, line)| !line.trim().is_empty()).enumerate() {
+            if index < MAX_IMAGE_DEFINITIONS
+                && let Some((module, uuid)) = image_identity(line)
+            {
                 reader.builder.recorded_image(module, || (Some(uuid), None));
             } else {
                 reader.builder.omit_recorded_image();

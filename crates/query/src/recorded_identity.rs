@@ -251,6 +251,60 @@ mod tests {
     }
 
     #[test]
+    fn sample_uuid_context_is_separate_and_advisory() {
+        let a = "BAD79F53-22D5-3A4A-93C9-19A4ED747996";
+        let b = "6376EAC4-A4EE-3AA2-A09C-00F2B651018B";
+        let sample = |uuid| profile("sample", |p| p.recorded_image("app", || (uuid, None)));
+        let before = sample(Some(a));
+        let same = sample(Some(a));
+        let after = sample(Some(b));
+        let missing = sample(None);
+        let ambiguous = profile("sample", |p| {
+            p.recorded_image("app", || (Some(a), None));
+            p.recorded_image("app", || (Some(b), None));
+        });
+        let incomplete = profile("sample", |p| {
+            p.recorded_image("app", || (Some(a), None));
+            p.omit_recorded_image();
+        });
+        let native = profile("instruments", |p| {
+            p.recorded_image("app", || (Some(a), Some("arm64")))
+        });
+        let result = context(&before, &after).unwrap();
+        assert_eq!(result.source, RecordedIdentitySource::SampleMachOUuid);
+        assert_eq!(
+            result.shared_basenames.unwrap().different_reported_identity,
+            ["app"]
+        );
+        assert_eq!(
+            context(&before, &same)
+                .unwrap()
+                .shared_basenames
+                .unwrap()
+                .equal_reported_identity,
+            1
+        );
+        for p in [&missing, &ambiguous] {
+            assert_eq!(
+                context(&before, p)
+                    .unwrap()
+                    .shared_basenames
+                    .unwrap()
+                    .unresolved,
+                1
+            );
+        }
+        assert!(
+            context(&before, &incomplete)
+                .unwrap()
+                .shared_basenames
+                .is_none()
+        );
+        assert!(context(&before, &native).is_none());
+        assert!(context(&native, &before).is_none());
+    }
+
+    #[test]
     fn uuid_architecture_is_not_compared_to_opaque_pprof_id() {
         let uuid = "BAD79F53-22D5-3A4A-93C9-19A4ED747996";
         let macho = |arch| {

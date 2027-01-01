@@ -377,6 +377,70 @@ fn sample_only_the_call_graph_section_is_read() {
 }
 
 #[test]
+fn sample_report_image_catalog_is_advisory_and_bounded() {
+    use std::fmt::Write as _;
+    let base = "Call graph:\n  3 Thread_1\n    3 work (in app) + 1 [0x1] file.rs:7\n";
+    let mut text = String::from(base);
+    text.push_str("Total number in stack:\n  ignored summary\nBinary Images:\n");
+    text.push_str(
+        "  0x100 - 0x200 +app (1.0) <bad79f53-22d5-3a4a-93c9-19a4ed747996> /private/path/app\n",
+    );
+    text.push_str(
+        "  0x300 - 0x400 app (2) <6376EAC4-A4EE-3AA2-A09C-00F2B651018B> /different/app\n",
+    );
+    text.push_str("  0x500 - 0x600 App (Beta) (2.0 - 3) <invalid> /private/another\n");
+    text.push_str(
+        "  0x700 - 0x800 /private/path (0) <6376EAC4-A4EE-3AA2-A09C-00F2B651018B> /path\n",
+    );
+    text.push_str(" malformed row\n");
+    let plain = forced(Format::Sample, base).unwrap();
+    assert!(plain.images().is_none());
+    let p = forced(Format::Sample, &text).unwrap();
+    assert_eq!(p.symbols(), plain.symbols());
+    assert_eq!(p.tracks()[0].total(), plain.tracks()[0].total());
+    assert_eq!(p.path_count(), plain.path_count());
+    let catalog = p.images().unwrap();
+    assert_eq!(catalog.omitted(), 2);
+    let got: Vec<_> = catalog
+        .entries()
+        .iter()
+        .map(|row| {
+            (
+                &*row.module,
+                row.mach_o_uuid.as_deref(),
+                row.architecture.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("app", Some("BAD79F53-22D5-3A4A-93C9-19A4ED747996"), None),
+            ("app", Some("6376EAC4-A4EE-3AA2-A09C-00F2B651018B"), None),
+            ("App (Beta)", None, None),
+        ]
+    );
+    let mut bounded = format!("{base}Binary Images:\n");
+    for i in 0..1026 {
+        writeln!(
+            bounded,
+            "  0x100 - 0x200 module{i} (0) <00000000-0000-0000-0000-000000000000> /path"
+        )
+        .unwrap();
+    }
+    let catalog = forced(Format::Sample, &bounded).unwrap();
+    let catalog = catalog.images().unwrap();
+    assert_eq!(catalog.entries().len(), 1024);
+    assert_eq!(catalog.omitted(), 2);
+    assert!(
+        catalog
+            .entries()
+            .iter()
+            .all(|row| row.mach_o_uuid.is_none())
+    );
+}
+
+#[test]
 fn sample_rows_that_do_not_fit() {
     let graph = |rows: &str| {
         forced(
