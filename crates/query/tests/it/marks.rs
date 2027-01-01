@@ -524,4 +524,41 @@ fn task_filter_scale_comparison() {
             u128::midpoint(query_ns[4], query_ns[5])
         );
     }
+    // A narrow range with no target should not scan the entire context
+    // table. Measure the isolated cost of the rejected global precheck.
+    let narrow = Some(AskedRange {
+        start: Some(0),
+        end: Some(1),
+    });
+    let tracks = Tracks::Numbers(vec![1]);
+    let mut global_ns = Vec::new();
+    let mut narrow_ns = Vec::new();
+    for i in 0..20 {
+        let mut measure = |global: bool| {
+            let t = Instant::now();
+            if global {
+                black_box(p.contains_go_task_context(3));
+            }
+            black_box(mark_rows_for_task(&p, &tracks, narrow, RowLimit::new(20), 3).unwrap());
+            if global {
+                global_ns.push(t.elapsed().as_nanos());
+            } else {
+                narrow_ns.push(t.elapsed().as_nanos());
+            }
+        };
+        if i % 2 == 0 {
+            measure(true);
+            measure(false);
+        } else {
+            measure(false);
+            measure(true);
+        }
+    }
+    global_ns.sort_unstable();
+    narrow_ns.sort_unstable();
+    println!(
+        "narrow absent with_global_precheck_ns={} selected_scope_ns={}",
+        u128::midpoint(global_ns[9], global_ns[10]),
+        u128::midpoint(narrow_ns[9], narrow_ns[10])
+    );
 }
