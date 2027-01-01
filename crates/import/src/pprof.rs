@@ -973,7 +973,7 @@ fn read_unfiltered(bytes: &[u8], limits: Limits) -> Result<Profile, Flaw> {
         && tables.raw(period_kind)? == b"goroutineleak"
         && tables.raw(period_unit)? == b"count"
     {
-        builder.note("The goroutineleak profile has zero recorded weight. Only a known full snapshot means zero detected leaks; an interval delta may cancel nonzero endpoints.");
+        builder.note("Zero recorded goroutineleak weight; deltas may cancel nonzero rows.");
         return Ok(builder.finish_empty_count_snapshot()?);
     }
     Ok(builder.finish()?)

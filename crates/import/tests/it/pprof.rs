@@ -967,7 +967,7 @@ fn only_a_declared_empty_leak_profile_has_zero_recorded_weight() {
         assert!(
             p.notes()
                 .iter()
-                .any(|note| note.contains("Only a known full snapshot"))
+                .any(|note| note.contains("deltas may cancel nonzero rows"))
         );
     }
 
