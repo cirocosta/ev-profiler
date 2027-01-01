@@ -1738,10 +1738,8 @@ fn named_group_evidence_distinguishes_physical_sites_addresses_and_inclusive_sym
     }
 }
 
-#[test]
-fn name_origin_groups_partition_own_weight_and_deduplicate_inclusive_paths() {
+fn name_origin_fixture() -> Profile {
     use evp_model::SymbolOrigin;
-    use evp_query::{GroupBy, diff_by, groups};
     let mut b = Builder::new("test");
     // This literal name looks like an address but is a named symbol.
     let named = b.symbol(SymbolRef::new("0x42")).unwrap();
@@ -1776,7 +1774,13 @@ fn name_origin_groups_partition_own_weight_and_deduplicate_inclusive_paths() {
     }
     let ignored_path = b.path(&[absolute]).unwrap();
     b.add(ignored, 99, ignored_path).unwrap();
-    let profile = b.finish().unwrap();
+    b.finish().unwrap()
+}
+
+#[test]
+fn name_origin_groups_partition_own_weight_and_deduplicate_inclusive_paths() {
+    use evp_query::{GroupBy, groups};
+    let profile = name_origin_fixture();
     let picked = pick(&profile, &with(Tracks::Numbers(vec![1]))).unwrap();
     let costs = Costs::of(&picked.selection);
     let out = groups(&profile, &costs, GroupBy::Origin, Sort::Own, RowLimit::NONE);
@@ -1805,6 +1809,14 @@ fn name_origin_groups_partition_own_weight_and_deduplicate_inclusive_paths() {
         (limited.count, limited.rows.len(), limited.rows[0].name),
         (3, 1, "named")
     );
+}
+
+#[test]
+fn name_origin_comparison_preserves_own_and_inclusive_cost() {
+    use evp_query::{GroupBy, diff_by};
+    let profile = name_origin_fixture();
+    let picked = pick(&profile, &with(Tracks::Numbers(vec![1]))).unwrap();
+    let costs = Costs::of(&picked.selection);
     let after = stacks(&[("named_after", 18)]);
     let pa = pick(&after, &Pick::default()).unwrap();
     let ca = Costs::of(&pa.selection);
@@ -1833,6 +1845,25 @@ fn name_origin_groups_partition_own_weight_and_deduplicate_inclusive_paths() {
     assert!(answer.coalesced_named_groups.is_none());
     assert!(answer.raw_addresses.is_none());
     assert!(answer.unknown.is_none());
+    let inclusive = diff_by(
+        side(&picked, &costs),
+        side(&pa, &ca),
+        &[],
+        DiffSort::Weight,
+        DiffCost::Total,
+        RowLimit::NONE,
+        Some(GroupBy::Origin),
+    )
+    .unwrap();
+    assert_eq!(inclusive.unchanged, 1); // named: 18 on both sides
+    assert_eq!(
+        inclusive
+            .rows
+            .iter()
+            .map(|r| (r.name, r.before.total, r.after.total))
+            .collect::<Vec<_>>(),
+        [("absolute", 12, 0), ("build_offset", 3, 0)]
+    );
     let aliases = [("app".into(), "new".into())];
     assert_eq!(
         diff_by(
