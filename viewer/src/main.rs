@@ -18,10 +18,10 @@ use evp_chart::{
     latest::Latest,
     scene::{Scenes, Scope, scenes},
 };
-use evp_model::{PathId, Profile, TrackId, Unit};
+use evp_model::{Profile, TrackId, Unit};
 use presentation::Projection;
 use presentation_lane::{Action as DrawAction, Lane};
-use std::{borrow::Cow, path::Path, sync::Arc};
+use std::{borrow::Cow, fmt::Write as _, path::Path, sync::Arc};
 const BAND: f32 = 22.0;
 const LABEL_LIMIT: usize = 1024;
 
@@ -35,6 +35,51 @@ fn bounded_label(name: &str) -> Cow<'_, str> {
     label.push_str(&name[..name.floor_char_boundary(LABEL_LIMIT - 3)]);
     label.push_str("...");
     Cow::Owned(label)
+}
+
+// Only selected bars need provenance. Bound each raw recording label
+// and replace control characters before shaping, without a temporary string.
+const DETAIL_CAPACITY: usize = 2 * LABEL_LIMIT + 128;
+
+fn append_detail_label(out: &mut String, label: &str) {
+    let clipped = label.len() > LABEL_LIMIT;
+    let label = if clipped {
+        &label[..label.floor_char_boundary(LABEL_LIMIT - 3)]
+    } else {
+        label
+    };
+    for ch in label.chars() {
+        out.push(if ch.is_control() { '?' } else { ch });
+    }
+    if clipped {
+        out.push_str("...");
+    }
+}
+
+fn bar_detail(out: &mut String, profile: &Profile, bar: Bar, unit: &str) {
+    out.clear();
+    write!(out, "{} {} | ", bar.total, unit).unwrap();
+    let Some(frame) = profile.frame_site(bar.path) else {
+        out.push_str("source unknown");
+        return;
+    };
+    let site = profile.site(frame);
+    if site.recorded_inlined {
+        out.push_str("recorded inline | ");
+    }
+    if site.file.is_empty() || site.line == 0 {
+        out.push_str("source unknown");
+    } else {
+        out.push_str(if site.source_file.is_some() {
+            "observed "
+        } else {
+            "symbol metadata "
+        });
+        append_detail_label(out, site.file);
+        write!(out, ":{}", site.line).unwrap();
+    }
+    out.push_str(" | ");
+    append_detail_label(out, &profile.symbol(site.symbol).name);
 }
 
 fn bar_name(name: &str) -> &str {
@@ -129,6 +174,7 @@ struct Viewer {
     axis: Axis,
     depth: Depth,
     selection: Option<Bar>,
+    selection_detail: String,
     presentation: Option<Lane>,
     chronological: bool,
     chronology_track: TrackId,
@@ -172,6 +218,7 @@ impl Viewer {
             axis: Axis::new(0..1),
             depth: Depth::default(),
             selection: None,
+            selection_detail: String::with_capacity(DETAIL_CAPACITY),
             chart: Id::new("flame"),
             drawn: Vec::new(),
             hits: Vec::new(),
@@ -196,7 +243,7 @@ impl Viewer {
             Some(Ok(())) => {
                 self.axis = Axis::new(0..work.current().flame.total());
                 self.depth = Depth::default();
-                self.selection = None;
+                self.clear_selection();
                 self.hits.clear();
                 self.error = None;
                 true
@@ -303,10 +350,20 @@ impl Viewer {
             work.replace(scope);
         }
     }
-    fn name(&self, path: PathId) -> &str {
-        self.profile
-            .frame(path)
-            .map_or("", |f| &self.profile.symbol(f.symbol).name)
+    fn clear_selection(&mut self) {
+        self.selection = None;
+        self.selection_detail.clear();
+    }
+
+    fn select_bar(&mut self, bar: Bar) {
+        let unit = self
+            .latest
+            .as_ref()
+            .and_then(|w| w.current().scope.as_ref()?.tracks.first().copied())
+            .map_or("", |t| unit_label(self.profile.track(t).unit()));
+        bar_detail(&mut self.selection_detail, &self.profile, bar, unit);
+        self.selection = Some(bar);
+        self.axis.show(bar.span());
     }
 }
 impl App for Viewer {
@@ -347,7 +404,7 @@ impl App for Viewer {
                     } else {
                         self.axis.show(self.axis.full().clone());
                         self.depth = Depth::default();
-                        self.selection = None;
+                        self.clear_selection();
                     }
                     ui.request_frame();
                 }
@@ -429,29 +486,14 @@ impl App for Viewer {
                     .id();
                 return;
             }
-            let details = self.selection.map_or_else(
-                || {
-                    Cow::Borrowed(
-                        "Click a bar to zoom; scroll vertically for depth, horizontally to pan",
-                    )
-                },
-                |bar| {
-                    let unit = self
-                        .latest
-                        .as_ref()
-                        .and_then(|w| w.current().scope.as_ref()?.tracks.first().copied())
-                        .map_or("", |t| unit_label(self.profile.track(t).unit()));
-                    Cow::Owned(format!(
-                        "{} {} | {}",
-                        bar.total,
-                        unit,
-                        bounded_label(self.name(bar.path))
-                    ))
-                },
-            );
+            let details = if self.selection.is_some() {
+                self.selection_detail.as_str()
+            } else {
+                "Click a bar to zoom; scroll vertically for depth, horizontally to pan"
+            };
             ui.label_truncated(
                 Id::new("detail"),
-                self.error.as_deref().unwrap_or(&details),
+                self.error.as_deref().unwrap_or(details),
                 &caption,
             );
             if let Some(lane) = &mut self.presentation
@@ -593,9 +635,8 @@ impl App for Viewer {
         match event {
             Event::Pointer(p) if p.kind == PointerKind::Down && p.button == Some(Button::Left) => {
                 let at = Point::new(p.position.0, p.position.1);
-                if let Some((_, bar)) = self.hits.iter().find(|(r, _)| r.contains(at)) {
-                    self.selection = Some(*bar);
-                    self.axis.show(bar.span());
+                if let Some(&(_, bar)) = self.hits.iter().find(|(r, _)| r.contains(at)) {
+                    self.select_bar(bar);
                     cx.handled();
                     cx.request_frame();
                 }
@@ -920,6 +961,215 @@ mod tests {
             script.handler().app().latest.as_ref().unwrap().busy(),
             "valid release must request range"
         );
+    }
+
+    #[test]
+    fn selected_physical_bar_details_survive_frames_and_reset() {
+        use ev_ui::host::Pointer;
+        use evp_model::{Builder, Kind, PathId, SymbolRef, TrackSpec};
+        type Rig = ev_ui::host::Script<ev_ui::Driver<Viewer, ev_ui::NullPresenter>>;
+        let mut b = Builder::new("source evidence");
+        let first = b
+            .track(TrackSpec::new("first", Kind::Aggregate, Unit::Samples))
+            .unwrap();
+        let second = b
+            .track(TrackSpec::new("second", Kind::Aggregate, Unit::Bytes))
+            .unwrap();
+        let work = b
+            .symbol(SymbolRef::new("work").file("definition.rs", 7))
+            .unwrap();
+        let other = b.symbol(SymbolRef::new("other")).unwrap();
+        let one = b.push_site(PathId::ROOT, work, "one.rs", 3).unwrap();
+        let inline = b.frame_id_with_inline(work, "two.rs", 3, true).unwrap();
+        let two = b.push_frame(PathId::ROOT, inline).unwrap();
+        let fallback = b.push(PathId::ROOT, work).unwrap();
+        let missing = b.push(PathId::ROOT, other).unwrap();
+        for (path, weight) in [(one, 8), (two, 4), (fallback, 2), (missing, 1)] {
+            b.add(first, weight, path).unwrap();
+        }
+        b.add(second, 5, one).unwrap();
+        let mut rig = script_viewer(Arc::new(b.finish().unwrap()), first);
+        let window = rig.windows()[0];
+        let settle = |rig: &mut Rig| {
+            // Same bounded ready wait as the existing brush exercise.
+            for _ in 0..1000 {
+                rig.wake_pending();
+                rig.frame_now(window);
+                if !rig.handler().app().latest.as_ref().unwrap().busy() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert!(!rig.handler().app().latest.as_ref().unwrap().busy());
+        };
+        let click = |rig: &mut Rig, at| {
+            for kind in [PointerKind::Down, PointerKind::Up] {
+                rig.send(
+                    window,
+                    Event::Pointer(
+                        Pointer::new(kind, at)
+                            .with_button(Button::Left)
+                            .with_clicks(1),
+                    ),
+                );
+            }
+            rig.frame_now(window);
+        };
+        let button = |rig: &mut Rig, label: &str| {
+            let g = rig.handler().geometry();
+            let rect = (0..g.len())
+                .filter_map(|i| g.node(i))
+                .find(|n| n.label() == label && n.role() == Role::Button)
+                .unwrap_or_else(|| panic!("missing button {label}"))
+                .rect();
+            click(rig, (rect.x + rect.w / 2., rect.y + rect.h / 2.));
+        };
+        settle(&mut rig);
+        let ptr = rig.handler().app().selection_detail.as_ptr();
+        let capacity = rig.handler().app().selection_detail.capacity();
+        for (path, detail) in [
+            (one, "8 samples | observed one.rs:3 | work"),
+            (
+                two,
+                "4 samples | recorded inline | observed two.rs:3 | work",
+            ),
+            (
+                fallback,
+                "2 samples | symbol metadata definition.rs:7 | work",
+            ),
+            (missing, "1 samples | source unknown | other"),
+        ] {
+            let &(rect, _) = rig
+                .handler()
+                .app()
+                .hits
+                .iter()
+                .find(|(_, bar)| bar.path == path)
+                .unwrap();
+            click(&mut rig, (rect.x + rect.w / 2., rect.y + rect.h / 2.));
+            assert_eq!(rig.handler().app().selection.unwrap().path, path);
+            assert_eq!(rig.handler().app().selection_detail, detail);
+            let g = rig.handler().geometry();
+            assert!(
+                (0..g.len())
+                    .filter_map(|i| g.node(i))
+                    .any(|n| n.label() == detail)
+            );
+            for _ in 0..10 {
+                rig.frame_now(window);
+                assert_eq!(rig.handler().app().selection_detail, detail);
+                assert_eq!(rig.handler().app().selection_detail.as_ptr(), ptr);
+                assert_eq!(rig.handler().app().selection_detail.capacity(), capacity);
+            }
+            button(&mut rig, "Fit");
+            assert!(rig.handler().app().selection.is_none());
+            assert!(rig.handler().app().selection_detail.is_empty());
+        }
+        let &(rect, _) = rig
+            .handler()
+            .app()
+            .hits
+            .iter()
+            .find(|(_, bar)| bar.path == one)
+            .unwrap();
+        click(&mut rig, (rect.x + rect.w / 2., rect.y + rect.h / 2.));
+        // Pan while zoomed, keeping the same selected physical path.
+        rig.send(
+            window,
+            Event::Scroll(Scroll::new((2.0, 0.0), ScrollUnit::Lines)),
+        );
+        rig.frame_now(window);
+        assert_eq!(
+            rig.handler().app().selection_detail,
+            "8 samples | observed one.rs:3 | work"
+        );
+        assert_eq!(rig.handler().app().selection_detail.as_ptr(), ptr);
+        button(&mut rig, "Next track");
+        settle(&mut rig);
+        assert_eq!(rig.handler().app().wanted, second);
+        assert!(rig.handler().app().selection.is_none());
+        assert!(rig.handler().app().selection_detail.is_empty());
+        let &(rect, _) = rig
+            .handler()
+            .app()
+            .hits
+            .iter()
+            .find(|(_, bar)| bar.path == one)
+            .unwrap();
+        click(&mut rig, (rect.x + rect.w / 2., rect.y + rect.h / 2.));
+        assert_eq!(
+            rig.handler().app().selection_detail,
+            "5 bytes | observed one.rs:3 | work"
+        );
+        assert_eq!(rig.handler().app().selection_detail.as_ptr(), ptr);
+        assert_eq!(rig.handler().app().selection_detail.capacity(), capacity);
+    }
+
+    #[test]
+    fn detail_labels_are_bounded_sanitized_and_utf8_safe() {
+        let mut out = String::with_capacity(DETAIL_CAPACITY);
+        let ptr = out.as_ptr();
+        let raw = format!(
+            "{}\n\t調{}",
+            "a".repeat(LABEL_LIMIT - 8),
+            "b".repeat(10_000)
+        );
+        append_detail_label(&mut out, &raw);
+        assert!(out.len() <= LABEL_LIMIT);
+        assert!(out.ends_with("??調..."));
+        assert!(!out.chars().any(char::is_control));
+        assert_eq!(out.as_ptr(), ptr);
+        out.clear();
+        append_detail_label(&mut out, "short\nlabel");
+        assert_eq!(out, "short?label");
+        assert_eq!(out.as_ptr(), ptr);
+
+        use evp_model::{Builder, Kind, PathId, SymbolRef, TrackSpec};
+        let mut b = Builder::new("bounded selection");
+        let track = b
+            .track(TrackSpec::new("test", Kind::Aggregate, Unit::Count))
+            .unwrap();
+        let unknown = b.symbol(SymbolRef::new("inline source-less")).unwrap();
+        let f = b.frame_id_with_inline(unknown, "", 0, true).unwrap();
+        let unknown = b.push_frame(PathId::ROOT, f).unwrap();
+        let long = b.symbol(SymbolRef::new(&"a".repeat(2048))).unwrap();
+        let f = b
+            .frame_id_with_inline(long, &"b".repeat(2048), u32::MAX, true)
+            .unwrap();
+        let long = b.push_frame(PathId::ROOT, f).unwrap();
+        b.add(track, 1, unknown).unwrap();
+        b.add(track, 1, long).unwrap();
+        let profile = b.finish().unwrap();
+        bar_detail(
+            &mut out,
+            &profile,
+            Bar {
+                path: unknown,
+                offset: 0,
+                total: 1,
+            },
+            "count",
+        );
+        assert_eq!(
+            out,
+            "1 count | recorded inline | source unknown | inline source-less"
+        );
+        bar_detail(
+            &mut out,
+            &profile,
+            Bar {
+                path: long,
+                offset: 0,
+                total: u64::MAX,
+            },
+            "count",
+        );
+        assert!(out.starts_with("18446744073709551615 count | recorded inline | observed "));
+        assert!(out.contains("...:4294967295 | "));
+        assert!(out.ends_with("..."));
+        assert!(out.len() <= DETAIL_CAPACITY);
+        assert_eq!(out.as_ptr(), ptr);
+        assert_eq!(out.capacity(), DETAIL_CAPACITY);
     }
 
     #[test]
