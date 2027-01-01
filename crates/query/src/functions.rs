@@ -15,6 +15,9 @@ pub struct Function<'a> {
     pub module: &'a str,
     pub file: &'a str,
     pub line: u32,
+    /// Provenance of a known physical stack location. Absent for logical answers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_line_origin: Option<SourceLineOrigin>,
     /// whether the name is an address that no symbol was found for.
     /// A function that its author named `0x42` is `Named`.
     #[serde(
@@ -25,12 +28,28 @@ pub struct Function<'a> {
     pub origin: SymbolOrigin,
 }
 
+/// Whether a stack line comes from an observed frame or symbol metadata.
+/// A symbol line is not evidence of the sampled instruction's location.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceLineOrigin {
+    Observed,
+    Symbol,
+}
+
 impl<'a> Function<'a> {
     pub(crate) fn at_site(profile: &'a Profile, frame: FrameId) -> Self {
         let site = profile.site(frame);
         let mut function = Self::from(profile.symbol(site.symbol));
         function.file = site.file;
         function.line = site.line;
+        if !site.file.is_empty() && site.line != 0 {
+            function.source_line_origin = Some(if site.source_file.is_some() {
+                SourceLineOrigin::Observed
+            } else {
+                SourceLineOrigin::Symbol
+            });
+        }
         function
     }
 }
@@ -42,6 +61,7 @@ impl<'a> From<&'a Symbol> for Function<'a> {
             module: &symbol.module,
             file: &symbol.file,
             line: symbol.line,
+            source_line_origin: None,
             origin: symbol.origin,
         }
     }

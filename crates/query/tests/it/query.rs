@@ -1831,6 +1831,27 @@ fn observed_and_definition_files_share_one_cumulative_group() {
         ),
         ("same.rs", 7)
     );
+    let json = serde_json::to_value(&physical).unwrap();
+    assert_eq!(
+        json["rows"][0]["frames"][0]["source_line_origin"],
+        "observed"
+    );
+    assert_eq!(json["rows"][0]["frames"][1]["source_line_origin"], "symbol");
+    let logical = serde_json::to_value(evp_query::functions(
+        &p,
+        &costs,
+        Sort::Own,
+        false,
+        RowLimit::NONE,
+    ))
+    .unwrap();
+    assert!(
+        logical["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row.get("source_line_origin").is_none())
+    );
 }
 
 #[test]
