@@ -170,6 +170,53 @@ catalogs, conflicting identifiers and missing metadata cannot be treated as
 identity confirmation. A different reported build is a reason to check the
 capture and matching, not proof of a change in execution.
 
+### Keep source contents with the capture
+
+Ghidra's [source file model][ghidra-source-file] distinguishes a path from
+an optional typed source identifier. For profiling, a reported executable
+build ID and a recorded filename still do not establish the contents of
+the source file currently at that path. EV Profiler does not open those
+paths or check their contents.
+
+For an experiment with your own program, retain the source revision,
+build command/settings, and the actual source snapshot (including relevant
+generated files) with the binary and profile. For one explicitly chosen
+file, record a digest **before building**; this works on macOS and Linux
+with `shasum`:
+
+```sh
+# From the known project directory, before building:
+shasum -a 256 main.go > build-source.sha256
+# Later, inspect the digest of the original source or your current copy:
+shasum -a 256 main.go
+cat build-source.sha256
+```
+
+In an owned Go 1.27.1 Linux allocation experiment, we kept the same
+saved profile and executable, then inserted a comment in the original
+fixture's source after the build:
+
+```text
+recorded source file: main.go
+at build: 04be41f9...        now: 879097cf...
+profile digest: 44bc4faa...   unchanged
+JSON output digest: 811b46db... unchanged
+observed line 7 own allocation weight: 9,216,368 B
+line 7 of build-time source: for i:=range out { out[i]=make([]byte,1024) }
+line 7 of edited source:     if first {
+```
+
+The recorded coordinate and its weight did not change. Showing the newer
+line would mislead someone investigating the allocation. A matching
+digest verifies the bytes against the retained snapshot, not that the
+compiler consumed that file; retain source/build inputs separately.
+A mismatch or unavailable digest means the source contents are unverified
+for this purpose. Use the original snapshot rather than guessing at a
+new line. File paths embedded in a recording are labels, not instructions
+to open local files.
+
+[ghidra-source-file]: https://github.com/NationalSecurityAgency/ghidra/blob/60a7d049b119ec50433f0b29a407c30719ee1f49/Ghidra/Framework/SoftwareModeling/src/main/java/ghidra/program/database/sourcemap/SourceFile.java
+
 ### Compare source sites within a known source revision
 
 A function or file can retain the same selected own weight while the work
