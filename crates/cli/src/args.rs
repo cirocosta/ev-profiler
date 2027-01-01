@@ -411,7 +411,7 @@ Commands:
   callers FILE        hot functions and the chains of callers that lead to them
   stacks FILE         the call stacks with the largest own cost
   spans FILE          the names of the spans; with --during, its occurrences
-  marks FILE          recorded instant marks, by time, across clocked tracks
+  marks FILE          retained instant marks, by time, across clocked tracks
   diff BEFORE AFTER   what changed between two recordings
   report FILE         a Markdown document about one recording,
   report BEFORE AFTER   or about what changed between two

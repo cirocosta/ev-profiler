@@ -1,12 +1,14 @@
-//! Recorded instant marks by clock, without computing sample costs.
+//! Retained marks by clock, without computing sample costs.
 use super::pick::{named_tracks, numbered_tracks};
 use super::{AskedRange, ClockFor, PickError, RowLimit, Tracks};
-use evp_model::{Kind, Profile, TrackId};
+use evp_analysis::SelectError;
+use evp_model::{Kind, Mark, Profile, TrackId};
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::collections::binary_heap::PeekMut;
 
-/// An observed point on a track's recording clock, not a duration.
+/// A retained point on a track's recording clock, not a duration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct MarkRow<'a> {
     pub at_ns: u64,
@@ -40,6 +42,9 @@ pub fn mark_rows<'p>(
         Tracks::Prefix(prefix) => named_tracks(profile, prefix)?,
     };
     if ids.is_empty() {
+        if matches!(tracks, Tracks::Numbers(_)) {
+            return Err(SelectError::NoTracks.into());
+        }
         return Err(PickError::NoClock {
             needs: ClockFor::Mark,
             track: None,
@@ -78,23 +83,33 @@ pub fn mark_rows<'p>(
             )));
         }
     }
-    let mut heap = BinaryHeap::from(cursors);
     let mut rows = Vec::with_capacity(limit.rows().min(total));
-    while rows.len() < limit.rows() {
-        let Some(Reverse((at, id, index, end))) = heap.pop() else {
-            break;
-        };
-        let marks = profile.track(id).marks();
-        let label = profile.symbol(marks[index].label);
-        rows.push(MarkRow {
-            at_ns: at,
-            track: id.number(),
-            name: &label.name,
-            module: &label.module,
-        });
-        let next = index + 1;
-        if next < end {
-            heap.push(Reverse((marks[next].at, id, next, end)));
+    if let [Reverse((_, id, first, last))] = cursors.as_slice() {
+        // The one-track path is a direct slice walk, especially valuable
+        // for unlimited exports. No repeated heap operations are needed.
+        rows.extend(
+            profile.track(*id).marks()[*first..*last]
+                .iter()
+                .take(limit.rows())
+                .map(|mark| row(profile, *id, mark)),
+        );
+    } else {
+        let mut heap = BinaryHeap::from(cursors);
+        while rows.len() < limit.rows() {
+            let Some(mut cursor) = heap.peek_mut() else {
+                break;
+            };
+            let Reverse((_, id, index, end)) = *cursor;
+            let marks = profile.track(id).marks();
+            rows.push(row(profile, id, &marks[index]));
+            let next = index + 1;
+            if next < end {
+                // Replace the root with that track's next point; a
+                // single downward repair instead of pop plus push.
+                *cursor = Reverse((marks[next].at, id, next, end));
+            } else {
+                PeekMut::pop(cursor);
+            }
         }
     }
     Ok(MarkRows {
@@ -103,4 +118,14 @@ pub fn mark_rows<'p>(
         rows,
         total,
     })
+}
+
+fn row<'p>(profile: &'p Profile, id: TrackId, mark: &Mark) -> MarkRow<'p> {
+    let label = profile.symbol(mark.label);
+    MarkRow {
+        at_ns: mark.at,
+        track: id.number(),
+        name: &label.name,
+        module: &label.module,
+    }
 }
