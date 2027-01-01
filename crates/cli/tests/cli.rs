@@ -694,6 +694,12 @@ fn pprof_keep_label_is_an_input_scope_not_a_stack_filter() {
             "key":"phase","value":"parse","labelled":1,"matched":1,"discarded":1,"unresolved":0
         })
     );
+    for command in ["top", "summary", "report"] {
+        let text = run_with(&[command, "-", "--pprof-keep-label", "phase=parse"], &input);
+        assert_eq!((text.status, text.err.as_str()), (0, ""));
+        assert!(text.out.contains("pprof input label"));
+        assert!(text.out.contains("1 matched, 1 discarded, 0 unresolved"));
+    }
     let missing = run_with(&["top", "-", "--pprof-keep-label", "phase=render"], &input);
     assert_eq!(missing.status, 1);
     assert_eq!(missing.out, "");
@@ -761,10 +767,10 @@ fn pprof_input_scope_is_visible_even_at_predicate_length_limit() {
     input.push(0x32);
     let mut n = value.len();
     while n >= 128 {
-        input.push((n & 127) as u8 | 128);
+        input.push(u8::try_from(n & 127).unwrap() | 128);
         n >>= 7;
     }
-    input.push(n as u8);
+    input.push(u8::try_from(n).unwrap());
     input.extend_from_slice(value.as_bytes());
     let ran = run_with(&["top", "-", "--pprof-keep-label", &selector], &input);
     assert_eq!((ran.status, ran.err.as_str()), (0, ""));
