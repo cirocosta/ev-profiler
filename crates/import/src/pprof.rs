@@ -134,7 +134,7 @@ struct Tables<'a> {
 /// The requested string label, distinct from path-based stack selection.
 /// An exact nonempty UTF-8 pair is compared against raw string table bytes.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct LabelPredicate<'a> {
+pub struct LabelPredicate<'a> {
     pub key: &'a str,
     pub value: &'a str,
 }
