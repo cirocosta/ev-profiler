@@ -187,6 +187,47 @@ fn observed_span_frames_follow_stable_nesting_without_extra_root_paths() {
 }
 
 #[test]
+fn located_spans_obey_crossing_and_record_limits() {
+    for crossing in [false, true] {
+        let mut b = Builder::with_limits(
+            "located",
+            Limits {
+                records: 1,
+                ..Limits::default()
+            },
+        );
+        let f = symbol(&mut b, "f");
+        let frame = b.frame_id(f, "f.go", 3).unwrap();
+        let t = intervals(&mut b, "located");
+        assert_eq!(
+            b.span_frame(t, 0..0, frame, None),
+            Err(BuildError::NoWeight)
+        );
+        b.span_frame(t, 0..10, frame, None).unwrap();
+        let range = if crossing { 5..15 } else { 10..15 };
+        b.span_frame(t, range, frame, None).unwrap();
+        let err = b.finish().unwrap_err();
+        if crossing {
+            assert_eq!(
+                err,
+                BuildError::Crossing {
+                    track: "located".into(),
+                    at: 5
+                }
+            );
+        } else {
+            assert!(matches!(
+                err,
+                BuildError::Limit {
+                    limit: Limit::Records,
+                    ..
+                }
+            ));
+        }
+    }
+}
+
+#[test]
 fn a_span_that_crosses_another_is_refused() {
     let mut b = Builder::new("test");
     let f = symbol(&mut b, "f");

@@ -91,7 +91,8 @@ interval is still elapsed wait time, not sampled CPU time, and a caller's
 line may be a call site rather than a function definition. Source paths
 can expose private directory names, so this flag is off by default.
 Review the resulting JSON before sharing. Missing/invalid locations stay
-unknown. The converted trace remains subject to existing byte and model limits.
+unknown. The importer trusts this recorded metadata as supplied; it does
+not authenticate source paths, verify a build, or inspect source files. The converted trace remains subject to existing byte and model limits.
 
 ```sh
 go -C tools/go-trace run . -syscalls -source-lines < sync.trace > sync.json

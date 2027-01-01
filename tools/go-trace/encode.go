@@ -63,8 +63,8 @@ func appendEvent(dst []byte, e event) ([]byte, error) {
 	}
 	switch args := e.Args.(type) {
 	case nil, regionArgs, wakeArgs:
-	case sourceArgs:
-		if !plainJSON(args.File) {
+	case *sourceArgs:
+		if args == nil || !plainJSON(args.File) {
 			return appendStandardEvent(dst, e)
 		}
 	case threadNameArgs:
@@ -101,7 +101,7 @@ func appendEvent(dst []byte, e event) ([]byte, error) {
 		dst = append(dst, `,"args":{"waker_id":`...)
 		dst = strconv.AppendInt(dst, int64(args.WakerID), 10)
 		dst = append(dst, '}')
-	case sourceArgs:
+	case *sourceArgs:
 		dst = append(dst, `,"args":{"ev_profiler_source_file":`...)
 		dst = appendPlainJSON(dst, args.File)
 		dst = append(dst, `,"ev_profiler_source_line":`...)

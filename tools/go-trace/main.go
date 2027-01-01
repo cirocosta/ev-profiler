@@ -80,6 +80,7 @@ type converter struct {
 	events                []eventRange
 	chunks                [][]byte
 	scratch               []byte
+	sourceScratch         sourceArgs
 	remaining             int
 	starts, unmatchedEnds int
 	hasEnd                bool
@@ -158,6 +159,17 @@ func (c *converter) emit(e event) error {
 		c.hasEnd = true
 	}
 	return nil
+}
+
+// Source arguments live only until emit has synchronously encoded the event.
+// Reusing this typed value avoids allocating an interface box per stack frame.
+func (c *converter) emitSource(e event, file string, line uint32) error {
+	c.sourceScratch = sourceArgs{File: file, Line: line}
+	e.Args = &c.sourceScratch
+	err := c.emit(e)
+	// Do not keep the Go trace reader's string table alive.
+	c.sourceScratch = sourceArgs{}
+	return err
 }
 
 // Chrome measures microseconds. preserve every nanosecond, even above 2^53.

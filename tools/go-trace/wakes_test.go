@@ -154,3 +154,43 @@ func TestWakeWithoutUsableFrames(t *testing.T) {
 	}
 	checkStacks(t, data, map[string]int{"Go wake-to-run": 5})
 }
+
+func TestWakeSourceSiteBelongsToWakerOnTargetTrack(t *testing.T) {
+	const target, actor = trace.GoID(7), trace.GoID(1)
+	start, err := trace.MakeEvent(trace.EventConfig[trace.StateTransition]{
+		Kind: trace.EventStateTransition, Time: 10, Goroutine: actor,
+		Stack:   trace.MakeStack([]trace.StackFrame{{PC: 1, Func: "main.signal", File: "wake\"🚀.go", Line: 6}}),
+		Details: trace.MakeGoStateTransition(target, trace.GoWaiting, trace.GoRunnable),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, diag := render(t, newConverter(options{wakes: true, sourceLines: true}),
+		start, transition(t, 17, trace.NoGoroutine, target, trace.GoRunnable, trace.GoRunning))
+	if diag != "" {
+		t.Fatal(diag)
+	}
+	var result struct {
+		Recording struct{ Tracks []struct{ Tid int } }
+		Stacks    struct {
+			Rows []struct {
+				Own    int
+				Frames []struct {
+					Name, File string
+					Line       uint32
+					Origin     string `json:"source_line_origin"`
+				}
+			}
+		}
+	}
+	query(t, data, &result, "stacks", "--track", "all", "--limit", "0")
+	if len(result.Recording.Tracks) != 1 || result.Recording.Tracks[0].Tid != int(target) ||
+		len(result.Stacks.Rows) != 1 || result.Stacks.Rows[0].Own != 7 {
+		t.Fatalf("unexpected result %+v", result)
+	}
+	frames := result.Stacks.Rows[0].Frames
+	if len(frames) != 2 || frames[0].Name != "main.signal" || frames[0].File != "wake\"🚀.go" ||
+		frames[0].Line != 6 || frames[0].Origin != "observed" || frames[1].Name != "Go wake-to-run" {
+		t.Fatalf("unexpected frames %+v", frames)
+	}
+}

@@ -520,26 +520,39 @@ impl Builder {
             // first. Stable sort preserves the order of equal ranges.
             if let Some(sites) = self.span_sites.remove(&id) {
                 let mut sites = sites.into_iter().peekable();
-                let mut located: Vec<_> = spans
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, span)| {
-                        let frame = if sites.peek().is_some_and(|&(at, _)| at == index) {
-                            sites.next().map(|(_, frame)| frame)
-                        } else {
-                            None
-                        };
-                        (span, frame)
-                    })
-                    .collect();
+                let mut frame_at = |index| {
+                    if sites.peek().is_some_and(|&(at, _)| at == index) {
+                        sites.next().map(|(_, frame)| frame)
+                    } else {
+                        None
+                    }
+                };
+                // Importers that already placed their spans in chronological
+                // order need no temporary expanded span vector.
+                if spans.is_sorted_by_key(|span| (span.start, Reverse(span.end))) {
+                    self.nest_track_spans(
+                        id,
+                        &mut open,
+                        spans
+                            .iter_mut()
+                            .enumerate()
+                            .map(|(index, span)| (span, frame_at(index))),
+                    )?;
+                } else {
+                    let mut located: Vec<_> = spans
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, span)| (span, frame_at(index)))
+                        .collect();
+                    located.sort_by_key(|(span, _)| (span.start, Reverse(span.end)));
+                    self.nest_track_spans(
+                        id,
+                        &mut open,
+                        located.iter_mut().map(|(span, frame)| (span, *frame)),
+                    )?;
+                    spans = located.into_iter().map(|(span, _)| span).collect();
+                }
                 debug_assert!(sites.next().is_none());
-                located.sort_by_key(|(span, _)| (span.start, Reverse(span.end)));
-                self.nest_track_spans(
-                    id,
-                    &mut open,
-                    located.iter_mut().map(|(span, frame)| (span, *frame)),
-                )?;
-                spans = located.into_iter().map(|(span, _)| span).collect();
             } else {
                 spans.sort_by_key(|span| (span.start, Reverse(span.end)));
                 self.nest_track_spans(id, &mut open, spans.iter_mut().map(|span| (span, None)))?;
@@ -555,7 +568,7 @@ impl Builder {
         open: &mut Vec<(u64, PathId)>,
         spans: impl Iterator<Item = (&'a mut Span, Option<FrameId>)>,
     ) -> Result<(), BuildError> {
-        debug_assert!(open.is_empty());
+        debug_assert_eq!(open.as_slice(), []);
         open.clear();
         // samples cover the track up to here.
         let mut written = 0;
