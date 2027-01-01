@@ -131,12 +131,44 @@ observations, not a performance comparison. An empty interval delta can
 also reflect canceling nonzero endpoints. Zero recorded weight is not
 proof of zero real waiting or that the collector ran.
 
-EV Profiler currently refuses these sample-free two-track profiles
-(`no samples, intervals or marks that can be used`); it cannot compare
-them with a positive recording. Preserve the original file and actual
-capture mode, sampling settings and profile kind; do not synthesize
-samples to make a comparison succeed. See [issue #216](https://github.com/cirocosta/ev-profiler/issues/216)
-for the scoped improvement and the performance criterion.
+The ordinary stack importer refuses these sample-free two-track profiles
+(`no samples, intervals or marks that can be used`), so a function-level
+`diff` cannot compare them with a positive recording. For a whole-recording
+comparison, build the [optional raw measurement companion](cli.md#inspect-raw-signed-pprof-measurements)
+separately and inspect each endpoint:
+
+```sh
+weights=target/release/ev-profiler-pprof-weights
+for mode in idle disabled contended; do
+  for kind in block mutex; do
+    "$weights" "$profiles/contention-$mode-$kind.pprof" --json
+  done
+done
+```
+
+The six saved profiles give the following exact recorded net weights:
+
+| Capture | Block count | Block delay (ns) | Mutex count | Mutex delay (ns) |
+| --- | ---: | ---: | ---: | ---: |
+| Enabled, idle | 0 | 0 | 0 | 0 |
+| Disabled, contended | 0 | 0 | 0 | 0 |
+| Enabled, contended | 80 | 337,420,023 | 79 | 250,412,942 |
+
+For each zero endpoint, `sample_messages` is zero and the declared rows
+remain present. For the positive endpoint, query its actual recorded
+stack costs with the normal profiler:
+
+```sh
+ev-profiler top "$profiles/contention-contended-mutex.pprof" --track prefix:delay
+```
+
+This provides recorded totals plus the positive endpoint's stacks, not a
+function-level before/after diff. Compare only like-for-like captures;
+these demonstration runs intentionally differ in workload or sampling
+configuration. Preserve the original files and actual capture mode,
+sampling settings and profile kind. Do not synthesize samples to make a
+comparison succeed. See [issue #216](https://github.com/cirocosta/ev-profiler/issues/216)
+for the deferred function-level improvement and performance gate.
 
 ## Benchmark and profile separately
 
