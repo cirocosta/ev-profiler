@@ -8,6 +8,7 @@ use serde::Serialize;
 pub enum RecordedIdentitySource {
     PprofBuildId,
     InstrumentsUuidArchitecture,
+    SampleMachOUuid,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -121,6 +122,26 @@ pub(crate) fn context<'a>(
         ));
     }
     if let (Some(b), Some(a)) = (before.images(), after.images()) {
+        if before.format() != after.format() {
+            return None;
+        }
+        if before.format() == "sample" {
+            let entries = |catalog: &'a evp_model::ImageCatalog| {
+                collect(catalog.entries().iter().map(|row| {
+                    (
+                        &*row.module,
+                        row.mach_o_uuid.as_deref().map(|uuid| (uuid, None)),
+                    )
+                }))
+            };
+            return Some(compare(
+                RecordedIdentitySource::SampleMachOUuid,
+                b.omitted(),
+                a.omitted(),
+                || entries(b),
+                || entries(a),
+            ));
+        }
         let entries = |catalog: &'a evp_model::ImageCatalog| {
             collect(catalog.entries().iter().map(|row| {
                 // An architecture label is needed for a comparable recorded slice.
@@ -234,7 +255,7 @@ mod tests {
         let uuid = "BAD79F53-22D5-3A4A-93C9-19A4ED747996";
         let macho = |arch| {
             profile("instruments", |b| {
-                b.instruments_image("app", || (Some(uuid), arch));
+                b.recorded_image("app", || (Some(uuid), arch));
             })
         };
         let a = macho(Some("arm64"));

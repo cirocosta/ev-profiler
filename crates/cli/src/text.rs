@@ -1007,6 +1007,7 @@ pub fn recorded_identity_note(diff: &Diff<'_>) -> Option<String> {
     let kind = match context.source {
         RecordedIdentitySource::PprofBuildId => "pprof build IDs",
         RecordedIdentitySource::InstrumentsUuidArchitecture => "Mach-O UUID/architecture labels",
+        RecordedIdentitySource::SampleMachOUuid => "sample report Mach-O UUIDs",
     };
     let basenames = if count == 1 { "basename" } else { "basenames" };
     Some(format!(

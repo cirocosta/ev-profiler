@@ -793,7 +793,7 @@ impl Builder {
     /// Keep recording-supplied image identity without resolving files or changing
     /// sample attribution. A separate metadata allowance cannot exhaust the
     /// existing measurement budget. Excess definitions are counted, not fatal.
-    pub fn instruments_image<'a>(
+    pub fn recorded_image<'a>(
         &mut self,
         module: &str,
         identity: impl FnOnce() -> (Option<&'a str>, Option<&'a str>),
@@ -838,6 +838,12 @@ impl Builder {
             mach_o_uuid: uuid.map(|s| s.to_ascii_uppercase().into_boxed_str()),
             architecture: arch.map(Into::into),
         });
+    }
+
+    /// A recording contained an image row whose identity could not be retained.
+    pub fn omit_recorded_image(&mut self) {
+        let catalog = self.images.get_or_insert_with(Default::default);
+        catalog.omitted = catalog.omitted.saturating_add(1);
     }
 
     pub fn note(&mut self, message: impl Into<String>) {

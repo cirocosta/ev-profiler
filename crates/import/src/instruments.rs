@@ -1579,7 +1579,7 @@ impl<'a> Decoder<'a> {
                 }
                 let index = self.labels.module(name).map_err(|what| flaw(&what))?;
                 self.builder
-                    .instruments_image(name, || reader.binary_identity(open.at));
+                    .recorded_image(name, || reader.binary_identity(open.at));
                 ElementValue::Binary(index)
             }
             ElementKind::EventType => {
