@@ -683,11 +683,11 @@ fn compare(args: &Args, before: &Loaded, after: &Loaded) -> Result<String, Failu
     )
     .map_err(|error| Failure(error.to_string()))?;
     if args.command == Command::Report {
-        return Ok(markdown::comparison(
-            &before.part(args),
-            &after.part(args),
-            &diff,
-        ));
+        let mut out = markdown::comparison(&before.part(args), &after.part(args), &diff);
+        if let (Some(b), Some(a)) = (before.loaded.profile.pprof(), after.loaded.profile.pprof()) {
+            text::append_pprof_period_note(&mut out, b, a);
+        }
+        return Ok(out);
     }
     if args.json {
         fn side<'a>(asked: &Question<'a>) -> SideOut<'a> {
@@ -709,6 +709,9 @@ fn compare(args: &Args, before: &Loaded, after: &Loaded) -> Result<String, Failu
     out.push_str("\nAfter\n");
     let selected_after = after.head(&mut out, false);
     text::diff(&mut out, &diff, &selected_before, &selected_after);
+    if let (Some(b), Some(a)) = (before.loaded.profile.pprof(), after.loaded.profile.pprof()) {
+        text::append_pprof_period_note(&mut out, b, a);
+    }
     Ok(out)
 }
 

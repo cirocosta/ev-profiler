@@ -5081,3 +5081,126 @@ fn pprof_numeric_inventory_only_accepts_its_own_options() {
         assert_eq!(run(&args).status, 2, "{args:?}");
     }
 }
+
+fn period_context_fixture(
+    extra_weight: bool,
+    period: Option<u8>,
+    names: Option<(&[u8], &[u8])>,
+) -> Vec<u8> {
+    let mut bytes = PPROF_SAMPLE.to_vec();
+    if extra_weight {
+        bytes.extend(b"\x12\x04\x08\x01\x10\x07");
+    }
+    if let Some((kind, unit)) = names {
+        bytes.extend([0x32, u8::try_from(kind.len()).unwrap()]);
+        bytes.extend(kind);
+        bytes.extend([0x32, u8::try_from(unit.len()).unwrap()]);
+        bytes.extend(unit);
+        bytes.extend(b"\x5a\x04\x08\x03\x10\x04");
+    }
+    if let Some(period) = period {
+        bytes.extend([0x60, period]);
+    }
+    bytes
+}
+
+#[test]
+fn pprof_period_mismatch_is_advisory_and_does_not_change_diff_rows() {
+    let names = Some((&b"cpu"[..], &b"nanoseconds"[..]));
+    let before = period_context_fixture(false, Some(1), names);
+    let path = std::env::temp_dir().join(format!(
+        "ev-pprof-period-context-{}.pprof",
+        std::process::id()
+    ));
+    let mut file = std::fs::File::create_new(&path).unwrap();
+    file.write_all(&before).unwrap();
+    drop(file);
+    let path_str = path.to_str().unwrap();
+    let compare = |bytes: &[u8], limit| {
+        let ran = run_with(
+            &[
+                "diff", path_str, "-", "--sort", "weight", "--limit", limit, "--json",
+            ],
+            bytes,
+        );
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        serde_json::from_str::<serde_json::Value>(&ran.out).unwrap()
+    };
+    for limit in ["0", "1"] {
+        let same = period_context_fixture(true, Some(1), names);
+        let control = compare(&same, limit);
+        for (period, names, expected) in [
+            (Some(64), names, true),
+            (Some(1), names, false),
+            (None, names, false),
+            (Some(0), names, false),
+            (Some(64), None, false),
+            (Some(64), Some((&b""[..], &b"nanoseconds"[..])), false),
+            (Some(64), Some((&b"cpu"[..], &b""[..])), false),
+            (Some(64), Some((&b"cycles"[..], &b"nanoseconds"[..])), false),
+            (Some(64), Some((&b"cpu"[..], &b"ns"[..])), false),
+        ] {
+            let after = period_context_fixture(true, period, names);
+            let result = compare(&after, limit);
+            assert_eq!(result["before"]["recording"]["pprof"]["period"], 1);
+            assert_eq!(
+                result["after"]["recording"]["pprof"]["period"],
+                serde_json::json!(period.filter(|&value| value != 0))
+            );
+            assert_eq!(result["diff"], control["diff"]);
+            assert_eq!(result["before"]["selection"]["weight"], 1);
+            assert_eq!(result["after"]["selection"]["weight"], 8);
+            assert_eq!(result["diff"]["rows"][0]["before"]["own"], 1);
+            assert_eq!(result["diff"]["rows"][0]["after"]["own"], 8);
+            for command in ["diff", "report"] {
+                let ran = run_with(&[command, path_str, "-", "--sort", "weight"], &after);
+                assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+                assert_eq!(
+                    ran.out
+                        .contains("Recorded pprof sampling periods differ (1 before, 64 after"),
+                    expected
+                );
+                if expected {
+                    assert!(ran.out.contains("selected weights are unchanged"));
+                }
+            }
+        }
+    }
+    // Non-pprof time recording: no period comparison is inferred.
+    let chrome = br#"[{"name":"work","ph":"X","ts":0,"dur":20,"pid":1,"tid":1}]"#;
+    let result = compare(chrome, "0");
+    assert!(result["after"]["recording"].get("pprof").is_none());
+    for command in ["diff", "report"] {
+        let ran = run_with(&[command, path_str, "-", "--sort", "weight"], chrome);
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        assert!(!ran.out.contains("Recorded pprof sampling periods differ"));
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn pprof_period_mismatch_does_not_compare_lossily_decoded_names() {
+    let path = std::env::temp_dir().join(format!(
+        "ev-pprof-period-lossy-{}.pprof",
+        std::process::id()
+    ));
+    let before = period_context_fixture(false, Some(1), Some((&b"\xff"[..], &b"bytes"[..])));
+    let mut file = std::fs::File::create_new(&path).unwrap();
+    file.write_all(&before).unwrap();
+    drop(file);
+    let after = period_context_fixture(true, Some(64), Some((&b"\xfe"[..], &b"bytes"[..])));
+    let result = run_with(&["diff", path.to_str().unwrap(), "-", "--json"], &after);
+    assert_eq!((result.status, result.err.as_str()), (0, ""));
+    let json: serde_json::Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(json["before"]["recording"]["pprof"]["period_type"], "�");
+    assert_eq!(json["after"]["recording"]["pprof"]["period_type"], "�");
+    for command in ["diff", "report"] {
+        let ran = run_with(
+            &[command, path.to_str().unwrap(), "-", "--sort", "weight"],
+            &after,
+        );
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        assert!(!ran.out.contains("Recorded pprof sampling periods differ"));
+    }
+    std::fs::remove_file(path).unwrap();
+}
