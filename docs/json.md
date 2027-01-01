@@ -175,6 +175,9 @@ work hulls*, not proof of CPU time, causality or physical FPS.
 | `image_catalog` | Object, omitted when no image definitions were read | Advisory Instruments or sample report image identity metadata |
 | `pprof_mappings` | Object, omitted when no mapping definitions were read | Advisory pprof mapping identity metadata |
 | `sample_period_ns` | Integer, omitted when unknown | Declared macOS sample interval in nanoseconds (not a measured clock) |
+| `sample_footprint` | Object, omitted when both values are unknown | Reported macOS sample footprint display text |
+
+For macOS sample reports, `recording.sample_footprint` contains `current` and `peak` as validated display strings (for example `"1616K"`) or null when unknown. No conversion to exact bytes is attempted; a reported peak is not necessarily the maximum during the capture window. This does not create a measured memory track or change sample weights.
 
 When comparing two macOS sample reports with known unequal declared intervals, `diff.sample_period_mismatch` has `before_ns` and `after_ns`. It does not normalize counts, change rows or establish CPU time. Equal or unknown intervals omit the diagnostic.
 
