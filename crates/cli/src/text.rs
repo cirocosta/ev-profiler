@@ -673,6 +673,7 @@ pub fn groups(out: &mut String, list: &Groups<'_>, selected: &SelectionSummary<'
         GroupBy::Module => ("Modules", "module"),
         GroupBy::File => ("Files", "file"),
         GroupBy::Line => ("Source lines", "file:line"),
+        GroupBy::ObservedLine => ("Observed source lines", "file:line"),
         GroupBy::Origin => ("Name origins", "origin"),
         GroupBy::Inline => ("Recorded inline evidence", "inline"),
     };
@@ -727,6 +728,11 @@ pub fn groups(out: &mut String, list: &Groups<'_>, selected: &SelectionSummary<'
             weight(selected.unit, evidence.symbol),
             weight(selected.unit, evidence.unknown),
         );
+        if list.by == GroupBy::ObservedLine {
+            out.push_str(
+                "The unknown group combines symbol metadata and missing source-line evidence.\n",
+            );
+        }
     }
 }
 
@@ -989,12 +995,32 @@ pub fn totals_overlap(by: Option<GroupBy>) -> &'static str {
     }
 }
 
+pub fn grouping_caution(by: Option<GroupBy>) -> Option<&'static str> {
+    match by {
+        Some(GroupBy::Origin) => {
+            Some("Name origin changes can reflect symbolization, not changes in executed code.")
+        }
+        Some(GroupBy::ObservedLine) => Some(
+            "Compare only independently established matching source coordinates. Recorded paths may be basenames; missing or symbol-derived lines are unknown, included in the selection denominator. No build or source identity is verified.",
+        ),
+        _ => None,
+    }
+}
+
+fn diff_group_label(row: &evp_query::DiffRow<'_>) -> String {
+    match row.line {
+        Some(line) => format!("{}:{line}", group_label(row.name)),
+        None => group_label(row.name),
+    }
+}
+
 pub fn grouping(by: Option<GroupBy>) -> &'static str {
     match by {
         None => "",
         Some(GroupBy::Module) => " per module",
         Some(GroupBy::File) => " per file",
         Some(GroupBy::Line) => " per line",
+        Some(GroupBy::ObservedLine) => " per observed line",
         Some(GroupBy::Origin) => " per name origin",
         Some(GroupBy::Inline) => " per inline evidence",
     }
@@ -1021,6 +1047,7 @@ pub fn group_noun(by: GroupBy) -> &'static str {
         GroupBy::Module => "module",
         GroupBy::File => "file",
         GroupBy::Line => "line",
+        GroupBy::ObservedLine => "observed line",
         GroupBy::Origin => "name origin",
         GroupBy::Inline => "inline evidence",
     }
@@ -1201,10 +1228,8 @@ pub fn diff(
     if let Some(note) = coalesced_names_note(diff) {
         let _ = writeln!(out, "\n{note}");
     }
-    if diff.by == Some(GroupBy::Origin) {
-        out.push_str(
-            "\nName origin changes can reflect symbolization, not changes in executed code.\n",
-        );
+    if let Some(note) = grouping_caution(diff.by) {
+        let _ = writeln!(out, "\n{note}");
     }
     if diff.cost == DiffCost::Total {
         let _ = writeln!(out, "\n{}", totals_overlap(diff.by));
@@ -1245,7 +1270,7 @@ pub fn diff(
             points(grew, size, u128::from(whole_b) * u128::from(whole_a))
         };
         let mut name = if diff.by.is_some() {
-            group_label(row.name)
+            diff_group_label(row)
         } else if row.module.is_empty() {
             sanitize(row.name)
         } else {

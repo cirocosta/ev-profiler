@@ -514,7 +514,8 @@ Output:
   --cost KEY             callers, diff, report of two files: own cost or
                          total with what the function calls (own)
   --by KEY               top, diff, report of two files: group by function,
-                         module, file or origin (function); top also takes line or inline
+                         module, file, origin or observed-line (function);
+                         top also takes line or inline; observed-line diff is own-only
   --min PERCENT          tree, callers: leave out rows below this share (1)
   --depth N              tree, callers, stacks: at most N levels (64, 8, 12)
   --function TEXT        callers: start at functions whose name contains TEXT
@@ -528,7 +529,7 @@ Comparing:
   --before-run N         the run of BEFORE, where it differs from --run
   --before-range A..B    range of BEFORE, where it differs from --range
   --alias OLD=NEW        read module OLD of BEFORE as NEW; may be repeated;
-                         not with --by file or origin
+                         not with --by file, origin or observed-line
 
 Recording:
   --time-limit TIME      record: stop after this long, as 5s or 250ms, and
@@ -714,11 +715,12 @@ fn parse_group(value: &str) -> Result<Option<GroupBy>, UsageError> {
         "module" => Some(GroupBy::Module),
         "file" => Some(GroupBy::File),
         "line" => Some(GroupBy::Line),
+        "observed-line" => Some(GroupBy::ObservedLine),
         "origin" => Some(GroupBy::Origin),
         "inline" => Some(GroupBy::Inline),
         _ => {
             return usage(format!(
-                "--by takes function, module, file, line, origin or inline: {value}"
+                "--by takes function, module, file, line, observed-line, origin or inline: {value}"
             ));
         }
     })
@@ -993,6 +995,9 @@ impl Args {
                 Some(GroupBy::Inline) => {
                     return usage(evp_query::DiffError::InlineGrouping.to_string());
                 }
+                Some(GroupBy::ObservedLine) if self.diff_cost != DiffCost::Own => {
+                    return usage(evp_query::DiffError::ObservedLineCost.to_string());
+                }
                 _ => {}
             }
         }
@@ -1001,6 +1006,9 @@ impl Args {
                 Some(GroupBy::File) => return usage(evp_query::DiffError::FileAlias.to_string()),
                 Some(GroupBy::Origin) => {
                     return usage(evp_query::DiffError::OriginAlias.to_string());
+                }
+                Some(GroupBy::ObservedLine) => {
+                    return usage(evp_query::DiffError::ObservedLineAlias.to_string());
                 }
                 _ => {}
             }
@@ -1615,7 +1623,7 @@ mod tests {
             ("top x --before-run 2", "top does not take --before-run"),
             (
                 "top x --by crate",
-                "--by takes function, module, file, line, origin or inline: crate",
+                "--by takes function, module, file, line, observed-line, origin or inline: crate",
             ),
             ("tree x --by module", "tree does not take --by"),
             (

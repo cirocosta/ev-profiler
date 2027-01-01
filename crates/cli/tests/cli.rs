@@ -5204,3 +5204,113 @@ fn pprof_period_mismatch_does_not_compare_lossily_decoded_names() {
     }
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn observed_line_diff_reports_coordinates_without_changing_logical_diff() {
+    let fixture = |line| {
+        // Positive line after the image is an observed source location.
+        format!(
+            "Call graph:\n  12 Thread_1\n    8 work (in app) + 1 same.rs:{line}\n    4 work (in app) + 2\n"
+        )
+    };
+    let before = fixture(7);
+    let after = fixture(9);
+    let path =
+        std::env::temp_dir().join(format!("ev-observed-line-diff-{}.txt", std::process::id()));
+    let mut disk = std::fs::File::create_new(&path).unwrap();
+    disk.write_all(before.as_bytes()).unwrap();
+    drop(disk);
+    let file = path.to_str().unwrap();
+    let result = run_with(
+        &["diff", file, "-", "--by", "observed-line", "--json"],
+        after.as_bytes(),
+    );
+    assert_eq!((result.status, result.err.as_str()), (0, ""));
+    let json: serde_json::Value = serde_json::from_str(&result.out).unwrap();
+    let d = &json["diff"];
+    assert_eq!(d["by"], "observed-line");
+    assert_eq!(d["changed"], 2);
+    assert_eq!(d["unknown"]["before"]["own"], 4);
+    assert_eq!(d["unknown"]["after"]["own"], 4);
+    let rows = d["rows"].as_array().unwrap();
+    assert_eq!(
+        (rows[0]["name"].as_str(), rows[0]["line"].as_u64()),
+        (Some("same.rs"), Some(7))
+    );
+    assert_eq!(
+        (rows[1]["name"].as_str(), rows[1]["line"].as_u64()),
+        (Some("same.rs"), Some(9))
+    );
+    for command in ["diff", "report"] {
+        let result = run_with(
+            &[command, file, "-", "--by", "observed-line"],
+            after.as_bytes(),
+        );
+        assert_eq!((result.status, result.err.as_str()), (0, ""));
+        assert!(result.out.contains("same.rs:7"));
+        assert!(result.out.contains("same.rs:9"));
+        assert!(
+            result
+                .out
+                .contains("No build or source identity is verified")
+        );
+    }
+    let normal = run_with(&["diff", file, "-", "--json"], after.as_bytes());
+    assert_eq!((normal.status, normal.err.as_str()), (0, ""));
+    let json: serde_json::Value = serde_json::from_str(&normal.out).unwrap();
+    assert_eq!(json["diff"]["changed"], 0);
+    let higher = after
+        .replace("12 Thread_1", "13 Thread_1")
+        .replace("8 work", "9 work");
+    let normal = run_with(
+        &["diff", file, "-", "--sort", "weight", "--json"],
+        higher.as_bytes(),
+    );
+    assert_eq!((normal.status, normal.err.as_str()), (0, ""));
+    let json: serde_json::Value = serde_json::from_str(&normal.out).unwrap();
+    let rows = json["diff"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(rows.iter().all(|row| row.get("line").is_none()));
+    for args in [
+        vec![
+            "diff",
+            file,
+            "-",
+            "--by",
+            "observed-line",
+            "--cost",
+            "total",
+        ],
+        vec![
+            "diff",
+            file,
+            "-",
+            "--by",
+            "observed-line",
+            "--alias",
+            "app=other",
+        ],
+        vec!["report", file, "--by", "observed-line"],
+    ] {
+        assert_eq!(run_with(&args, after.as_bytes()).status, 2, "{args:?}");
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn observed_line_top_discloses_unknown_bucket() {
+    let fixture =
+        b"Call graph:\n  12 Thread_1\n    8 work (in app) + 1 same.rs:9\n    4 work (in app) + 2\n";
+    let top = run_with(&["top", "-", "--by", "observed-line", "--json"], fixture);
+    assert_eq!((top.status, top.err.as_str()), (0, ""));
+    let json: serde_json::Value = serde_json::from_str(&top.out).unwrap();
+    assert_eq!(json["groups"]["rows"][0]["line"], 9);
+    assert_eq!(json["groups"]["source_line_evidence"]["observed"], 8);
+    let top = run_with(&["top", "-", "--by", "observed-line"], fixture);
+    assert_eq!((top.status, top.err.as_str()), (0, ""));
+    assert!(
+        top.out.contains(
+            "The unknown group combines symbol metadata and missing source-line evidence."
+        )
+    );
+}

@@ -54,15 +54,23 @@ impl DiffCost {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DiffError {
     /// the two selections differ in unit. Their kinds may differ.
-    Units { before: Unit, after: Unit },
+    Units {
+        before: Unit,
+        after: Unit,
+    },
     /// both selections carry an event, and the two are not the same.
-    Events { before: String, after: String },
+    Events {
+        before: String,
+        after: String,
+    },
     /// no function of the first selection is in this module.
     NoModule(String),
     /// file keys never use module names.
     FileAlias,
     /// Name-origin categories do not use module aliases.
     OriginAlias,
+    ObservedLineAlias,
+    ObservedLineCost,
     /// Source-line listing is not a comparison.
     LineGrouping,
     /// Inline evidence listing is not a comparison.
@@ -92,6 +100,12 @@ impl fmt::Display for DiffError {
             ),
             Self::FileAlias => f.write_str("--alias cannot be used with --by file"),
             Self::OriginAlias => f.write_str("--alias cannot be used with --by origin"),
+            Self::ObservedLineAlias => {
+                f.write_str("--alias cannot be used with --by observed-line")
+            }
+            Self::ObservedLineCost => {
+                f.write_str("--by observed-line comparisons support only own cost")
+            }
             Self::LineGrouping => f.write_str("--by line is available for top only"),
             Self::InlineGrouping => f.write_str("--by inline is available for top only"),
             Self::NoModule(module) => write!(f, "no function is in module {module}"),
@@ -135,7 +149,7 @@ pub struct Diff<'a> {
     /// not code that came or went. Counted as `raw_addresses` is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub other_builds: Option<std::num::NonZeroUsize>,
-    /// cost without a module or file, even if unchanged or outside the limit.
+    /// Cost without the requested grouping evidence, even if unchanged or outside the limit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unknown: Option<UnknownCosts>,
     /// Whole-recording advisory identity comparison, independent of selections.
@@ -211,6 +225,9 @@ pub enum Status {
 pub struct DiffRow<'a> {
     /// function name or group key. an empty group key means unknown.
     pub name: &'a str,
+    /// Positive observed source line, present only in observed-line groups.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<std::num::NonZeroU32>,
     pub module: &'a str,
     #[serde(
         rename = "address",
@@ -364,7 +381,7 @@ fn group_key<'a>(
         None => (&symbol.name, rename(&symbol.module), symbol.origin),
         Some(GroupBy::Module) => (rename(&symbol.module), "", SymbolOrigin::Named),
         Some(GroupBy::File) => (&symbol.file, "", SymbolOrigin::Named),
-        Some(GroupBy::Line | GroupBy::Inline) => {
+        Some(GroupBy::Line | GroupBy::Inline | GroupBy::ObservedLine) => {
             unreachable!("physical grouping is rejected before comparison")
         }
         Some(GroupBy::Origin) => (
@@ -450,6 +467,9 @@ pub fn diff_by<'a>(
     limit: RowLimit,
     by: Option<GroupBy>,
 ) -> Result<Diff<'a>, DiffError> {
+    if by == Some(GroupBy::ObservedLine) {
+        return diff_observed_lines(before, after, aliases, sort, cost, limit);
+    }
     match by {
         Some(GroupBy::Line) => return Err(DiffError::LineGrouping),
         Some(GroupBy::Inline) => return Err(DiffError::InlineGrouping),
@@ -554,6 +574,98 @@ pub fn diff_by<'a>(
     })
 }
 
+/// A separate coordinate-only comparison avoids widening keys on the normal
+/// function path. Cumulative costs are still computed, but rank by own only.
+#[cold]
+#[inline(never)]
+fn diff_observed_lines<'a>(
+    before: Side<'a>,
+    after: Side<'a>,
+    aliases: &'a [(String, String)],
+    sort: DiffSort,
+    cost: DiffCost,
+    limit: RowLimit,
+) -> Result<Diff<'a>, DiffError> {
+    if !aliases.is_empty() {
+        return Err(DiffError::ObservedLineAlias);
+    }
+    if cost != DiffCost::Own {
+        return Err(DiffError::ObservedLineCost);
+    }
+    let (whole_b, whole_a) = comparable(before, after, sort)?;
+    let mut index = HashMap::new();
+    let mut names = Vec::new();
+    let mut group = |side: Side<'a>| {
+        super::functions::site_index(side.selection.profile(), side.costs, |site| {
+            let key = super::functions::observed_line_key(site);
+            *index.entry(key).or_insert_with(|| {
+                names.push(key);
+                u32::try_from(names.len() - 1).expect("fewer groups than the model limit")
+            })
+        })
+    };
+    let groups_b = group(before);
+    let groups_a = group(after);
+    let costs_b = groups_b.cost(before.selection.profile(), before.costs, names.len());
+    let costs_a = groups_a.cost(after.selection.profile(), after.costs, names.len());
+    let unknown = index.get(&("", 0)).map(|&id| UnknownCosts {
+        before: costs_b[id as usize],
+        after: costs_a[id as usize],
+    });
+    let mut rows = Vec::new();
+    for (i, (&b, &a)) in costs_b.iter().zip(&costs_a).enumerate() {
+        let size = match sort {
+            DiffSort::Share => share_change(b.own, whole_b, a.own, whole_a).size,
+            DiffSort::Weight => u128::from(b.own.abs_diff(a.own)),
+        };
+        if size != 0 {
+            rows.push((size, i));
+        }
+    }
+    let changed = rows.len();
+    let order = |&(size, i): &(u128, usize)| (Reverse(size), names[i]);
+    if limit.rows() <= rows.len() / 2 {
+        rows.select_nth_unstable_by_key(limit.rows(), order);
+        rows.truncate(limit.rows());
+    }
+    rows.sort_unstable_by_key(order);
+    Ok(Diff {
+        by: Some(GroupBy::ObservedLine),
+        sort,
+        cost: DiffCost::Own,
+        aliases: &[],
+        changed,
+        unchanged: names.len() - changed,
+        unknown,
+        raw_addresses: None,
+        other_builds: None,
+        recorded_identity_context: super::recorded_identity::context(
+            before.selection.profile(),
+            after.selection.profile(),
+        ),
+        sample_period_mismatch: SamplePeriodMismatch::of(
+            before.selection.profile(),
+            after.selection.profile(),
+        ),
+        coalesced_named_groups: None,
+        rows: rows
+            .into_iter()
+            .take(limit.rows())
+            .map(|(_, i)| {
+                let (file, line) = names[i];
+                let mut row = diff_row(
+                    (file, "", SymbolOrigin::Named),
+                    costs_b[i],
+                    costs_a[i],
+                    None,
+                );
+                row.line = std::num::NonZeroU32::new(line);
+                row
+            })
+            .collect(),
+    })
+}
+
 fn diff_row<'a>(
     (name, module, origin): (&'a str, &'a str, SymbolOrigin),
     before: Cost,
@@ -569,6 +681,7 @@ fn diff_row<'a>(
     };
     DiffRow {
         name,
+        line: None,
         module,
         origin,
         before,

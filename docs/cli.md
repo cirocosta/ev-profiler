@@ -241,7 +241,7 @@ The header identifies the recording and whole-track counts (selected tracks mark
 
 `top --by origin` groups by the retained name origin: `named` (ordinary names, including generated event or missing-stack labels), `build_offset` (fallback using a recorded build ID and file offset), and `absolute` (address fallback). Own weights partition the selected measurements; inclusive totals can overlap. Use `--limit 0` for every present category. `diff --by origin` and two-file reports compare these category weights, not code identity: differences can reflect changes in symbolization or capture rather than execution. Module aliases do not apply to this grouping. A named label or build offset is not proof that a local executable was verified.
 
-`top --by line` reports own-weight source-line evidence across the selected data: observed frame sites, symbol metadata fallback, and unknown. These partition the selection even when some rows are omitted; inclusive line weights can overlap. An empty selection prints the usual no-samples message (JSON still reports zero evidence weights).
+`top --by line` reports own-weight source-line evidence across the selected data: observed frame sites, symbol metadata fallback, and unknown. These partition the selection even when some rows are omitted; inclusive line weights can overlap. An empty selection prints the usual no-samples message (JSON still reports zero evidence weights). `top --by observed-line` instead groups only observed positive source sites; symbol-derived locations and missing lines share the unknown bucket, with the same evidence partition.
 
 `top --by inline` groups physical frames into `recorded_inline` (positive recorder-reported evidence) and `unknown` (no positive evidence, not a verified non-inlined call). Own weights partition the selection by its leaf. Inclusive weights count each stack once per class it contains, so they can overlap; multiple marked frames do not multiply a stack's contribution. The evidence summary covers all selected weights even with a row limit. These are weights, not call counts or verified machine identities. Only `top` supports this grouping.
 
@@ -287,7 +287,7 @@ defines the separate optional report.
 | `--json` | Reading commands except folded/report; also formats | Text otherwise; [schema](json.md) |
 | `--limit N` | All reading commands except folded and presentation | 20; tree/callers 60; spans 40; stacks/report 10; 0 = no limit |
 | `--sort KEY` | Top | `own`, `total`, `name`; default own |
-| `--by KEY` | Top, diff, two-file report | function/module/file/origin; top additionally line/inline |
+| `--by KEY` | Top, diff, two-file report | function/module/file/origin/observed-line; top additionally line/inline |
 | `--min PERCENT` | Tree, callers | 1%; 0–100 with up to four decimals, optional `%` |
 | `--depth N` | Tree, callers, stacks | 64/8/12 respectively, positive |
 | `--function TEXT` | Callers | Starting function-name substring; otherwise all with own cost |
@@ -386,6 +386,17 @@ aggregate label selectors do not apply.
 ## Comparing two recordings
 
 `diff BEFORE AFTER` applies the selection options to both files. `--before-track SELECTOR`, `--before-range START..END` and `--before-run N` override the corresponding choices for BEFORE. Units must match and stated events must agree when present on both; kinds may differ. Match named functions by name, module and name origin, not location. If multiple distinct active model symbols (including inclusive-only callers) share a named key on either side, a diagnostic counts coalesced groups (including unchanged and undisplayed groups), and changed rows mark the affected side. This can conceal changes within a group. Use individual top rows or compare by file when appropriate; this is not a count of discarded raw names or proof of distinct machine code. `--alias OLD=NEW` (repeatable) renames modules of BEFORE; reject an OLD with no function in its selected data. A file or origin comparison cannot accept module aliases. Aliases apply before grouping; group totals deduplicate stacks even when several old modules map to one.
+
+For recordings independently known to use the same source coordinates,
+`diff BEFORE AFTER --by observed-line` (also two-file `report`) compares
+only explicitly observed positive source locations by exact recorded file and
+line. It ranks own cost only, supports share or weight, and rejects aliases
+and `--cost total`. Unknown and symbol-derived locations share the unknown
+bucket and remain in the full selection's denominator. Inclusive costs in
+JSON count stacks once per visited group, not additional own weight. The
+coordinates are not verified against source files or artifacts, and recorded
+basenames may collide. Do not treat line matches across edits as code identity.
+
 
 Select a worker group by its shared track-name prefix, independently in each recording:
 
