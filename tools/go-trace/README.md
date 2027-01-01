@@ -83,6 +83,21 @@ waits and unobserved operations. It does not measure CPU time.
 In older Go 1.11 through 1.21 traces, the reader assigns 1 ns to
 instantaneous nonblocking syscall events. Treat this as a placeholder.
 
+Add `-source-lines` to either `-syscalls` or `-wakes` to retain source files
+and positive lines actually recorded by Go's trace reader for those stack
+frames. EV Profiler preserves the physical sites in `stacks` and
+`top --by line`; logical function totals stay aggregated. The state
+interval is still elapsed wait time, not sampled CPU time, and a caller's
+line may be a call site rather than a function definition. Source paths
+can expose private directory names, so this flag is off by default.
+Review the resulting JSON before sharing. Missing/invalid locations stay
+unknown. The converted trace remains subject to existing byte and model limits.
+
+```sh
+go -C tools/go-trace run . -syscalls -source-lines < sync.trace > sync.json
+target/debug/ev-profiler top sync.json --track all --by line
+```
+
 A goroutine already in a syscall at capture start has no observed entry.
 The converter counts unmatched entries and exits on stderr and skips
 those calls. It keeps complete calls without an entry stack as

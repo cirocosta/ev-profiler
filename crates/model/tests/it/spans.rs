@@ -141,6 +141,52 @@ fn of_two_with_one_range_the_first_given_is_the_outer() {
 }
 
 #[test]
+fn observed_span_frames_follow_stable_nesting_without_extra_root_paths() {
+    let mut b = Builder::new("sites");
+    let f = symbol(&mut b, "f");
+    let root = symbol(&mut b, "root");
+    let first = b.frame_id(f, "f.go", 6).unwrap();
+    let second = b.frame_id(f, "f.go", 8).unwrap();
+    let track = intervals(&mut b, "sites");
+    // Out of order, including equal ranges; one unlocated parent and two
+    // occurrences of the same logical symbol with different physical sites.
+    b.span_frame(track, 20..30, second, Some("later")).unwrap();
+    b.span(track, 0..30, root, None).unwrap();
+    b.span_frame(track, 0..10, first, Some("earlier")).unwrap();
+    b.span_frame(track, 0..10, second, None).unwrap();
+    let plain = intervals(&mut b, "plain");
+    b.span(plain, 0..15, f, None).unwrap();
+    let p = b.finish().unwrap();
+    let spans = p.tracks()[0].spans();
+    assert_eq!(
+        spans.iter().map(|s| s.depth).collect::<Vec<_>>(),
+        [0, 1, 2, 1]
+    );
+    assert_eq!(
+        spans
+            .iter()
+            .map(|s| p.frame_location(s.path))
+            .collect::<Vec<_>>(),
+        [
+            Some(("", 0)),
+            Some(("f.go", 6)),
+            Some(("f.go", 8)),
+            Some(("f.go", 8))
+        ]
+    );
+    assert_eq!(p.tracks()[0].total(), 30);
+    assert_eq!(p.tracks()[1].total(), 15);
+    assert_eq!(
+        p.frame_location(p.tracks()[1].spans()[0].path),
+        Some(("", 0))
+    );
+    assert_eq!(p.path_count(), 6); // root + four nested physical paths + one plain
+    assert_eq!(p.symbols().len(), 2);
+    assert_eq!(p.label(spans[1].label.unwrap()), "earlier");
+    assert_eq!(p.label(spans[3].label.unwrap()), "later");
+}
+
+#[test]
 fn a_span_that_crosses_another_is_refused() {
     let mut b = Builder::new("test");
     let f = symbol(&mut b, "f");

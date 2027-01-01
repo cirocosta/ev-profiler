@@ -252,6 +252,50 @@ impl<'a> Event<'a> {
     }
 }
 
+/// Source metadata explicitly recorded by the optional Go converter.
+fn source_site<'a>(event: &Event<'a>) -> Result<Option<(Cow<'a, str>, u32)>, Flaw> {
+    if !matches!(&event.cat, Field::Is(cat) if cat == "go.syscall" || cat == "go.wake") {
+        return Ok(None);
+    }
+    let Some(mut args) = event.args.clone() else {
+        return Ok(None);
+    };
+    if args.peek()? != ValueKind::Object {
+        return Ok(None);
+    }
+    args.object()?;
+    let (mut file, mut line) = (None, None);
+    while let Some(key) = args.key()? {
+        match &*key {
+            "ev_profiler_source_file" => {
+                if file.is_some() {
+                    return Ok(None);
+                }
+                file = Some(string(&mut args)?);
+            }
+            "ev_profiler_source_line" => {
+                if line.is_some() {
+                    return Ok(None);
+                }
+                line = Some(number(&mut args)?);
+            }
+            _ => args.skip()?,
+        }
+    }
+    match (file, line) {
+        (Some(Field::Is(file)), Some(Field::Is(line)))
+            if !file.is_empty() && file.len() <= 16 << 10 =>
+        {
+            Ok(line
+                .parse::<u32>()
+                .ok()
+                .filter(|&line| line != 0)
+                .map(|line| (file, line)))
+        }
+        _ => Ok(None),
+    }
+}
+
 /// A duration with both ends known. `order` grows with the place of its
 /// event in the file. It breaks ties between equal times.
 struct Span {
@@ -426,6 +470,9 @@ struct Trace<'a> {
     // only appends symbol IDs during event decoding, with fixed limits and no
     // discriminator for these symbols.
     last_symbol: Option<(&'a str, &'a str, SymbolId)>,
+    // Optional Go converter metadata, keyed by begin event order. Do not
+    // enlarge ordinary Edge or Span records or intern unpaired frames.
+    span_sites: HashMap<u32, (Cow<'a, str>, u32)>,
     /// the events that are kept.
     event_budget: Budget,
     /// threads and CPU profiles share one budget.
@@ -460,6 +507,7 @@ impl<'a> Trace<'a> {
         Self {
             builder: Builder::with_limits(FORMAT, limits),
             last_symbol: None,
+            span_sites: HashMap::new(),
             event_budget: Budget::new(max_events as usize, "trace events to keep"),
             lane_budget: Budget::new(MAX_LANES, "threads and CPU profiles"),
             name_budget: Budget::new(MAX_NAMES, "named threads and processes"),
@@ -724,6 +772,11 @@ impl<'a> Trace<'a> {
             None
         };
         let order = self.keep()?;
+        if begin.is_some()
+            && let Some(site) = source_site(event)?
+        {
+            self.span_sites.insert(order, site);
+        }
         self.lane(thread)?.edges.push(Edge { at, order, begin });
         Ok(())
     }
@@ -845,10 +898,17 @@ impl<'a> Trace<'a> {
                 // the model bills each stretch of the span to
                 // the innermost span that is open on its track.
                 let track = rows.rows[at].track;
-                self.builder
-                    .span(track, span.start..span.end, span.symbol, None)?;
+                if let Some((file, line)) = self.span_sites.remove(&span.order) {
+                    let frame = self.builder.frame_id(span.symbol, &file, line)?;
+                    self.builder
+                        .span_frame(track, span.start..span.end, frame, None)?;
+                } else {
+                    self.builder
+                        .span(track, span.start..span.end, span.symbol, None)?;
+                }
             }
         }
+        drop(take(&mut self.span_sites));
         Ok(())
     }
 

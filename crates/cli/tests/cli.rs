@@ -513,6 +513,53 @@ fn line_numbers_without_a_file_are_one_unknown_group() {
 }
 
 #[test]
+fn go_trace_source_metadata_is_optional_and_only_used_for_complete_span_frames() {
+    let input = br#"{"traceEvents":[
+      {"ph":"B","cat":"go.syscall","name":"same","tid":1,"ts":0,"args":{"ev_profiler_source_file":"fixture.go","ev_profiler_source_line":6}},
+      {"ph":"E","tid":1,"ts":1},
+      {"ph":"B","cat":"go.syscall","name":"same","tid":1,"ts":1,"args":{"ev_profiler_source_file":"fixture.go","ev_profiler_source_line":8}},
+      {"ph":"E","tid":1,"ts":2},
+      {"ph":"B","cat":"go.syscall","name":"same","tid":1,"ts":2,"args":{"ev_profiler_source_file":"fixture.go","ev_profiler_source_line":0}},
+      {"ph":"E","tid":1,"ts":3},
+      {"ph":"B","cat":"go.syscall","name":"same","tid":1,"ts":3,"args":{"ev_profiler_source_file":"fixture.go","ev_profiler_source_line":9,"ev_profiler_source_line":10}},
+      {"ph":"E","tid":1,"ts":4},
+      {"ph":"B","cat":"other","name":"same","tid":1,"ts":4,"args":{"ev_profiler_source_file":"fixture.go","ev_profiler_source_line":11}},
+      {"ph":"E","tid":1,"ts":5},
+      {"ph":"B","cat":"go.syscall","name":"zero","tid":1,"ts":5,"args":{"ev_profiler_source_file":"fixture.go","ev_profiler_source_line":12}},
+      {"ph":"E","tid":1,"ts":5},
+      {"ph":"B","cat":"go.syscall","name":"unfinished","tid":1,"ts":6,"args":{"ev_profiler_source_file":"fixture.go","ev_profiler_source_line":13}}
+    ]}"#;
+    let result = run_with(
+        &["top", "-", "--by", "line", "--json", "--limit", "0"],
+        input,
+    );
+    assert_eq!((result.status, result.err.as_str()), (0, ""));
+    let got: serde_json::Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(
+        got["groups"]["source_line_evidence"],
+        serde_json::json!({
+            "observed": 2000, "symbol": 0, "unknown": 3000
+        })
+    );
+    let rows = got["groups"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    for line in [6, 8] {
+        let row = rows.iter().find(|r| r["line"] == line).unwrap();
+        assert_eq!(row["own"], 1000);
+        assert_eq!(row["name"], "fixture.go");
+    }
+    let logical = run_with(&["top", "-", "--json", "--limit", "0"], input);
+    let logical: serde_json::Value = serde_json::from_str(&logical.out).unwrap();
+    let rows = logical["functions"]["rows"].as_array().unwrap();
+    let row = rows
+        .iter()
+        .find(|row| row["name"] == "same" && row["module"] == "go.syscall")
+        .unwrap();
+    assert_eq!(row["own"], 4000);
+    assert_eq!(row["file"], "");
+}
+
+#[test]
 fn line_group_comparisons_are_explicitly_rejected() {
     for command in ["diff", "report"] {
         let ran = run(&[command, "before", "after", "--by", "line"]);

@@ -20,7 +20,7 @@ For a Go execution trace from `runtime/trace` or `go test -trace`, use the
 [Go trace converter](../tools/go-trace/README.md) to produce a Chrome trace.
 It preserves named regions on a separate track for each goroutine.
 Use `-syscalls` for syscall intervals and entry stacks, and `-wakes`
-for wake-to-run delays and waking stacks. The options can be combined.
+for wake-to-run delays and waking stacks. The options can be combined. Add `-source-lines` to retain recorded entry/waking stack source paths and lines; off by default because paths can be private. Physical sites distinguish call locations without changing logical function identities.
 
 ## Detection and input
 
