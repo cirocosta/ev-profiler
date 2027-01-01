@@ -1054,3 +1054,80 @@ fn read_filtered(bytes: &[u8], limits: Limits, predicate: Predicate<'_>) -> Resu
     });
     Ok(builder.finish()?)
 }
+
+#[cfg(test)]
+mod table_tests {
+    use super::*;
+
+    #[test]
+    fn table_seals_in_file_order_for_dense_and_sparse_ids() {
+        for ids in [
+            &[][..],
+            &[1],
+            &[1, 2, 3, 4],
+            &[10, 1, 2, 3],
+            &[1, 2, 10, 3],
+            &[1, 2, 3, 10],
+            &[1, 2, u64::MAX, 4, 3],
+            &[1, 2, 0, 4, 3],
+            &[0],
+        ] {
+            let mut table = Table::new("rows");
+            for (row, &id) in ids.iter().enumerate() {
+                table.push(id, row + 100).unwrap();
+            }
+            table.seal("row").unwrap();
+            assert_eq!(table.rows, (100..100 + ids.len()).collect::<Vec<_>>());
+            for id in (0..=12).chain([u64::MAX]) {
+                assert_eq!(
+                    table.find(id),
+                    ids.iter().position(|&candidate| candidate == id),
+                    "ids {ids:?}, lookup {id}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn table_reports_first_duplicate_at_seal_including_dense_prefix() {
+        for (ids, duplicate) in [
+            (&[1, 2, 3, 2][..], 2),
+            (&[1, 2, 9, 3, 1, 9], 1),
+            (&[1, 2, 9, 9, 1], 9),
+            (&[0, 1, 0], 0),
+            (&[1, u64::MAX, u64::MAX], u64::MAX),
+        ] {
+            let mut table = Table::new("rows");
+            for (row, &id) in ids.iter().enumerate() {
+                table.push(id, row).unwrap();
+            }
+            let error = table.seal("row").unwrap_err().in_format(FORMAT);
+            assert_eq!(
+                error.to_string(),
+                format!("pprof: row {duplicate} is defined twice")
+            );
+        }
+    }
+
+    #[test]
+    fn table_checks_row_budget_before_retaining_or_sealing() {
+        for ids in [[1, 2, 3], [1, 2, 9], [1, 2, 2]] {
+            let mut table = Table::new("rows");
+            table.budget = Budget::new(3, "rows");
+            for (row, id) in ids.into_iter().enumerate() {
+                table.push(id, row).unwrap();
+            }
+            let error = table.push(100, 99).unwrap_err().in_format(FORMAT);
+            assert_eq!(error.to_string(), "pprof: more than 3 rows");
+            assert_eq!(table.rows, [0, 1, 2]);
+            if ids[2] == 2 {
+                let error = table.seal("row").unwrap_err().in_format(FORMAT);
+                assert_eq!(error.to_string(), "pprof: row 2 is defined twice");
+            } else {
+                table.seal("row").unwrap();
+                assert_eq!(table.find(100), None);
+                assert_eq!(table.find(ids[2]), Some(2));
+            }
+        }
+    }
+}
