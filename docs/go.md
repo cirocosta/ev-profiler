@@ -445,6 +445,18 @@ and after an empty interval delta. Keep capture mode with the original
 recording. Prefer two full snapshots and EV Profiler's `diff` until signed
 inputs are supported.
 
+For HTTP heap capture, do not assume `heap?seconds=1&gc=1` forces a GC
+at either endpoint. In the Go 1.27.1
+[handler](https://go.dev/src/net/http/pprof/pprof.go), the interval
+branch is selected before the standalone `gc` argument is examined.
+Three local, in-process handler runs per mode reported forced-GC counter
+increments of 0 (plain heap), 1 (standalone `gc=1`), and 0 (combined
+`seconds=1&gc=1`). When deliberately measuring post-GC retained memory,
+use two separately acquired full snapshots with matched GC settings;
+forcing GC also perturbs the workload. The interval metadata comes from
+the producer's wall-time readings, not a guaranteed monotonic or GC
+boundary.
+
 ### A signed heap delta can reverse the apparent conclusion
 
 The bundled [signed-heap workload](../crates/import/tests/fixtures/pprof/signed-heap-workload/main.go)
