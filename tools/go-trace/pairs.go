@@ -21,6 +21,14 @@ const (
 
 type pairSpec struct{ start, end string }
 
+func setEndpoint(dst *string, value string) error {
+	if value == "" || *dst != "" {
+		return errors.New("pair endpoint must be nonempty and given once")
+	}
+	*dst = value
+	return nil
+}
+
 func (o *options) setPairCheck(start, end string) error {
 	if start == "" && end == "" {
 		return nil

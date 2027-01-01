@@ -92,6 +92,30 @@ cannot establish a duration. Do not join
 points by their emitting goroutine or infer elapsed time from incomplete
 pairs.
 
+To diagnose an intended one-start/one-end operation per task, opt into two
+distinct, already explicitly selected endpoints:
+
+```sh
+go -C tools/go-trace run . -log-point phase=sent -log-point phase=reply \
+  -check-log-pair-start phase=sent -check-log-pair-end phase=reply < two.trace > two.json
+```
+
+The checker leaves the JSON unchanged and reports counts on stderr:
+complete, start-only, end-only, duplicate, reversed, and unattributed
+points. Duplicate endpoints take precedence over reversed order. A
+complete pair has one start then one end in observed order with
+nondecreasing timestamps; equal timestamps do not establish positive
+duration. Missing endpoints may reflect capture boundaries or missing
+instrumentation. It does not identify a cause or emit durations.
+Background/no-task endpoints are counted separately, never paired.
+For each non-complete task class, the checker reports the smallest
+observed task ID as a deterministic example; inspect the raw JSON for
+other tasks. Both endpoint options are required and each may be specified
+once. The optional checker retains state for at most 100,000 distinct
+task IDs and refuses a larger check before writing JSON. No pairing
+state is retained without these flags.
+
+
 ## Find the region that paid for a syscall
 
 Add `-syscalls` to include time in the Go syscall state, even outside user
