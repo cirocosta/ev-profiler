@@ -41,11 +41,13 @@ on the standalone latest-only worker; a host wake delivers the result rather
 than continuously polling.
 
 The aggregate flame uses physical stack paths. The same logical symbol name
-can therefore label different bars. Use the CLI `stacks --json` or
-`top --by observed-line` to distinguish recorded source coordinates; missing
-or symbol-derived source information is not an observed sampled line. These
-coordinates do not verify build or source identity, and no source files are
-opened by the viewer.
+can therefore label different bars. Click a bar to see its recorded source
+coordinate, with **observed**, **symbol metadata**, or **source unknown**
+distinguishing the evidence. A positive **recorded inline** label means the
+recorder supplied an inline marker; its absence is unknown, not a confirmed
+machine call. For a tabular view use the CLI `stacks --json` or
+`top --by observed-line`. These labels do not verify build or source identity;
+no source files are opened by the viewer.
 
 ## Chronological spans
 
