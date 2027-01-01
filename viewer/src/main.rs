@@ -60,10 +60,9 @@ fn append_detail_label(out: &mut String, label: &str) {
 fn append_source_path(out: &mut String, path: &str) {
     let tail = if path.len() > SOURCE_PATH_LIMIT {
         out.push_str("...");
-        let tail = &path[path.ceil_char_boundary(path.len() - (SOURCE_PATH_LIMIT - 3))..];
-        // Prefer a whole path component. If the basename alone exceeds the
-        // budget, show its tail rather than losing the file extension.
-        &tail[tail.find(['/', '\\']).unwrap_or(0)..]
+        // keep the entire suffix: paths with the same basename can differ
+        // in the clipped directory component.
+        &path[path.ceil_char_boundary(path.len() - (SOURCE_PATH_LIMIT - 3))..]
     } else {
         path
     };
@@ -1209,6 +1208,19 @@ mod tests {
         assert!(source.ends_with("one.rs:3"));
         assert_eq!(detail.text.as_ptr(), ptr);
         assert_eq!(detail.text.capacity(), capacity);
+    }
+
+    #[test]
+    fn source_caption_keeps_distinguishing_directory_suffix() {
+        let prefix = format!("/checkout/{}", "x".repeat(50));
+        let shorten = |branch: &str| {
+            let mut out = String::new();
+            append_source_path(&mut out, &format!("{prefix}-{branch}/src/work.rs"));
+            assert!(out.len() <= SOURCE_PATH_LIMIT);
+            out
+        };
+        assert!(shorten("one").ends_with("-one/src/work.rs"));
+        assert!(shorten("two").ends_with("-two/src/work.rs"));
     }
 
     #[test]
