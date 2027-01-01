@@ -27,6 +27,21 @@ func region(t *testing.T, kind trace.EventKind, g trace.GoID, thread trace.Threa
 	return e
 }
 
+func TestTimestampMatchesDecimalReference(t *testing.T) {
+	values := []trace.Time{0, 1, 9, 10, 99, 100, 999, 1000, 1001, 9_007_199_254_740_993, 1<<63 - 1}
+	var n uint64 = 1
+	for range 10000 {
+		n = n*6364136223846793005 + 1
+		values = append(values, trace.Time(n&((1<<63)-1)))
+	}
+	for _, at := range values {
+		want := fmt.Sprintf("%d.%03d", at/1000, at%1000)
+		if got := string(timestamp(at)); got != want {
+			t.Fatalf("timestamp(%d) = %q, want %q", at, got, want)
+		}
+	}
+}
+
 func TestRegionBoundaries(t *testing.T) {
 	const start = 9_007_199_254_740_993
 	const begin, end = trace.EventRegionBegin, trace.EventRegionEnd
