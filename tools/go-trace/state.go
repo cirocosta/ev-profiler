@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"unicode/utf8"
 
 	"golang.org/x/exp/trace"
 )
@@ -90,9 +91,16 @@ func (c *converter) beginStack(begin event, stack trace.Stack, state trace.GoSta
 		if name == "" {
 			name = fmt.Sprintf("PC %#x", f.PC)
 		}
-		if err := c.emit(event{
+		frame := event{
 			Phase: "B", G: begin.G, Time: begin.Time, Name: name, Category: begin.Category,
-		}); err != nil {
+		}
+		// Source paths may be private. Preserve them only on explicit request;
+		// an absent, invalid or unrepresentable location remains unknown.
+		if c.opts.sourceLines && f.Line > 0 && f.Line <= uint64(^uint32(0)) &&
+			len(f.File) > 0 && len(f.File) <= 16<<10 && utf8.ValidString(f.File) {
+			frame.Args = sourceArgs{File: f.File, Line: uint32(f.Line)}
+		}
+		if err := c.emit(frame); err != nil {
 			return err
 		}
 	}
