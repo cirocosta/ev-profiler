@@ -46,6 +46,10 @@ type regionArgs struct {
 type wakeArgs struct {
 	WakerID trace.GoID `json:"waker_id"`
 }
+type sourceArgs struct {
+	File string `json:"ev_profiler_source_file"`
+	Line uint32 `json:"ev_profiler_source_line"`
+}
 
 // Encoded events are kept by offsets, not separately allocated byte slices.
 type eventRange struct {
@@ -58,8 +62,9 @@ type openRegion struct {
 }
 
 type options struct {
-	syscalls bool
-	wakes    bool
+	syscalls    bool
+	wakes       bool
+	sourceLines bool
 }
 
 type converter struct {
@@ -277,6 +282,7 @@ func main() {
 	var opts options
 	flag.BoolVar(&opts.syscalls, "syscalls", false, "include syscall intervals and entry stacks")
 	flag.BoolVar(&opts.wakes, "wakes", false, "include wake-to-run delays and waking stacks")
+	flag.BoolVar(&opts.sourceLines, "source-lines", false, "retain recorded source paths and lines in state stacks (may include private paths)")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: go-trace [options] < input.trace > events.json")
 		flag.PrintDefaults()

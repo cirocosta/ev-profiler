@@ -15,7 +15,7 @@ func TestAppendEventMatchesStandardJSON(t *testing.T) {
 		ascii = append(ascii, string(rune(i)))
 	}
 	names := append(ascii, "", "compute", "quote\"slash\\", "é🚀", "\u2028\u2029", "<tag>&", "bad\xff")
-	args := []any{nil, regionArgs{TaskID: 0}, regionArgs{TaskID: ^trace.TaskID(0)}, wakeArgs{WakerID: 0}, wakeArgs{WakerID: trace.NoGoroutine}, threadNameArgs{Name: "Goroutine"}, threadNameArgs{Name: "<&>\u2028"}, map[string]int{"other": -1}, (*regionArgs)(nil)}
+	args := []any{nil, regionArgs{TaskID: 0}, regionArgs{TaskID: ^trace.TaskID(0)}, wakeArgs{WakerID: 0}, wakeArgs{WakerID: trace.NoGoroutine}, threadNameArgs{Name: "Goroutine"}, threadNameArgs{Name: "<&>\u2028"}, sourceArgs{File: "file.go", Line: ^uint32(0)}, sourceArgs{File: "quote\"<&>", Line: 1}, map[string]int{"other": -1}, (*regionArgs)(nil)}
 	times := []json.Number{"", "0.000", "0.001", "9223372036854775.807", "-1.003", "1e3", "1", "01.000", "1.00", "1.000false", "NaN"}
 	for _, name := range names {
 		for _, arg := range args {
