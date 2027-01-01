@@ -247,6 +247,34 @@ fn image_identity(mut row: &str) -> Option<(&str, &str)> {
         .then_some((module, uuid))
 }
 
+/// Scan only the text after the graph, without walking large summaries row
+/// by row. A marker must be a whole line (including CRLF support).
+fn read_image_footer(builder: &mut Builder, tail: &str) {
+    fn after_header(text: &str) -> Option<&str> {
+        let (header, rest) = text.split_once('\n').unwrap_or((text, ""));
+        (header.trim_end() == "Binary Images:").then_some(rest)
+    }
+    let Some(footer) = after_header(tail).or_else(|| {
+        tail.match_indices("\nBinary Images:")
+            .find_map(|(offset, _)| after_header(&tail[offset + 1..]))
+    }) else {
+        return;
+    };
+    for (index, line) in footer
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .enumerate()
+    {
+        if index < MAX_IMAGE_DEFINITIONS
+            && let Some((module, uuid)) = image_identity(line)
+        {
+            builder.recorded_image(module, || (Some(uuid), None));
+        } else {
+            builder.omit_recorded_image();
+        }
+    }
+}
+
 struct Row {
     count: u64,
     children: u64,
@@ -302,12 +330,15 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     let mut cache = FrameCache::default();
     let mut margin = None;
     let mut last = 0;
-    let mut image_footer = false;
-    for (line_number, line) in rows.by_ref() {
+    let mut tail = None;
+    for (line_number, line) in rows {
         // the call graph ends at a line that starts, at column 0, with
         // one of these.
         if END.iter().any(|end| line.starts_with(end)) {
-            image_footer = line.trim_end() == "Binary Images:";
+            // The line is a borrowed subslice of text; recover the
+            // remaining document without rescanning the call graph.
+            let offset = line.as_ptr() as usize - text.as_ptr() as usize;
+            tail = Some(&text[offset..]);
             break;
         }
         let line = line.trim_end();
@@ -379,20 +410,8 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     while !reader.open.is_empty() {
         reader.close_row(last)?;
     }
-    if image_footer
-        || rows
-            .by_ref()
-            .any(|(_, line)| line.trim_end() == "Binary Images:")
-    {
-        for (index, (_, line)) in rows.filter(|(_, line)| !line.trim().is_empty()).enumerate() {
-            if index < MAX_IMAGE_DEFINITIONS
-                && let Some((module, uuid)) = image_identity(line)
-            {
-                reader.builder.recorded_image(module, || (Some(uuid), None));
-            } else {
-                reader.builder.omit_recorded_image();
-            }
-        }
+    if let Some(tail) = tail {
+        read_image_footer(&mut reader.builder, tail);
     }
     // `sample` takes every thread at every tick, on a CPU or not, so the
     // counts are not CPU time and the tracks do not add up.
