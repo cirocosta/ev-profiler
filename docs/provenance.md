@@ -129,6 +129,23 @@ catalogs, conflicting identifiers and missing metadata cannot be treated as
 identity confirmation. A different reported build is a reason to check the
 capture and matching, not proof of a change in execution.
 
+### Compare source sites within a known source revision
+
+A function or file can retain the same selected own weight while the work
+moves between two observed lines. When both recordings are from the same
+known source revision and build, inspect the selected locations:
+
+```sh
+ev-profiler top before.pprof --by line --focus main.work --limit 0 --json
+ev-profiler top after.pprof --by line --focus main.work --limit 0 --json
+```
+
+Check `source_line_evidence` in both answers. A symbol-definition fallback
+is not an observed line; absence of source evidence is not zero execution.
+The recorded source coordinates are not a stable identity across edits or
+builds, even when the logical function name remains the same. An equal
+reported image identifier is advisory rather than source verification.
+
 ### Sampling context
 
 A pprof capture can declare a sampling period, type and unit. Go heap
