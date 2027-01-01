@@ -1614,6 +1614,29 @@ fn a_mixed_or_malformed_dispatch_omits_the_entire_table_not_the_cpu_marks() {
 }
 
 #[test]
+fn go_log_mark_does_not_poison_a_toolkit_dispatch_table() {
+    let p = read(&format!(r#"[
+        {{"ph":"i","ts":1000,"pid":1,"tid":1,"name":"Clock dispatch","args":{DRAW_ARGS}}},
+        {{"ph":"i","ts":1200,"pid":1,"tid":1,"name":"phase=work dispatch","cat":"go.log","s":"t","args":{{"task_id":13}}}},
+        {{"ph":"X","ts":1300,"dur":100,"pid":1,"tid":1,"name":"draw"}}
+    ]"#)).unwrap();
+    assert_eq!(p.draws().len(), 1);
+    assert_eq!(
+        marks(&p, &p.tracks()[0]),
+        [(0, "Clock dispatch"), (200_000, "phase=work dispatch")]
+    );
+    assert_eq!(
+        p.tracks()[0]
+            .samples()
+            .iter()
+            .map(|s| s.weight)
+            .sum::<u64>(),
+        100_000
+    );
+    quiet(&p);
+}
+
+#[test]
 fn a_dispatch_table_spends_the_model_record_budget_and_non_toolkit_events_do_not() {
     let one = format!(r#"[{{"ph":"i","ts":1,"name":"Clock dispatch","args":{DRAW_ARGS}}}]"#);
     let limits = Limits {

@@ -34,7 +34,7 @@ func TestAppendEventMatchesStandardJSON(t *testing.T) {
 		ascii = append(ascii, string(rune(i)))
 	}
 	names := append(ascii, "", "compute", "quote\"slash\\", "é🚀", "\u2028\u2029", "<tag>&", "bad\xff")
-	args := []any{nil, regionArgs{TaskID: 0}, regionArgs{TaskID: ^trace.TaskID(0)}, wakeArgs{WakerID: 0}, wakeArgs{WakerID: trace.NoGoroutine}, threadNameArgs{Name: "Goroutine"}, threadNameArgs{Name: "<&>\u2028"}, &sourceArgs{File: "file.go", Line: ^uint32(0)}, &sourceArgs{File: "quote\"<&>", Line: 1}, map[string]int{"other": -1}, (*regionArgs)(nil), (*sourceArgs)(nil)}
+	args := []any{nil, regionArgs{TaskID: 0}, regionArgs{TaskID: ^trace.TaskID(0)}, &regionArgs{TaskID: 0}, &regionArgs{TaskID: ^trace.TaskID(0)}, wakeArgs{WakerID: 0}, wakeArgs{WakerID: trace.NoGoroutine}, threadNameArgs{Name: "Goroutine"}, threadNameArgs{Name: "<&>\u2028"}, &sourceArgs{File: "file.go", Line: ^uint32(0)}, &sourceArgs{File: "quote\"<&>", Line: 1}, map[string]int{"other": -1}, (*regionArgs)(nil), (*sourceArgs)(nil)}
 	times := []trace.Time{-1, 0, 1, 999, 1000, 9_007_199_254_740_993, 1<<63 - 1}
 	for _, name := range names {
 		for _, arg := range args {
@@ -97,12 +97,14 @@ func FuzzAppendEventMatchesStandardJSON(f *testing.F) {
 	f.Add("quotes\"<>\u2028", "unicode🚀", uint64(1<<63-1), true, int64(-1), ^uint64(0), uint8(1))
 	f.Add("invalid\xff", "control\x00", uint64(1), false, int64(1<<63-1), uint64(1), uint8(2))
 	f.Add("source", "file\"🚀.go", uint64(100), true, int64(7), uint64(9), uint8(3))
+	f.Add("phase=work dispatch", "go.log", uint64(1<<63-1), true, int64(7), ^uint64(0), uint8(132))
+	f.Add("phase=é<&", "go.log", uint64(100), true, int64(8), uint64(1<<40), uint8(132))
 	f.Fuzz(func(t *testing.T, name, cat string, raw uint64, present bool, g int64, id uint64, kind uint8) {
 		if len(name) > 4096 || len(cat) > 4096 {
 			t.Skip()
 		}
 		var args any
-		switch kind % 5 {
+		switch kind % 6 {
 		case 0:
 			args = regionArgs{TaskID: trace.TaskID(id)}
 		case 1:
@@ -111,6 +113,8 @@ func FuzzAppendEventMatchesStandardJSON(f *testing.F) {
 			args = threadNameArgs{Name: name}
 		case 3:
 			args = &sourceArgs{File: cat, Line: uint32(id)}
+		case 4:
+			args = &regionArgs{TaskID: trace.TaskID(id)}
 		}
 		at := trace.Time(raw & ((1 << 63) - 1))
 		e := event{Phase: "B", PID: 1, G: trace.GoID(g), Name: name, Category: cat, Args: args}
@@ -164,5 +168,39 @@ func TestSourceScratchIsNotRetainedOrAliased(t *testing.T) {
 	c.remaining = 1
 	if err := c.emitSource(event{Phase: "B", G: 7, Name: "work"}, "failed.go", 9); err == nil || c.sourceScratch != (sourceArgs{}) {
 		t.Fatal("source scratch retained on failure")
+	}
+}
+
+func TestTaskScratchDoesNotAliasPreviousPoint(t *testing.T) {
+	c := newConverter(options{})
+	for i, id := range []trace.TaskID{0, 1 << 40, ^trace.TaskID(0)} {
+		e := event{Phase: "i", Scope: "t", G: 7, Time: timestamp(1001), Name: "phase=é<&", Category: "go.log"}
+		if err := c.emitTask(e, id); err != nil {
+			t.Fatal(err)
+		}
+		if c.taskScratch != (regionArgs{}) {
+			t.Fatal("task scratch not cleared")
+		}
+		e.PID, e.Args = 1, regionArgs{TaskID: id}
+		want, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := c.events[i]
+		if got := c.chunks[r.chunk][r.start:r.end]; !bytes.Equal(got, want) {
+			t.Fatalf("point %d: got %s want %s", i, got, want)
+		}
+	}
+	// The previous output must still contain its original ID after reuse.
+	for i, id := range []trace.TaskID{0, 1 << 40, ^trace.TaskID(0)} {
+		r := c.events[i]
+		var got struct{ Args regionArgs }
+		if err := json.Unmarshal(c.chunks[r.chunk][r.start:r.end], &got); err != nil || got.Args.TaskID != id {
+			t.Fatalf("point %d lost task: %+v %v", i, got, err)
+		}
+	}
+	c.remaining = 1
+	if err := c.emitTask(event{Phase: "i", Scope: "t", G: 7, Name: "failed"}, 1<<40); err == nil || c.taskScratch != (regionArgs{}) {
+		t.Fatal("task scratch retained on failure")
 	}
 }
