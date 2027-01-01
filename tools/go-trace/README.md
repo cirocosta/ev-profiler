@@ -45,6 +45,17 @@ regions. Reader errors, including detected truncation, fail before any
 JSON is written. A trace with no complete selected intervals also fails.
 Aggregate pprof exports lack these boundaries and cannot supply a region clock.
 
+Saved [Go flight recorder](https://pkg.go.dev/runtime/trace#FlightRecorder)
+snapshots use the same path. A snapshot can begin or end inside an active
+region: incomplete boundaries are reported and excluded, while fully
+observed children remain queryable. Separate snapshots may overlap; do not
+sum their interval weights as if they were disjoint. The runtime's
+`MaxBytes` is a window-size hint, not a guarantee of WriteTo size or
+process memory use; the converter independently enforces its input/output
+limits. The integration test takes two actual flight-recorder snapshots,
+one inside an open parent and one after it ends.
+
+
 ## Find the region that paid for a syscall
 
 Add `-syscalls` to include time in the Go syscall state, even outside user
@@ -142,3 +153,14 @@ sharing a converted trace.
 Run `make check-go-trace` from the repository root to build the CLI,
 run Go vet and exercise the converter and queries. This check is separate
 from `make check` so Rust users need no Go installation.
+
+For a local conversion benchmark (100 and 100,000 regions, real trace
+generation outside the measured loop):
+
+```sh
+go -C tools/go-trace test -run '^$' -bench '^BenchmarkConvertRegions$' -benchmem -count=5
+```
+
+A fresh runtime trace varies between invocations. For rigorous before/after
+performance testing, retain one capture and convert that exact payload in
+both builds, and collect CPU/heap profiles separately from timing.

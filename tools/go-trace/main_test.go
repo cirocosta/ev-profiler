@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	runtimeTrace "runtime/trace"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/exp/trace"
 )
@@ -195,6 +198,121 @@ func capture(t *testing.T) []byte {
 	}
 	runtimeTrace.Stop()
 	return raw.Bytes()
+}
+
+func TestFlightRecorderSnapshotRetainsCompleteRegions(t *testing.T) {
+	var first, second bytes.Buffer
+	func() {
+		fr := runtimeTrace.NewFlightRecorder(runtimeTrace.FlightRecorderConfig{
+			MinAge: time.Minute, MaxBytes: 4 << 20,
+		})
+		if err := fr.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer fr.Stop()
+		ctx := context.Background()
+		outer := runtimeTrace.StartRegion(ctx, "flight-outer")
+		runtimeTrace.WithRegion(ctx, "flight-child", func() {})
+		_, err := fr.WriteTo(&first)
+		outer.End()
+		if err != nil {
+			t.Fatal(err)
+		}
+		runtimeTrace.WithRegion(ctx, "flight-later", func() {})
+		if _, err := fr.WriteTo(&second); err != nil {
+			t.Fatal(err)
+		}
+	}()
+
+	for _, test := range []struct {
+		name       string
+		raw        []byte
+		names      []string
+		incomplete bool
+	}{
+		{"open parent", first.Bytes(), []string{"flight-child"}, true},
+		{"completed parent", second.Bytes(), []string{"flight-child", "flight-later", "flight-outer"}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var out, diag bytes.Buffer
+			if err := convert(bytes.NewReader(test.raw), &out, &diag, options{}); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(diag.String(), "unmatched begins=1, unmatched ends=0"); got != test.incomplete {
+				t.Fatalf("incomplete=%t: %s", got, diag.String())
+			}
+			var raw struct {
+				Events []struct{ Ph, Name string } `json:"traceEvents"`
+			}
+			if err := json.Unmarshal(out.Bytes(), &raw); err != nil {
+				t.Fatal(err)
+			}
+			var names []string
+			for _, e := range raw.Events {
+				if e.Ph == "B" {
+					names = append(names, e.Name)
+				}
+			}
+			slices.Sort(names)
+			if !slices.Equal(names, test.names) {
+				t.Fatalf("got %v, want %v", names, test.names)
+			}
+			// The Rust importer must see only the complete regions as well.
+			var answer struct {
+				Spans struct {
+					Names []struct {
+						Name        string
+						Occurrences int
+					}
+				}
+			}
+			query(t, out.Bytes(), &answer, "spans")
+			names = names[:0]
+			for _, span := range answer.Spans.Names {
+				if span.Occurrences != 1 {
+					t.Fatalf("unexpected occurrence count: %+v", span)
+				}
+				names = append(names, span.Name)
+			}
+			slices.Sort(names)
+			if !slices.Equal(names, test.names) {
+				t.Fatalf("imported %v, want %v", names, test.names)
+			}
+		})
+	}
+}
+
+// Generate an actual Go trace once, outside the timer. This exercises the
+// parser and converter, not just JSON encoding of an invented event array.
+func BenchmarkConvertRegions(b *testing.B) {
+	for _, count := range []int{100, 100000} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			var raw bytes.Buffer
+			if err := runtimeTrace.Start(&raw); err != nil {
+				b.Fatal(err)
+			}
+			ctx := context.Background()
+			var wg sync.WaitGroup
+			for range 4 {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for range count / 4 {
+						runtimeTrace.WithRegion(ctx, "compute", func() {})
+					}
+				}()
+			}
+			wg.Wait()
+			runtimeTrace.Stop()
+			b.ReportAllocs()
+			b.SetBytes(int64(raw.Len()))
+			for b.Loop() {
+				if err := convert(bytes.NewReader(raw.Bytes()), io.Discard, io.Discard, options{}); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
 }
 
 func TestBadTraceHasNoOutput(t *testing.T) {
