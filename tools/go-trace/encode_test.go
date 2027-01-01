@@ -205,3 +205,147 @@ func TestTaskScratchDoesNotAliasPreviousPoint(t *testing.T) {
 		t.Fatal("task scratch retained on failure")
 	}
 }
+
+// Exercise every typed string position with the same reusable destination.
+// In particular JSON's invalid-UTF8 replacement differs from Go quoting;
+// actual U+FFFD and valid non-ASCII text must not be escaped or replaced.
+func TestEscapedEventFieldsMatchStandardJSONWithReuse(t *testing.T) {
+	values := []string{
+		"", "plain", "quote\"slash\\forward/", "x\x00\b\f\n\r\ty",
+		"<tag>&", "\u2028\u2029", "\x7f", "é🚀\u0085\ufffd",
+		"bad\xff\xfe", "\xc0\xaf", "\xed\xa0\x80", "\xf4\x90\x80\x80",
+		"\xe2\x80", "\xf0\x9f\x9a", "é\xff🚀\ufffd<&\u2029",
+		strings.Repeat("quoted\"<&>é🚀\u2028\x00", 4096),
+	}
+	for i := range 256 {
+		values = append(values, string([]byte{byte(i)}))
+	}
+	fields := []struct {
+		name string
+		set  func(*event, string)
+	}{
+		{"phase", func(e *event, s string) { e.Phase = s }},
+		{"name", func(e *event, s string) { e.Name = s }},
+		{"category", func(e *event, s string) { e.Category = s }},
+		{"scope", func(e *event, s string) { e.Scope = s }},
+		{"thread name", func(e *event, s string) { e.Args = threadNameArgs{Name: s} }},
+		{"source file", func(e *event, s string) { e.Args = &sourceArgs{File: s, Line: ^uint32(0)} }},
+	}
+	const prefix = "prefix\x00:"
+	const at trace.Time = 9_007_199_254_740_993
+	scratch := make([]byte, 0, 1024)
+	check := func(label string, e event) {
+		t.Helper()
+		want, err := referenceEvent(e, at, true)
+		got, actual := appendEvent(append(scratch[:0], prefix...), e)
+		if (err == nil) != (actual == nil) {
+			t.Fatalf("%s: standard error %v, actual %v", label, err, actual)
+		}
+		if err != nil {
+			if err.Error() != actual.Error() {
+				t.Fatalf("%s: standard error %v, actual %v", label, err, actual)
+			}
+			return
+		}
+		if len(got) < len(prefix) || string(got[:len(prefix)]) != prefix || !bytes.Equal(got[len(prefix):], want) {
+			t.Fatalf("%s: mismatch (encoded length %d, want %d including prefix)", label, len(got), len(want)+len(prefix))
+		}
+		scratch = got[:0]
+	}
+	base := event{Phase: "B", PID: 1, G: 7, Time: timestamp(at), Name: "work", Category: "go.region", Scope: "t", Args: &regionArgs{TaskID: ^trace.TaskID(0)}}
+	for i, value := range values {
+		for _, field := range fields {
+			e := base
+			field.set(&e, value)
+			check(fmt.Sprintf("%s/%d", field.name, i), e)
+		}
+		// Return to a short plain event between escaped/large cases to check
+		// that no stale bytes from the previous append become part of it.
+		check("plain after escaped", base)
+	}
+	mixed := "\xff\ufffdé<🚀>&\u2028\u2029\x7f\x00"
+	e := base
+	e.Phase, e.Name, e.Category, e.Scope = mixed, mixed, mixed, mixed
+	for _, args := range []any{
+		nil, regionArgs{TaskID: 0}, &regionArgs{TaskID: ^trace.TaskID(0)},
+		wakeArgs{WakerID: trace.NoGoroutine}, threadNameArgs{Name: mixed},
+		&sourceArgs{File: mixed, Line: ^uint32(0)}, (*regionArgs)(nil), (*sourceArgs)(nil),
+		// These unknown shapes must retain standard encoder behavior.
+		&threadNameArgs{Name: mixed}, (*wakeArgs)(nil), map[string]string{"key<&": mixed},
+		func() {}, make(chan int),
+	} {
+		e.Args = args
+		check(fmt.Sprintf("mixed/%T", args), e)
+	}
+	check("plain after unsupported", base)
+}
+
+func TestEscapedEventSizeAndScratchPreserveCommittedRanges(t *testing.T) {
+	c := newConverter(options{})
+	large := event{Phase: "B", PID: 1, G: 7, Time: timestamp(1001), Name: strings.Repeat("<🚀\n", 12000), Args: regionArgs{TaskID: 1}}
+	small := event{Phase: "B", PID: 1, G: 7, Time: timestamp(1002), Name: "work<&>é🚀\u2028", Args: &sourceArgs{File: "file<&>\u2029.go", Line: 9}}
+	var want [][]byte
+	store := func(e event) {
+		t.Helper()
+		b, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.emit(e); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, b)
+	}
+	checkRanges := func() {
+		t.Helper()
+		if c.events.len() != len(want) {
+			t.Fatalf("stored %d events, want %d", c.events.len(), len(want))
+		}
+		for i, b := range want {
+			r := c.events.at(i)
+			if got := c.chunks[r.chunk][r.start:r.end]; !bytes.Equal(got, b) {
+				t.Fatalf("committed range %d changed", i)
+			}
+		}
+	}
+	store(small)
+	store(large)
+	if c.scratch != nil {
+		t.Fatalf("large escaped event retained %d bytes of scratch", cap(c.scratch))
+	}
+	store(small)
+	if cap(c.scratch) > 64<<10 {
+		t.Fatalf("small escaped event retained %d bytes of scratch", cap(c.scratch))
+	}
+	checkRanges()
+
+	// Raw input fits, but encoded expansion does not. Neither committed
+	// ranges nor byte-budget accounting may be modified on rejection.
+	c.remaining = 20000
+	tooLarge := event{Phase: "B", G: 7, Name: strings.Repeat("<", 10000)}
+	if err := c.emit(tooLarge); err == nil || c.remaining != 20000 {
+		t.Fatalf("escaped expansion accepted: %v, remaining=%d", err, c.remaining)
+	}
+	for _, rejected := range []event{
+		{Phase: "B", G: 7, Name: "bad\xff"},
+		{Phase: "B", G: 7, Name: "bad<&>", Args: func() {}},
+	} {
+		if err := c.emit(rejected); err == nil || c.remaining != 20000 {
+			t.Fatalf("invalid event accepted: %v, remaining=%d", err, c.remaining)
+		}
+	}
+	checkRanges()
+	b, err := json.Marshal(small)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.remaining = len(b) + 1
+	store(small)
+	if c.remaining != 0 {
+		t.Fatalf("escaped exact fit left %d bytes", c.remaining)
+	}
+	if err := c.emit(small); err == nil {
+		t.Fatal("another event spent exhausted budget")
+	}
+	checkRanges()
+}
