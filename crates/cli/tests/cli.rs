@@ -1490,7 +1490,7 @@ fn zero_leak_snapshots_compare_by_weight() {
             .iter()
             .any(|note| {
                 note.as_str()
-                    .is_some_and(|note| note.contains("Only a known full snapshot"))
+                    .is_some_and(|note| note.contains("deltas may cancel nonzero rows"))
             })
     );
 
