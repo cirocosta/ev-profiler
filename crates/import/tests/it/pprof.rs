@@ -275,7 +275,12 @@ fn independent_string_label_marginals_do_not_define_an_intersection() {
         let scope = selected.pprof().unwrap().label_filter.as_ref().unwrap();
         assert_eq!((&*scope.key, &*scope.value), (key, value));
         assert_eq!(
-            (scope.labelled, scope.matched, scope.discarded, scope.unresolved),
+            (
+                scope.labelled,
+                scope.matched,
+                scope.discarded,
+                scope.unresolved
+            ),
             (4, 2, 3, 0)
         );
     }
