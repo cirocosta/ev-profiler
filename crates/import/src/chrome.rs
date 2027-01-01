@@ -161,6 +161,12 @@ fn go_log_task(event: &Event<'_>) -> Option<u64> {
         return None;
     }
     let mut args = event.args.clone()?;
+    // The Go converter emits this canonical single-member object. It was
+    // already validated when the event args were set aside; reuse the
+    // integer reader rather than walking its key again.
+    if let Some(task) = args.compact_unsigned_object(br#"{"task_id":"#) {
+        return Some(task);
+    }
     args.object().ok()?;
     let mut task = None;
     while let Some(key) = args.key().ok()? {
@@ -168,7 +174,7 @@ fn go_log_task(event: &Event<'_>) -> Option<u64> {
             if task.is_some() {
                 return None;
             }
-            task = Some(args.number().ok()?.parse().ok()?);
+            task = Some(args.unsigned().ok()?);
         } else {
             args.skip().ok()?;
         }
