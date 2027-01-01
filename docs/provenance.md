@@ -1,0 +1,164 @@
+# Trusting a profile's attribution
+
+When optimizing your own compiled Go, Rust or Swift program, first separate
+what was measured from what the recorder says about the code. A hot function
+name is a good starting point, not a unique machine-code identity.
+
+A useful lesson from Ghidra's [source map model][ghidra] is that a source
+location is separate from a symbol's name. EV Profiler uses that distinction
+for profiling: it reads recorded measurements and metadata, not executables.
+It does not reconstruct missing instructions, debug information or source maps.
+
+```mermaid
+flowchart LR
+    A["Recorded measurement"] --> B["Weight and selection"]
+    A --> C["Logical function label"]
+    A --> D["Physical stack site"]
+    D --> E["Sampled line or symbol fallback"]
+    D --> F["Recorded inline evidence"]
+    A --> G["Recorded image catalog"]
+    C --> H["Functions and comparisons"]
+    D --> I["Physical stack listings"]
+    G --> J["Advisory build identity"]
+```
+
+| Evidence | Question it answers | Do not infer |
+| --- | --- | --- |
+| Selected weight | How much of this measurement belongs to a stack? | Elapsed time when the measurement is statistical CPU weight, or calls when it is sample count. |
+| Logical function and name origin | How did the recorder identify this function? | A friendly name identifies exactly one physical function or build. |
+| Observed source line | Where did the recorder place this frame? | Every frame represents a sampled instruction; callers can represent call sites. |
+| Symbol line | What location did the symbol metadata supply? | That line was observed executing. |
+| Recorded inline | Does the recording positively identify an inline expansion? | An unmarked frame is a non-inlined machine call. |
+| Image catalog | Which build identifiers did the recording report? | The identifier was verified against a file on disk or that every selected frame maps to that image. |
+
+## Inspect the evidence before optimizing
+
+The following examples use checked-in [fixtures](fixtures.md). Run them from the
+repository root with the built CLI on your `PATH`; no live capture, profiler
+permissions or platform-specific tools are needed to query these saved exports.
+
+```sh
+go_profile=crates/import/tests/fixtures/pprof/cpu.pprof
+rust_profile=crates/import/tests/fixtures/perf/workload.perf.gz
+mac_profile=crates/import/tests/fixtures/sample/workload.sample.txt
+
+ev-profiler top "$rust_profile" --by origin --limit 0
+ev-profiler top "$go_profile" --by line --limit 3
+ev-profiler top "$go_profile" --by inline --limit 0
+ev-profiler stacks "$go_profile" --limit 5
+ev-profiler top "$mac_profile" --by line --limit 2
+```
+
+Some results to expect from these exact fixtures:
+
+* **Name origin:** the Rust perf export has 24 named own observations. It
+  also has an absolute-address frame on all 24 stacks, despite zero
+  absolute own weight. Own cost belongs to the leaf; inclusive costs
+  describe stacks visiting a frame and can overlap.
+* **Source-line coverage:** the Go CPU track has 1.75 s of observed own
+  weight, zero symbol-fallback and zero unknown own weight. The macOS
+  sample fixture's selected thread has 850 observed, zero symbol-fallback
+  and three unknown own observations. A row limit changes the displayed
+  rows, not these evidence totals.
+* **Inline coverage:** on the same Go CPU track, 60 ms of own weight is
+  recorded inline and 1.69 s is unknown. Stacks containing recorded inline
+  frames weigh 700 ms. Do not add inclusive categories together: a stack
+  can contain both. In the stack listing, `crypto/sha256.New` carries the
+  `(recorded inline)` annotation.
+
+The macOS sample fixture is a C program, not a Swift benchmark; it exercises
+the same saved report format. These examples illustrate attribution, not
+performance comparisons across the three captures.
+
+Use `--json` for base-unit quantities and structured evidence. In physical
+stack frame objects, `source_line_origin` distinguishes `observed` and
+`symbol` when a line is known; `recorded_inline: true` is positive evidence.
+Missing fields mean unknown. `top`, `tree` and `callers` ordinarily aggregate
+logical identity rather than split functions by sampled site.
+
+## Comparing builds
+
+For a performance change, capture the same workload, with the same warmup,
+sampling conditions, track meaning and selection on both sides. Keep the
+build and its debugging information together. The producer's metadata and the
+comparison's matching policy are separate facts.
+
+```sh
+ev-profiler diff before.pprof after.pprof --sort weight
+ev-profiler diff before.pprof after.pprof --by file --sort weight
+ev-profiler diff before.pprof after.pprof --by origin --sort weight
+```
+
+The ordinary function comparison intentionally uses the name, module and
+name origin, not definition location, so a function can move in its source
+file without becoming a new name. This also means that two already-distinct
+model symbols may merge into one comparison key. A stable sum can conceal
+redistribution.
+
+For a small synthetic example, use Bash and the `sample` report format:
+
+```bash
+sample_graph() {
+    printf 'Call graph:\n  100 Thread_1\n    %s work (in demo) + 1 one.rs:3\n    %s work (in demo) + 1 two.rs:3\n' "$1" "$2"
+}
+ev-profiler diff <(sample_graph 80 20) <(sample_graph 20 80) --format sample --sort weight
+ev-profiler diff <(sample_graph 80 20) <(sample_graph 20 80) --format sample --sort weight --by file
+```
+
+The first comparison has zero changed keys, with this warning:
+
+```text
+Named comparison keys combining distinct model symbols: 1 before, 1 after.
+```
+
+The second shows the redistribution: `one.rs` loses 60 observations,
+`two.rs` gains 60, with the same total. File grouping is useful when the
+files distinguish the symbols; it is not a new identity proof. The warning
+cannot recover information the recorder or importer already collapsed.
+
+Inspect the optional `diff.recorded_identity_context` in JSON for comparisons
+of compatible image catalogs. For example,
+`ev-profiler diff "$go_profile" "$go_profile" --sort weight --json` has
+47 unchanged keys, zero equal reported build identities and one unresolved
+shared basename: the old fixture lacks a recorded build ID. Even comparing
+a file with itself does not create missing identity evidence.
+
+Catalog comparisons are whole-recording advisories, not selected sample
+mappings. They compare reported identifiers in the same format only; incomplete
+catalogs, conflicting identifiers and missing metadata cannot be treated as
+identity confirmation. A different reported build is a reason to check the
+capture and matching, not proof of a change in execution.
+
+## Preparing your own recordings
+
+Use optimized builds representative of the workload, and retain their matching
+debug artifacts and source revision. Avoid rebuilding an artifact merely to
+fill in missing metadata from a different capture.
+
+* **Go:** prefer the existing pprof function and inline-chain information
+  (see the [pprof format][pprof]). A single function name or file/line
+  lookup need not preserve a whole inline chain. See the [Go profiling
+  guide](go.md) for workload scopes, allocation measurements and repeatable
+  snapshots.
+* **Rust:** keep the matching debug information for the optimized build,
+  following [rustc's debug-information options][rust]. The Linux perf fixture
+  was exported with `--no-inline`; it cannot demonstrate positive inline
+  evidence. A stripped build without matching debug metadata may have
+  less attribution, even when the measured weight is still useful.
+* **Swift:** keep the exact Xcode build and matching dSYM for your own
+  macOS/iOS application. Apple's [debug-information guide][apple] explains
+  why matching build UUIDs matter. EV Profiler reads the saved profiler
+  export; it does not look up or validate dSYM files itself.
+
+Review profile contents before sharing: names, paths, labels and recorded IDs
+can reveal information about your code. Instruments import deliberately
+keeps only source basenames; other formats can retain full source paths.
+
+For exact field semantics and supported format limitations, see
+[recording formats](formats.md), [the profile model](model.md) and
+[JSON output](json.md).
+
+[ghidra]: https://ghidra.re/ghidra_docs/api/ghidra/program/model/sourcemap/SourceMapEntry.html
+[pprof]: https://github.com/google/pprof/blob/main/proto/profile.proto
+[rust]: https://doc.rust-lang.org/rustc/codegen-options/#debuginfo
+[apple]: https://developer.apple.com/documentation/xcode/building-your-app-to-include-debugging-information
