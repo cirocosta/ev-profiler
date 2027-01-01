@@ -129,6 +129,17 @@ catalogs, conflicting identifiers and missing metadata cannot be treated as
 identity confirmation. A different reported build is a reason to check the
 capture and matching, not proof of a change in execution.
 
+### Sampling context
+
+A pprof capture can declare a sampling period, type and unit. Go heap
+profiles generated with different `runtime.MemProfileRate` values can have
+different sampling density and uncertainty even when both report bytes.
+The runtime already estimates allocation weights from its sampling rate;
+do not multiply the imported weights by that rate again. A merged profile
+may report a single period for captures taken with different settings.
+Matching period metadata alone does not establish comparable conditions.
+See [Go sampling documentation][go-rate] and the [pprof merge implementation][merge].
+
 ## Preparing your own recordings
 
 Use optimized builds representative of the workload, and retain their matching
@@ -162,3 +173,6 @@ For exact field semantics and supported format limitations, see
 [pprof]: https://github.com/google/pprof/blob/main/proto/profile.proto
 [rust]: https://doc.rust-lang.org/rustc/codegen-options/#debuginfo
 [apple]: https://developer.apple.com/documentation/xcode/building-your-app-to-include-debugging-information
+
+[go-rate]: https://pkg.go.dev/runtime#MemProfileRate
+[merge]: https://github.com/google/pprof/blob/main/profile/merge.go
