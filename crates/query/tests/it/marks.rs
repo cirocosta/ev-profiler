@@ -87,7 +87,7 @@ fn mark_ranges_are_half_open_clipped_and_never_weighted() {
     assert_eq!((rest.total, rest.range_ns), (2, [5, 101]));
     let empty = mark_rows(&p, &Tracks::Default, range(Some(8), None), RowLimit::NONE).unwrap();
     assert_eq!(empty.total, 0);
-    assert!(empty.rows.is_empty());
+    assert_eq!(empty.rows, []);
     assert!(matches!(
         mark_rows(&p, &Tracks::Numbers(vec![]), None, RowLimit::NONE),
         Err(PickError::Select(evp_analysis::SelectError::NoTracks))
@@ -160,7 +160,9 @@ fn bounded_mark_prefix_matches_a_full_sort_across_many_tracks() {
             ))
             .unwrap();
         for _ in 0..257 {
-            random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
+            random = random
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
             b.mark(track, random % 4096, symbol).unwrap();
         }
     }
@@ -237,7 +239,9 @@ fn mark_prefix_scale_comparison() {
                 ))
                 .unwrap();
             for _ in 0..(500_000 / track_count) {
-                random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
+                random = random
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
                 builder.mark(id, random % 10_000_000, symbol).unwrap();
             }
         }
@@ -275,8 +279,8 @@ fn mark_prefix_scale_comparison() {
             b.sort_unstable();
             println!(
                 "tracks={track_count}, total={total}, limit={limit}: collect_sort_ns={} query_ns={}",
-                (a[4] + a[5]) / 2,
-                (b[4] + b[5]) / 2
+                u128::midpoint(a[4], a[5]),
+                u128::midpoint(b[4], b[5])
             );
         }
     }
