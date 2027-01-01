@@ -48,8 +48,16 @@ Go trace G=12 1184231 11490472.200008448: go.trace.cpu:
         ./main.go:20
 ```
 
-The timestamp is the exact Go trace nanosecond clock expressed as decimal
-seconds, not a wall-clock timestamp. `summary --json` reported origin
+The timestamp is the Go trace **reader's decoded nanosecond timestamp**
+expressed exactly as decimal seconds, not a wall-clock timestamp or a
+claim of nanosecond acquisition precision. The pinned
+[x/exp reader](https://github.com/golang/exp/blob/e3970619a1a4/trace/reader.go#L145-L148)
+advances any event at or before the last emitted event to the last
+timestamp plus 1 ns. This normalization also applies to CPU observations.
+For this fixture, `go tool trace -d=wire` reports 15,625,000 ticks/s
+(64 ns per tick). The first two CPU observations are eight ticks apart;
+all 110 raw CPU timestamps, converted at that frequency, agree with
+the decoded CPU timestamps. `summary --json` reported origin
 `11490472200008448` and four tracks:
 
 | Recorded goroutine | Recorded thread | Observations |
@@ -84,7 +92,9 @@ ev-profiler top cpu-located.perf.txt --format perf-script --track all --range 51
 
 For comparison with the region/GC converter, use the original absolute
 trace timestamps (each recording's origin plus its relative time).
-These two exports may have different origins and tracks. The sample
+These two exports may have different origins and tracks. A 1 ns query
+window distinguishes decoded points; it does not establish 1 ns clock
+resolution or physical ordering of tied raw observations. The sample
 export contains no regions, so `--during` is not available there.
 Neither overlap with a region nor an actor annotation establishes cause
 or measured time on CPU. The selected recording's span is the time
@@ -136,9 +146,10 @@ ev-profiler top second.perf.txt --format perf-script --track all \
 # selection.weight = 35
 ```
 
-For other snapshots of the same known recording, compare actual absolute
-trace bounds before calculating relative ranges; the origins may differ,
-and a later snapshot may have evicted older events. A snapshot is not
+For other snapshots of the same known recording, compare the actual
+absolute decoded trace bounds before calculating relative ranges; origins
+may differ, the decoder may normalize tied timestamps differently at
+capture boundaries, and a later snapshot may have evicted older events. A snapshot is not
 guaranteed to be up to date exactly at the call to `WriteTo`. Do not
 assume that equal clocks, thread IDs, goroutine IDs or stack labels from
 independent programs or recorder lifetimes identify the same observation.
