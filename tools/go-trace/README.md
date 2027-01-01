@@ -5,6 +5,8 @@ or intervals between `StartRegion` and `End`. A region includes time spent
 asleep, blocked or waiting to run. Its duration measures elapsed time.
 Add `-syscalls`, `-wakes`, `-stw` or `-gc-assists` to inspect individual
 delays and recorded garbage-collection ranges.
+For a saved trace containing CPU stack observations, use the separate
+[sample-point exporter](samples/README.md) instead of elapsed intervals.
 
 From the repository root, use Go 1.26 or later to convert an execution
 trace on stdin. The converter uses the pinned `golang.org/x/exp/trace`
