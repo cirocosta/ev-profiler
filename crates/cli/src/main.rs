@@ -497,6 +497,33 @@ fn load_all(args: &Args) -> Result<Vec<Loaded>, Failure> {
     Ok(loaded)
 }
 
+/// Only an exactly repeated saved regular file with the same import options
+/// can share one immutable profile. Do not merge aliases, streams or bundles.
+#[inline(never)]
+fn same_saved_file(args: &Args) -> Option<&Path> {
+    let [before, after] = args.files.as_slice() else {
+        return None;
+    };
+    if before.as_os_str() != after.as_os_str()
+        || before.as_os_str() == "-"
+        || args.run.is_some()
+        || args.before_run.is_some()
+        || args.hitches_run.is_some()
+        || args.spans.is_some()
+        || args
+            .before_pprof_keep_label
+            .as_ref()
+            .or(args.pprof_keep_label.as_ref())
+            != args.pprof_keep_label.as_ref()
+    {
+        return None;
+    }
+    before
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_file())
+        .then_some(before.as_path())
+}
+
 fn run(args: &Args) -> Result<io::Result<()>, Failure> {
     if args.command == Command::PprofNumLabels {
         return num_labels::reply(args).map(|reply| write_answer(reply.as_bytes()));
@@ -514,6 +541,18 @@ fn run(args: &Args) -> Result<io::Result<()>, Failure> {
             cpu,
             "the same bundle needs matching --run and --hitches-run",
         ));
+    }
+    if matches!(args.command, Command::Diff | Command::Report)
+        && let Some(path) = same_saved_file(args)
+    {
+        let text = {
+            let loaded = Loaded {
+                path: path.to_string_lossy().into_owned(),
+                profile: load(path, args.format, None, args.pprof_keep_label.as_ref())?,
+            };
+            compare(args, &loaded, &loaded)?
+        };
+        return Ok(write_answer(text.as_bytes()));
     }
     let loaded = load_all(args)?;
     // the recording that has the spans, and the instant that
@@ -1095,6 +1134,105 @@ mod recorder_tests {
                 .unwrap_or_else(|f| panic!("{}", f.0))
                     > existing
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod same_file_tests {
+    use super::*;
+
+    #[test]
+    fn reuse_requires_exact_regular_file_and_import_options() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../import/tests/fixtures/pprof");
+        let file = dir.join("cpu.pprof");
+        let alternate = dir.join("./cpu.pprof");
+        assert_ne!(file.as_os_str(), alternate.as_os_str());
+        let make = |before: &Path, after: &Path, options: &[&str]| {
+            let words = [
+                std::ffi::OsString::from("diff"),
+                before.as_os_str().to_owned(),
+                after.as_os_str().to_owned(),
+            ];
+            let Parsed::Run(args) = args::parse(
+                words
+                    .into_iter()
+                    .chain(options.iter().copied().map(std::ffi::OsString::from)),
+            )
+            .unwrap() else {
+                panic!("expected diff")
+            };
+            args
+        };
+        for options in [
+            &[][..],
+            &["--pprof-keep-label", "phase=parse"],
+            &[
+                "--pprof-keep-label",
+                "phase=parse",
+                "--before-pprof-keep-label",
+                "phase=parse",
+            ],
+            &["--pprof-keep-num-label", "bytes=64"],
+            &[
+                "--pprof-keep-num-label",
+                "bytes=64",
+                "--before-pprof-keep-num-label",
+                "bytes=64",
+            ],
+        ] {
+            let args = make(&file, &file, options);
+            assert_eq!(same_saved_file(&args), Some(file.as_path()));
+        }
+        for args in [
+            make(&file, &alternate, &[]),
+            make(&dir, &dir, &[]),
+            make(&file, Path::new("-"), &[]),
+            make(&file, &file, &["--run", "1"]),
+            make(&file, &file, &["--before-run", "1"]),
+            make(
+                &file,
+                &file,
+                &[
+                    "--pprof-keep-label",
+                    "phase=parse",
+                    "--before-pprof-keep-label",
+                    "phase=render",
+                ],
+            ),
+            make(
+                &file,
+                &file,
+                &[
+                    "--pprof-keep-num-label",
+                    "bytes=64",
+                    "--before-pprof-keep-num-label",
+                    "bytes=32",
+                ],
+            ),
+        ] {
+            assert!(same_saved_file(&args).is_none());
+        }
+        #[cfg(unix)]
+        {
+            // Test metadata eligibility only, without opening the device.
+            let device = Path::new("/dev/null");
+            assert!(same_saved_file(&make(device, device, &[])).is_none());
+
+            let temp =
+                std::env::temp_dir().join(format!("ev-same-file-symlink-{}", std::process::id()));
+            std::fs::create_dir(&temp).unwrap();
+            let regular = temp.join("recording");
+            let link = temp.join("link");
+            std::fs::File::create_new(&regular).unwrap();
+            std::os::unix::fs::symlink(&regular, &link).unwrap();
+            let eligible = same_saved_file(&make(&regular, &regular, &[])).is_some();
+            let link_eligible = same_saved_file(&make(&link, &link, &[])).is_some();
+            std::fs::remove_file(link).unwrap();
+            std::fs::remove_file(regular).unwrap();
+            std::fs::remove_dir(temp).unwrap();
+            assert!(eligible);
+            assert!(!link_eligible);
         }
     }
 }
