@@ -133,6 +133,7 @@ the options each command accepts.
 - [Getting started](docs/getting-started.md) and the [native viewer](viewer/README.md)
 - [Recording formats](docs/formats.md), [profile model](docs/model.md) and [JSON output](docs/json.md)
 - [Profile Go applications and compare snapshots](docs/go.md)
+- [Trusting source, inline and build attribution](docs/provenance.md)
 - [Query Go regions, syscalls and wake-to-run delays](tools/go-trace/README.md)
 - [Architecture](docs/architecture.md), [design](docs/design.md) and [performance measurements](docs/scale.md)
 - [Contributing](CONTRIBUTING.md)
