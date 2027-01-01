@@ -63,7 +63,7 @@ impl PprofMappingCatalog {
     }
 }
 
-/// Advisory image definitions recorded by Instruments, not a frame-to-image map.
+/// Advisory image definitions supplied by a recording, not a frame-to-image map.
 #[derive(Debug, Default)]
 pub struct ImageCatalog {
     pub(crate) entries: Vec<RecordedImage>,

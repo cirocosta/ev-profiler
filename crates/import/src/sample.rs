@@ -201,6 +201,35 @@ impl<'a> FrameCache<'a> {
     }
 }
 
+/// Read only the module label and reported UUID from a Binary Images row.
+/// Ignore its address range, version and path.
+fn image_identity(mut row: &str) -> Option<(&str, &str)> {
+    for field in 0..3 {
+        row = row.trim_start();
+        let end = row.find(char::is_whitespace)?;
+        let token = &row[..end];
+        if field == 1 {
+            if token != "-" {
+                return None;
+            }
+        } else if !token
+            .strip_prefix("0x")
+            .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return None;
+        }
+        row = &row[end..];
+    }
+    let (label, suffix) = row.trim_start().split_once(" <")?;
+    let (module, version) = label.rsplit_once(" (")?;
+    if !version.ends_with(')') {
+        return None;
+    }
+    let module = module.strip_prefix('+').unwrap_or(module).trim();
+    let (uuid, _) = suffix.split_once('>')?;
+    (!module.is_empty()).then_some((module, uuid))
+}
+
 struct Row {
     count: u64,
     children: u64,
@@ -256,10 +285,12 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     let mut cache = FrameCache::default();
     let mut margin = None;
     let mut last = 0;
-    for (line_number, line) in rows {
+    let mut image_footer = false;
+    for (line_number, line) in rows.by_ref() {
         // the call graph ends at a line that starts, at column 0, with
         // one of these.
         if END.iter().any(|end| line.starts_with(end)) {
+            image_footer = line.trim_end() == "Binary Images:";
             break;
         }
         let line = line.trim_end();
@@ -330,6 +361,19 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
     }
     while !reader.open.is_empty() {
         reader.close_row(last)?;
+    }
+    if image_footer
+        || rows
+            .by_ref()
+            .any(|(_, line)| line.trim_end() == "Binary Images:")
+    {
+        for (_, line) in rows.filter(|(_, line)| !line.trim().is_empty()) {
+            if let Some((module, uuid)) = image_identity(line) {
+                reader.builder.recorded_image(module, || (Some(uuid), None));
+            } else {
+                reader.builder.omit_recorded_image();
+            }
+        }
     }
     // `sample` takes every thread at every tick, on a CPU or not, so the
     // counts are not CPU time and the tracks do not add up.
