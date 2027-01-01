@@ -208,6 +208,9 @@ func TestFinishPreservesExactBytesAndWriterFailureAcrossSlabGaps(t *testing.T) {
 			t.Fatal("encoded event did not spend exactly its bytes plus one separator")
 		}
 		r := c.events.at(i)
+		if r.start == 0 || c.chunks[r.chunk][r.start-1] != ',' {
+			t.Fatalf("event range %d must have its paid separator before the payload", i)
+		}
 		if !bytes.Equal(c.chunks[r.chunk][r.start:r.end], data) {
 			t.Fatalf("event range %d does not match standard JSON", i)
 		}

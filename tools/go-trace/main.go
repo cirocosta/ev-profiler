@@ -141,7 +141,7 @@ func (c *converter) emit(e event) error {
 	if err != nil {
 		return err
 	}
-	if len(data)+1 > c.remaining {
+	if len(data) >= c.remaining {
 		return errors.New("converted trace exceeds 256 MiB")
 	}
 	// Reuse encoding scratch for ordinary events; do not retain a large
@@ -151,21 +151,26 @@ func (c *converter) emit(e event) error {
 	} else {
 		c.scratch = nil
 	}
+	// Every event already spends one separator byte. Store it with the
+	// payload so adjacent retained events can be written as one slab range.
+	needed := len(data) + 1
 	last := len(c.chunks) - 1
-	if last < 0 || len(data) > cap(c.chunks[last])-len(c.chunks[last]) {
+	if last < 0 || needed > cap(c.chunks[last])-len(c.chunks[last]) {
 		size := min(512<<min(len(c.chunks), 7), c.remaining)
-		// Events larger than half a slab get an exact allocation, so a
-		// sequence of medium-sized events cannot waste half a slab each.
-		if len(data) > size/2 {
-			size = len(data)
+		// Events larger than half a slab get an exact allocation including
+		// their separator, so medium-sized events cannot waste half a slab each.
+		if needed > size/2 {
+			size = needed
 		}
 		c.chunks = append(c.chunks, make([]byte, 0, size))
 		last++
 	}
+	c.chunks[last] = append(c.chunks[last], ',')
+	// Keep existing offsets around the JSON payload, not the separator.
 	start := len(c.chunks[last])
 	c.chunks[last] = append(c.chunks[last], data...)
 	c.events.append(eventRange{uint32(last), uint32(start), uint32(len(c.chunks[last]))})
-	c.remaining -= len(data) + 1
+	c.remaining -= needed
 	if e.Phase == "E" {
 		c.hasEnd = true
 	}
@@ -302,18 +307,34 @@ func (c *converter) finish(out, diag io.Writer) error {
 	}
 	w := bufio.NewWriter(out)
 	w.WriteString(header)
+	// The header includes the first metadata event, so every retained
+	// event needs its leading comma. Coalesce within a slab only when
+	// the next payload starts immediately after the previous end and
+	// the next comma; a discarded event leaves a gap in these offsets.
+	var run eventRange
+	flush := func() {
+		if run.end != 0 {
+			w.Write(c.chunks[run.chunk][run.start-1 : run.end])
+		}
+	}
 	writeBlock := func(block []eventRange) {
 		for _, e := range block {
-			if e.end != 0 {
-				w.WriteByte(',')
-				w.Write(c.chunks[e.chunk][e.start:e.end])
+			if e.end == 0 {
+				continue
 			}
+			if run.end != 0 && e.chunk == run.chunk && e.start == run.end+1 {
+				run.end = e.end
+				continue
+			}
+			flush()
+			run = e
 		}
 	}
 	writeBlock(c.events.first)
 	for _, block := range c.events.rest {
 		writeBlock(block)
 	}
+	flush()
 	w.WriteString(footer)
 	return w.Flush()
 }
