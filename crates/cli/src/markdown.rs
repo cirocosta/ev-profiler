@@ -9,8 +9,8 @@ use crate::text::{
 };
 use evp_model::{SymbolOrigin, Unit};
 use evp_query::{
-    Diff, DiffCost, DiffSort, Functions, GroupBy, Recording, SelectionSummary, ShareChange, Stacks,
-    Status, share_change, unsafe_to_print,
+    Diff, DiffCost, DiffSort, Functions, GroupBy, Recording, SelectionSummary, ShareChange,
+    SourceLineOrigin, Stacks, Status, share_change, unsafe_to_print,
 };
 use std::fmt::Write as _;
 
@@ -190,6 +190,9 @@ fn stacks(out: &mut String, part: &Part<'_>) {
                     && let Some(file) = frame.file.rsplit(['/', '\\']).find(|part| !part.is_empty())
                 {
                     let _ = write!(name, " {}", code(&format!("{file}:{}", frame.line)));
+                    if frame.source_line_origin == Some(SourceLineOrigin::Symbol) {
+                        name.push_str(" (symbol line)");
+                    }
                 }
                 name
             })

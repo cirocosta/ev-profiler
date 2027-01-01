@@ -7,8 +7,8 @@ use evp_analysis::Sort;
 use evp_model::{Kind, SymbolOrigin, Unit};
 use evp_query::{
     CallerRows, Diff, DiffCost, DiffSort, Function, Functions, GroupBy, Groups, Omitted,
-    REPLACEMENT, RecordedIdentitySource, Recording, SelectionSummary, ShareChange, SpanNames,
-    SpanRows, Stacks, Status, Tree, share_change, unsafe_to_print,
+    REPLACEMENT, RecordedIdentitySource, Recording, SelectionSummary, ShareChange,
+    SourceLineOrigin, SpanNames, SpanRows, Stacks, Status, Tree, share_change, unsafe_to_print,
 };
 use std::cmp::Reverse;
 use std::fmt::Write as _;
@@ -861,7 +861,16 @@ pub fn stacks(out: &mut String, list: &Stacks<'_>, selected: &SelectionSummary<'
                 (String::new(), String::new())
             };
             let indent = if i == 0 { "" } else { "  " };
-            table.row(vec![own, part, format!("{indent}{}", function(frame))]);
+            let fallback = if frame.source_line_origin == Some(SourceLineOrigin::Symbol) {
+                " (symbol line)"
+            } else {
+                ""
+            };
+            table.row(vec![
+                own,
+                part,
+                format!("{indent}{}{fallback}", function(frame)),
+            ]);
         }
         if row.omitted != 0 {
             let more = format!("  ({})", count(row.omitted, "more frame"));
@@ -1112,6 +1121,7 @@ mod tests {
                     module,
                     file,
                     line,
+                    source_line_origin: None,
                     origin: evp_model::SymbolOrigin::Named,
                 },
                 0,
@@ -1139,6 +1149,7 @@ mod tests {
                 module: "ui",
                 file,
                 line,
+                source_line_origin: None,
                 origin: evp_model::SymbolOrigin::Named,
             },
             own: 1,
