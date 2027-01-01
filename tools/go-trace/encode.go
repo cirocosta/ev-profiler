@@ -40,7 +40,7 @@ func appendStandardEvent(dst []byte, e event) ([]byte, error) {
 // integer types match the event's JSON tags; no general-purpose escaping
 // or arbitrary number serialization is implemented here.
 func appendEvent(dst []byte, e event) ([]byte, error) {
-	if !plainJSON(e.Phase) || !plainJSON(e.Name) || !plainJSON(e.Category) {
+	if !plainJSON(e.Phase) || !plainJSON(e.Name) || !plainJSON(e.Category) || !plainJSON(e.Scope) {
 		return appendStandardEvent(dst, e)
 	}
 	switch args := e.Args.(type) {
@@ -73,6 +73,10 @@ func appendEvent(dst []byte, e event) ([]byte, error) {
 	if e.Category != "" {
 		dst = append(dst, `,"cat":`...)
 		dst = appendPlainJSON(dst, e.Category)
+	}
+	if e.Scope != "" {
+		dst = append(dst, `,"s":`...)
+		dst = appendPlainJSON(dst, e.Scope)
 	}
 	switch args := e.Args.(type) {
 	case regionArgs:
