@@ -673,6 +673,7 @@ pub fn groups(out: &mut String, list: &Groups<'_>, selected: &SelectionSummary<'
         GroupBy::File => ("Files", "file"),
         GroupBy::Line => ("Source lines", "file:line"),
         GroupBy::Origin => ("Name origins", "origin"),
+        GroupBy::Inline => ("Recorded inline evidence", "inline"),
     };
     let order = match list.sort {
         Sort::Own => "own cost",
@@ -705,6 +706,17 @@ pub fn groups(out: &mut String, list: &Groups<'_>, selected: &SelectionSummary<'
     table.render(out);
     if list.by == GroupBy::Origin {
         out.push_str("Name origin describes the retained label, not verified code identity. Named may include generated labels; inclusive totals can overlap.\n");
+    }
+    if let Some(evidence) = list.inline_evidence {
+        let _ = writeln!(
+            out,
+            "Own inline evidence: {} recorded inline, {} unknown. Stacks containing recorded inline: {}; stacks containing unknown: {}.",
+            weight(selected.unit, evidence.leaf_recorded_inline),
+            weight(selected.unit, evidence.leaf_unknown),
+            weight(selected.unit, evidence.stack_with_recorded_inline),
+            weight(selected.unit, evidence.stack_with_unknown),
+        );
+        out.push_str("Unknown means no positive inline evidence, not a confirmed non-inlined call. Inclusive totals can overlap; these are weights, not call counts.\n");
     }
     if let Some(evidence) = list.source_line_evidence {
         let _ = writeln!(
@@ -983,6 +995,7 @@ pub fn grouping(by: Option<GroupBy>) -> &'static str {
         Some(GroupBy::File) => " per file",
         Some(GroupBy::Line) => " per line",
         Some(GroupBy::Origin) => " per name origin",
+        Some(GroupBy::Inline) => " per inline evidence",
     }
 }
 
@@ -1008,6 +1021,7 @@ pub fn group_noun(by: GroupBy) -> &'static str {
         GroupBy::File => "file",
         GroupBy::Line => "line",
         GroupBy::Origin => "name origin",
+        GroupBy::Inline => "inline evidence",
     }
 }
 

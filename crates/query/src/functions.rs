@@ -143,10 +143,11 @@ pub enum GroupBy {
     File,
     Line,
     Origin,
+    Inline,
 }
 
 /// What `top --by` answers in place of functions: one row per module
-/// per file, per source line or per recorded name origin.
+/// per file, per source line, per recorded name origin or inline evidence.
 #[derive(Clone, Debug, Serialize)]
 pub struct Groups<'a> {
     pub by: GroupBy,
@@ -158,6 +159,9 @@ pub struct Groups<'a> {
     /// Own weight across the entire selection, independent of row limit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_line_evidence: Option<SourceLineEvidence>,
+    /// Own and inclusive recorded inline evidence, independent of row limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inline_evidence: Option<InlineEvidence>,
 }
 
 /// A partition of selection weight, not inclusive per-line totals.
@@ -166,6 +170,15 @@ pub struct SourceLineEvidence {
     pub observed: u64,
     pub symbol: u64,
     pub unknown: u64,
+}
+
+/// Own weights partition the selection; inclusive weights can overlap.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct InlineEvidence {
+    pub leaf_recorded_inline: u64,
+    pub leaf_unknown: u64,
+    pub stack_with_recorded_inline: u64,
+    pub stack_with_unknown: u64,
 }
 
 fn line_evidence(profile: &Profile, costs: &Costs) -> SourceLineEvidence {
@@ -216,6 +229,9 @@ pub fn groups<'a>(
     sort: Sort,
     limit: RowLimit,
 ) -> Groups<'a> {
+    if by == GroupBy::Inline {
+        return inline_groups(profile, costs, sort, limit);
+    }
     let mut groups = group_rows(profile, costs, by, sort, limit);
     if by == GroupBy::Line {
         groups.source_line_evidence = Some(line_evidence(profile, costs));
@@ -255,6 +271,7 @@ fn group_rows<'a>(
                 );
             }
             GroupBy::Module | GroupBy::Origin => {}
+            GroupBy::Inline => unreachable!("inline groups handled separately"),
         }
     }
     match by {
@@ -286,7 +303,64 @@ fn group_rows<'a>(
             |(name, line)| (name, Some(line)),
         ),
         GroupBy::Origin => origin_groups(profile, costs, sort, limit),
+        GroupBy::Inline => unreachable!("inline groups handled separately"),
     }
+}
+
+fn inline_groups<'a>(
+    profile: &'a Profile,
+    costs: &Costs,
+    sort: Sort,
+    limit: RowLimit,
+) -> Groups<'a> {
+    let label = |inlined| {
+        (
+            if inlined {
+                "recorded_inline"
+            } else {
+                "unknown"
+            },
+            None,
+        )
+    };
+    // At most two rows, so retain both until the evidence is computed,
+    // even when the user limits the table. No sampled sites means every
+    // frame is unknown; use the selection totals rather than a path walk.
+    let mut result = if profile.has_sampled_sites() {
+        groups_by_site(
+            profile,
+            costs,
+            GroupBy::Inline,
+            sort,
+            RowLimit::NONE,
+            |site| site.recorded_inlined,
+            label,
+        )
+    } else {
+        let total = costs.total();
+        ranked_groups(
+            GroupBy::Inline,
+            sort,
+            RowLimit::NONE,
+            &[false],
+            &[Cost { own: total, total }],
+            &[costs.functions().len()],
+            label,
+        )
+    };
+    let mut evidence = InlineEvidence::default();
+    for row in &result.rows {
+        if row.name == "recorded_inline" {
+            evidence.leaf_recorded_inline = row.own;
+            evidence.stack_with_recorded_inline = row.total;
+        } else {
+            evidence.leaf_unknown = row.own;
+            evidence.stack_with_unknown = row.total;
+        }
+    }
+    result.inline_evidence = Some(evidence);
+    result.rows.truncate(limit.rows());
+    result
 }
 
 /// The name form the importer retained, not verified binary identity.
@@ -590,6 +664,7 @@ fn ranked_groups<'a, K: Copy>(
         count,
         rows,
         source_line_evidence: None,
+        inline_evidence: None,
     }
 }
 

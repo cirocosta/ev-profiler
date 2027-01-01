@@ -66,7 +66,7 @@ Output:
   --cost KEY             callers, diff, report of two files: own cost or
                          total with what the function calls (own)
   --by KEY               top, diff, report of two files: group by function,
-                         module, file or origin (function); top also takes line
+                         module, file or origin (function); top also takes line or inline
   --min PERCENT          tree, callers: leave out rows below this share (1)
   --depth N              tree, callers, stacks: at most N levels (64, 8, 12)
   --function TEXT        callers: start at functions whose name contains TEXT

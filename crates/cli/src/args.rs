@@ -476,7 +476,7 @@ Output:
   --cost KEY             callers, diff, report of two files: own cost or
                          total with what the function calls (own)
   --by KEY               top, diff, report of two files: group by function,
-                         module, file or origin (function); top also takes line
+                         module, file or origin (function); top also takes line or inline
   --min PERCENT          tree, callers: leave out rows below this share (1)
   --depth N              tree, callers, stacks: at most N levels (64, 8, 12)
   --function TEXT        callers: start at functions whose name contains TEXT
@@ -617,6 +617,22 @@ fn parse_pprof_label(name: &str, value: String) -> Result<PprofLabelArg, UsageEr
     Ok(PprofLabelArg(value))
 }
 
+fn parse_group(value: &str) -> Result<Option<GroupBy>, UsageError> {
+    Ok(match value {
+        "function" => None,
+        "module" => Some(GroupBy::Module),
+        "file" => Some(GroupBy::File),
+        "line" => Some(GroupBy::Line),
+        "origin" => Some(GroupBy::Origin),
+        "inline" => Some(GroupBy::Inline),
+        _ => {
+            return usage(format!(
+                "--by takes function, module, file, line, origin or inline: {value}"
+            ));
+        }
+    })
+}
+
 fn parse_alias(text: &str) -> Result<(String, String), UsageError> {
     match text.split_once('=') {
         Some((old, new)) if !old.is_empty() && !new.is_empty() => Ok((old.into(), new.into())),
@@ -748,20 +764,7 @@ impl Args {
                     _ => return usage(format!("--cost takes own or total: {value}")),
                 };
             }
-            Opt::By => {
-                self.by = match value.as_str() {
-                    "function" => None,
-                    "module" => Some(GroupBy::Module),
-                    "file" => Some(GroupBy::File),
-                    "line" => Some(GroupBy::Line),
-                    "origin" => Some(GroupBy::Origin),
-                    _ => {
-                        return usage(format!(
-                            "--by takes function, module, file, line or origin: {value}"
-                        ));
-                    }
-                };
-            }
+            Opt::By => self.by = parse_group(&value)?,
             Opt::Alias => {
                 let (old, new) = parse_alias(&value)?;
                 if self.aliases.iter().any(|(seen, _)| *seen == old) {
@@ -821,8 +824,16 @@ impl Args {
                 return usage("--pprof-keep-label cannot select trace bundle runs");
             }
         }
-        if self.by == Some(GroupBy::Line) && command != Command::Top {
-            return usage(evp_query::DiffError::LineGrouping.to_string());
+        if command != Command::Top {
+            match self.by {
+                Some(GroupBy::Line) => {
+                    return usage(evp_query::DiffError::LineGrouping.to_string());
+                }
+                Some(GroupBy::Inline) => {
+                    return usage(evp_query::DiffError::InlineGrouping.to_string());
+                }
+                _ => {}
+            }
         }
         if !self.aliases.is_empty() {
             match self.by {
@@ -1443,7 +1454,7 @@ mod tests {
             ("top x --before-run 2", "top does not take --before-run"),
             (
                 "top x --by crate",
-                "--by takes function, module, file, line or origin: crate",
+                "--by takes function, module, file, line, origin or inline: crate",
             ),
             ("tree x --by module", "tree does not take --by"),
             (
