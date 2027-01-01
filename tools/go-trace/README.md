@@ -181,6 +181,26 @@ go -C tools/go-trace run . -syscalls -source-lines < sync.trace > sync.json
 target/debug/ev-profiler top sync.json --track all --by line
 ```
 
+To isolate directly observed coordinates (rather than combined observed and
+symbol-derived locations), use `--by observed-line`. Compare two exports of
+the **same** saved trace to check attribution without changing the workload:
+
+```sh
+go -C tools/go-trace run . -syscalls < sync.trace > sync-plain.json
+go -C tools/go-trace run . -syscalls -source-lines < sync.trace > sync-located.json
+target/debug/ev-profiler diff sync-plain.json sync-located.json --track all --sort weight
+target/debug/ev-profiler diff sync-plain.json sync-located.json --track all --by observed-line --sort weight
+target/debug/ev-profiler top sync-located.json --track all --by observed-line --json
+```
+
+In one saved Linux syscall fixture, both exports selected exactly 29,312 ns
+of elapsed own weight and the logical function comparison had no changes.
+Without source lines all 29,312 ns were unknown; with source lines the
+recorded leaf sites were 23,936 ns at `zsyscall_linux_amd64.go:964` and
+5,376 ns at line 463. The observed-line diff reports that redistribution,
+not a performance change. This is source evidence for the recorded
+interval, not CPU utilization or verification of source/build identity.
+
 A goroutine already in a syscall at capture start has no observed entry.
 The converter counts unmatched entries and exits on stderr and skips
 those calls. It keeps complete calls without an entry stack as
@@ -205,6 +225,13 @@ stack, run `stacks` with the same `--during` and `--slowest` options and
 select that track. The `go.wake` frames describe who woke the target.
 The converted begin event also has `args.waker_id` when the reader
 identifies a waking goroutine.
+
+With `-source-lines`, the source coordinates still belong to the
+recorded waking stack, while the track remains the target. In one saved
+wake fixture, target goroutine 10 waited 512 ns after waker 1 signaled;
+`top --by observed-line` on the target track placed that own elapsed
+weight at `chan.go:161` in the waker's stack. This is neither the target's
+CPU time nor a count of calls to the source line.
 
 Only `Waiting -> Runnable` starts a wake. The converter pairs it with
 `Runnable -> Running` on that target, including the first run of a
