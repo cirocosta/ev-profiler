@@ -95,3 +95,20 @@ func FuzzAppendEventMatchesStandardJSON(f *testing.F) {
 		}
 	})
 }
+
+func TestEscapedEventExpansionCannotSpendOutputBudget(t *testing.T) {
+	c := newConverter(options{})
+	if err := c.emit(event{Phase: "B", G: 7, Name: "before"}); err != nil {
+		t.Fatal(err)
+	}
+	prior := c.events[0]
+	before := bytes.Clone(c.chunks[prior.chunk][prior.start:prior.end])
+	c.remaining = 20000
+	// The raw name fits, but default JSON HTML escaping expands it 6x.
+	if err := c.emit(event{Phase: "B", G: 7, Name: strings.Repeat("<", 10000)}); err == nil {
+		t.Fatal("escaped event over budget was accepted")
+	}
+	if len(c.events) != 1 || c.remaining != 20000 || !bytes.Equal(before, c.chunks[prior.chunk][prior.start:prior.end]) {
+		t.Fatal("over-budget fallback changed committed output")
+	}
+}
