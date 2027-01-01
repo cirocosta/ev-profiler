@@ -263,6 +263,16 @@ fn sample_lines_of_one_function_are_one_symbol() {
     let p = forced(Format::Sample, text).unwrap();
     assert_eq!(p.symbols().len(), 1);
     assert_eq!(&*p.symbols()[0].file, "View.mm");
+    assert_eq!(p.symbols()[0].line, 0);
+    let got: Vec<_> = p.tracks()[0]
+        .samples()
+        .iter()
+        .map(|sample| (sample.weight, p.frame_location(sample.path)))
+        .collect();
+    assert_eq!(
+        got,
+        [(2, Some(("View.mm", 18))), (1, Some(("View.mm", 20)))]
+    );
 }
 
 #[test]
