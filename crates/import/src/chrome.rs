@@ -1220,6 +1220,65 @@ mod tests {
     use super::*;
 
     #[test]
+    fn event_keys_preserve_spelling_rules_and_exact_weights() {
+        // Compact keys are common in generated traces. The other inputs
+        // exercise whitespace, escaped keys, and unknown key spellings.
+        let compact = r#"[{"ph":"X","pid":7,"tid":9,"ts":1.125,"dur":2.375,"name":"work","cat":"go.syscall","id":42,"args":{}},
+            {"ph":"B","pid":7,"tid":9,"ts":4,"name":"next"},{"ph":"E","pid":7,"tid":9,"ts":5.5}]"#;
+        let pretty = r#"[
+            { "ph" : "X", "pid" : 7, "tid" : 9, "ts" : 1.125, "dur" : 2.375,
+              "name" : "work", "cat" : "go.syscall", "id" : 42, "args" : {} },
+            { "ph" : "B", "pid" : 7, "tid" : 9, "ts" : 4, "name" : "next" },
+            { "ph" : "E", "pid" : 7, "tid" : 9, "ts" : 5.5 }
+        ]"#;
+        let escaped = r#"[{"p\u0068":"X","pid":7,"t\u0069d":9,"ts":1.125,"du\u0072":2.375,
+             "name":"discarded","na\u006de":"work","cat":"go.syscall","id":42,"args":{},
+             "PH":"E","unknown-long":[1,{"other":true}],"名":"not a key alias","x":null},
+            {"ph":"B","pid":7,"tid":9,"ts":4,"name":"next"},{"ph":"E","pid":7,"tid":9,"ts":5.5}]"#;
+        for input in [compact, pretty, escaped] {
+            for known in [false, true] {
+                let json = Json::new(input);
+                let json = if known { json.known() } else { json };
+                let profile = read(json, Limits::default()).unwrap();
+                assert_eq!(profile.tracks().len(), 1);
+                let track = &profile.tracks()[0];
+                assert_eq!((track.thread().pid, track.thread().tid), (Some(7), Some(9)));
+                assert_eq!(track.total(), 3_875);
+                let actual: Vec<_> = track
+                    .samples()
+                    .iter()
+                    .map(|sample| {
+                        let symbol = profile.symbol(profile.leaf(sample.path).unwrap());
+                        (&*symbol.name, sample.weight)
+                    })
+                    .collect();
+                assert_eq!(actual, [("work", 2_375), ("next", 1_500)]);
+            }
+        }
+    }
+
+    #[test]
+    fn event_key_errors_match_the_ordinary_key_parser() {
+        // An unvalidated reader must keep the ordinary diagnostics at
+        // the first incomplete or incorrect key boundary.
+        for input in [r#"{"ph" "X"}"#, r#"{"pid" 7}"#, r#"{"name"}"#, r#"{"ph"#] {
+            let mut ordinary = Json::new(input).named(EVENTS);
+            ordinary.object().unwrap();
+            let expected = ordinary.key().unwrap_err();
+            let mut event = Json::new(input).named(EVENTS);
+            let actual = match Event::read(&mut event) {
+                Err(error) => error,
+                Ok(_) => panic!("an incomplete member was accepted"),
+            };
+            assert_eq!(
+                actual.in_format(FORMAT).to_string(),
+                expected.in_format(FORMAT).to_string(),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
     fn trace_the_event_budget_counts_the_events_that_are_kept() {
         assert_eq!(MAX_EVENTS, 4_000_000);
         // what is not kept takes no room: other phases, other metadata,
