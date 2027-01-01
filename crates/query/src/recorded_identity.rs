@@ -198,7 +198,7 @@ mod tests {
             let result = shared(&before, collect([("app", a)].into_iter()));
             assert_eq!(result.unresolved, 1);
             assert_eq!(result.equal_reported_identity, 0);
-            assert!(result.different_reported_identity.is_empty());
+            assert_eq!(result.different_reported_identity, [] as [&str; 0]);
         }
     }
 
