@@ -679,12 +679,11 @@ struct SampleStats {
     discarded: u64,
     unresolved: u64,
     selected_positive: bool,
-    saw_sample: bool,
 }
 
-/// Specialize the default path so a profile read without the explicit
-/// predicate neither parses labels nor incurs per-sample filter work.
-fn read_samples<const FILTER: bool>(
+/// Read the explicitly filtered sample stream. Ordinary imports retain
+/// their original hot loop; predicate work must not slow default reads.
+fn read_filtered_samples(
     reader: &mut Reader<'_>,
     bytes: &[u8],
     tracks: &[(TrackId, u64)],
@@ -699,7 +698,6 @@ fn read_samples<const FILTER: bool>(
         if field != 2 {
             continue;
         }
-        stats.saw_sample = true;
         locations.clear();
         values.clear();
         let mut labels = false;
@@ -712,14 +710,12 @@ fn read_samples<const FILTER: bool>(
                 3 => {
                     let bytes = value.bytes()?;
                     labels = true;
-                    if FILTER {
-                        match predicate.classify(bytes, &reader.tables) {
-                            LabelMatch::Other => {}
-                            LabelMatch::Requested(exact) => {
-                                ambiguous |= label_match.replace(exact).is_some();
-                            }
-                            LabelMatch::Invalid => ambiguous = true,
+                    match predicate.classify(bytes, &reader.tables) {
+                        LabelMatch::Other => {}
+                        LabelMatch::Requested(exact) => {
+                            ambiguous |= label_match.replace(exact).is_some();
                         }
+                        LabelMatch::Invalid => ambiguous = true,
                     }
                 }
                 _ => {}
@@ -734,22 +730,18 @@ fn read_samples<const FILTER: bool>(
             )
             .into());
         }
-        if FILTER {
-            if ambiguous || label_match != Some(true) {
-                stats.discarded += 1;
-                stats.unresolved += u64::from(ambiguous);
-                continue;
-            }
-            stats.matched += 1;
+        if ambiguous || label_match != Some(true) {
+            stats.discarded += 1;
+            stats.unresolved += u64::from(ambiguous);
+            continue;
         }
+        stats.matched += 1;
         // bit 63 set is a negative int64.
         stats.negative += values.iter().filter(|&&v| v >> 63 != 0).count() as u64;
         if values.iter().all(|&v| v == 0 || v >> 63 != 0) {
             continue;
         }
-        if FILTER {
-            stats.selected_positive = true;
-        }
+        stats.selected_positive = true;
         let path = reader.path(&locations)?;
         for (&value, &(track, factor)) in values.iter().zip(tracks) {
             if value != 0 && value >> 63 == 0 {
@@ -768,9 +760,116 @@ pub(crate) fn read(
     limits: Limits,
     predicate: Option<LabelPredicate<'_>>,
 ) -> Result<Profile, Flaw> {
-    if predicate.is_some_and(|p| {
-        p.key.is_empty() || p.value.is_empty() || p.key.len().saturating_add(p.value.len()) > 4096
-    }) {
+    match predicate {
+        Some(predicate) => read_filtered(bytes, limits, predicate),
+        None => read_unfiltered(bytes, limits),
+    }
+}
+
+fn read_unfiltered(bytes: &[u8], limits: Limits) -> Result<Profile, Flaw> {
+    let tables = Tables::read(bytes, &limits)?;
+    if tables.sample_types.is_empty() {
+        return Err("the profile has no sample types".into());
+    }
+    if tables.strings.first().is_none_or(|first| !first.is_empty()) {
+        return Err("the string table does not start with an empty string".into());
+    }
+    let mut reader = Reader {
+        resolved: vec![0..0; tables.locations.rows.len()],
+        tables,
+        builder: Builder::with_limits(FORMAT, limits),
+        frames: Vec::new(),
+        leaps: HashMap::new(),
+        no_stack: None,
+        unnamed_locations: 0,
+    };
+    let tracks = reader.tracks()?;
+
+    let (mut locations, mut values) = (Vec::new(), Vec::new());
+    let (mut negative, mut labelled) = (0u64, 0u64);
+    let mut saw_sample = false;
+    // the message once more, for its samples. it was read to its end
+    // above, so what fails here is inside a sample.
+    let mut message = Fields::new(bytes);
+    while let Some((field, value)) = message.next()? {
+        if field != 2 {
+            continue;
+        }
+        saw_sample = true;
+        locations.clear();
+        values.clear();
+        let mut labels = false;
+        let mut fields = Fields::new(value.bytes()?);
+        while let Some((field, value)) = fields.next()? {
+            match field {
+                1 => value.numbers(|id| locations.push(id))?,
+                2 => value.numbers(|n| values.push(n))?,
+                3 => {
+                    value.bytes()?;
+                    labels = true;
+                }
+                _ => {}
+            }
+        }
+        labelled += u64::from(labels);
+        if values.len() != tracks.len() {
+            return Err(format!(
+                "a sample has {} values for {} sample types",
+                values.len(),
+                tracks.len()
+            )
+            .into());
+        }
+        // bit 63 set is a negative int64.
+        negative += values.iter().filter(|&&v| v >> 63 != 0).count() as u64;
+        if values.iter().all(|&v| v == 0 || v >> 63 != 0) {
+            continue;
+        }
+        let path = reader.path(&locations)?;
+        for (&value, &(track, factor)) in values.iter().zip(&tracks) {
+            if value != 0 && value >> 63 == 0 {
+                let weight = value
+                    .checked_mul(factor)
+                    .ok_or("a sample value overflows when converted to its unit")?;
+                reader.builder.add(track, weight, path)?;
+            }
+        }
+    }
+
+    let Reader {
+        tables,
+        mut builder,
+        unnamed_locations,
+        ..
+    } = reader;
+    notes(&tables, &mut builder, negative, labelled, unnamed_locations)?;
+    // Go emits a goroutineleak/count snapshot with no sample messages when
+    // no leaked goroutines were detected. Do not infer zero from discarded
+    // sample values, other empty profiles, or a different period.
+    if !saw_sample
+        && tables.period == 1
+        && let ([(kind, unit)], Some((period_kind, period_unit))) =
+            (tables.sample_types.as_slice(), tables.period_type)
+        && tables.raw(*kind)? == b"goroutineleak"
+        && tables.raw(*unit)? == b"count"
+        && tables.raw(period_kind)? == b"goroutineleak"
+        && tables.raw(period_unit)? == b"count"
+    {
+        builder.note("The goroutineleak snapshot reports zero detected leaked goroutines.");
+        return Ok(builder.finish_empty_count_snapshot()?);
+    }
+    Ok(builder.finish()?)
+}
+
+fn read_filtered(
+    bytes: &[u8],
+    limits: Limits,
+    predicate: LabelPredicate<'_>,
+) -> Result<Profile, Flaw> {
+    if predicate.key.is_empty()
+        || predicate.value.is_empty()
+        || predicate.key.len().saturating_add(predicate.value.len()) > 4096
+    {
         return Err("pprof label requires a nonempty key and value (at most 4096 bytes)".into());
     }
     let tables = Tables::read(bytes, &limits)?;
@@ -798,17 +897,7 @@ pub(crate) fn read(
         discarded,
         unresolved,
         selected_positive,
-        saw_sample,
-    } = if let Some(predicate) = predicate {
-        read_samples::<true>(&mut reader, bytes, &tracks, predicate)?
-    } else {
-        read_samples::<false>(
-            &mut reader,
-            bytes,
-            &tracks,
-            LabelPredicate { key: "", value: "" },
-        )?
-    };
+    } = read_filtered_samples(&mut reader, bytes, &tracks, predicate)?;
 
     let Reader {
         tables,
@@ -816,45 +905,20 @@ pub(crate) fn read(
         unnamed_locations,
         ..
     } = reader;
-    if predicate.is_some() {
-        if matched == 0 {
-            return Err("no pprof sample messages match the requested string label".into());
-        }
-        if !selected_positive {
-            return Err("matching pprof sample messages have no positive measurements".into());
-        }
+    if matched == 0 {
+        return Err("no pprof sample messages match the requested string label".into());
     }
-    notes(
-        &tables,
-        &mut builder,
-        negative,
-        if predicate.is_some() { 0 } else { labelled },
-        unnamed_locations,
-    )?;
-    if let Some(predicate) = predicate {
-        builder.pprof_label_filter(evp_model::PprofLabelFilter {
-            key: predicate.key.into(),
-            value: predicate.value.into(),
-            matched,
-            labelled,
-            discarded,
-            unresolved,
-        });
+    if !selected_positive {
+        return Err("matching pprof sample messages have no positive measurements".into());
     }
-    // Go emits a goroutineleak/count snapshot with no sample messages when
-    // no leaked goroutines were detected. Do not infer zero from discarded
-    // sample values, other empty profiles, or a different period.
-    if !saw_sample
-        && tables.period == 1
-        && let ([(kind, unit)], Some((period_kind, period_unit))) =
-            (tables.sample_types.as_slice(), tables.period_type)
-        && tables.raw(*kind)? == b"goroutineleak"
-        && tables.raw(*unit)? == b"count"
-        && tables.raw(period_kind)? == b"goroutineleak"
-        && tables.raw(period_unit)? == b"count"
-    {
-        builder.note("The goroutineleak snapshot reports zero detected leaked goroutines.");
-        return Ok(builder.finish_empty_count_snapshot()?);
-    }
+    notes(&tables, &mut builder, negative, 0, unnamed_locations)?;
+    builder.pprof_label_filter(evp_model::PprofLabelFilter {
+        key: predicate.key.into(),
+        value: predicate.value.into(),
+        matched,
+        labelled,
+        discarded,
+        unresolved,
+    });
     Ok(builder.finish()?)
 }
