@@ -90,6 +90,60 @@ Neither overlap with a region nor an actor annotation establishes cause
 or measured time on CPU. The selected recording's span is the time
 between its retained earliest and latest points, not the entire trace.
 
+## Flight recorder snapshots can overlap
+
+Go's [FlightRecorder](https://pkg.go.dev/runtime/trace#FlightRecorder) keeps a
+moving trace window. While CPU profiling is enabled, that window can include
+CPU observations. The two saved snapshots in [testdata/flight](testdata/flight)
+come from one owned Go 1.27.1 Linux process, performing two 350 ms CPU phases
+and calling `WriteTo` after each. The recorder retained both phases (a
+one-minute minimum age and 4 MiB size target). Build the generator with
+`go build -trimpath -o fixture main.go` and run it in a disposable directory;
+a fresh run may record a different number of samples. These settings are
+for this short laboratory experiment, not production recommendations.
+
+```sh
+for name in first second; do
+  go -C tools/go-trace run ./samples -source-lines \
+    < "tools/go-trace/samples/testdata/flight/$name.trace" > "$name.perf.txt"
+  ev-profiler summary "$name.perf.txt" --format perf-script --track all --json
+done
+```
+
+| Saved snapshot | Native observations | EV Profiler weight | Sample extent (ns) |
+| --- | ---: | ---: | ---: |
+| First | 35 | 35 | 339,995,649 |
+| Second | 70 | 70 | 689,995,585 |
+
+Both exports have the same recording origin, `11491378735007104` ns.
+The first 35 complete records in the second export are byte-identical to
+the first export (including timestamps, thread, goroutine and stack).
+The native `go tool trace -d=parsed` command confirms the 35 and 70
+`StackSample` events. The co-captured pprof recorded 70 samples, but that
+agreement does not imply complete sampling for other captures. Go's
+[runtime trace CPU reader](https://go.dev/src/runtime/tracecpu.go) can
+discard overflow records and samples with no identifiable thread.
+
+Adding the two exports here produces 105 observations, including 35
+duplicates. The point importer does not treat separate snapshots as
+a capture set and does not deduplicate them. To inspect newly retained
+observations in this **specific** second snapshot, use the exact boundary
+at the end of the first (half-open ranges, relative to the second origin):
+
+```sh
+ev-profiler top second.perf.txt --format perf-script --track all \
+  --range 339995649ns.. --json
+# selection.weight = 35
+```
+
+For other snapshots of the same known recording, compare actual absolute
+trace bounds before calculating relative ranges; the origins may differ,
+and a later snapshot may have evicted older events. A snapshot is not
+guaranteed to be up to date exactly at the call to `WriteTo`. Do not
+assume that equal clocks, thread IDs, goroutine IDs or stack labels from
+independent programs or recorder lifetimes identify the same observation.
+Neither counts nor overlap establish elapsed CPU time.
+
 ## Limits and reproducibility
 
 Input and encoded output are limited to 256 MiB; output is buffered in
