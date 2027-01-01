@@ -2086,13 +2086,14 @@ fn diff_matches_a_relocated_address_only_in_the_same_build() {
 #[test]
 fn sample_repeated_tid_headings_keep_separate_tracks_and_explicit_selection() {
     // The same numeric thread ID can appear under multiple report headings.
-    // The default chooses the most distinct stacks, not the most weight.
+    // The default chooses the most retained sample rows, not the most weight
+    // or distinct paths (the four startup rows share one path).
     let input = b"Call graph:
   53 Thread_23: Main Thread
     50 launch (in demo)
-    1 init (in demo)
-    1 load (in demo)
-    1 setup (in demo)
+    1 launch (in demo)
+    1 launch (in demo)
+    1 launch (in demo)
   1488 Thread_23   DispatchQueue_1: com.apple.main-thread  (serial)
     1289 work (in demo)
     199 finish (in demo)
@@ -2135,6 +2136,10 @@ fn sample_repeated_tid_headings_keep_separate_tracks_and_explicit_selection() {
         );
         assert_eq!(json["selection"]["weight"], weight);
         assert_eq!(json["selection"]["samples"], stacks);
+        if track.is_none() {
+            assert_eq!(json["functions"]["count"], 1);
+            assert_eq!(json["functions"]["rows"][0]["own"], 53);
+        }
     }
 }
 

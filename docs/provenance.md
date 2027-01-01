@@ -162,14 +162,14 @@ cannot recover information the recorder or importer already collapsed.
 A saved native macOS sample of an owned Rust workload contained these two
 call graph sections. Both headings recorded the same numeric thread ID.
 
-| Graph heading | Distinct stacks | Observations |
+| Graph heading | Retained sample rows | Observations |
 | --- | ---: | ---: |
 | Main Thread | 4 | 53 |
 | DispatchQueue_1: com.apple.main-thread (serial) | 2 | 1,488 |
 
 EV Profiler keeps the headings separate. The default summary selected
-track 1, with 53 observations, because it had four distinct stacks rather
-than two. Its hottest frame was dyld startup; the higher-weight workload section
+track 1, with 53 observations, because it had four retained sample rows rather
+than two (which happened to be distinct stacks in this capture). Its hottest frame was dyld startup; the higher-weight workload section
 was track 2. The default selection was not the total observation count.
 
 On such a report, inspect the track list first, then select the relevant
