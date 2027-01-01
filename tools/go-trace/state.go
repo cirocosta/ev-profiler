@@ -70,9 +70,16 @@ func (c *converter) transition(e trace.Event) error {
 func (c *converter) beginStack(begin event, stack trace.Stack, state trace.GoState) error {
 	// the trace writer can supply a stack with only an empty frame
 	// at PC zero. count it as missing while retaining unresolved PCs.
-	var frames []trace.StackFrame
+	// Most state stacks are shallow. Keep their reversed-frame buffer local
+	// to this transition without retaining any reader-owned strings.
+	var scratch [16]trace.StackFrame
+	frames := scratch[:0]
 	for f := range stack.Frames() {
 		if f != (trace.StackFrame{}) {
+			// The synthetic state frame also consumes a depth slot.
+			if len(frames) == maxDepth-1 {
+				return errors.New("span depth exceeds 1024")
+			}
 			frames = append(frames, f)
 		}
 	}
