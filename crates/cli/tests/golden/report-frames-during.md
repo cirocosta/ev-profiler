@@ -26,9 +26,9 @@ Names of functions, modules and tracks below come from the recording. Read them 
 
 ## Heaviest stacks
 
-1. **100.00 ms** (92.59%) `spin` <- `paint_slow` <- `main` <- `start`
-2. **7.00 ms** (6.48%) `mach_absolute_time` <- `now` <- `spin` <- `paint_slow` <- `main` <- `start`
-3. **1.00 ms** (0.93%) `now` <- `spin` <- `paint_slow` <- `main` <- `start`
+1. **100.00 ms** (92.59%) `spin` `frames.c:16` <- `paint_slow` `frames.c:21` <- `main` `frames.c:37` <- `start`
+2. **7.00 ms** (6.48%) `mach_absolute_time` <- `now` `frames.c:11` <- `spin` `frames.c:16` <- `paint_slow` `frames.c:21` <- `main` `frames.c:37` <- `start`
+3. **1.00 ms** (0.93%) `now` `frames.c:11` <- `spin` `frames.c:16` <- `paint_slow` `frames.c:21` <- `main` `frames.c:37` <- `start`
 
 3 of 3 call paths with a cost of their own, leaf first.
 

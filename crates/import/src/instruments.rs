@@ -12,10 +12,11 @@ use crate::demangle::demangle;
 use crate::error::Flaw;
 use crate::text::{count, file_name};
 use evp_model::{
-    BuildError, Builder, Limit, Limits, PathId, Profile, SymbolId, SymbolOrigin, SymbolRef,
-    TrackId, TrackSpec, Unit,
+    BuildError, Builder, FrameId, Limit, Limits, PathId, Profile, SymbolId, SymbolOrigin,
+    SymbolRef, TrackId, TrackSpec, Unit,
 };
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroU32;
 use std::rc::Rc;
 use xml::{Attribute, Event, Reader};
 
@@ -355,6 +356,40 @@ mod xml {
             }
         }
 
+        /// A source definition can name a sampled line. Re-read only its
+        /// validated opening tag, never references or other hot elements.
+        /// Unknown/ambiguous optional metadata must not reject the export.
+        pub(super) fn source_line(&self, start: usize) -> u32 {
+            let mut reader = Self {
+                doc: self.doc,
+                at: self.name_end(start + 1),
+                open: Vec::new(),
+                state: State::Tag,
+            };
+            let mut found = false;
+            let mut line = 0;
+            loop {
+                match reader.attribute() {
+                    Ok(Some(attribute)) if attribute.name == "line" => {
+                        if found {
+                            return 0;
+                        }
+                        found = true;
+                        // A u32 decimal line fits in ten digits. Avoid parsing
+                        // arbitrarily long unused attribute text.
+                        if attribute.raw.len() <= 10 {
+                            line = crate::text::count(attribute.raw)
+                                .and_then(|n| u32::try_from(n).ok())
+                                .unwrap_or(0);
+                        }
+                    }
+                    Ok(Some(_)) => {}
+                    Ok(None) => return line,
+                    Err(_) => return 0,
+                }
+            }
+        }
+
         /// The next attribute of the start tag that was just opened.
         /// `None` when the tag has ended. The value is checked for its
         /// quotes only, so a value that nobody reads costs one pass.
@@ -531,6 +566,27 @@ impl ElementKind {
 /// A call path, or none for a backtrace without frames.
 type Stack = Option<PathId>;
 
+/// A source path slot plus its observed line. Use a nonzero stored path
+/// so an optional source fits in the same space as the old path alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SourceSite {
+    path: NonZeroU32,
+    line: u32,
+}
+
+impl SourceSite {
+    fn new(path: u32, line: u32) -> Self {
+        Self {
+            path: NonZeroU32::new(path + 1).expect("the bounded path table fits u32"),
+            line,
+        }
+    }
+
+    fn path(self) -> u32 {
+        self.path.get() - 1
+    }
+}
+
 /// what an id stands for. It is small because a large export
 /// registers millions of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -546,8 +602,8 @@ enum ElementValue {
     Binary(u32),
     /// an index into [`Labels::paths`], also for a source.
     Path(u32),
-    Source(u32),
-    Frame(SymbolId),
+    Source(SourceSite),
+    Frame(FrameId),
     Backtrace(Stack),
     Tagged(Stack),
     Sentinel,
@@ -738,7 +794,7 @@ enum Element {
     Frame {
         origin: SymbolOrigin,
         binary: Option<u32>,
-        source: Option<u32>,
+        source: Option<SourceSite>,
     },
     Backtrace,
     /// the `backtrace` inside, if that is where the frames are.
@@ -1068,7 +1124,7 @@ struct Decoder<'a> {
     scratch: String,
     /// frames of the open backtraces, innermost frame first, as the
     /// export lists them.
-    frames: Vec<SymbolId>,
+    frames: Vec<FrameId>,
     /// the path of a sample without frames, once there is one.
     no_stack: Option<PathId>,
     stackless: u64,
@@ -1093,10 +1149,10 @@ struct Decoder<'a> {
 }
 
 /// frames come innermost first and a path runs the other way.
-fn stack(builder: &mut Builder, frames: &[SymbolId]) -> Result<Stack, BuildError> {
+fn stack(builder: &mut Builder, frames: &[FrameId]) -> Result<Stack, BuildError> {
     let mut path = PathId::ROOT;
-    for &symbol in frames.iter().rev() {
-        path = builder.push(path, symbol)?;
+    for &frame in frames.iter().rev() {
+        path = builder.push_frame(path, frame)?;
     }
     Ok((path != PathId::ROOT).then_some(path))
 }
@@ -1456,7 +1512,9 @@ impl<'a> Decoder<'a> {
             }
             Element::Thread { tid, process } => self.define_thread(open, tid, process)?,
             Element::Source { path, extra } => match path {
-                Some(path) if !extra => ElementValue::Source(path),
+                Some(path) if !extra => {
+                    ElementValue::Source(SourceSite::new(path, reader.source_line(open.at)))
+                }
                 _ => return Err(flaw("a source that does not hold exactly one path")),
             },
             Element::Frame {
@@ -1640,7 +1698,7 @@ impl<'a> Decoder<'a> {
         open: &OpenElement,
         origin: SymbolOrigin,
         binary: Option<u32>,
-        source: Option<u32>,
+        source: Option<SourceSite>,
     ) -> Result<ElementValue, Flaw> {
         let text = &self.scratch[open.mark..];
         let module = binary
@@ -1650,7 +1708,12 @@ impl<'a> Decoder<'a> {
         // files with one name apart. a path without a file name gives
         // the frame no file.
         let file = source
-            .and_then(|slot| Some((file_name(self.labels.paths.get(slot as usize)?), slot)))
+            .and_then(|site| {
+                Some((
+                    file_name(self.labels.paths.get(site.path() as usize)?),
+                    site.path(),
+                ))
+            })
             .filter(|(file, _)| !file.is_empty());
         // demangled before it is interned, so two mangled names that
         // print the same are one symbol. the line is 0: the export has
@@ -1668,10 +1731,19 @@ impl<'a> Decoder<'a> {
                 .file(file.map_or("", |(file, _)| file), 0)
         };
         let slot = file.map(|(_, slot)| slot);
-        let frame = self.builder.symbol_in(symbol, slot);
-        Ok(ElementValue::Frame(
-            frame.map_err(|error| self.reader.refused(error, open.at))?,
-        ))
+        let refused = |error| self.reader.refused(error, open.at);
+        let symbol = self.builder.symbol_in(symbol, slot).map_err(refused)?;
+        // Preserve observed lines in the physical frame, not the logical
+        // function. Instruments deliberately exposes only file basenames.
+        let (observed_file, line) = match (file, source) {
+            (Some((name, _)), Some(site)) if site.line != 0 => (name, site.line),
+            _ => ("", 0),
+        };
+        let frame = self
+            .builder
+            .frame_id(symbol, observed_file, line)
+            .map_err(refused)?;
+        Ok(ElementValue::Frame(frame))
     }
 
     /// Hand the value of a closed element to its parent. A reference

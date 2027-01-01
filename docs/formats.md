@@ -157,7 +157,7 @@ For units `bytes` or `none`, both sampled and evented profiles are aggregate byt
 
 ## instruments
 
-Reads the XML export(s) of Xcode. `time-profile` provides point tracks per thread with pid/tid/process identity. Weight and sample-time are ns; time weight is statistical, not measured duration. Frame name or address, binary module and source file; no sampled line. Missing backtrace becomes `[no stack]`.
+Reads the XML export(s) of Xcode. `time-profile` provides point tracks per thread with pid/tid/process identity. Weight and sample-time are ns; time weight is statistical, not measured duration. Frame name or address, binary module and source file basename, with positive sampled source lines (up to ten ASCII digits fitting u32) retained in physical frame sites. Invalid, missing, duplicate or zero lines are unknown; logical function identities are unchanged. Full Instruments source paths remain private. Missing backtrace becomes `[no stack]`.
 
 `os-signpost` creates timed span tracks on the same clock. Begin/End with matching process, identifier and name form a span; Begin message is its label. End closes most recent matching Begin, preferring same thread. `Event` becomes a mark (`NAME` or `NAME: MESSAGE`). Crossing spans split into additional `signposts N · <thread>` tracks up to eight. Unmatched pairs, zero-duration intervals and intervals crossing beyond eight levels are omitted with notes. Signpost-aware default track is the sampled track with most samples.
 
