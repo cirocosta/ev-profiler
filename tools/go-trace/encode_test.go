@@ -3,11 +3,29 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
 	"golang.org/x/exp/trace"
 )
+
+// Independent reference keeps the previous JSON Number field shape.
+func referenceEvent(e event, at trace.Time, present bool) ([]byte, error) {
+	var ts json.Number
+	if present {
+		ts = json.Number(fmt.Sprintf("%d.%03d", at/1000, at%1000))
+	}
+	return json.Marshal(struct {
+		Phase    string      `json:"ph"`
+		PID      int         `json:"pid"`
+		G        trace.GoID  `json:"tid"`
+		Time     json.Number `json:"ts,omitempty"`
+		Name     string      `json:"name,omitempty"`
+		Category string      `json:"cat,omitempty"`
+		Args     any         `json:"args,omitempty"`
+	}{e.Phase, e.PID, e.G, ts, e.Name, e.Category, e.Args})
+}
 
 func TestAppendEventMatchesStandardJSON(t *testing.T) {
 	var ascii []string
@@ -16,18 +34,21 @@ func TestAppendEventMatchesStandardJSON(t *testing.T) {
 	}
 	names := append(ascii, "", "compute", "quote\"slash\\", "é🚀", "\u2028\u2029", "<tag>&", "bad\xff")
 	args := []any{nil, regionArgs{TaskID: 0}, regionArgs{TaskID: ^trace.TaskID(0)}, wakeArgs{WakerID: 0}, wakeArgs{WakerID: trace.NoGoroutine}, threadNameArgs{Name: "Goroutine"}, threadNameArgs{Name: "<&>\u2028"}, &sourceArgs{File: "file.go", Line: ^uint32(0)}, &sourceArgs{File: "quote\"<&>", Line: 1}, map[string]int{"other": -1}, (*regionArgs)(nil), (*sourceArgs)(nil)}
-	times := []json.Number{"", "0.000", "0.001", "9223372036854775.807", "-1.003", "1e3", "1", "01.000", "1.00", "1.000false", "NaN"}
+	times := []trace.Time{-1, 0, 1, 999, 1000, 9_007_199_254_740_993, 1<<63 - 1}
 	for _, name := range names {
 		for _, arg := range args {
 			for _, at := range times {
-				e := event{Phase: "B", PID: 1, G: trace.GoID(-1), Time: at, Name: name, Category: "go.region", Args: arg}
-				want, err := json.Marshal(e)
+				e := event{Phase: "B", PID: 1, G: trace.GoID(-1), Name: name, Category: "go.region", Args: arg}
+				if at >= 0 {
+					e.Time = timestamp(at)
+				}
+				want, err := referenceEvent(e, at, at >= 0)
 				got, actual := appendEvent([]byte("prefix"), e)
 				if (err != nil) != (actual != nil) {
-					t.Fatalf("name=%q args=%#v time=%q: standard %v, fast %v", name, arg, at, err, actual)
+					t.Fatalf("name=%q args=%#v time=%d: standard %v, fast %v", name, arg, at, err, actual)
 				}
 				if err == nil && !bytes.Equal(got, append([]byte("prefix"), want...)) {
-					t.Fatalf("name=%q args=%#v time=%q: got %q want %q", name, arg, at, got, want)
+					t.Fatalf("name=%q args=%#v time=%d: got %q want %q", name, arg, at, got, want)
 				}
 			}
 		}
@@ -38,7 +59,7 @@ func TestEventSlabsPreserveRangesAndBudget(t *testing.T) {
 	c := newConverter(options{})
 	var want [][]byte
 	for _, name := range []string{"short", strings.Repeat("x", 100<<10), "\u2028<&", "last"} {
-		e := event{Phase: "B", PID: 1, G: 7, Name: name, Time: "1.001", Args: regionArgs{TaskID: 0}}
+		e := event{Phase: "B", PID: 1, G: 7, Name: name, Time: timestamp(1001), Args: regionArgs{TaskID: 0}}
 		data, err := json.Marshal(e)
 		if err != nil {
 			t.Fatal(err)
@@ -56,7 +77,7 @@ func TestEventSlabsPreserveRangesAndBudget(t *testing.T) {
 			t.Fatalf("range %d does not match", i)
 		}
 	}
-	e := event{Phase: "E", PID: 1, G: 7, Time: "1.002"}
+	e := event{Phase: "E", PID: 1, G: 7, Time: timestamp(1002)}
 	data, err := json.Marshal(e)
 	if err != nil {
 		t.Fatal(err)
@@ -71,12 +92,12 @@ func TestEventSlabsPreserveRangesAndBudget(t *testing.T) {
 	}
 }
 func FuzzAppendEventMatchesStandardJSON(f *testing.F) {
-	f.Add("plain", "go.region", "0.000", int64(0), uint64(0), uint8(0))
-	f.Add("quotes\"<>\u2028", "unicode🚀", "-1.3e4", int64(-1), ^uint64(0), uint8(1))
-	f.Add("invalid\xff", "control\x00", "01.000", int64(1<<63-1), uint64(1), uint8(2))
-	f.Add("source", "file\"🚀.go", "0.100", int64(7), uint64(9), uint8(3))
-	f.Fuzz(func(t *testing.T, name, cat, at string, g int64, id uint64, kind uint8) {
-		if len(name) > 4096 || len(cat) > 4096 || len(at) > 128 {
+	f.Add("plain", "go.region", uint64(0), true, int64(0), uint64(0), uint8(0))
+	f.Add("quotes\"<>\u2028", "unicode🚀", uint64(1<<63-1), true, int64(-1), ^uint64(0), uint8(1))
+	f.Add("invalid\xff", "control\x00", uint64(1), false, int64(1<<63-1), uint64(1), uint8(2))
+	f.Add("source", "file\"🚀.go", uint64(100), true, int64(7), uint64(9), uint8(3))
+	f.Fuzz(func(t *testing.T, name, cat string, raw uint64, present bool, g int64, id uint64, kind uint8) {
+		if len(name) > 4096 || len(cat) > 4096 {
 			t.Skip()
 		}
 		var args any
@@ -90,8 +111,12 @@ func FuzzAppendEventMatchesStandardJSON(f *testing.F) {
 		case 3:
 			args = &sourceArgs{File: cat, Line: uint32(id)}
 		}
-		e := event{Phase: "B", PID: 1, G: trace.GoID(g), Name: name, Category: cat, Time: json.Number(at), Args: args}
-		want, err := json.Marshal(e)
+		at := trace.Time(raw & ((1 << 63) - 1))
+		e := event{Phase: "B", PID: 1, G: trace.GoID(g), Name: name, Category: cat, Args: args}
+		if present {
+			e.Time = timestamp(at)
+		}
+		want, err := referenceEvent(e, at, present)
 		got, actual := appendEvent(nil, e)
 		if (err != nil) != (actual != nil) || (err == nil && !bytes.Equal(want, got)) {
 			t.Fatalf("standard=%q err=%v fast=%q err=%v", want, err, got, actual)

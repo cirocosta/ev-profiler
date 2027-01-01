@@ -23,24 +23,6 @@ func appendPlainJSON(dst []byte, s string) []byte {
 	return append(dst, '"')
 }
 
-// Only the decimal representation produced by timestamp is copied as a
-// number. Other forms must obey the standard JSON encoder's validation.
-func plainTimestamp(s json.Number) bool {
-	if s == "" {
-		return true
-	}
-	dot := len(s) - 4
-	if dot < 1 || s[dot] != '.' || (dot > 1 && s[0] == '0') {
-		return false
-	}
-	for i := range len(s) {
-		if i != dot && (s[i] < '0' || s[i] > '9') {
-			return false
-		}
-	}
-	return true
-}
-
 func appendStandardEvent(dst []byte, e event) ([]byte, error) {
 	data, err := json.Marshal(e)
 	if err != nil {
@@ -58,7 +40,7 @@ func appendStandardEvent(dst []byte, e event) ([]byte, error) {
 // integer types match the event's JSON tags; no general-purpose escaping
 // or arbitrary number serialization is implemented here.
 func appendEvent(dst []byte, e event) ([]byte, error) {
-	if !plainJSON(e.Phase) || !plainJSON(e.Name) || !plainJSON(e.Category) || !plainTimestamp(e.Time) {
+	if !plainJSON(e.Phase) || !plainJSON(e.Name) || !plainJSON(e.Category) {
 		return appendStandardEvent(dst, e)
 	}
 	switch args := e.Args.(type) {
@@ -80,9 +62,9 @@ func appendEvent(dst []byte, e event) ([]byte, error) {
 	dst = strconv.AppendInt(dst, int64(e.PID), 10)
 	dst = append(dst, `,"tid":`...)
 	dst = strconv.AppendInt(dst, int64(e.G), 10)
-	if e.Time != "" {
+	if !e.Time.IsZero() {
 		dst = append(dst, `,"ts":`...)
-		dst = append(dst, e.Time...)
+		dst = append(dst, e.Time.text[:e.Time.n]...)
 	}
 	if e.Name != "" {
 		dst = append(dst, `,"name":`...)

@@ -3,7 +3,6 @@ package main
 
 import (
 	"bufio"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -26,13 +25,13 @@ const (
 )
 
 type event struct {
-	Phase    string      `json:"ph"`
-	PID      int         `json:"pid"`
-	G        trace.GoID  `json:"tid"`
-	Time     json.Number `json:"ts,omitempty"`
-	Name     string      `json:"name,omitempty"`
-	Category string      `json:"cat,omitempty"`
-	Args     any         `json:"args,omitempty"`
+	Phase    string     `json:"ph"`
+	PID      int        `json:"pid"`
+	G        trace.GoID `json:"tid"`
+	Time     eventTime  `json:"ts,omitzero"`
+	Name     string     `json:"name,omitempty"`
+	Category string     `json:"cat,omitempty"`
+	Args     any        `json:"args,omitempty"`
 }
 
 // These are the only argument objects emitted by this converter. Typed
@@ -173,15 +172,32 @@ func (c *converter) emitSource(e event, file string, line uint32) error {
 	return err
 }
 
-// Chrome measures microseconds. preserve every nanosecond, even above 2^53.
-func timestamp(t trace.Time) json.Number {
-	// Both region and state-transition callers reject negative timestamps.
-	// Append the exact decimal representation without fmt's interface boxes.
-	var scratch [32]byte
-	b := strconv.AppendInt(scratch[:0], int64(t)/1000, 10)
+// Encoded decimal microseconds, produced only from validated nonnegative
+// trace nanoseconds. At most 16 integer digits, a dot and 3 fractional
+// digits. The zero value omits the timestamp (metadata events only).
+type eventTime struct {
+	text [20]byte
+	n    uint8
+}
+
+func (t eventTime) IsZero() bool { return t.n == 0 }
+
+func (t eventTime) MarshalJSON() ([]byte, error) {
+	if t.IsZero() {
+		return []byte("null"), nil
+	}
+	return t.text[:t.n], nil
+}
+
+// Chrome measures microseconds. Preserve every nanosecond, even above
+// 2^53, without allocating a string for every transition.
+func timestamp(t trace.Time) eventTime {
+	var result eventTime
+	b := strconv.AppendInt(result.text[:0], int64(t)/1000, 10)
 	r := t % 1000
 	b = append(b, '.', byte('0'+r/100), byte('0'+r/10%10), byte('0'+r%10))
-	return json.Number(string(b))
+	result.n = uint8(len(b))
+	return result
 }
 
 func (c *converter) accept(e trace.Event) error {
