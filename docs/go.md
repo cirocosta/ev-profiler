@@ -53,7 +53,7 @@ ev-profiler stacks "$profiles/block.pprof" --track prefix:delay --limit 0
 ev-profiler stacks "$profiles/mutex.pprof" --track prefix:delay --limit 0
 ```
 
-These saved native Go profiles report the following exact elapsed weights
+These saved native Go profiles report the following exact recorded delay weights
 (`--json` exposes integer nanoseconds, and recorded source lines appear in
 `stacks`):
 
