@@ -173,10 +173,11 @@ impl Names<'_> {
     }
 }
 
-/// Experimental source-site cache. A high-cardinality recording that
-/// rarely repeats exact locations stops probing once the bounded cache fills.
+/// Experimental physical-site cache. Each raw name/image/source key has
+/// independent unmarked and inline frame slots. A high-cardinality recording
+/// that rarely repeats exact locations stops probing once the bounded cache fills.
 struct SiteCache<'a> {
-    ids: HashMap<SymbolRef<'a>, FrameId>,
+    ids: HashMap<SymbolRef<'a>, [Option<FrameId>; 2]>,
     hits: usize,
     enabled: bool,
 }
@@ -188,16 +189,22 @@ impl<'a> SiteCache<'a> {
             enabled: true,
         }
     }
-    fn get(&mut self, key: &SymbolRef<'a>) -> Option<FrameId> {
-        let id = self.ids.get(key).copied();
+    fn get(&mut self, key: &SymbolRef<'a>, recorded_inline: bool) -> Option<FrameId> {
+        let id = self
+            .ids
+            .get(key)
+            .and_then(|ids| ids[usize::from(recorded_inline)]);
         if id.is_some() {
             self.hits += 1;
         }
         id
     }
-    fn put(&mut self, key: SymbolRef<'a>, id: FrameId) {
+    fn put(&mut self, key: SymbolRef<'a>, recorded_inline: bool, id: FrameId) {
+        let slot = usize::from(recorded_inline);
         if self.ids.len() < MAX_CACHED {
-            self.ids.insert(key, id);
+            self.ids.entry(key).or_default()[slot] = Some(id);
+        } else if let Some(ids) = self.ids.get_mut(&key) {
+            ids[slot] = Some(id);
         } else if self.hits < MAX_CACHED / 16 {
             self.enabled = false;
             self.ids = HashMap::new();
@@ -228,6 +235,22 @@ impl<'a> Frame<'a> {
             names.places[place] = Some((self.symbol, image, id));
         }
         Ok(id)
+    }
+
+    /// Only a validated explicit marker selects the positive inline site.
+    #[inline]
+    fn physical_site(
+        &self,
+        builder: &mut Builder,
+        symbol: SymbolId,
+        file: &str,
+        line: u32,
+    ) -> Result<FrameId, BuildError> {
+        if self.image.is_none() {
+            builder.frame_id_with_inline(symbol, file, line, true)
+        } else {
+            builder.frame_id(symbol, file, line)
+        }
     }
 
     fn uses_address(&self) -> bool {
@@ -634,24 +657,35 @@ impl Reader {
                 }
                 chain.truncate(depth);
                 let (file, line) = frame.source.unwrap_or_default();
-                if !file.is_empty() {
+                // None can only occur for a validated, explicit inline marker.
+                // Unknown images are Some(""). The cache must retain the
+                // marker independently of the inherited module and source.
+                let recorded_inline = frame.image.is_none();
+                let has_site = !file.is_empty() || recorded_inline;
+                if has_site {
                     builder.sampled_sites();
                 }
-                let key = (!file.is_empty() && site_cache.enabled && !frame.uses_address())
+                let key = (has_site && site_cache.enabled && !frame.uses_address())
                     .then(|| SymbolRef::new(frame.symbol).module(image).file(file, line));
-                if let Some(id) = key.as_ref().and_then(|key| site_cache.get(key)) {
+                if let Some(id) = key
+                    .as_ref()
+                    .and_then(|key| site_cache.get(key, recorded_inline))
+                {
                     path = builder.push_frame(path, id).at(line_number)?;
                 } else {
                     let symbol = frame.intern(builder, image, &mut names).at(line_number)?;
-                    if file.is_empty() {
-                        path = builder.push(path, symbol).at(line_number)?;
-                    } else {
-                        let id = builder.frame_id(symbol, file, line).at(line_number)?;
+                    path = if has_site {
+                        let id = frame
+                            .physical_site(builder, symbol, file, line)
+                            .at(line_number)?;
                         if let Some(key) = key {
-                            site_cache.put(key, id);
+                            site_cache.put(key, recorded_inline, id);
                         }
-                        path = builder.push_frame(path, id).at(line_number)?;
+                        builder.push_frame(path, id)
+                    } else {
+                        builder.push(path, symbol)
                     }
+                    .at(line_number)?;
                 }
                 chain.push((frame, path));
             }
@@ -929,12 +963,68 @@ mod tests {
             // a symbol is a name in an image: 12 and two demangled ones in
             // two images each, and the nine addresses.
             assert_eq!(expected.symbols().len(), (12 + 2) * 2 + 9);
-            assert_eq!(expected.site_count() > expected.symbols().len(), located);
+            // Explicit inline evidence creates physical sites even
+            // when no sampled source locations are present.
+            assert!(expected.site_count() > expected.symbols().len());
+            assert_eq!(expected.source_file_count() > 1, located);
             for size in [1000, 9000, 70_000, text.len()] {
                 let read = in_blocks(&text, size);
                 assert_eq!(format!("{read:?}"), format!("{expected:?}"), "{size} bytes");
             }
         }
+    }
+
+    #[test]
+    fn physical_site_cache_preserves_both_slots_at_its_bound() {
+        let mut builder = Builder::with_limits(FORMAT, Limits::default());
+        let symbol = builder.symbol(SymbolRef::new("f")).unwrap();
+        let plain = builder.frame_id(symbol, "a.rs", 7).unwrap();
+        let inline = builder
+            .frame_id_with_inline(symbol, "a.rs", 7, true)
+            .unwrap();
+        assert_ne!(plain, inline);
+
+        let names: Vec<_> = (0..=MAX_CACHED).map(|n| format!("f{n}")).collect();
+        let key = |n: usize| SymbolRef::new(&names[n]).module("app").file("a.rs", 7);
+        for hot in [false, true] {
+            let mut cache = SiteCache::new();
+            for n in 0..MAX_CACHED {
+                cache.put(key(n), false, plain);
+            }
+            assert_eq!(cache.ids.len(), MAX_CACHED);
+            assert_eq!(cache.get(&key(0), true), None);
+            cache.put(key(0), true, inline);
+            assert_eq!(cache.ids.len(), MAX_CACHED);
+            assert_eq!(cache.get(&key(0), false), Some(plain));
+            assert_eq!(cache.get(&key(0), true), Some(inline));
+            assert_eq!(cache.get(&key(1), true), None);
+            if hot {
+                for _ in 0..MAX_CACHED / 16 {
+                    assert_eq!(cache.get(&key(0), true), Some(inline));
+                }
+            }
+            // Only a new key at capacity can trigger adaptive disable.
+            cache.put(key(MAX_CACHED), true, inline);
+            assert_eq!(cache.enabled, hot);
+            assert_eq!(cache.ids.len(), if hot { MAX_CACHED } else { 0 });
+            assert_eq!(cache.get(&key(MAX_CACHED), true), None);
+        }
+    }
+
+    #[test]
+    fn outermost_explicit_inline_marker_preserves_unknown_image() {
+        let p = in_blocks(
+            "task 1 1.0: cycles:\n  1 f (inlined)\n\ntask 1 2.0: cycles:\n  1 f\n  ??:0 (inlined)\n",
+            1,
+        );
+        assert_eq!(p.symbols().len(), 1);
+        assert!(p.symbols()[0].module.is_empty());
+        let samples = p.tracks()[0].samples();
+        assert_eq!(samples[0].path, samples[1].path);
+        let site = p.site(p.frame_site(samples[0].path).unwrap());
+        assert!(site.recorded_inlined);
+        assert_eq!((site.file, site.line), ("", 0));
+        assert_eq!(p.tracks()[0].total(), 2);
     }
 
     #[test]
