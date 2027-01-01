@@ -4682,3 +4682,68 @@ fn perf_recorded_inline_is_only_a_physical_stack_annotation() {
         assert_eq!(ran.out.matches("(recorded inline)").count(), 1);
     }
 }
+
+#[test]
+fn top_inline_groups_report_complete_evidence_only_when_requested() {
+    let input = br#"<trace-query-result><node><schema name="time-profile"/>
+    <row><sample-time>1</sample-time><thread id="2" fmt="t"/><weight>3</weight>
+    <backtrace><frame name="f" inlined="true"/><frame name="f" inlined="true"/></backtrace></row>
+    <row><sample-time>2</sample-time><thread ref="2"/><weight>2</weight>
+    <backtrace><frame name="g"/><frame name="f" inlined="true"/></backtrace></row>
+    <row><sample-time>3</sample-time><thread ref="2"/><weight>4</weight>
+    <backtrace><frame name="f"/></backtrace></row>
+    </node></trace-query-result>"#;
+    let expected = serde_json::json!({
+        "leaf_recorded_inline": 3,
+        "leaf_unknown": 6,
+        "stack_with_recorded_inline": 5,
+        "stack_with_unknown": 6,
+    });
+    for limit in ["0", "1"] {
+        let ran = run_with(
+            &["top", "-", "--by", "inline", "--limit", limit, "--json"],
+            input,
+        );
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        let json: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+        assert_eq!(json["groups"]["by"], "inline");
+        assert_eq!(json["groups"]["count"], 2);
+        assert_eq!(json["groups"]["inline_evidence"], expected);
+        let rows = json["groups"]["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), if limit == "0" { 2 } else { 1 });
+        assert_eq!(rows[0]["name"], "unknown");
+        assert_eq!(rows[0]["own"], 6);
+        assert_eq!(rows[0]["total"], 6);
+    }
+    let filtered = run_with(
+        &["top", "-", "--by", "inline", "--focus", "g", "--json"],
+        input,
+    );
+    assert_eq!((filtered.status, filtered.err.as_str()), (0, ""));
+    let json: serde_json::Value = serde_json::from_str(&filtered.out).unwrap();
+    assert_eq!(
+        json["groups"]["inline_evidence"],
+        serde_json::json!({
+            "leaf_recorded_inline": 0,
+            "leaf_unknown": 2,
+            "stack_with_recorded_inline": 2,
+            "stack_with_unknown": 2,
+        })
+    );
+    let ordinary = run_with(&["top", "-", "--by", "module", "--json"], input);
+    assert_eq!((ordinary.status, ordinary.err.as_str()), (0, ""));
+    let json: serde_json::Value = serde_json::from_str(&ordinary.out).unwrap();
+    assert!(json["groups"].get("inline_evidence").is_none());
+    let text = run_with(&["top", "-", "--by", "inline", "--limit", "1"], input);
+    assert_eq!((text.status, text.err.as_str()), (0, ""));
+    assert!(
+        text.out
+            .contains("Unknown means no positive inline evidence")
+    );
+    assert!(text.out.contains("Inclusive totals can overlap"));
+    for command in ["diff", "report"] {
+        let error = run(&[command, "before", "after", "--by", "inline"]);
+        assert_eq!(error.status, 2);
+        assert!(error.err.contains("--by inline is available for top only"));
+    }
+}

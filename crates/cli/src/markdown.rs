@@ -387,6 +387,7 @@ fn changes(out: &mut String, diff: &Diff<'_>, change: &Change) {
             Some(GroupBy::File) => ("File", "---"),
             Some(GroupBy::Line) => ("Line", "---"),
             Some(GroupBy::Origin) => ("Name origin", "---"),
+            Some(GroupBy::Inline) => unreachable!("inline grouping is rejected for comparisons"),
         };
         let _ = write!(
             out,

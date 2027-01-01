@@ -2769,3 +2769,126 @@ fn a_large_path_tree_can_have_fewer_leaves_than_the_prefix() {
     assert_eq!(prefix.count, 16);
     assert_eq!(prefix.rows, all.rows);
 }
+
+#[test]
+fn recorded_inline_groups_partition_own_and_deduplicate_inclusive_stacks() {
+    use evp_model::PathId;
+    use evp_query::{GroupBy, InlineEvidence, groups};
+
+    let mut b = Builder::new("inline evidence");
+    let root = b.symbol(SymbolRef::new("root")).unwrap();
+    let f = b.symbol(SymbolRef::new("f")).unwrap();
+    let g = b.symbol(SymbolRef::new("g")).unwrap();
+    let t = b.track(track("all", Kind::Aggregate, Unit::Count)).unwrap();
+    let outer = b.push(PathId::ROOT, root).unwrap();
+    // One function can have both marked and unknown physical contexts.
+    let marked = b.frame_id_with_inline(f, "", 0, true).unwrap();
+    let unmarked = b.frame_id(f, "", 0).unwrap();
+    let mf = b.push_frame(outer, marked).unwrap();
+    let recursive = b.push_frame(mf, marked).unwrap();
+    let unknown_leaf = b.push(mf, g).unwrap();
+    let unknown_only = b.push_frame(outer, unmarked).unwrap();
+    let marked_only = b.push_frame(PathId::ROOT, marked).unwrap();
+    for (path, weight) in [
+        (recursive, 5),
+        (unknown_leaf, 7),
+        (unknown_only, 11),
+        (marked_only, 13),
+    ] {
+        b.add(t, weight, path).unwrap();
+    }
+    let p = b.finish().unwrap();
+    let full = InlineEvidence {
+        leaf_recorded_inline: 18,
+        leaf_unknown: 18,
+        stack_with_recorded_inline: 25,
+        stack_with_unknown: 23,
+    };
+    let selected = InlineEvidence {
+        leaf_recorded_inline: 5,
+        leaf_unknown: 18,
+        stack_with_recorded_inline: 12,
+        stack_with_unknown: 23,
+    };
+    for (focus, evidence) in [
+        (None, full),
+        (Some("root"), selected),
+        (Some("absent"), InlineEvidence::default()),
+    ] {
+        let picked = pick(
+            &p,
+            &Pick {
+                focus,
+                ..Pick::default()
+            },
+        )
+        .unwrap();
+        let costs = Costs::of(&picked.selection);
+        let all = groups(&p, &costs, GroupBy::Inline, Sort::Name, RowLimit::NONE);
+        assert_eq!(all.inline_evidence, Some(evidence));
+        assert_eq!(all.source_line_evidence, None);
+        assert_eq!(
+            costs.total(),
+            evidence.leaf_recorded_inline + evidence.leaf_unknown
+        );
+        if costs.total() != 0 {
+            assert_eq!(all.count, 2);
+            assert_eq!(all.rows[0].name, "recorded_inline");
+            assert_eq!(
+                (all.rows[0].own, all.rows[0].total, all.rows[0].functions),
+                (
+                    evidence.leaf_recorded_inline,
+                    evidence.stack_with_recorded_inline,
+                    1
+                )
+            );
+            assert_eq!(all.rows[1].name, "unknown");
+            assert_eq!(
+                (all.rows[1].own, all.rows[1].total, all.rows[1].functions),
+                (evidence.leaf_unknown, evidence.stack_with_unknown, 3)
+            );
+        } else {
+            assert_eq!(all.rows, [] as [evp_query::GroupRow<'_>; 0]);
+        }
+        for sort in [Sort::Own, Sort::Total, Sort::Name] {
+            for limit in [RowLimit::NONE, RowLimit::new(1)] {
+                let out = groups(&p, &costs, GroupBy::Inline, sort, limit);
+                assert_eq!(out.inline_evidence, Some(evidence));
+            }
+        }
+        for by in [
+            GroupBy::Module,
+            GroupBy::File,
+            GroupBy::Line,
+            GroupBy::Origin,
+        ] {
+            let out = groups(&p, &costs, by, Sort::Own, RowLimit::NONE);
+            assert_eq!(out.inline_evidence, None);
+        }
+    }
+}
+
+#[test]
+fn inline_groups_without_physical_sites_are_unknown() {
+    use evp_query::{GroupBy, InlineEvidence, groups};
+
+    let p = stacks(&[("a;b", 3), ("a", 2)]);
+    assert!(!p.has_sampled_sites());
+    let costs = Costs::of(&pick(&p, &Pick::default()).unwrap().selection);
+    let out = groups(&p, &costs, GroupBy::Inline, Sort::Own, RowLimit::NONE);
+    assert_eq!(
+        out.inline_evidence,
+        Some(InlineEvidence {
+            leaf_recorded_inline: 0,
+            leaf_unknown: 5,
+            stack_with_recorded_inline: 0,
+            stack_with_unknown: 5,
+        })
+    );
+    assert_eq!(out.count, 1);
+    assert_eq!(out.rows[0].name, "unknown");
+    assert_eq!(
+        (out.rows[0].own, out.rows[0].total, out.rows[0].functions),
+        (5, 5, 2)
+    );
+}

@@ -65,6 +65,8 @@ pub enum DiffError {
     OriginAlias,
     /// Source-line listing is not a comparison.
     LineGrouping,
+    /// Inline evidence listing is not a comparison.
+    InlineGrouping,
     /// a selection that holds nothing has no shares to order by.
     Empty(EmptySide),
 }
@@ -91,6 +93,7 @@ impl fmt::Display for DiffError {
             Self::FileAlias => f.write_str("--alias cannot be used with --by file"),
             Self::OriginAlias => f.write_str("--alias cannot be used with --by origin"),
             Self::LineGrouping => f.write_str("--by line is available for top only"),
+            Self::InlineGrouping => f.write_str("--by inline is available for top only"),
             Self::NoModule(module) => write!(f, "no function is in module {module}"),
             Self::Empty(side) => {
                 f.write_str(match side {
@@ -361,7 +364,9 @@ fn group_key<'a>(
         None => (&symbol.name, rename(&symbol.module), symbol.origin),
         Some(GroupBy::Module) => (rename(&symbol.module), "", SymbolOrigin::Named),
         Some(GroupBy::File) => (&symbol.file, "", SymbolOrigin::Named),
-        Some(GroupBy::Line) => unreachable!("line comparison is rejected before grouping"),
+        Some(GroupBy::Line | GroupBy::Inline) => {
+            unreachable!("physical grouping is rejected before comparison")
+        }
         Some(GroupBy::Origin) => (
             super::functions::origin_label(symbol.origin),
             "",
@@ -445,8 +450,10 @@ pub fn diff_by<'a>(
     limit: RowLimit,
     by: Option<GroupBy>,
 ) -> Result<Diff<'a>, DiffError> {
-    if by == Some(GroupBy::Line) {
-        return Err(DiffError::LineGrouping);
+    match by {
+        Some(GroupBy::Line) => return Err(DiffError::LineGrouping),
+        Some(GroupBy::Inline) => return Err(DiffError::InlineGrouping),
+        _ => {}
     }
     if !aliases.is_empty() {
         match by {
