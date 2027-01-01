@@ -94,7 +94,7 @@ impl Format {
     }
 }
 
-pub use pprof::LabelPredicate;
+pub use pprof::{LabelPredicate, NumericLabelPredicate};
 
 /// How to read a recording.
 #[derive(Clone, Copy, Debug)]
@@ -112,6 +112,21 @@ pub struct Options<'a> {
     pub format: Option<Format>,
     /// Explicit input-scope string label filter for pprof only.
     pub pprof_label: Option<LabelPredicate<'a>>,
+    /// Exact raw signed numeric pprof label with no recorded nonempty unit.
+    pub pprof_numeric_label: Option<NumericLabelPredicate<'a>>,
+}
+
+impl<'a> Options<'a> {
+    fn predicate(&self) -> Result<Option<pprof::Predicate<'a>>, Flaw> {
+        match (self.pprof_label, self.pprof_numeric_label) {
+            (Some(_), Some(_)) => {
+                Err("pprof string and numeric label predicates are mutually exclusive".into())
+            }
+            (Some(p), None) => Ok(Some(pprof::Predicate::String(p))),
+            (None, Some(p)) => Ok(Some(pprof::Predicate::Number(p))),
+            (None, None) => Ok(None),
+        }
+    }
 }
 
 impl Default for Options<'_> {
@@ -122,6 +137,7 @@ impl Default for Options<'_> {
             max_perf_bytes: MAX_PERF_BYTES,
             format: None,
             pprof_label: None,
+            pprof_numeric_label: None,
         }
     }
 }
@@ -164,7 +180,11 @@ fn stream(
         return Err(ImportError::TooLarge { limit });
     }
     if perf {
-        if options.pprof_label.is_some() {
+        if options
+            .predicate()
+            .map_err(|e| e.in_format(Format::PerfScript.name()))?
+            .is_some()
+        {
             return Err(Flaw::from("pprof label filter requires pprof input")
                 .in_format(Format::PerfScript.name()));
         }
@@ -225,10 +245,13 @@ fn payload(name: &str, bytes: &[u8], options: &Options) -> Result<Profile, Impor
         Some(format) => (format, false),
         None => (detect::detect(name, bytes)?, detect::checked(bytes)),
     };
-    if options.pprof_label.is_some() && format != Format::Pprof {
+    let label = options
+        .predicate()
+        .map_err(|e| e.in_format(format.name()))?;
+    if label.is_some() && format != Format::Pprof {
         return Err(Flaw::from("pprof label filter requires pprof input").in_format(format.name()));
     }
-    read(format, bytes, checked, options.limits, options.pprof_label)
+    read(format, bytes, checked, options.limits, label)
 }
 
 /// Read bytes that are known to be in `format`. The bytes are the
@@ -253,7 +276,7 @@ fn read(
     bytes: &[u8],
     checked: bool,
     limits: Limits,
-    label: Option<LabelPredicate<'_>>,
+    label: Option<pprof::Predicate<'_>>,
 ) -> Result<Profile, ImportError> {
     // every format but pprof is text.
     let text = || {

@@ -2,7 +2,7 @@
 
 use evp_analysis::Sort;
 use evp_analysis::spans::Choice;
-use evp_import::{Format, LabelPredicate};
+use evp_import::{Format, LabelPredicate, NumericLabelPredicate};
 use evp_query::{Anchor, AskedRange, DiffCost, DiffSort, GroupBy, RowLimit, Tracks};
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
@@ -99,6 +99,8 @@ enum Opt {
     Format,
     PprofKeepLabel,
     BeforePprofKeepLabel,
+    PprofKeepNumLabel,
+    BeforePprofKeepNumLabel,
     Run,
     BeforeRun,
     HitchesRun,
@@ -128,10 +130,12 @@ enum Opt {
 }
 
 impl Opt {
-    const ALL: [Self; 29] = [
+    const ALL: [Self; 31] = [
         Self::Format,
         Self::PprofKeepLabel,
         Self::BeforePprofKeepLabel,
+        Self::PprofKeepNumLabel,
+        Self::BeforePprofKeepNumLabel,
         Self::Run,
         Self::BeforeRun,
         Self::HitchesRun,
@@ -166,6 +170,8 @@ impl Opt {
             Self::Format => "format",
             Self::PprofKeepLabel => "pprof-keep-label",
             Self::BeforePprofKeepLabel => "before-pprof-keep-label",
+            Self::PprofKeepNumLabel => "pprof-keep-num-label",
+            Self::BeforePprofKeepNumLabel => "before-pprof-keep-num-label",
             Self::Run => "run",
             Self::BeforeRun => "before-run",
             Self::HitchesRun => "hitches-run",
@@ -221,6 +227,7 @@ impl Opt {
         match self {
             Self::Format
             | Self::PprofKeepLabel
+            | Self::PprofKeepNumLabel
             | Self::Run
             | Self::Track
             | Self::Range
@@ -242,6 +249,7 @@ impl Opt {
             Self::GoTask => false,
             Self::Cost => matches!(command, Callers | Diff | Report),
             Self::BeforePprofKeepLabel
+            | Self::BeforePprofKeepNumLabel
             | Self::BeforeRun
             | Self::BeforeTrack
             | Self::BeforeRange
@@ -257,6 +265,7 @@ impl Opt {
     fn files_of_report(self) -> Option<usize> {
         match self {
             Self::BeforePprofKeepLabel
+            | Self::BeforePprofKeepNumLabel
             | Self::BeforeRun
             | Self::BeforeTrack
             | Self::BeforeRange
@@ -440,6 +449,8 @@ Reading:
   --format NAME          read the files as this format instead of detecting it
   --pprof-keep-label KEY=VALUE
                          import only pprof samples with this exact string label
+  --pprof-keep-num-label KEY=INTEGER
+                         import only pprof samples with this exact unitless signed label
   --run N                the run of an Instruments .trace bundle to read
 
 Selecting:
@@ -484,6 +495,8 @@ Output:
 Comparing:
   --before-pprof-keep-label KEY=VALUE
                          override the pprof label predicate on BEFORE
+  --before-pprof-keep-num-label KEY=INTEGER
+                         override with an exact unitless signed label on BEFORE
   --before-track SEL     tracks of BEFORE, where they differ from --track
   --before-run N         the run of BEFORE, where it differs from --run
   --before-range A..B    range of BEFORE, where it differs from --range
@@ -594,15 +607,41 @@ fn parse_tracks(option: &str, text: &str) -> Result<Tracks, UsageError> {
     })
 }
 
-/// The validated CLI argument, held as its original allocation. Split only
-/// when the importer is called; no additional storage is needed for either side.
+/// The optional predicate is kept out of the common command argument
+/// layout. Only an explicitly supplied label allocates this small wrapper;
+/// its validated key/value pair retains the original string allocation.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PprofLabelArg(String);
+pub struct PprofLabelArg(Box<PprofLabelArgData>);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PprofLabelArgData {
+    pair: String,
+    number: Option<i64>,
+}
 
 impl PprofLabelArg {
-    pub fn predicate(&self) -> LabelPredicate<'_> {
-        let (key, value) = self.0.split_once('=').expect("validated label pair");
+    fn predicate(&self) -> LabelPredicate<'_> {
+        let (key, value) = self.0.pair.split_once('=').expect("validated label pair");
         LabelPredicate { key, value }
+    }
+
+    pub fn string_predicate(&self) -> Option<LabelPredicate<'_>> {
+        self.0.number.is_none().then(|| self.predicate())
+    }
+
+    pub fn numeric_predicate(&self) -> Option<NumericLabelPredicate<'_>> {
+        let value = self.0.number?;
+        let (key, _) = self.0.pair.split_once('=').expect("validated label pair");
+        Some(NumericLabelPredicate { key, value })
+    }
+
+    fn option(&self, before: bool) -> Opt {
+        match (before, self.0.number.is_some()) {
+            (false, false) => Opt::PprofKeepLabel,
+            (true, false) => Opt::BeforePprofKeepLabel,
+            (false, true) => Opt::PprofKeepNumLabel,
+            (true, true) => Opt::BeforePprofKeepNumLabel,
+        }
     }
 }
 
@@ -614,7 +653,32 @@ fn parse_pprof_label(name: &str, value: String) -> Result<PprofLabelArg, UsageEr
             "--{name} takes a nonempty KEY=VALUE pair (at most 4096 bytes)"
         ));
     }
-    Ok(PprofLabelArg(value))
+    Ok(PprofLabelArg(Box::new(PprofLabelArgData {
+        pair: value,
+        number: None,
+    })))
+}
+
+fn parse_pprof_num_label(name: &str, value: String) -> Result<PprofLabelArg, UsageError> {
+    let parsed = value.split_once('=').and_then(|(key, number)| {
+        if key.is_empty() || key.len().saturating_add(number.len()) > 4096 {
+            return None;
+        }
+        let digits = number.strip_prefix(['-', '+']).unwrap_or(number);
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        number.parse::<i64>().ok()
+    });
+    match parsed {
+        Some(n) => Ok(PprofLabelArg(Box::new(PprofLabelArgData {
+            pair: value,
+            number: Some(n),
+        }))),
+        None => usage(format!(
+            "--{name} takes a nonempty KEY=INTEGER pair with a signed 64-bit decimal (at most 4096 bytes)"
+        )),
+    }
 }
 
 fn parse_group(value: &str) -> Result<Option<GroupBy>, UsageError> {
@@ -684,6 +748,32 @@ fn needle(name: &str, value: String) -> Result<Option<String>, UsageError> {
 }
 
 impl Args {
+    fn set_pprof_label(&mut self, opt: Opt, value: String) -> Result<(), UsageError> {
+        let name = opt.name();
+        let before = matches!(
+            opt,
+            Opt::BeforePprofKeepLabel | Opt::BeforePprofKeepNumLabel
+        );
+        let slot = if before {
+            &mut self.before_pprof_keep_label
+        } else {
+            &mut self.pprof_keep_label
+        };
+        if slot.is_some() {
+            return usage(
+                "pprof string and numeric label predicates are mutually exclusive on each side",
+            );
+        }
+        *slot = Some(
+            if matches!(opt, Opt::PprofKeepNumLabel | Opt::BeforePprofKeepNumLabel) {
+                parse_pprof_num_label(name, value)?
+            } else {
+                parse_pprof_label(name, value)?
+            },
+        );
+        Ok(())
+    }
+
     /// Take the value of one option. `Opt::Json` has none and is not
     /// set here.
     fn set(&mut self, opt: Opt, value: String) -> Result<(), UsageError> {
@@ -697,10 +787,10 @@ impl Args {
                     ))
                 })?);
             }
-            Opt::PprofKeepLabel => self.pprof_keep_label = Some(parse_pprof_label(name, value)?),
-            Opt::BeforePprofKeepLabel => {
-                self.before_pprof_keep_label = Some(parse_pprof_label(name, value)?);
-            }
+            Opt::PprofKeepLabel
+            | Opt::PprofKeepNumLabel
+            | Opt::BeforePprofKeepLabel
+            | Opt::BeforePprofKeepNumLabel => self.set_pprof_label(opt, value)?,
             Opt::Run => self.run = Some(parse_run(name, &value)?),
             Opt::BeforeRun => self.before_run = Some(parse_run(name, &value)?),
             Opt::HitchesRun => self.hitches_run = Some(parse_run(name, &value)?),
@@ -813,15 +903,22 @@ impl Args {
                 (_, _) => format!("{} takes one file", command.name()),
             });
         }
-        if self.before_pprof_keep_label.is_some() && self.pprof_keep_label.is_none() {
-            return usage("--before-pprof-keep-label needs --pprof-keep-label for AFTER");
+        if let Some(before) = &self.before_pprof_keep_label
+            && self.pprof_keep_label.is_none()
+        {
+            return usage(format!(
+                "--{} needs --{} for AFTER (or the other label type)",
+                before.option(true).name(),
+                before.option(false).name()
+            ));
         }
-        if self.pprof_keep_label.is_some() {
+        if let Some(label) = &self.pprof_keep_label {
+            let name = label.option(false).name();
             if self.format.is_some_and(|format| format != Format::Pprof) {
-                return usage("--pprof-keep-label requires pprof input");
+                return usage(format!("--{name} requires pprof input"));
             }
             if self.hitches_run.is_some() || self.run.is_some() || self.before_run.is_some() {
-                return usage("--pprof-keep-label cannot select trace bundle runs");
+                return usage(format!("--{name} cannot select trace bundle runs"));
             }
         }
         if command != Command::Top {
@@ -1486,6 +1583,10 @@ mod tests {
 
     #[test]
     fn pprof_label_args_preserve_the_original_string_and_bounds() {
+        assert_eq!(
+            std::mem::size_of::<Option<PprofLabelArg>>(),
+            std::mem::size_of::<usize>()
+        );
         let a = run(
             "diff a b --before-pprof-keep-label phase=pre=pare --pprof-keep-label phase=render",
         )
@@ -1504,7 +1605,7 @@ mod tests {
             let valid = format!("k={}", "v".repeat(4095));
             let address = valid.as_ptr();
             let parsed = parse_pprof_label(name, valid).unwrap();
-            assert_eq!(parsed.0.as_ptr(), address);
+            assert_eq!(parsed.0.pair.as_ptr(), address);
             assert_eq!(parsed.predicate().value.len(), 4095);
             let invalid = format!("k={}", "v".repeat(4096));
             assert!(parse_pprof_label(name, invalid).is_err());

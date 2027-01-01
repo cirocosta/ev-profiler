@@ -139,6 +139,28 @@ pub struct LabelPredicate<'a> {
     pub value: &'a str,
 }
 
+/// Exact raw signed numeric label with no recorded nonempty unit.
+#[derive(Clone, Copy, Debug)]
+pub struct NumericLabelPredicate<'a> {
+    pub key: &'a str,
+    pub value: i64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Predicate<'a> {
+    String(LabelPredicate<'a>),
+    Number(NumericLabelPredicate<'a>),
+}
+
+impl<'a> Predicate<'a> {
+    fn key(self) -> &'a str {
+        match self {
+            Self::String(p) => p.key,
+            Self::Number(p) => p.key,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LabelMatch {
     Other,
@@ -146,11 +168,17 @@ enum LabelMatch {
     Invalid,
 }
 
-impl LabelPredicate<'_> {
+trait ClassifyLabel: Copy {
+    fn classify(self, bytes: &[u8], tables: &Tables<'_>) -> LabelMatch;
+}
+
+impl ClassifyLabel for LabelPredicate<'_> {
     fn classify(self, bytes: &[u8], tables: &Tables<'_>) -> LabelMatch {
         self.parse(bytes, tables).unwrap_or(LabelMatch::Invalid)
     }
+}
 
+impl LabelPredicate<'_> {
     fn parse(self, bytes: &[u8], tables: &Tables<'_>) -> Result<LabelMatch, Flaw> {
         let mut fields = Fields::new(bytes);
         let (mut key, mut string, mut number, mut unit) = (None, None, None, None);
@@ -182,6 +210,49 @@ impl LabelPredicate<'_> {
         }
         Ok(LabelMatch::Requested(
             string.is_some_and(|value| value == self.value.as_bytes()),
+        ))
+    }
+}
+impl ClassifyLabel for NumericLabelPredicate<'_> {
+    fn classify(self, bytes: &[u8], tables: &Tables<'_>) -> LabelMatch {
+        self.parse(bytes, tables).unwrap_or(LabelMatch::Invalid)
+    }
+}
+
+impl NumericLabelPredicate<'_> {
+    fn parse(self, bytes: &[u8], tables: &Tables<'_>) -> Result<LabelMatch, Flaw> {
+        let mut fields = Fields::new(bytes);
+        let (mut key, mut string, mut number, mut unit) = (None, None, None, None);
+        while let Some((field, value)) = fields.next()? {
+            let slot = match field {
+                1 => &mut key,
+                2 => &mut string,
+                3 => &mut number,
+                4 => &mut unit,
+                _ => continue,
+            };
+            if slot.replace(value.signed()?).is_some() {
+                return Ok(LabelMatch::Invalid);
+            }
+        }
+        // Protobuf's default string index is zero. Go allows empty label
+        // keys, so an omitted or explicit zero key is simply unrelated
+        // to the required nonempty predicate, not an invalid sample.
+        let key = tables.raw(key.unwrap_or(0))?;
+        if string.is_some() && (number.is_some() || unit.is_some()) {
+            return Ok(LabelMatch::Invalid);
+        }
+        if let Some(index) = string {
+            tables.raw(index)?;
+        }
+        let unit = unit.map(|index| tables.raw(index)).transpose()?;
+        if key != self.key.as_bytes() {
+            return Ok(LabelMatch::Other);
+        }
+        // Require explicit num, including zero: an omitted field could
+        // instead be an empty string. Do not infer or convert units.
+        Ok(LabelMatch::Requested(
+            number == Some(self.value) && unit.is_none_or(<[u8]>::is_empty),
         ))
     }
 }
@@ -693,14 +764,17 @@ struct SampleStats {
 
 /// Read the explicitly filtered sample stream. Ordinary imports retain
 /// their original hot loop; predicate work must not slow default reads.
-fn read_filtered_samples(
+fn read_filtered_samples<P: ClassifyLabel>(
     reader: &mut Reader<'_>,
     bytes: &[u8],
     tracks: &[(TrackId, u64)],
-    predicate: LabelPredicate<'_>,
+    predicate: P,
 ) -> Result<SampleStats, Flaw> {
     let (mut locations, mut values) = (Vec::new(), Vec::new());
     let mut stats = SampleStats::default();
+    // Repeated label messages are common in Go profiles. The table and
+    // predicate never change within an import, so reuse only exact bytes.
+    let mut last_label: Option<(&[u8], LabelMatch)> = None;
     // the message once more, for its samples. it was read to its end
     // above, so what fails here is inside a sample.
     let mut message = Fields::new(bytes);
@@ -720,7 +794,16 @@ fn read_filtered_samples(
                 3 => {
                     let bytes = value.bytes()?;
                     labels = true;
-                    match predicate.classify(bytes, &reader.tables) {
+                    let found = if let Some((known, found)) = last_label
+                        && known == bytes
+                    {
+                        found
+                    } else {
+                        let found = predicate.classify(bytes, &reader.tables);
+                        last_label = Some((bytes, found));
+                        found
+                    };
+                    match found {
                         LabelMatch::Other => {}
                         LabelMatch::Requested(exact) => {
                             ambiguous |= label_match.replace(exact).is_some();
@@ -768,7 +851,7 @@ fn read_filtered_samples(
 pub(crate) fn read(
     bytes: &[u8],
     limits: Limits,
-    predicate: Option<LabelPredicate<'_>>,
+    predicate: Option<Predicate<'_>>,
 ) -> Result<Profile, Flaw> {
     match predicate {
         Some(predicate) => read_filtered(bytes, limits, predicate),
@@ -871,15 +954,24 @@ fn read_unfiltered(bytes: &[u8], limits: Limits) -> Result<Profile, Flaw> {
     Ok(builder.finish()?)
 }
 
-fn read_filtered(
-    bytes: &[u8],
-    limits: Limits,
-    predicate: LabelPredicate<'_>,
-) -> Result<Profile, Flaw> {
-    if predicate.key.is_empty()
-        || predicate.value.is_empty()
-        || predicate.key.len().saturating_add(predicate.value.len()) > 4096
-    {
+// Keep the opt-in label machinery out of the ordinary dispatch's code layout.
+#[cold]
+#[inline(never)]
+fn read_filtered(bytes: &[u8], limits: Limits, predicate: Predicate<'_>) -> Result<Profile, Flaw> {
+    let valid = match predicate {
+        Predicate::String(p) => {
+            !p.key.is_empty()
+                && !p.value.is_empty()
+                && p.key.len().saturating_add(p.value.len()) <= 4096
+        }
+        Predicate::Number(p) => {
+            let digits = p.value.unsigned_abs().checked_ilog10().unwrap_or(0) + 1;
+            let width = usize::try_from(digits).expect("signed decimal width fits usize")
+                + usize::from(p.value < 0);
+            !p.key.is_empty() && p.key.len().saturating_add(width) <= 4096
+        }
+    };
+    if !valid {
         return Err("pprof label requires a nonempty key and value (at most 4096 bytes)".into());
     }
     let tables = Tables::read(bytes, &limits)?;
@@ -907,7 +999,10 @@ fn read_filtered(
         discarded,
         unresolved,
         selected_positive,
-    } = read_filtered_samples(&mut reader, bytes, &tracks, predicate)?;
+    } = match predicate {
+        Predicate::String(p) => read_filtered_samples(&mut reader, bytes, &tracks, p),
+        Predicate::Number(p) => read_filtered_samples(&mut reader, bytes, &tracks, p),
+    }?;
 
     let Reader {
         tables,
@@ -916,15 +1011,25 @@ fn read_filtered(
         ..
     } = reader;
     if matched == 0 {
-        return Err("no pprof sample messages match the requested string label".into());
+        return Err(match predicate {
+            Predicate::String(_) => "no pprof sample messages match the requested string label",
+            Predicate::Number(_) => {
+                "no pprof sample messages match the requested unitless numeric label"
+            }
+        }
+        .into());
     }
     if !selected_positive {
         return Err("matching pprof sample messages have no positive measurements".into());
     }
     notes(&tables, &mut builder, negative, 0, unnamed_locations)?;
     builder.pprof_label_filter(evp_model::PprofLabelFilter {
-        key: predicate.key.into(),
-        value: predicate.value.into(),
+        key: predicate.key().into(),
+        value: match predicate {
+            Predicate::String(p) => p.value.into(),
+            Predicate::Number(p) => p.value.to_string().into_boxed_str(),
+        },
+        numeric_unitless: matches!(predicate, Predicate::Number(_)),
         matched,
         labelled,
         discarded,

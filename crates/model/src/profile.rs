@@ -48,6 +48,8 @@ pub struct PprofMetadata {
 pub struct PprofLabelFilter {
     pub key: Box<str>,
     pub value: Box<str>,
+    /// Numeric raw decimal with no recorded nonempty unit, not a string label.
+    pub numeric_unitless: bool,
     pub matched: u64,
     pub labelled: u64,
     pub discarded: u64,

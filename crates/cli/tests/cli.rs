@@ -840,6 +840,193 @@ fn summary_of_a_go_cpu_profile() {
 const PPROF_SAMPLE: &[u8] = b"\x0a\x04\x08\x01\x10\x02\x12\x04\x08\x01\x10\x01\
                               \x22\x04\x08\x01\x18\x42\x32\x00\x32\x03cpu\x32\x0bnanoseconds";
 
+fn numeric_label_fixture() -> Vec<u8> {
+    [
+        PPROF_SAMPLE,
+        &b"\x12\x0a\x08\x01\x10\x07\x1a\x04\x08\x03\x18\x40"[..],
+        &b"\x12\x0a\x08\x01\x10\x03\x1a\x04\x08\x03\x18\x20"[..],
+        &b"\x12\x0a\x08\x01\x10\x09\x1a\x04\x08\x03\x10\x04\x32\x05bytes\x32\x02\x36\x34"[..],
+    ]
+    .concat()
+}
+#[test]
+fn pprof_keep_numeric_label_is_unitless_and_distinct_from_string_scope() {
+    let input = numeric_label_fixture();
+    let selected = run_with(
+        &["top", "-", "--pprof-keep-num-label", "bytes=64", "--json"],
+        &input,
+    );
+    assert_eq!((selected.status, selected.err.as_str()), (0, ""));
+    let json: serde_json::Value = serde_json::from_str(&selected.out).unwrap();
+    assert_eq!(json["selection"]["weight"], 7);
+    assert_eq!(
+        json["recording"]["pprof"]["label_filter"],
+        serde_json::json!({
+            "key": "bytes", "value": "64", "numeric_unitless": true,
+            "matched": 1, "labelled": 3, "discarded": 3, "unresolved": 0
+        })
+    );
+    let string = run_with(
+        &["top", "-", "--pprof-keep-label", "bytes=64", "--json"],
+        &input,
+    );
+    assert_eq!((string.status, string.err.as_str()), (0, ""));
+    let json: serde_json::Value = serde_json::from_str(&string.out).unwrap();
+    assert_eq!(json["selection"]["weight"], 9);
+    assert!(
+        json["recording"]["pprof"]["label_filter"]
+            .get("numeric_unitless")
+            .is_none()
+    );
+    for command in ["top", "summary", "report"] {
+        let shown = run_with(
+            &[command, "-", "--pprof-keep-num-label", "bytes=64"],
+            &input,
+        );
+        assert_eq!((shown.status, shown.err.as_str()), (0, ""));
+        assert!(shown.out.contains("pprof input label (unitless numeric)"));
+    }
+}
+#[test]
+fn pprof_numeric_label_compares_exact_independent_scopes() {
+    let input = numeric_label_fixture();
+    let file =
+        std::env::temp_dir().join(format!("ev-pprof-num-label-{}.pprof", std::process::id()));
+    let mut disk = std::fs::File::create_new(&file).unwrap();
+    disk.write_all(&input).unwrap();
+    drop(disk);
+    for (before_flag, before_value) in [
+        ("--before-pprof-keep-num-label", "bytes=32"),
+        ("--before-pprof-keep-label", "bytes=64"),
+    ] {
+        let args = [
+            "diff",
+            file.to_str().unwrap(),
+            "-",
+            before_flag,
+            before_value,
+            "--pprof-keep-num-label",
+            "bytes=64",
+            "--json",
+        ];
+        let diff = run_with(&args, &input);
+        assert_eq!((diff.status, diff.err.as_str()), (0, ""));
+        let json: serde_json::Value = serde_json::from_str(&diff.out).unwrap();
+        let before_numeric = before_flag.contains("num-label");
+        assert_eq!(
+            json["before"]["selection"]["weight"],
+            if before_numeric { 3 } else { 9 }
+        );
+        assert_eq!(json["after"]["selection"]["weight"], 7);
+        let before = &json["before"]["recording"]["pprof"]["label_filter"];
+        assert_eq!(before["value"], if before_numeric { "32" } else { "64" });
+        assert_eq!(before.get("numeric_unitless").is_some(), before_numeric);
+        assert_eq!(
+            json["after"]["recording"]["pprof"]["label_filter"]["numeric_unitless"],
+            true
+        );
+        let shown = run_with(
+            &[
+                "report",
+                file.to_str().unwrap(),
+                "-",
+                before_flag,
+                before_value,
+                "--pprof-keep-num-label",
+                "bytes=64",
+            ],
+            &input,
+        );
+        assert_eq!((shown.status, shown.err.as_str()), (0, ""));
+        assert!(shown.out.contains("pprof input label (unitless numeric)"));
+    }
+    std::fs::remove_file(file).unwrap();
+}
+#[test]
+fn pprof_numeric_label_rejects_ambiguous_or_invalid_options() {
+    let input = numeric_label_fixture();
+    let missing = run_with(&["top", "-", "--pprof-keep-num-label", "bytes=0"], &input);
+    assert_eq!(missing.status, 1);
+    assert!(missing.err.contains("unitless numeric label"));
+    let folded = run_with(
+        &["top", "-", "--pprof-keep-num-label", "bytes=64"],
+        b"root;work 2\n",
+    );
+    assert_eq!(folded.status, 1);
+    assert!(folded.err.contains("requires pprof input"));
+    for args in [
+        vec!["top", "-", "--pprof-keep-num-label", "bytes=1.5"],
+        vec![
+            "top",
+            "-",
+            "--pprof-keep-num-label",
+            "bytes=9223372036854775808",
+        ],
+        vec![
+            "top",
+            "-",
+            "--pprof-keep-num-label",
+            "bytes=-9223372036854775809",
+        ],
+        vec!["top", "-", "--pprof-keep-num-label", "bytes="],
+        vec!["top", "-", "--pprof-keep-num-label", "=1"],
+        vec!["top", "-", "--pprof-keep-num-label", "bytes=1KiB"],
+        vec![
+            "top",
+            "-",
+            "--pprof-keep-label",
+            "bytes=64",
+            "--pprof-keep-num-label",
+            "bytes=64",
+        ],
+        vec![
+            "top",
+            "-",
+            "--pprof-keep-num-label",
+            "bytes=64",
+            "--pprof-keep-label",
+            "bytes=64",
+        ],
+        vec![
+            "diff",
+            "a",
+            "b",
+            "--before-pprof-keep-num-label",
+            "bytes=64",
+        ],
+        vec![
+            "report",
+            "-",
+            "--before-pprof-keep-num-label",
+            "bytes=64",
+            "--pprof-keep-num-label",
+            "bytes=64",
+        ],
+        vec![
+            "diff",
+            "a",
+            "b",
+            "--before-pprof-keep-num-label",
+            "bytes=64",
+            "--before-pprof-keep-label",
+            "x=y",
+            "--pprof-keep-num-label",
+            "bytes=64",
+        ],
+        vec![
+            "top",
+            "-",
+            "--run",
+            "1",
+            "--pprof-keep-num-label",
+            "bytes=64",
+        ],
+    ] {
+        let invalid = run(&args);
+        assert_eq!(invalid.status, 2, "{args:?}: {}", invalid.err);
+    }
+}
+
 #[test]
 fn pprof_keep_label_is_an_input_scope_not_a_stack_filter() {
     // Same physical location: an original unlabeled sample of weight 1,

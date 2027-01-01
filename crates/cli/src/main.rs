@@ -81,17 +81,19 @@ fn load(
     run: Option<u32>,
     label: Option<&PprofLabelArg>,
 ) -> Result<Profile, Failure> {
-    let pprof_label = label.map(PprofLabelArg::predicate);
+    let pprof_label = label.and_then(PprofLabelArg::string_predicate);
+    let pprof_numeric_label = label.and_then(PprofLabelArg::numeric_predicate);
     let options = Options {
         format,
         pprof_label,
+        pprof_numeric_label,
         ..Options::default()
     };
     let export = if path.is_dir() { export_of(path) } else { None };
     if path.as_os_str() == "-" {
         evp_import::read_from("", io::stdin().lock(), &options)
     } else if path.is_dir() && export.is_none() {
-        if pprof_label.is_some() {
+        if label.is_some() {
             return Err(at(path, "pprof label filter requires pprof input"));
         }
         if let Some(why) = unexported(path) {
