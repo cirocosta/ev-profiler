@@ -95,3 +95,135 @@ func TestStopTheWorldNative(t *testing.T) {
 		t.Fatalf("STW edges %v, want %v", got, want)
 	}
 }
+
+func TestStopTheWorldBoundariesAndTrack(t *testing.T) {
+	const begin, end = trace.EventRangeBegin, trace.EventRangeEnd
+	data, diag := render(t, &stwConverter{converter: newConverter(options{stw: true})},
+		stwEvent(t, end, 8, 1, "unmatched"),
+		region(t, trace.EventRegionBegin, 7, 1, 10, 0, "work"),
+		stwEvent(t, begin, 7, 11, "GC sweep termination"),
+		stwEvent(t, end, 7, 17, "GC sweep termination"),
+		region(t, trace.EventRegionEnd, 7, 1, 30, 0, "work"),
+		stwEvent(t, begin, 8, 31, "cut"),
+	)
+	if !strings.Contains(diag, "unmatched begins=1, unmatched ends=1") {
+		t.Fatalf("diagnostic %q", diag)
+	}
+	if bytes.Contains(data, []byte("stop-the-world (cut)")) || bytes.Contains(data, []byte("stop-the-world (unmatched)")) {
+		t.Fatalf("retained incomplete range: %s", data)
+	}
+	checkStacks(t, data, map[string]int{"work": 20, "stop-the-world (GC sweep termination)": 6})
+	var got struct {
+		Recording struct {
+			Tracks []struct {
+				Name string
+				Tid  *uint64
+			}
+		}
+		Selection struct {
+			Weight int
+		}
+	}
+	query(t, data, &got, "top", "--track", "1")
+	if len(got.Recording.Tracks) != 2 || got.Recording.Tracks[0].Tid != nil ||
+		!strings.Contains(got.Recording.Tracks[0].Name, "Go stop-the-world") || got.Selection.Weight != 6 {
+		t.Fatalf("wrong runtime lane %+v", got)
+	}
+	query(t, data, &got, "top", "--track", "2")
+	if got.Selection.Weight != 20 {
+		t.Fatalf("goroutine region changed: %+v", got.Selection)
+	}
+}
+
+func TestStopTheWorldOptInAndUnrelatedRanges(t *testing.T) {
+	gc := func(kind trace.EventKind, at trace.Time) trace.Event {
+		e, err := trace.MakeEvent(trace.EventConfig[trace.Range]{
+			Kind: kind, Goroutine: 7, Time: at,
+			Details: trace.Range{Name: "GC concurrent mark phase"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	events := []trace.Event{
+		region(t, trace.EventRegionBegin, 7, 1, 1, 0, "work"),
+		gc(trace.EventRangeBegin, 2),
+		gc(trace.EventRangeEnd, 3),
+		region(t, trace.EventRegionEnd, 7, 1, 4, 0, "work"),
+	}
+	base, baseDiag := render(t, newConverter(options{}), events...)
+	selected, selectedDiag := render(t, &stwConverter{converter: newConverter(options{stw: true})}, events...)
+	if !bytes.Equal(base, selected) || baseDiag != selectedDiag {
+		t.Fatal("unrelated GC ranges changed output")
+	}
+	off, offDiag := render(t, newConverter(options{}), append(events,
+		stwEvent(t, trace.EventRangeBegin, 7, 5, "GC mark termination"),
+		stwEvent(t, trace.EventRangeEnd, 7, 8, "GC mark termination"),
+	)...)
+	if !bytes.Equal(base, off) || baseDiag != offDiag {
+		t.Fatal("STW leaked into default output")
+	}
+}
+
+func TestRejectInconsistentStopTheWorldRanges(t *testing.T) {
+	const begin, end = trace.EventRangeBegin, trace.EventRangeEnd
+	for name, event := range map[string]trace.Event{
+		"overlap": stwEvent(t, begin, 7, 5, "second"),
+		"reason":  stwEvent(t, end, 7, 5, "second"),
+		"actor":   stwEvent(t, end, 8, 5, "first"),
+		"reverse": stwEvent(t, end, 7, 0, "first"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := &stwConverter{converter: newConverter(options{stw: true})}
+			if err := c.accept(stwEvent(t, begin, 7, 1, "first")); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.accept(event); err == nil {
+				t.Fatal("accepted inconsistent STW range")
+			}
+		})
+	}
+}
+
+func TestStopTheWorldUsesExistingLimits(t *testing.T) {
+	e := stwEvent(t, trace.EventRangeBegin, 7, 1, "GC sweep termination")
+	for name, setup := range map[string]func(*converter){
+		"spans": func(c *converter) { c.starts = maxSpans },
+		"tracks": func(c *converter) {
+			for g := range maxTracks {
+				c.open[trace.GoID(g)] = nil
+			}
+		},
+		"bytes": func(c *converter) { c.remaining = 0 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := &stwConverter{converter: newConverter(options{stw: true})}
+			setup(c.converter)
+			if err := c.accept(e); err == nil {
+				t.Fatal("accepted an over-limit STW range")
+			}
+		})
+	}
+}
+
+func TestStopTheWorldOnlyAndIncomplete(t *testing.T) {
+	const begin, end = trace.EventRangeBegin, trace.EventRangeEnd
+	data, diag := render(t, &stwConverter{converter: newConverter(options{stw: true})},
+		stwEvent(t, begin, 7, 1, "GC mark termination"),
+		stwEvent(t, end, 7, 9, "GC mark termination"),
+	)
+	if diag != "" {
+		t.Fatal(diag)
+	}
+	checkStacks(t, data, map[string]int{"stop-the-world (GC mark termination)": 8})
+
+	c := &stwConverter{converter: newConverter(options{stw: true})}
+	if err := c.accept(stwEvent(t, begin, 7, 1, "GC mark termination")); err != nil {
+		t.Fatal(err)
+	}
+	var out, notes bytes.Buffer
+	if err := c.finish(&out, &notes); err == nil || out.Len() != 0 || !strings.Contains(notes.String(), "unmatched begins=1") {
+		t.Fatalf("incomplete-only range: err=%v output=%d notes=%s", err, out.Len(), &notes)
+	}
+}

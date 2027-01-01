@@ -57,10 +57,10 @@ type openRegion struct {
 }
 
 type options struct {
-	stw         bool
 	syscalls    bool
 	wakes       bool
 	sourceLines bool
+	stw         bool
 	logPoints   logPoints
 	pairCheck   *pairSpec
 }
@@ -347,6 +347,9 @@ func convert(in io.Reader, out, diag io.Writer, opts options) error {
 		return err
 	}
 	c := newConverter(opts)
+	if opts.stw {
+		return convertSTW(input, r, c, out, diag)
+	}
 	for {
 		e, err := r.ReadEvent()
 		if input.N == 0 {
@@ -366,6 +369,7 @@ func convert(in io.Reader, out, diag io.Writer, opts options) error {
 
 func main() {
 	var opts options
+	flag.BoolVar(&opts.stw, "stw", false, "include recorded stop-the-world intervals on a separate runtime lane")
 	flag.BoolVar(&opts.syscalls, "syscalls", false, "include syscall intervals and entry stacks")
 	flag.BoolVar(&opts.wakes, "wakes", false, "include wake-to-run delays and waking stacks")
 	flag.BoolVar(&opts.sourceLines, "source-lines", false, "retain recorded source paths and lines in state stacks (may include private paths)")
