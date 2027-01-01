@@ -252,7 +252,7 @@ fn read(
         Ok::<_, ImportError>(if checked { json.known() } else { json })
     };
     match format {
-        Format::Pprof => pprof::read(bytes, limits),
+        Format::Pprof => pprof::read(bytes, limits, None),
         Format::Folded => folded::read(text()?, limits),
         Format::Sample => sample::read(text()?, limits),
         Format::PerfScript => perf::read(text()?, limits),

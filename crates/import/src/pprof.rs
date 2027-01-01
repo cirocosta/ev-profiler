@@ -671,7 +671,14 @@ fn notes(
     Ok(())
 }
 
-pub(crate) fn read(bytes: &[u8], limits: Limits) -> Result<Profile, Flaw> {
+pub(crate) fn read(
+    bytes: &[u8],
+    limits: Limits,
+    predicate: Option<LabelPredicate<'_>>,
+) -> Result<Profile, Flaw> {
+    if predicate.is_some_and(|p| p.key.is_empty() || p.value.is_empty()) {
+        return Err("pprof label requires a nonempty key and value".into());
+    }
     let tables = Tables::read(bytes, &limits)?;
     if tables.sample_types.is_empty() {
         return Err("the profile has no sample types".into());
@@ -692,6 +699,8 @@ pub(crate) fn read(bytes: &[u8], limits: Limits) -> Result<Profile, Flaw> {
 
     let (mut locations, mut values) = (Vec::new(), Vec::new());
     let (mut negative, mut labelled) = (0u64, 0u64);
+    let (mut matched, mut discarded, mut unresolved) = (0u64, 0u64, 0u64);
+    let mut selected_positive = false;
     let mut saw_sample = false;
     // the message once more, for its samples. it was read to its end
     // above, so what fails here is inside a sample.
@@ -704,14 +713,24 @@ pub(crate) fn read(bytes: &[u8], limits: Limits) -> Result<Profile, Flaw> {
         locations.clear();
         values.clear();
         let mut labels = false;
+        let (mut label_match, mut ambiguous) = (None, false);
         let mut fields = Fields::new(value.bytes()?);
         while let Some((field, value)) = fields.next()? {
             match field {
                 1 => value.numbers(|id| locations.push(id))?,
                 2 => value.numbers(|n| values.push(n))?,
                 3 => {
-                    value.bytes()?;
+                    let bytes = value.bytes()?;
                     labels = true;
+                    if let Some(predicate) = predicate {
+                        match predicate.classify(bytes, &reader.tables) {
+                            LabelMatch::Other => {}
+                            LabelMatch::Requested(matches) => {
+                                ambiguous |= label_match.replace(matches).is_some();
+                            }
+                            LabelMatch::Invalid => ambiguous = true,
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -725,11 +744,20 @@ pub(crate) fn read(bytes: &[u8], limits: Limits) -> Result<Profile, Flaw> {
             )
             .into());
         }
+        if predicate.is_some() {
+            if ambiguous || label_match != Some(true) {
+                discarded += 1;
+                unresolved += u64::from(ambiguous);
+                continue;
+            }
+            matched += 1;
+        }
         // bit 63 set is a negative int64.
         negative += values.iter().filter(|&&v| v >> 63 != 0).count() as u64;
         if values.iter().all(|&v| v == 0 || v >> 63 != 0) {
             continue;
         }
+        selected_positive = true;
         let path = reader.path(&locations)?;
         for (&value, &(track, factor)) in values.iter().zip(&tracks) {
             if value != 0 && value >> 63 == 0 {
@@ -747,7 +775,24 @@ pub(crate) fn read(bytes: &[u8], limits: Limits) -> Result<Profile, Flaw> {
         unnamed_locations,
         ..
     } = reader;
-    notes(&tables, &mut builder, negative, labelled, unnamed_locations)?;
+    if predicate.is_some() {
+        if matched == 0 {
+            return Err("no pprof sample messages match the requested string label".into());
+        }
+        if !selected_positive {
+            return Err("matching pprof sample messages have no positive measurements".into());
+        }
+    }
+    notes(
+        &tables,
+        &mut builder,
+        negative,
+        if predicate.is_some() { 0 } else { labelled },
+        unnamed_locations,
+    )?;
+    if let Some(predicate) = predicate {
+        builder.note(format!("Imported only pprof samples with label {}={}: {matched} matched, {discarded} discarded ({unresolved} unresolved).", predicate.key, predicate.value));
+    }
     // Go emits a goroutineleak/count snapshot with no sample messages when
     // no leaked goroutines were detected. Do not infer zero from discarded
     // sample values, other empty profiles, or a different period.
