@@ -126,6 +126,24 @@ fn marks_cli_preserves_exact_clock_scope_and_raw_names() {
 }
 
 #[test]
+fn marks_cli_exposes_raw_go_task_ids_as_exact_decimal_text() {
+    let input=br#"[
+        {"ph":"i","ts":1,"name":"phase=sent","cat":"go.log","args":{"task_id":9007199254740993}},
+        {"ph":"i","ts":2,"name":"phase=reply","cat":"go.log","args":{"task_id":18446744073709551615}},
+        {"ph":"i","ts":3,"name":"other","cat":"go.log","args":{"task_id":"5"}}
+    ]"#;
+    let ran = run_with(&["marks", "-", "--json"], input);
+    assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+    let j: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!(j["marks"]["rows"][0]["go_task_id"], "9007199254740993");
+    assert_eq!(j["marks"]["rows"][1]["go_task_id"], "18446744073709551615");
+    assert!(j["marks"]["rows"][2].get("go_task_id").is_none());
+    let text = run_with(&["marks", "-"], input);
+    assert_eq!((text.status, text.err.as_str()), (0, ""));
+    assert!(text.out.contains("Go task"));
+    assert!(text.out.contains("18446744073709551615"));
+}
+#[test]
 fn marks_cli_bounds_default_rows_and_refuses_cost_filters() {
     let input = format!(
         "[{}]",
