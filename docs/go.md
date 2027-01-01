@@ -189,6 +189,20 @@ Go pprof's tag report displays shares of the original capture.
 Go allocation/heap profiles record `bytes` as a numeric label for the
 allocation size. An exact raw size is not the same as dividing sampled
 bytes by sampled objects: estimated weights can differ due to scaling.
+Discover the exact available sizes directly from the recorded numeric labels:
+
+```sh
+ev-profiler pprof-num-labels allocs.pprof --label-key bytes --sample-type alloc_space --limit 3
+```
+
+The checked-in native fixture has 29 raw size classes, 39 sample messages
+and 202,702,020 allocated bytes. The three heaviest classes have raw sizes
+3,203,072 (192,184,320 bytes), 4,096 (8,158,037 bytes) and 1,048,576
+(1,048,576 bytes). Each class's selected weight is independent of the
+raw size. Selecting `inuse_space` lists the same 29 recorded values even
+though only eight have positive selected weight. This inventories one
+numeric key and measurement without resolving stack references.
+
 Use the raw, explicitly numeric size label to compare cost at one size:
 
 ```sh

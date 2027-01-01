@@ -132,6 +132,40 @@ per side, string or numeric, is allowed. The AFTER predicate supplies the defaul
 for BEFORE unless explicitly overridden. The label values are recorded context,
 not additional samples or exact unsampled allocation counts.
 
+
+### Discover numeric pprof labels
+
+`pprof-num-labels FILE --label-key KEY` lists exact signed unitless numeric
+values of one selected key. It measures one raw sample type: the profile's
+recorded default (or last when no named default matches), or an exact
+`--sample-type NAME` (ambiguous duplicate explicit names are refused).
+This uses raw sample type order, not the normalized profile's track
+numbers, which can omit unused tracks.
+
+```sh
+ev-profiler pprof-num-labels allocs.pprof --label-key bytes --sample-type alloc_space
+ev-profiler pprof-num-labels allocs.pprof --label-key bytes --sample-type inuse_space --limit 5 --json
+```
+
+Rows rank by selected positive weight, then signed raw value. All eligible
+values appear even if their selected weight is zero. The total, matched,
+unmatched and unresolved message counts and positive weights cover the
+whole input, regardless of row limit (default 20; 0 means all). Unmatched
+includes absent labels, strings, omitted numeric fields and nonempty
+units. Unresolved includes invalid labels or duplicate requested keys;
+those messages cannot match. One explicit numeric label with absent or
+empty unit can match; an omitted numeric field cannot be inferred as zero.
+Zero and negative selected measurements contribute message counts, not
+positive weights.
+
+The inventory refuses more than 4096 distinct eligible values, even when
+a shorter output was requested. It does not resolve stack location IDs,
+open binaries, infer allocation counts, or retain values from unrelated
+keys. It is a read-only measurement inventory, not proof of valid stack
+references. Only the requested key and raw numeric values are exposed;
+review them before sharing. `--track`, stack filters, and existing import
+label predicates do not apply to this separate command.
+
 ## Selecting
 
 Selections apply track, range, occurrence windows, then stack filters. See [model](model.md#select-before-counting) for their exact meaning.

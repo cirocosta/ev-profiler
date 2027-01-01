@@ -185,6 +185,20 @@ measurements on the selected track. Query weights/percentages describe the
 imported subset. Capture duration, period, and mapping catalog still describe
 the whole input. For `--pprof-keep-num-label`, `value` is a canonical exact signed decimal string and an additional `numeric_unitless: true` distinguishes it from a string label predicate; this preserves all signed 64-bit integers without JSON floating-point rounding. The member is absent in ordinary imports.
 
+
+The separate `pprof-num-labels` command returns a top-level object with
+`schema`, `command`, `label_key`, `sample_type` (selected raw name),
+`sample_type_number` (one-based raw index, not normalized track number),
+`unit`, `total`, `matched`, `unmatched`, `unresolved`, `zero_messages`,
+`negative_messages`, `count` (all eligible distinct values) and `rows`.
+Each total is an object with `messages` and `weight` (positive selected
+measurement in base units); matched, unmatched and unresolved partition
+both message counts and weights. Each row has `value` (exact signed
+64-bit decimal string), `messages`, and `weight`; row limits do not
+change any totals. Rows with zero selected weight can still be present.
+Only the selected label key is exposed; no profile or stack model is
+constructed.
+
 For Instruments, `recording.image_catalog.entries` lists binary definitions as they close (references do not produce new rows). For macOS sample reports, it lists recorded image rows from the optional Binary Images footer; architecture is null because the process architecture is not per-image. Only the first 1,024 nonblank footer rows are parsed; malformed or unretained rows increase omitted. Each includes `module` (recorded image name, not path), `mach_o_uuid` (canonical uppercase nonzero UUID or null), and `architecture` (recorded ASCII architecture label or null). Invalid, missing or ambiguous identity values remain unknown. Different definitions with identical module names are not deduplicated. At most 1,024 entries and 1 MiB of their text are retained; `omitted` counts definitions not retained. This catalog does not link individual samples to images, change attribution, verify local binaries, or expose image load addresses or paths. It gives you the recording's reported identity; it cannot prove that any local executable or dSYM matches.
 
 For pprof, `recording.pprof_mappings.entries` lists mapping definitions in file order, including those not referenced by any sample. Each contains `module` (recorded UTF-8 path basename up to 4,096 bytes or null) and `build_id` (opaque recorded UTF-8 text up to 256 bytes without control characters, or null for unknown/invalid). No build-ID namespace or architecture is inferred. Different definitions with the same basename are retained separately. Only the first 1,024 definitions are considered, with a further 1 MiB text cap; `omitted` counts all definitions not retained. Invalid string-table indices or invalid UTF-8 in this advisory metadata do not create new import errors. This is not an address map or verified artifact identity. Mapping filename directories and addresses are not copied; opaque build IDs and module labels can still contain sensitive text, so treat them as raw recording metadata. No artifact access or measurement changes are introduced.
