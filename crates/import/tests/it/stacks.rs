@@ -240,7 +240,10 @@ fn sample_threads_become_tracks_and_counts_become_exclusive() {
     // one note, and no clock: the sampling interval is not used.
     assert_eq!(
         p.notes(),
-        ["Samples include waiting threads. Each thread is counted independently."]
+        [
+            "Declared sampling interval: 1 ms (not elapsed CPU time).",
+            "Samples include waiting threads. Each thread is counted independently."
+        ]
     );
     assert_eq!(p.duration(), 0);
     // image and source file, and one `foo`.
