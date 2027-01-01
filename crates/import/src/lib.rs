@@ -99,6 +99,45 @@ pub use pprof::{
     NumericLabelsQuery, NumericWeight,
 };
 
+pub use pprof::{WeightInventory, WeightRow, WeightTotals};
+
+/// Inventory exact raw signed pprof measurements, without resolving stack references.
+#[inline(never)]
+pub fn open_pprof_weights(
+    path: &Path,
+    limits: Limits,
+    max_bytes: u64,
+) -> Result<WeightInventory, ImportError> {
+    let meta = path.metadata()?;
+    let size = meta.is_file().then_some(meta.len());
+    pprof_weights_stream(std::fs::File::open(path)?, size, limits, max_bytes)
+}
+
+/// Inventory a saved stream, possibly gzip compressed, without constructing a Profile.
+#[inline(never)]
+pub fn read_pprof_weights(
+    input: impl Read,
+    limits: Limits,
+    max_bytes: u64,
+) -> Result<WeightInventory, ImportError> {
+    pprof_weights_stream(input, None, limits, max_bytes)
+}
+
+fn pprof_weights_stream(
+    mut input: impl Read,
+    size: Option<u64>,
+    limits: Limits,
+    max_bytes: u64,
+) -> Result<WeightInventory, ImportError> {
+    if size.is_some_and(|size| size > max_bytes) {
+        return Err(ImportError::TooLarge { limit: max_bytes });
+    }
+    let head_limit = BLOCK.min(usize::try_from(max_bytes.saturating_add(1)).unwrap_or(usize::MAX));
+    let head = source::start(&mut input, size, head_limit)?;
+    let bytes = source::rest(head, input, max_bytes, size)?;
+    pprof::weights(detect::strip_bom(&bytes), limits).map_err(|flaw| flaw.in_format(pprof::FORMAT))
+}
+
 /// Inventory exact numeric label values in a pprof file without resolving stacks.
 pub fn open_pprof_num_labels(
     path: &Path,
