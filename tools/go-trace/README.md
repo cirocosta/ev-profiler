@@ -33,8 +33,8 @@ target/release/ev-profiler stacks regions.json --format chrome-trace --track all
 Build the release CLI with `cargo build --locked --release` before timing.
 On a Linux/amd64 release build, the median import-and-summary time of one
 56.5 MB, 800,163-event test export fell from 303 ms to 230 ms when using the
-explicit format. The two commands returned the same result. This saves
-import work in this measured example, not trace conversion time. Syntax
+explicit format. The auto-detected and explicit-format summaries matched.
+This saves import work in this measured example, not trace conversion time. Syntax
 validation still takes place. Leave detection enabled when the format is
 unknown; do not infer a format from the filename alone.
 
