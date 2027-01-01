@@ -13,6 +13,7 @@ Commands:
   callers FILE        hot functions and the chains of callers that lead to them
   stacks FILE         the call stacks with the largest own cost
   spans FILE          the names of the spans; with --during, its occurrences
+  marks FILE          recorded instant marks, by time, across clocked tracks
   diff BEFORE AFTER   what changed between two recordings
   report FILE         a Markdown document about one recording,
   report BEFORE AFTER   or about what changed between two
@@ -35,7 +36,8 @@ Selecting:
   --track SELECTOR       track numbers joined by commas; all: every track
                          that measures what the first one does; or prefix:TEXT
                          for names starting with the literal nonempty TEXT
-                         (all matching tracks must measure the same thing)
+                         (except marks, tracks must measure the same thing;
+                         marks defaults to all clocked tracks)
   --range START..END     part of the recording clock: 1.5s..2s, 250ms.., ..40
                          (a bound without a unit is milliseconds)
   --during NAME          only while a span named NAME was open: a frame, a

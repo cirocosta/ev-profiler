@@ -290,6 +290,33 @@ Occurrences in order of start (2 of 2)
 ```
 `folded` emits one line per physical call path with own cost, root-to-leaf names joined by semicolons, a space and exact weight. In a frame, semicolons become colons, whitespace runs become one space and unsafe characters become replacement characters. A leading `#` or U+FEFF (byte order mark) at the start of a stack also becomes a replacement character, so reimport does not treat the name as a comment or file marker. Normalized names can coincide; this format preserves weights, not original symbol identities. There is no header. Output streams through a bounded buffer after input and selection validation; the complete encoded output is not retained in memory. Nonempty output can be imported again as folded stacks (without original metadata), subject to normal input and model limits, including the 256 MiB input budget. Large exports can exceed that budget.
 
+
+### Retained instant marks
+
+`marks FILE` lists marks retained by the importer, including Go log
+points and any interval boundaries imported as individual marks. It
+defaults to every clocked track; `--track all` is equivalent. Explicit
+track numbers or a name prefix must refer to clocked tracks, but these
+tracks need not measure the same units because no weights are combined.
+An aggregate-only recording has no clock for this query.
+
+```sh
+ev-profiler marks timeline.json --limit 20
+ev-profiler marks timeline.json --track 1,3 --range 100ms..250ms --json
+```
+
+Rows are chronological with ties in recording track order, then the
+original order within the track. The range is half-open on the common
+recording clock; open bounds use the recording extent. A valid range
+with no marks returns an empty result. The text and JSON show exact
+relative nanoseconds; add the recording's `origin_ns` for the original
+clock. A mark has no elapsed weight and cannot establish a paired
+interval or causal relationship. The command does not calculate sample
+costs. Its default row limit is 20; `--limit 0` asks for all matching
+rows and may produce a large output. Stack filters, span windows and
+aggregate label selectors do not apply.
+
+
 ## Comparing two recordings
 
 `diff BEFORE AFTER` applies the selection options to both files. `--before-track SELECTOR`, `--before-range START..END` and `--before-run N` override the corresponding choices for BEFORE. Units must match and stated events must agree when present on both; kinds may differ. Match named functions by name, module and name origin, not location. `--alias OLD=NEW` (repeatable) renames modules of BEFORE; reject an OLD with no function in its selected data. A file comparison cannot accept module aliases. Aliases apply before grouping; group totals deduplicate stacks even when several old modules map to one.

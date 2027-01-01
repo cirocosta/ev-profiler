@@ -535,6 +535,7 @@ fn run(args: &Args) -> Result<io::Result<()>, Failure> {
     let text = match (args.command, &loaded[..]) {
         (Command::Formats, _) => formats(args),
         (Command::Presentation, [recording]) => presentation_reply(args, recording),
+        (Command::Marks, [recording]) => mark_reply(args, recording)?,
         (Command::Diff | Command::Report, [before, after]) => compare(args, before, after)?,
         (Command::Report, _) => markdown::report(&one()?.part(args)),
         (Command::Folded, _) => {
@@ -556,7 +557,7 @@ fn run(args: &Args) -> Result<io::Result<()>, Failure> {
         (Command::Callers, _) => one()?.reply(args, View::Callers),
         (Command::Stacks, _) => one()?.reply(args, View::Stacks),
         // `help` is answered before anything is read.
-        (Command::Diff | Command::Help | Command::Presentation, _) => {
+        (Command::Diff | Command::Help | Command::Presentation | Command::Marks, _) => {
             unreachable!("the parser counts the files")
         }
     };
@@ -569,6 +570,32 @@ fn run(args: &Args) -> Result<io::Result<()>, Failure> {
 fn write_answer(bytes: &[u8]) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     stdout.write_all(bytes).and_then(|()| stdout.flush())
+}
+
+/// Marks are observed points, not sample paths or elapsed spans.
+fn mark_reply(args: &Args, loaded: &Loaded) -> Result<String, Failure> {
+    #[derive(Serialize)]
+    struct Out<'a> {
+        schema: u32,
+        command: &'static str,
+        recording: Recording<'a>,
+        marks: query::MarkRows<'a>,
+    }
+    let marks = query::mark_rows(&loaded.profile, &args.track, args.range, args.row_limit())
+        .map_err(|error| at(Path::new(&loaded.path), error))?;
+    let recording = Recording::of(&loaded.profile, &loaded.path);
+    if args.json {
+        return Ok(json(&Out {
+            schema: SCHEMA,
+            command: "marks",
+            recording,
+            marks,
+        }));
+    }
+    let mut out = String::new();
+    text::recording(&mut out, &recording, &marks.tracks, false);
+    text::mark_rows(&mut out, &marks);
+    Ok(out)
 }
 
 /// Presentation feedback belongs to the whole recording, not a track

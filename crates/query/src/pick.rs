@@ -71,6 +71,7 @@ pub struct SpanSource<'a> {
 pub enum ClockFor {
     Range,
     Span,
+    Mark,
 }
 
 impl ClockFor {
@@ -87,6 +88,7 @@ impl ClockFor {
         match self {
             Self::Range => "range",
             Self::Span => "span",
+            Self::Mark => "mark query",
         }
     }
 }
@@ -497,7 +499,7 @@ fn narrow<'p>(
     Ok((selection, narrowed))
 }
 
-fn named_tracks(profile: &Profile, prefix: &str) -> Result<Vec<TrackId>, PickError> {
+pub(super) fn named_tracks(profile: &Profile, prefix: &str) -> Result<Vec<TrackId>, PickError> {
     let tracks: Vec<_> = if prefix.is_empty() {
         Vec::new()
     } else {
@@ -518,7 +520,10 @@ fn named_tracks(profile: &Profile, prefix: &str) -> Result<Vec<TrackId>, PickErr
 // all is the dense, zero-based profile.track_ids() list; TrackId equality
 // is index equality.
 #[inline]
-fn numbered_tracks(all: &[TrackId], numbers: &[usize]) -> Result<Vec<TrackId>, PickError> {
+pub(super) fn numbered_tracks(
+    all: &[TrackId],
+    numbers: &[usize],
+) -> Result<Vec<TrackId>, PickError> {
     let count = all.len();
     // Don't allocate for small requests, sparse sets or long lists that
     // repeat only a few members. The bitset must fit the unique prefix.

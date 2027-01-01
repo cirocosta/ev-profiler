@@ -330,3 +330,20 @@ When both recordings have catalogs of the same format, `diff.recorded_identity_c
 Divide a cost by the corresponding `selection.weight`. The CLI computes hundredths of a percent half-up as `(cost * 10000 + weight / 2) / weight` using sufficiently wide arithmetic. Nonzero tiny values and values just below 100% have special display rules in text; JSON gives the inputs, not formatted percentages. Zero denominators have no share. All function own costs sum to selection weight; inclusive costs overlap and cannot be summed as a decomposition.
 
 For a diff with before weight `B`, after weight `A`, and row costs `b`, `a`, its weight change is `a-b` and share change is `a/A-b/B`. Use wide signed or arbitrary-precision arithmetic for products: sign is the sign of `a*B-b*A`, magnitude divided by `A*B`. The products can exceed 64 bits. Convert to percentage points for display. If either denominator is zero, share comparison is undefined.
+
+## Marks
+
+`marks FILE --json` returns the recording plus a `marks` object rather
+than a cost selection. `tracks` names the selected one-based clocked
+tracks; `range_ns` is the clipped half-open range on the normalized
+clock. `total` counts all marks in that range before the row limit, and
+`rows` are in chronological order (track number then original per-track
+order for ties). Each row has `at_ns`, `track`, raw `name`, and `module`
+(the recorded event category or module, empty if absent). No sample,
+weight, or duration is implied. Add decimal `recording.origin_ns` to
+`at_ns` using an integer-capable parser when precise absolute timestamps
+are needed.
+
+```json
+{"marks":{"tracks":[1,2],"range_ns":[0,1000],"rows":[{"at_ns":250,"track":2,"name":"phase=sent","module":"go.log"}],"total":1}}
+```

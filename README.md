@@ -97,6 +97,7 @@ Instruments `.trace` bundle requires macOS and Xcode.
 | `callers FILE` | Trace hot functions back to their callers. |
 | `stacks FILE` | List the most expensive call stacks. |
 | `spans FILE` | List named intervals or, with `--during`, individual occurrences. |
+| `marks FILE` | List retained instant marks, in clock order across tracks. |
 | `presentation FILE` | Show dispatch and display feedback from EV UI recordings. |
 | `diff BEFORE AFTER` | Compare weights or shares between two recordings. |
 | `report FILE [AFTER]` | Write a Markdown report for one recording or a comparison. |

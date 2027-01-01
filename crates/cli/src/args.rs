@@ -17,6 +17,7 @@ pub enum Command {
     Callers,
     Stacks,
     Spans,
+    Marks,
     Diff,
     Report,
     Folded,
@@ -25,7 +26,7 @@ pub enum Command {
 }
 
 impl Command {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::Summary,
         Self::Presentation,
         Self::Top,
@@ -33,6 +34,7 @@ impl Command {
         Self::Callers,
         Self::Stacks,
         Self::Spans,
+        Self::Marks,
         Self::Diff,
         Self::Report,
         Self::Folded,
@@ -49,6 +51,7 @@ impl Command {
             Self::Callers => "callers",
             Self::Stacks => "stacks",
             Self::Spans => "spans",
+            Self::Marks => "marks",
             Self::Diff => "diff",
             Self::Report => "report",
             Self::Folded => "folded",
@@ -198,6 +201,12 @@ impl Opt {
         use Command::{Callers, Diff, Folded, Formats, Help, Report, Stacks, Top, Tree};
         if command == Command::Presentation {
             return matches!(self, Self::Format | Self::Run | Self::Json);
+        }
+        if command == Command::Marks {
+            return matches!(
+                self,
+                Self::Format | Self::Run | Self::Json | Self::Track | Self::Range | Self::Limit
+            );
         }
         let reads = !matches!(command, Formats | Help);
         match self {
@@ -402,6 +411,7 @@ Commands:
   callers FILE        hot functions and the chains of callers that lead to them
   stacks FILE         the call stacks with the largest own cost
   spans FILE          the names of the spans; with --during, its occurrences
+  marks FILE          recorded instant marks, by time, across clocked tracks
   diff BEFORE AFTER   what changed between two recordings
   report FILE         a Markdown document about one recording,
   report BEFORE AFTER   or about what changed between two
@@ -424,7 +434,8 @@ Selecting:
   --track SELECTOR       track numbers joined by commas; all: every track
                          that measures what the first one does; or prefix:TEXT
                          for names starting with the literal nonempty TEXT
-                         (all matching tracks must measure the same thing)
+                         (except marks, tracks must measure the same thing;
+                         marks defaults to all clocked tracks)
   --range START..END     part of the recording clock: 1.5s..2s, 250ms.., ..40
                          (a bound without a unit is milliseconds)
   --during NAME          only while a span named NAME was open: a frame, a

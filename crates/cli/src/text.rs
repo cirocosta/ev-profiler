@@ -6,7 +6,7 @@ use crate::Answer;
 use evp_analysis::Sort;
 use evp_model::{Kind, SymbolOrigin, Unit};
 use evp_query::{
-    CallerRows, Diff, DiffCost, DiffSort, Function, Functions, GroupBy, Groups, Omitted,
+    CallerRows, Diff, DiffCost, DiffSort, Function, Functions, GroupBy, Groups, MarkRows, Omitted,
     REPLACEMENT, RecordedIdentitySource, Recording, SelectionSummary, ShareChange,
     SourceLineOrigin, SpanNames, SpanRows, Stacks, Status, Tree, share_change, unsafe_to_print,
 };
@@ -472,6 +472,32 @@ pub fn span_names(out: &mut String, list: &SpanNames<'_>) {
             time(row.shortest_ns),
             time(row.longest_ns),
             tracks.join(","),
+            sanitize(row.name),
+        ]);
+    }
+    table.render(out);
+}
+
+/// Recorded instant points, with exact relative nanoseconds rather than
+/// rounded elapsed cost. The recording header supplies the original clock.
+pub fn mark_rows(out: &mut String, list: &MarkRows<'_>) {
+    let _ = writeln!(
+        out,
+        "\nMarks by time ({} of {}, range {}..{} ns; no elapsed weight)",
+        list.rows.len(),
+        list.total,
+        list.range_ns[0],
+        list.range_ns[1]
+    );
+    if list.rows.is_empty() {
+        return;
+    }
+    let mut table = Table::new(&[true, true, false], &["at ns", "track", "in", "name"]);
+    for row in &list.rows {
+        table.row(vec![
+            row.at_ns.to_string(),
+            row.track.to_string(),
+            sanitize(row.module),
             sanitize(row.name),
         ]);
     }
