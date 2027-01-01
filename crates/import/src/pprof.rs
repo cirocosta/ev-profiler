@@ -671,6 +671,98 @@ fn notes(
     Ok(())
 }
 
+#[derive(Default)]
+struct SampleStats {
+    negative: u64,
+    labelled: u64,
+    matched: u64,
+    discarded: u64,
+    unresolved: u64,
+    selected_positive: bool,
+    saw_sample: bool,
+}
+
+/// Specialize the default path so a profile read without the explicit
+/// predicate neither parses labels nor incurs per-sample filter work.
+fn read_samples<const FILTER: bool>(
+    reader: &mut Reader<'_>,
+    bytes: &[u8],
+    tracks: &[(TrackId, u64)],
+    predicate: LabelPredicate<'_>,
+) -> Result<SampleStats, Flaw> {
+    let (mut locations, mut values) = (Vec::new(), Vec::new());
+    let mut stats = SampleStats::default();
+    // the message once more, for its samples. it was read to its end
+    // above, so what fails here is inside a sample.
+    let mut message = Fields::new(bytes);
+    while let Some((field, value)) = message.next()? {
+        if field != 2 {
+            continue;
+        }
+        stats.saw_sample = true;
+        locations.clear();
+        values.clear();
+        let mut labels = false;
+        let (mut label_match, mut ambiguous) = (None, false);
+        let mut fields = Fields::new(value.bytes()?);
+        while let Some((field, value)) = fields.next()? {
+            match field {
+                1 => value.numbers(|id| locations.push(id))?,
+                2 => value.numbers(|n| values.push(n))?,
+                3 => {
+                    let bytes = value.bytes()?;
+                    labels = true;
+                    if FILTER {
+                        match predicate.classify(bytes, &reader.tables) {
+                            LabelMatch::Other => {}
+                            LabelMatch::Requested(exact) => {
+                                ambiguous |= label_match.replace(exact).is_some();
+                            }
+                            LabelMatch::Invalid => ambiguous = true,
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        stats.labelled += u64::from(labels);
+        if values.len() != tracks.len() {
+            return Err(format!(
+                "a sample has {} values for {} sample types",
+                values.len(),
+                tracks.len()
+            )
+            .into());
+        }
+        if FILTER {
+            if ambiguous || label_match != Some(true) {
+                stats.discarded += 1;
+                stats.unresolved += u64::from(ambiguous);
+                continue;
+            }
+            stats.matched += 1;
+        }
+        // bit 63 set is a negative int64.
+        stats.negative += values.iter().filter(|&&v| v >> 63 != 0).count() as u64;
+        if values.iter().all(|&v| v == 0 || v >> 63 != 0) {
+            continue;
+        }
+        if FILTER {
+            stats.selected_positive = true;
+        }
+        let path = reader.path(&locations)?;
+        for (&value, &(track, factor)) in values.iter().zip(tracks) {
+            if value != 0 && value >> 63 == 0 {
+                let weight = value
+                    .checked_mul(factor)
+                    .ok_or("a sample value overflows when converted to its unit")?;
+                reader.builder.add(track, weight, path)?;
+            }
+        }
+    }
+    Ok(stats)
+}
+
 pub(crate) fn read(
     bytes: &[u8],
     limits: Limits,
@@ -699,77 +791,24 @@ pub(crate) fn read(
     };
     let tracks = reader.tracks()?;
 
-    let (mut locations, mut values) = (Vec::new(), Vec::new());
-    let (mut negative, mut labelled) = (0u64, 0u64);
-    let (mut matched, mut discarded, mut unresolved) = (0u64, 0u64, 0u64);
-    let mut selected_positive = false;
-    let mut saw_sample = false;
-    // the message once more, for its samples. it was read to its end
-    // above, so what fails here is inside a sample.
-    let mut message = Fields::new(bytes);
-    while let Some((field, value)) = message.next()? {
-        if field != 2 {
-            continue;
-        }
-        saw_sample = true;
-        locations.clear();
-        values.clear();
-        let mut labels = false;
-        let (mut label_match, mut ambiguous) = (None, false);
-        let mut fields = Fields::new(value.bytes()?);
-        while let Some((field, value)) = fields.next()? {
-            match field {
-                1 => value.numbers(|id| locations.push(id))?,
-                2 => value.numbers(|n| values.push(n))?,
-                3 => {
-                    let bytes = value.bytes()?;
-                    labels = true;
-                    if let Some(predicate) = predicate {
-                        match predicate.classify(bytes, &reader.tables) {
-                            LabelMatch::Other => {}
-                            LabelMatch::Requested(matches) => {
-                                ambiguous |= label_match.replace(matches).is_some();
-                            }
-                            LabelMatch::Invalid => ambiguous = true,
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        labelled += u64::from(labels);
-        if values.len() != tracks.len() {
-            return Err(format!(
-                "a sample has {} values for {} sample types",
-                values.len(),
-                tracks.len()
-            )
-            .into());
-        }
-        if predicate.is_some() {
-            if ambiguous || label_match != Some(true) {
-                discarded += 1;
-                unresolved += u64::from(ambiguous);
-                continue;
-            }
-            matched += 1;
-        }
-        // bit 63 set is a negative int64.
-        negative += values.iter().filter(|&&v| v >> 63 != 0).count() as u64;
-        if values.iter().all(|&v| v == 0 || v >> 63 != 0) {
-            continue;
-        }
-        selected_positive = true;
-        let path = reader.path(&locations)?;
-        for (&value, &(track, factor)) in values.iter().zip(&tracks) {
-            if value != 0 && value >> 63 == 0 {
-                let weight = value
-                    .checked_mul(factor)
-                    .ok_or("a sample value overflows when converted to its unit")?;
-                reader.builder.add(track, weight, path)?;
-            }
-        }
-    }
+    let SampleStats {
+        negative,
+        labelled,
+        matched,
+        discarded,
+        unresolved,
+        selected_positive,
+        saw_sample,
+    } = if let Some(predicate) = predicate {
+        read_samples::<true>(&mut reader, bytes, &tracks, predicate)?
+    } else {
+        read_samples::<false>(
+            &mut reader,
+            bytes,
+            &tracks,
+            LabelPredicate { key: "", value: "" },
+        )?
+    };
 
     let Reader {
         tables,
