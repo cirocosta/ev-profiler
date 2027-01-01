@@ -756,6 +756,222 @@ fn pprof_keep_label_is_an_input_scope_not_a_stack_filter() {
 }
 
 #[test]
+fn pprof_comparison_can_select_distinct_recorded_labels() {
+    // Three samples at the same physical location, with distinct recorded
+    // weights: 1 unlabelled, 7 parse, 11 render.
+    let input = [
+        PPROF_SAMPLE,
+        &b"\x12\x0a\x08\x01\x10\x07\x1a\x04\x08\x03\x10\x04\x32\x05phase\x32\x05parse"[..],
+        &b"\x12\x0a\x08\x01\x10\x0b\x1a\x04\x08\x03\x10\x05\x32\x06render"[..],
+    ]
+    .concat();
+    let path = std::env::temp_dir().join(format!(
+        "ev-pprof-before-label-{}.pprof",
+        std::process::id()
+    ));
+    let mut file = std::fs::File::create_new(&path).unwrap();
+    file.write_all(&input).unwrap();
+    drop(file);
+    let path_str = path.to_str().unwrap();
+    let compare = |options: &[&str]| {
+        let mut args = vec!["diff", path_str, path_str, "--json"];
+        args.extend_from_slice(options);
+        let ran = run(&args);
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""), "{args:?}");
+        serde_json::from_str::<serde_json::Value>(&ran.out).unwrap()
+    };
+    let common = compare(&["--pprof-keep-label", "phase=render"]);
+    assert_eq!(common["before"]["selection"]["weight"], 11);
+    assert_eq!(common["after"]["selection"]["weight"], 11);
+    assert_eq!(common["diff"]["changed"], 0);
+    let different = compare(&[
+        "--before-pprof-keep-label",
+        "phase=parse",
+        "--pprof-keep-label",
+        "phase=render",
+    ]);
+    for (side, value, weight) in [("before", "parse", 7), ("after", "render", 11)] {
+        assert_eq!(different[side]["selection"]["weight"], weight);
+        assert_eq!(
+            different[side]["recording"]["pprof"]["label_filter"],
+            serde_json::json!({
+                "key":"phase","value":value,"labelled":2,"matched":1,"discarded":2,"unresolved":0
+            })
+        );
+    }
+    // The default is share, not weight: both selected stacks are 100%.
+    assert_eq!(different["diff"]["changed"], 0);
+    let weighted = compare(&[
+        "--before-pprof-keep-label",
+        "phase=parse",
+        "--pprof-keep-label",
+        "phase=render",
+        "--sort",
+        "weight",
+    ]);
+    assert_eq!(weighted["diff"]["changed"], 1);
+    assert_eq!(weighted["diff"]["rows"][0]["before"]["own"], 7);
+    assert_eq!(weighted["diff"]["rows"][0]["after"]["own"], 11);
+    let reverse = compare(&[
+        "--pprof-keep-label",
+        "phase=parse",
+        "--before-pprof-keep-label",
+        "phase=render",
+    ]);
+    assert_eq!(reverse["before"]["selection"]["weight"], 11);
+    assert_eq!(reverse["after"]["selection"]["weight"], 7);
+    for command in ["diff", "report"] {
+        let ran = run(&[
+            command,
+            path_str,
+            path_str,
+            "--before-pprof-keep-label",
+            "phase=parse",
+            "--pprof-keep-label",
+            "phase=render",
+        ]);
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        let (parse, render) = if command == "report" {
+            ("`phase`=`parse`", "`phase`=`render`")
+        } else {
+            ("phase=parse", "phase=render")
+        };
+        let before = ran.out.find(parse).unwrap();
+        let after = ran.out.find(render).unwrap();
+        assert!(before < after, "{}", ran.out);
+    }
+    for (before, after) in [
+        ("phase=missing", "phase=render"),
+        ("phase=parse", "phase=missing"),
+    ] {
+        let ran = run(&[
+            "diff",
+            path_str,
+            path_str,
+            "--before-pprof-keep-label",
+            before,
+            "--pprof-keep-label",
+            after,
+        ]);
+        assert_eq!(ran.status, 1);
+        assert!(ran.out.is_empty());
+        assert!(ran.err.contains("no pprof sample messages match"));
+    }
+    for (before, after) in [("-", path_str), (path_str, "-")] {
+        // Use stdin for the non-pprof capture. When BEFORE is rejected, the
+        // file is read in order and no partial comparison is printed.
+        let ran = run_with(
+            &[
+                "diff",
+                before,
+                after,
+                "--before-pprof-keep-label",
+                "phase=parse",
+                "--pprof-keep-label",
+                "phase=render",
+            ],
+            b"main;work 2\n",
+        );
+        assert_eq!(ran.status, 1);
+        assert!(ran.out.is_empty());
+        assert!(ran.err.contains("requires pprof input"));
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn pprof_before_scope_is_only_for_explicit_comparisons() {
+    let cases = [
+        (
+            vec!["diff", "a", "b", "--before-pprof-keep-label", "phase=parse"],
+            "needs --pprof-keep-label for AFTER",
+        ),
+        (
+            vec![
+                "report",
+                "a",
+                "--before-pprof-keep-label",
+                "phase=parse",
+                "--pprof-keep-label",
+                "phase=render",
+            ],
+            "report with one file does not take --before-pprof-keep-label",
+        ),
+        (
+            vec![
+                "top",
+                "a",
+                "--before-pprof-keep-label",
+                "phase=parse",
+                "--pprof-keep-label",
+                "phase=render",
+            ],
+            "does not take --before-pprof-keep-label",
+        ),
+        (
+            vec![
+                "diff",
+                "a",
+                "b",
+                "--before-pprof-keep-label",
+                "=parse",
+                "--pprof-keep-label",
+                "phase=render",
+            ],
+            "--before-pprof-keep-label takes a nonempty KEY=VALUE",
+        ),
+        (
+            vec![
+                "diff",
+                "a",
+                "b",
+                "--format",
+                "folded",
+                "--before-pprof-keep-label",
+                "phase=parse",
+                "--pprof-keep-label",
+                "phase=render",
+            ],
+            "requires pprof input",
+        ),
+        (
+            vec![
+                "diff",
+                "a",
+                "b",
+                "--before-run",
+                "1",
+                "--before-pprof-keep-label",
+                "phase=parse",
+                "--pprof-keep-label",
+                "phase=render",
+            ],
+            "cannot select trace bundle runs",
+        ),
+        (
+            vec![
+                "diff",
+                "a",
+                "b",
+                "--before-pprof-keep-label",
+                "phase=parse",
+                "--before-pprof-keep-label",
+                "phase=other",
+                "--pprof-keep-label",
+                "phase=render",
+            ],
+            "--before-pprof-keep-label is given twice",
+        ),
+    ];
+    for (args, message) in cases {
+        let ran = run(&args);
+        assert_eq!(ran.status, 2, "{args:?}: {}", ran.err);
+        assert!(ran.err.contains(message), "{args:?}: {}", ran.err);
+        assert!(ran.out.is_empty());
+    }
+}
+
+#[test]
 fn pprof_input_scope_is_visible_even_at_predicate_length_limit() {
     let value = "v".repeat(4091);
     let selector = format!("phase={value}");

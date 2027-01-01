@@ -92,6 +92,8 @@ denominator. For a diff or two-file report, the same predicate applies to both
 input profiles unless explicitly overridden with `--before-pprof-keep-label KEY=VALUE`.
 That override requires `--pprof-keep-label` to define the AFTER scope. The
 recordings may be the same file; each side has its own denominator and recorded label.
+The default diff compares relative shares; use `--sort weight` to compare
+absolute recorded measurements even if the proportions are unchanged.
 Capture headers and image catalog still describe the entire input; an aggregate
 profile cannot identify the elapsed time spent in a matching phase. Folded text
 provides only stacks and weights, so preserve the predicate separately.
