@@ -27,6 +27,26 @@ func region(t *testing.T, kind trace.EventKind, g trace.GoID, thread trace.Threa
 	return e
 }
 
+func TestTypedEventArgumentsPreserveShape(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		args any
+		want string
+	}{
+		{"thread", threadNameArgs{Name: "Goroutine"}, `{"ph":"B","pid":1,"tid":7,"args":{"name":"Goroutine"}}`},
+		{"zero task", regionArgs{TaskID: 0}, `{"ph":"B","pid":1,"tid":7,"args":{"task_id":0}}`},
+		{"zero waker", wakeArgs{WakerID: 0}, `{"ph":"B","pid":1,"tid":7,"args":{"waker_id":0}}`},
+		{"absent", nil, `{"ph":"B","pid":1,"tid":7}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := json.Marshal(event{Phase: "B", PID: 1, G: 7, Args: test.args})
+			if err != nil || string(got) != test.want {
+				t.Fatalf("got %s, err %v; want %s", got, err, test.want)
+			}
+		})
+	}
+}
+
 func TestTimestampMatchesDecimalReference(t *testing.T) {
 	values := []trace.Time{0, 1, 9, 10, 99, 100, 999, 1000, 1001, 9_007_199_254_740_993, 1<<63 - 1}
 	var n uint64 = 1
