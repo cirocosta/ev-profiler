@@ -1,0 +1,97 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"golang.org/x/exp/trace"
+)
+
+func TestAppendEventMatchesStandardJSON(t *testing.T) {
+	var ascii []string
+	for i := 0; i < 128; i++ {
+		ascii = append(ascii, string(rune(i)))
+	}
+	names := append(ascii, "", "compute", "quote\"slash\\", "é🚀", "\u2028\u2029", "<tag>&", "bad\xff")
+	args := []any{nil, regionArgs{TaskID: 0}, regionArgs{TaskID: ^trace.TaskID(0)}, wakeArgs{WakerID: 0}, wakeArgs{WakerID: trace.NoGoroutine}, threadNameArgs{Name: "Goroutine"}, threadNameArgs{Name: "<&>\u2028"}, map[string]int{"other": -1}, (*regionArgs)(nil)}
+	times := []json.Number{"", "0.000", "0.001", "9223372036854775.807", "-1.003", "1e3", "1", "01.000", "1.00", "1.000false", "NaN"}
+	for _, name := range names {
+		for _, arg := range args {
+			for _, at := range times {
+				e := event{Phase: "B", PID: 1, G: trace.GoID(-1), Time: at, Name: name, Category: "go.region", Args: arg}
+				want, err := json.Marshal(e)
+				got, actual := appendEvent([]byte("prefix"), e)
+				if (err != nil) != (actual != nil) {
+					t.Fatalf("name=%q args=%#v time=%q: standard %v, fast %v", name, arg, at, err, actual)
+				}
+				if err == nil && !bytes.Equal(got, append([]byte("prefix"), want...)) {
+					t.Fatalf("name=%q args=%#v time=%q: got %q want %q", name, arg, at, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestEventSlabsPreserveRangesAndBudget(t *testing.T) {
+	c := newConverter(options{})
+	var want [][]byte
+	for _, name := range []string{"short", strings.Repeat("x", 100<<10), "\u2028<&", "last"} {
+		e := event{Phase: "B", PID: 1, G: 7, Name: name, Time: "1.001", Args: regionArgs{TaskID: 0}}
+		data, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.emit(e); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, data)
+	}
+	if len(c.chunks) < 2 {
+		t.Fatal("large event did not create a new slab")
+	}
+	for i, r := range c.events {
+		if got := c.chunks[r.chunk][r.start:r.end]; !bytes.Equal(got, want[i]) {
+			t.Fatalf("range %d does not match", i)
+		}
+	}
+	e := event{Phase: "E", PID: 1, G: 7, Time: "1.002"}
+	data, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.remaining = len(data) + 1
+	if err := c.emit(e); err != nil || c.remaining != 0 {
+		t.Fatalf("exact fit: %v, remaining=%d", err, c.remaining)
+	}
+	prior := len(c.events)
+	if err := c.emit(e); err == nil || len(c.events) != prior {
+		t.Fatal("over-budget event was retained")
+	}
+}
+func FuzzAppendEventMatchesStandardJSON(f *testing.F) {
+	f.Add("plain", "go.region", "0.000", int64(0), uint64(0), uint8(0))
+	f.Add("quotes\"<>\u2028", "unicode🚀", "-1.3e4", int64(-1), ^uint64(0), uint8(1))
+	f.Add("invalid\xff", "control\x00", "01.000", int64(1<<63-1), uint64(1), uint8(2))
+	f.Fuzz(func(t *testing.T, name, cat, at string, g int64, id uint64, kind uint8) {
+		if len(name) > 4096 || len(cat) > 4096 || len(at) > 128 {
+			t.Skip()
+		}
+		var args any
+		switch kind % 4 {
+		case 0:
+			args = regionArgs{TaskID: trace.TaskID(id)}
+		case 1:
+			args = wakeArgs{WakerID: trace.GoID(g)}
+		case 2:
+			args = threadNameArgs{Name: name}
+		}
+		e := event{Phase: "B", PID: 1, G: trace.GoID(g), Name: name, Category: cat, Time: json.Number(at), Args: args}
+		want, err := json.Marshal(e)
+		got, actual := appendEvent(nil, e)
+		if (err != nil) != (actual != nil) || (err == nil && !bytes.Equal(want, got)) {
+			t.Fatalf("standard=%q err=%v fast=%q err=%v", want, err, got, actual)
+		}
+	})
+}
