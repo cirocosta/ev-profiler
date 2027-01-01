@@ -92,6 +92,24 @@ recorded weights is not a speed change. Do not add the profiles' delays or
 compare their percentages as if they measured disjoint work. For before/after
 measurements, compare like profile kinds with matched sampling settings.
 
+In particular, record the actual settings separately from the file.
+Go's [binary block and mutex profile writer](https://github.com/golang/go/blob/go1.27.1/src/runtime/pprof/pprof.go#L461-L467)
+writes the same `contentions/count` period of 1 regardless of the block
+sampling rate or mutex sampling fraction. An owned Go 1.27.1 Linux fixture
+of four workers contending for a mutex confirmed identical period metadata
+under both of these deliberately different settings:
+
+| SetBlockProfileRate (ns) | SetMutexProfileFraction | Recorded period in both files |
+| ---: | ---: | --- |
+| 1 | 1 | 1 count of contentions |
+| 1,000,000 | 10 | 1 count of contentions |
+
+An identical header is not evidence that every event was sampled or that
+two profiles used the same rates. The block and mutex profiles also have
+the same period type and sample types, so preserve the profile kind with
+the original capture. EV Profiler retains the producer's header without
+inferring a sampling rate or rescaling the recorded weights.
+
 ## Benchmark and profile separately
 
 [Go's benchmark tools](https://go.googlesource.com/perf/) cover statistical
