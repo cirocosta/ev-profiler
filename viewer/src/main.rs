@@ -1148,7 +1148,7 @@ mod tests {
             assert_eq!(g.rect(chart).unwrap(), chart_rect);
             let detail = rig.handler().app().selection_detail.text.clone();
             for _ in 0..10 {
-                rig.frame_now(window);
+                assert!(rig.resize(window, (800., 720.), 1.));
                 let cached = &rig.handler().app().selection_detail.text;
                 assert_eq!(*cached, detail);
                 assert_eq!(cached.as_ptr(), ptr);
