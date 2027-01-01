@@ -573,6 +573,8 @@ fn write_answer(bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Marks are observed points, not sample paths or elapsed spans.
+// Keep the marks-specific dispatch out of the shared command hot path.
+#[inline(never)]
 fn mark_reply(args: &Args, loaded: &Loaded) -> Result<String, Failure> {
     #[derive(Serialize)]
     struct Out<'a> {
