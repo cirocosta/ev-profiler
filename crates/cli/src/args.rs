@@ -406,7 +406,8 @@ directory of a recording or an Instruments .trace bundle.
 
 Reading:
   --format NAME          read the files as this format instead of detecting it
-  --pprof-keep-label KEY=VALUE  import only pprof samples with this exact string label
+  --pprof-keep-label KEY=VALUE
+                         import only pprof samples with this exact string label
   --run N                the run of an Instruments .trace bundle to read
 
 Selecting:
