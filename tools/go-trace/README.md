@@ -65,8 +65,8 @@ Use stack ancestry to distinguish it.
 
 Only complete pairs become intervals. The converter counts unmatched
 begins and ends on stderr. It keeps complete children of incomplete
-regions. Reader errors, including detected truncation, fail before any
-JSON is written. A trace with no complete selected intervals or explicitly
+regions. Reader errors, including detected truncation or premature EOF before
+physical stream exhaustion, fail before any JSON is written. A trace with no complete selected intervals or explicitly
 selected log points also fails.
 Aggregate pprof exports lack these boundaries and cannot supply a region clock.
 
