@@ -2,7 +2,7 @@
 
 use evp_analysis::Sort;
 use evp_analysis::spans::Choice;
-use evp_import::Format;
+use evp_import::{Format, LabelPredicate};
 use evp_query::{Anchor, AskedRange, DiffCost, DiffSort, GroupBy, RowLimit, Tracks};
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
@@ -257,8 +257,8 @@ pub struct Args {
     pub command: Command,
     pub files: Vec<PathBuf>,
     pub format: Option<Format>,
-    pub pprof_keep_label: Option<(String, String)>,
-    pub before_pprof_keep_label: Option<(String, String)>,
+    pub pprof_keep_label: Option<PprofLabelArg>,
+    pub before_pprof_keep_label: Option<PprofLabelArg>,
     /// the run of a `.trace` bundle.
     pub run: Option<u32>,
     pub before_run: Option<u32>,
@@ -570,18 +570,27 @@ fn parse_tracks(option: &str, text: &str) -> Result<Tracks, UsageError> {
     })
 }
 
-fn parse_pprof_label(name: &str, value: &str) -> Result<(String, String), UsageError> {
-    let (key, value) = value
-        .split_once('=')
-        .filter(|(key, value)| {
-            !key.is_empty() && !value.is_empty() && key.len().saturating_add(value.len()) <= 4096
-        })
-        .ok_or_else(|| {
-            UsageError(format!(
-                "--{name} takes a nonempty KEY=VALUE pair (at most 4096 bytes)"
-            ))
-        })?;
-    Ok((key.to_owned(), value.to_owned()))
+/// The validated CLI argument, held as its original allocation. Split only
+/// when the importer is called; no additional storage is needed for either side.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PprofLabelArg(String);
+
+impl PprofLabelArg {
+    pub fn predicate(&self) -> LabelPredicate<'_> {
+        let (key, value) = self.0.split_once('=').expect("validated label pair");
+        LabelPredicate { key, value }
+    }
+}
+
+fn parse_pprof_label(name: &str, value: String) -> Result<PprofLabelArg, UsageError> {
+    if !value.split_once('=').is_some_and(|(key, value)| {
+        !key.is_empty() && !value.is_empty() && key.len().saturating_add(value.len()) <= 4096
+    }) {
+        return usage(format!(
+            "--{name} takes a nonempty KEY=VALUE pair (at most 4096 bytes)"
+        ));
+    }
+    Ok(PprofLabelArg(value))
 }
 
 fn parse_alias(text: &str) -> Result<(String, String), UsageError> {
@@ -638,9 +647,9 @@ impl Args {
                     ))
                 })?);
             }
-            Opt::PprofKeepLabel => self.pprof_keep_label = Some(parse_pprof_label(name, &value)?),
+            Opt::PprofKeepLabel => self.pprof_keep_label = Some(parse_pprof_label(name, value)?),
             Opt::BeforePprofKeepLabel => {
-                self.before_pprof_keep_label = Some(parse_pprof_label(name, &value)?);
+                self.before_pprof_keep_label = Some(parse_pprof_label(name, value)?);
             }
             Opt::Run => self.run = Some(parse_run(name, &value)?),
             Opt::BeforeRun => self.before_run = Some(parse_run(name, &value)?),
@@ -1419,6 +1428,33 @@ mod tests {
             ("top x --json=yes", "--json takes no value"),
         ] {
             assert_eq!(run(line), Err(message.to_owned()), "{line}");
+        }
+    }
+
+    #[test]
+    fn pprof_label_args_preserve_the_original_string_and_bounds() {
+        let a = run(
+            "diff a b --before-pprof-keep-label phase=pre=pare --pprof-keep-label phase=render",
+        )
+        .unwrap();
+        let before = a.before_pprof_keep_label.unwrap();
+        let after = a.pprof_keep_label.unwrap();
+        assert_eq!(
+            (before.predicate().key, before.predicate().value),
+            ("phase", "pre=pare")
+        );
+        assert_eq!(
+            (after.predicate().key, after.predicate().value),
+            ("phase", "render")
+        );
+        for name in ["pprof-keep-label", "before-pprof-keep-label"] {
+            let valid = format!("k={}", "v".repeat(4095));
+            let address = valid.as_ptr();
+            let parsed = parse_pprof_label(name, valid).unwrap();
+            assert_eq!(parsed.0.as_ptr(), address);
+            assert_eq!(parsed.predicate().value.len(), 4095);
+            let invalid = format!("k={}", "v".repeat(4096));
+            assert!(parse_pprof_label(name, invalid).is_err());
         }
     }
 

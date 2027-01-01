@@ -5,9 +5,9 @@ mod args;
 mod markdown;
 mod text;
 
-use args::{Args, Command, Parsed, RecordTarget, UsageError};
+use args::{Args, Command, Parsed, PprofLabelArg, RecordTarget, UsageError};
 use evp_analysis::{Costs, Sort};
-use evp_import::{Format, LabelPredicate, Options};
+use evp_import::{Format, Options};
 use evp_model::Profile;
 use evp_query as query;
 use evp_query::{
@@ -79,9 +79,9 @@ fn load(
     path: &Path,
     format: Option<Format>,
     run: Option<u32>,
-    label: Option<&(String, String)>,
+    label: Option<&PprofLabelArg>,
 ) -> Result<Profile, Failure> {
-    let pprof_label = label.map(|(key, value)| LabelPredicate { key, value });
+    let pprof_label = label.map(PprofLabelArg::predicate);
     let options = Options {
         format,
         pprof_label,
