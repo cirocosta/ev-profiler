@@ -192,6 +192,10 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
         open: Vec::new(),
         no_stack: None,
     };
+    // Exact raw labels borrow the input and their interned frame IDs stay
+    // valid even when the optional sampled-site table is enabled later.
+    let mut recent: [Option<(&str, evp_model::FrameId)>; 4] = [None; 4];
+    let (mut misses, mut bypass) = (0u16, 0u16);
     let mut margin = None;
     let mut last = 0;
     for (line_number, line) in rows {
@@ -254,17 +258,42 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
                     format!("children exceed their parent's count on line {line_number}")
                 })?;
             let above = parent.path;
-            let (raw, line) = frame(label, line_number)?;
-            let name = demangle(raw.name);
-            let symbol = SymbolRef { name: &name, ..raw };
-            let symbol = reader.builder.symbol(symbol).at(line_number)?;
-            if line != 0 && !raw.file.is_empty() {
-                reader
-                    .builder
-                    .push_site(above, symbol, raw.file, line)
-                    .at(line_number)?
+            if let Some((_, id)) = recent.iter().flatten().find(|(text, _)| *text == label) {
+                misses = 0;
+                reader.builder.push_frame(above, *id).at(line_number)?
             } else {
-                reader.builder.push(above, symbol).at(line_number)?
+                let (raw, line) = frame(label, line_number)?;
+                let name = demangle(raw.name);
+                let located = line != 0 && !raw.file.is_empty();
+                let symbol = SymbolRef { name: &name, ..raw };
+                let symbol = reader.builder.symbol(symbol).at(line_number)?;
+                if bypass != 0 {
+                    bypass -= 1;
+                    if located {
+                        reader
+                            .builder
+                            .push_site(above, symbol, raw.file, line)
+                            .at(line_number)?
+                    } else {
+                        reader.builder.push(above, symbol).at(line_number)?
+                    }
+                } else {
+                    let (file, line) = if located { (raw.file, line) } else { ("", 0) };
+                    let id = reader
+                        .builder
+                        .frame_id(symbol, file, line)
+                        .at(line_number)?;
+                    recent = [Some((label, id)), recent[0], recent[1], recent[2]];
+                    misses += 1;
+                    // In a long stream of distinct labels, don't pay for
+                    // caching. Retry after a bounded run to catch phase changes.
+                    if misses == 32 {
+                        recent = [None; 4];
+                        misses = 0;
+                        bypass = 512;
+                    }
+                    reader.builder.push_frame(above, id).at(line_number)?
+                }
             }
         };
         reader.open.push(Row {
@@ -372,6 +401,13 @@ mod tests {
             ("main (in app) + 52 [0x100] a.c:4294967295", "a.c", u32::MAX),
             ("main (in app) + 52 [0x100] a.c:4294967296", "a.c", 0),
             ("main (in app) + 52 [0x100] a.c:0", "a.c", 0),
+            (
+                "main (in app) + 52 [0x100] a.c:18446744073709551616",
+                "a.c:18446744073709551616",
+                0,
+            ),
+            ("main (in app) + 52 [0x100] :7", "", 7),
+            ("main (in app) + 52 [0x100] ??:0", "??", 0),
             ("main (in app) + 52 [0x100] a.c:-1", "a.c:-1", 0),
             ("main (in app) + 52 [0x100]", "", 0),
         ] {
