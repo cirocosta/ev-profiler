@@ -93,9 +93,11 @@ impl Format {
     }
 }
 
+pub use pprof::LabelPredicate;
+
 /// How to read a recording.
 #[derive(Clone, Copy, Debug)]
-pub struct Options {
+pub struct Options<'a> {
     /// What the profile may hold.
     pub limits: Limits,
     /// the bound on input bytes, before and after
@@ -107,15 +109,18 @@ pub struct Options {
     pub max_perf_bytes: u64,
     /// read the input as this format, whatever it looks like.
     pub format: Option<Format>,
+    /// Explicit input-scope string label filter for pprof only.
+    pub pprof_label: Option<LabelPredicate<'a>>,
 }
 
-impl Default for Options {
+impl Default for Options<'_> {
     fn default() -> Self {
         Self {
             limits: Limits::default(),
             max_bytes: MAX_BYTES,
             max_perf_bytes: MAX_PERF_BYTES,
             format: None,
+            pprof_label: None,
         }
     }
 }
@@ -158,6 +163,10 @@ fn stream(
         return Err(ImportError::TooLarge { limit });
     }
     if perf {
+        if options.pprof_label.is_some() {
+            return Err(Flaw::from("pprof label filter requires pprof input")
+                .in_format(Format::PerfScript.name()));
+        }
         return perf_blocks(head, input, BLOCK, options);
     }
     let bytes = source::rest(head, input, options.max_bytes, size)?;
@@ -215,13 +224,16 @@ fn payload(name: &str, bytes: &[u8], options: &Options) -> Result<Profile, Impor
         Some(format) => (format, false),
         None => (detect::detect(name, bytes)?, detect::checked(bytes)),
     };
-    read(format, bytes, checked, options.limits)
+    if options.pprof_label.is_some() && format != Format::Pprof {
+        return Err(Flaw::from("pprof label filter requires pprof input").in_format(format.name()));
+    }
+    read(format, bytes, checked, options.limits, options.pprof_label)
 }
 
 /// Read bytes that are known to be in `format`. The bytes are the
 /// content itself: not compressed, and without a byte order mark.
 pub fn decode_as(format: Format, bytes: &[u8], limits: Limits) -> Result<Profile, ImportError> {
-    read(format, bytes, false, limits)
+    read(format, bytes, false, limits, None)
 }
 
 /// Strictly decode the two hitch tables of an explicitly selected run.
@@ -240,6 +252,7 @@ fn read(
     bytes: &[u8],
     checked: bool,
     limits: Limits,
+    label: Option<LabelPredicate<'_>>,
 ) -> Result<Profile, ImportError> {
     // every format but pprof is text.
     let text = || {
@@ -252,7 +265,7 @@ fn read(
         Ok::<_, ImportError>(if checked { json.known() } else { json })
     };
     match format {
-        Format::Pprof => pprof::read(bytes, limits, None),
+        Format::Pprof => pprof::read(bytes, limits, label),
         Format::Folded => folded::read(text()?, limits),
         Format::Sample => sample::read(text()?, limits),
         Format::PerfScript => perf::read(text()?, limits),
