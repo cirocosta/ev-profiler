@@ -143,7 +143,7 @@ alone cannot establish what caused the delay.
 
 ## Limits and tests
 
-Input and buffered output are each limited to 256 MiB. The converter
+Input and buffered output are each limited to 256 MiB. This is an encoded-byte limit, not a process heap cap (slab capacity, range tables and the trace reader also consume memory). The converter
 allows up to 8,192 goroutine tracks, 2,000,000 starts and a depth of
 1,024. Pending intervals and each stack frame count toward these limits.
 The [Chrome and model limits](../../docs/formats.md#limits)

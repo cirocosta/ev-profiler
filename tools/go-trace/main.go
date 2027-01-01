@@ -136,8 +136,12 @@ func (c *converter) emit(e event) error {
 	}
 	last := len(c.chunks) - 1
 	if last < 0 || len(data) > cap(c.chunks[last])-len(c.chunks[last]) {
-		size := max(len(data), 4096<<min(len(c.chunks), 4))
-		size = min(size, c.remaining)
+		size := min(4096<<min(len(c.chunks), 4), c.remaining)
+		// Events larger than half a slab get an exact allocation, so a
+		// sequence of medium-sized events cannot waste half a slab each.
+		if len(data) > size/2 {
+			size = len(data)
+		}
 		c.chunks = append(c.chunks, make([]byte, 0, size))
 		last++
 	}
