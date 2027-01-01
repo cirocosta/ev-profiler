@@ -369,6 +369,11 @@ fn changes(out: &mut String, diff: &Diff<'_>, change: &Change) {
     if let Some(note) = coalesced_names_note(diff) {
         let _ = write!(out, "{note}\n\n");
     }
+    if diff.by == Some(GroupBy::Origin) {
+        out.push_str(
+            "Name origin changes can reflect symbolization, not changes in executed code.\n\n",
+        );
+    }
     if cost == DiffCost::Total {
         let _ = write!(out, "{}\n\n", totals_overlap(diff.by));
     }
@@ -378,6 +383,7 @@ fn changes(out: &mut String, diff: &Diff<'_>, change: &Change) {
             Some(GroupBy::Module) => ("Module", "---"),
             Some(GroupBy::File) => ("File", "---"),
             Some(GroupBy::Line) => ("Line", "---"),
+            Some(GroupBy::Origin) => ("Name origin", "---"),
         };
         let _ = write!(
             out,

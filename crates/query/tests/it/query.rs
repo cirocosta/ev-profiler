@@ -1739,6 +1739,117 @@ fn named_group_evidence_distinguishes_physical_sites_addresses_and_inclusive_sym
 }
 
 #[test]
+fn name_origin_groups_partition_own_weight_and_deduplicate_inclusive_paths() {
+    use evp_model::SymbolOrigin;
+    use evp_query::{GroupBy, diff_by, groups};
+    let mut b = Builder::new("test");
+    // This literal name looks like an address but is a named symbol.
+    let named = b.symbol(SymbolRef::new("0x42")).unwrap();
+    let absolute = b
+        .symbol(SymbolRef {
+            origin: SymbolOrigin::Absolute,
+            ..SymbolRef::new("0x42")
+        })
+        .unwrap();
+    let offset = b
+        .symbol(SymbolRef {
+            origin: SymbolOrigin::BuildOffset,
+            ..SymbolRef::new("+0x42 (build abc)")
+        })
+        .unwrap();
+    let sentinel = b.symbol(SymbolRef::new("[no stack]")).unwrap();
+    let chosen = b
+        .track(track("chosen", Kind::Aggregate, Unit::Samples))
+        .unwrap();
+    let ignored = b
+        .track(track("ignored", Kind::Aggregate, Unit::Samples))
+        .unwrap();
+    for (symbols, weight) in [
+        (&[named, absolute, named][..], 7),
+        (&[named, absolute][..], 5),
+        (&[named, offset][..], 3),
+        (&[named][..], 2),
+        (&[sentinel][..], 1),
+    ] {
+        let path = b.path(symbols).unwrap();
+        b.add(chosen, weight, path).unwrap();
+    }
+    let ignored_path = b.path(&[absolute]).unwrap();
+    b.add(ignored, 99, ignored_path).unwrap();
+    let profile = b.finish().unwrap();
+    let picked = pick(&profile, &with(Tracks::Numbers(vec![1]))).unwrap();
+    let costs = Costs::of(&picked.selection);
+    let out = groups(&profile, &costs, GroupBy::Origin, Sort::Own, RowLimit::NONE);
+    assert_eq!(out.count, 3);
+    assert_eq!(
+        out.rows
+            .iter()
+            .map(|r| (r.name, r.own, r.total, r.functions))
+            .collect::<Vec<_>>(),
+        [
+            ("named", 10, 18, 2),
+            ("absolute", 5, 12, 1),
+            ("build_offset", 3, 3, 1)
+        ]
+    );
+    assert_eq!(out.rows.iter().map(|r| r.own).sum::<u64>(), 18);
+    assert!(out.source_line_evidence.is_none());
+    let limited = groups(
+        &profile,
+        &costs,
+        GroupBy::Origin,
+        Sort::Own,
+        RowLimit::new(1),
+    );
+    assert_eq!(
+        (limited.count, limited.rows.len(), limited.rows[0].name),
+        (3, 1, "named")
+    );
+    let after = stacks(&[("named_after", 18)]);
+    let pa = pick(&after, &Pick::default()).unwrap();
+    let ca = Costs::of(&pa.selection);
+    let answer = diff_by(
+        side(&picked, &costs),
+        side(&pa, &ca),
+        &[],
+        DiffSort::Weight,
+        DiffCost::Own,
+        RowLimit::NONE,
+        Some(GroupBy::Origin),
+    )
+    .unwrap();
+    assert_eq!(
+        answer
+            .rows
+            .iter()
+            .map(|r| (r.name, r.before.own, r.after.own))
+            .collect::<Vec<_>>(),
+        [
+            ("named", 10, 18),
+            ("absolute", 5, 0),
+            ("build_offset", 3, 0)
+        ]
+    );
+    assert!(answer.coalesced_named_groups.is_none());
+    assert!(answer.raw_addresses.is_none());
+    assert!(answer.unknown.is_none());
+    let aliases = [("app".into(), "new".into())];
+    assert_eq!(
+        diff_by(
+            side(&picked, &costs),
+            side(&pa, &ca),
+            &aliases,
+            DiffSort::Weight,
+            DiffCost::Own,
+            RowLimit::NONE,
+            Some(GroupBy::Origin)
+        )
+        .unwrap_err(),
+        DiffError::OriginAlias
+    );
+}
+
+#[test]
 fn diff_what_cannot_be_compared() {
     let p = threads();
     let flat = stacks(&[("f", 1)]);

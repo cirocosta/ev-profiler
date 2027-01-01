@@ -668,6 +668,7 @@ pub fn groups(out: &mut String, list: &Groups<'_>, selected: &SelectionSummary<'
         GroupBy::Module => ("Modules", "module"),
         GroupBy::File => ("Files", "file"),
         GroupBy::Line => ("Source lines", "file:line"),
+        GroupBy::Origin => ("Name origins", "origin"),
     };
     let order = match list.sort {
         Sort::Own => "own cost",
@@ -698,6 +699,9 @@ pub fn groups(out: &mut String, list: &Groups<'_>, selected: &SelectionSummary<'
         ]);
     }
     table.render(out);
+    if list.by == GroupBy::Origin {
+        out.push_str("Name origin describes the retained label, not verified code identity. Named may include generated labels; inclusive totals can overlap.\n");
+    }
     if let Some(evidence) = list.source_line_evidence {
         let _ = writeln!(
             out,
@@ -974,6 +978,7 @@ pub fn grouping(by: Option<GroupBy>) -> &'static str {
         Some(GroupBy::Module) => " per module",
         Some(GroupBy::File) => " per file",
         Some(GroupBy::Line) => " per line",
+        Some(GroupBy::Origin) => " per name origin",
     }
 }
 
@@ -998,6 +1003,7 @@ pub fn group_noun(by: GroupBy) -> &'static str {
         GroupBy::Module => "module",
         GroupBy::File => "file",
         GroupBy::Line => "line",
+        GroupBy::Origin => "name origin",
     }
 }
 
@@ -1140,6 +1146,11 @@ pub fn diff(
     }
     if let Some(note) = coalesced_names_note(diff) {
         let _ = writeln!(out, "\n{note}");
+    }
+    if diff.by == Some(GroupBy::Origin) {
+        out.push_str(
+            "\nName origin changes can reflect symbolization, not changes in executed code.\n",
+        );
     }
     if diff.cost == DiffCost::Total {
         let _ = writeln!(out, "\n{}", totals_overlap(diff.by));

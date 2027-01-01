@@ -61,6 +61,8 @@ pub enum DiffError {
     NoModule(String),
     /// file keys never use module names.
     FileAlias,
+    /// Name-origin categories do not use module aliases.
+    OriginAlias,
     /// Source-line listing is not a comparison.
     LineGrouping,
     /// a selection that holds nothing has no shares to order by.
@@ -87,6 +89,7 @@ impl fmt::Display for DiffError {
                 "the selections count different events: {before} before, {after} after"
             ),
             Self::FileAlias => f.write_str("--alias cannot be used with --by file"),
+            Self::OriginAlias => f.write_str("--alias cannot be used with --by origin"),
             Self::LineGrouping => f.write_str("--by line is available for top only"),
             Self::NoModule(module) => write!(f, "no function is in module {module}"),
             Self::Empty(side) => {
@@ -359,6 +362,11 @@ fn group_key<'a>(
         Some(GroupBy::Module) => (rename(&symbol.module), "", SymbolOrigin::Named),
         Some(GroupBy::File) => (&symbol.file, "", SymbolOrigin::Named),
         Some(GroupBy::Line) => unreachable!("line comparison is rejected before grouping"),
+        Some(GroupBy::Origin) => (
+            super::functions::origin_label(symbol.origin),
+            "",
+            SymbolOrigin::Named,
+        ),
     }
 }
 
@@ -440,8 +448,12 @@ pub fn diff_by<'a>(
     if by == Some(GroupBy::Line) {
         return Err(DiffError::LineGrouping);
     }
-    if by == Some(GroupBy::File) && !aliases.is_empty() {
-        return Err(DiffError::FileAlias);
+    if !aliases.is_empty() {
+        match by {
+            Some(GroupBy::File) => return Err(DiffError::FileAlias),
+            Some(GroupBy::Origin) => return Err(DiffError::OriginAlias),
+            _ => {}
+        }
     }
     let (whole_b, whole_a) = comparable(before, after, sort)?;
     // A function is a name and a module. Address-derived names never

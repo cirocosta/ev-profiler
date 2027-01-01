@@ -137,10 +137,11 @@ pub enum GroupBy {
     Module,
     File,
     Line,
+    Origin,
 }
 
 /// What `top --by` answers in place of functions: one row per module
-/// per file, or per source line.
+/// per file, per source line or per recorded name origin.
 #[derive(Clone, Debug, Serialize)]
 pub struct Groups<'a> {
     pub by: GroupBy,
@@ -201,7 +202,7 @@ pub struct GroupRow<'a> {
     pub total: u64,
 }
 
-/// The functions of a selection added up by module, file or source line.
+/// The functions of a selection added up by module, file, line or name origin.
 /// A group's total counts a stack once, however many of its functions are on it.
 pub fn groups<'a>(
     profile: &'a Profile,
@@ -248,7 +249,7 @@ fn group_rows<'a>(
                     |(name, line)| (name, Some(line)),
                 );
             }
-            GroupBy::Module => {}
+            GroupBy::Module | GroupBy::Origin => {}
         }
     }
     match by {
@@ -279,7 +280,47 @@ fn group_rows<'a>(
             |s| (&*s.file, if s.file.is_empty() { 0 } else { s.line }),
             |(name, line)| (name, Some(line)),
         ),
+        GroupBy::Origin => origin_groups(profile, costs, sort, limit),
     }
+}
+
+/// The name form the importer retained, not verified binary identity.
+pub(crate) fn origin_label(origin: SymbolOrigin) -> &'static str {
+    match origin {
+        SymbolOrigin::Named => "named",
+        SymbolOrigin::BuildOffset => "build_offset",
+        SymbolOrigin::Absolute => "absolute",
+    }
+}
+
+fn origin_groups<'a>(
+    profile: &'a Profile,
+    costs: &Costs,
+    sort: Sort,
+    limit: RowLimit,
+) -> Groups<'a> {
+    let origins = [
+        SymbolOrigin::Named,
+        SymbolOrigin::BuildOffset,
+        SymbolOrigin::Absolute,
+    ];
+    // Three known keys need neither a name map nor a per-symbol table.
+    let (grouped, functions) = group_costs(profile, costs, origins.len(), |id| {
+        match profile.symbol(id).origin {
+            SymbolOrigin::Named => 0,
+            SymbolOrigin::BuildOffset => 1,
+            SymbolOrigin::Absolute => 2,
+        }
+    });
+    ranked_groups(
+        GroupBy::Origin,
+        sort,
+        limit,
+        &origins,
+        &grouped,
+        &functions,
+        |origin| (origin_label(origin), None),
+    )
 }
 
 fn groups_by_key<'a, K: Copy + std::hash::Hash + Eq>(

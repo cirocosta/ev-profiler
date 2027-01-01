@@ -185,6 +185,8 @@ Functions by own cost (2 of 2)
 ```
 The header identifies the recording and whole-track counts (selected tracks marked `>`). With more than 12 tracks, only summary and spans without `--during` list every track. The other commands list the selected ones, and of more than 12 the heaviest 12; the selection line then says how many there are. JSON has every number. Selection describes the actual denominator, range, windows, sample and mark counts; `During`, `Anchor`, `Coverage` and `Filter` describe additional scope. Row headings include retained/available counts. The [model reference](model.md) defines exact units and rounding. An empty denominator prints `-`; zero costs in tree/diff also print `-`.
 
+`top --by origin` groups by the retained name origin: `named` (ordinary names, including generated event or missing-stack labels), `build_offset` (fallback using a recorded build ID and file offset), and `absolute` (address fallback). Own weights partition the selected measurements; inclusive totals can overlap. Use `--limit 0` for every present category. `diff --by origin` and two-file reports compare these category weights, not code identity: differences can reflect changes in symbolization or capture rather than execution. Module aliases do not apply to this grouping. A named label or build offset is not proof that a local executable was verified.
+
 `top --by line` reports own-weight source-line evidence across the selected data: observed frame sites, symbol metadata fallback, and unknown. These partition the selection even when some rows are omitted; inclusive line weights can overlap. An empty selection prints the usual no-samples message (JSON still reports zero evidence weights).
 
 Source locations in physical stack listings are observed sites if recorded; a known line from symbol metadata instead is marked `(symbol line)` in text and Markdown; function summaries, trees and callers retain logical identity rather than claiming those are definition lines. Text function tables disambiguate collisions among visible rows with just enough parent directories. Trees, callers and stacks show the file name alone; JSON retains the full path. Control characters, U+2028/U+2029 and bidi control marks (U+061C, U+200E/U+200F, U+202A–U+202E, U+2066–U+2069) are replaced by U+FFFD in text, errors and folded output, escaped in Markdown and preserved raw only in JSON.
@@ -229,7 +231,7 @@ defines the separate optional report.
 | `--json` | Reading commands except folded/report; also formats | Text otherwise; [schema](json.md) |
 | `--limit N` | All reading commands except folded and presentation | 20; tree/callers 60; spans 40; stacks/report 10; 0 = no limit |
 | `--sort KEY` | Top | `own`, `total`, `name`; default own |
-| `--by KEY` | Top, diff, two-file report | function/module/file; top additionally line |
+| `--by KEY` | Top, diff, two-file report | function/module/file/origin; top additionally line |
 | `--min PERCENT` | Tree, callers | 1%; 0–100 with up to four decimals, optional `%` |
 | `--depth N` | Tree, callers, stacks | 64/8/12 respectively, positive |
 | `--function TEXT` | Callers | Starting function-name substring; otherwise all with own cost |
