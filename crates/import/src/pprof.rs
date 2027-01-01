@@ -131,6 +131,61 @@ struct Tables<'a> {
     default_sample_type: i64,
 }
 
+/// The requested string label, distinct from path-based stack selection.
+/// An exact nonempty UTF-8 pair is compared against raw string table bytes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LabelPredicate<'a> {
+    pub key: &'a str,
+    pub value: &'a str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LabelMatch {
+    Other,
+    Requested(bool),
+    Invalid,
+}
+
+impl LabelPredicate<'_> {
+    fn classify(self, bytes: &[u8], tables: &Tables<'_>) -> LabelMatch {
+        self.parse(bytes, tables).unwrap_or(LabelMatch::Invalid)
+    }
+
+    fn parse(self, bytes: &[u8], tables: &Tables<'_>) -> Result<LabelMatch, Flaw> {
+        let mut fields = Fields::new(bytes);
+        let (mut key, mut string, mut number, mut unit) = (None, None, None, None);
+        while let Some((field, value)) = fields.next()? {
+            let slot = match field {
+                1 => &mut key,
+                2 => &mut string,
+                3 => &mut number,
+                4 => &mut unit,
+                _ => continue,
+            };
+            if slot.replace(value.signed()?).is_some() {
+                return Ok(LabelMatch::Invalid);
+            }
+        }
+        let Some(key) = key else {
+            return Ok(LabelMatch::Invalid);
+        };
+        let key = tables.raw(key)?;
+        if key.is_empty() || (string.is_some() && (number.is_some() || unit.is_some())) {
+            return Ok(LabelMatch::Invalid);
+        }
+        let string = string.map(|index| tables.raw(index)).transpose()?;
+        if let Some(unit) = unit {
+            tables.raw(unit)?;
+        }
+        if key != self.key.as_bytes() {
+            return Ok(LabelMatch::Other);
+        }
+        Ok(LabelMatch::Requested(
+            string.is_some_and(|value| value == self.value.as_bytes()),
+        ))
+    }
+}
+
 fn value_type(bytes: &[u8]) -> Result<(i64, i64), Flaw> {
     let mut fields = Fields::new(bytes);
     let (mut kind, mut unit) = (0, 0);
