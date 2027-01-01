@@ -66,6 +66,7 @@ type options struct {
 	wakes       bool
 	sourceLines bool
 	logPoints   logPoints
+	pairCheck   *pairSpec
 }
 
 type converter struct {
@@ -87,6 +88,7 @@ type converter struct {
 	remaining             int
 	starts, unmatchedEnds int
 	marks                 int
+	pairs                 *pairTracker
 	hasEnd                bool
 }
 
@@ -96,6 +98,9 @@ func newConverter(opts options) *converter {
 		open:      make(map[trace.GoID][]openRegion),
 		pending:   make(map[trace.GoID]interval),
 		remaining: maxBytes - len(header) - len(footer),
+	}
+	if opts.pairCheck != nil {
+		c.pairs = &pairTracker{spec: *opts.pairCheck, tasks: make(map[trace.TaskID]pairState)}
 	}
 	return c
 }
@@ -291,6 +296,9 @@ func (c *converter) finish(out, diag io.Writer) error {
 	if wakes != 0 || c.wakesWithoutStack != 0 {
 		fmt.Fprintf(diag, "go-trace: wake-to-run (incomplete wakes=%d, complete without stack=%d)\n", wakes, c.wakesWithoutStack)
 	}
+	if c.pairs != nil {
+		c.pairs.report(diag)
+	}
 	if !c.hasEnd && c.marks == 0 {
 		if len(c.opts.logPoints) != 0 {
 			return errors.New("no complete Go intervals or selected log points")
@@ -339,6 +347,10 @@ func main() {
 	flag.BoolVar(&opts.wakes, "wakes", false, "include wake-to-run delays and waking stacks")
 	flag.BoolVar(&opts.sourceLines, "source-lines", false, "retain recorded source paths and lines in state stacks (may include private paths)")
 	flag.Var(&opts.logPoints, "log-point", "retain an exact CATEGORY=MESSAGE log point (repeatable, may include private data)")
+	var pairStart, pairEnd string
+	flag.StringVar(&pairStart, "check-log-pair-start", "", "selected CATEGORY=MESSAGE marking one task start")
+	flag.StringVar(&pairEnd, "check-log-pair-end", "", "selected CATEGORY=MESSAGE marking one task end")
+
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: go-trace [options] < input.trace > events.json")
 		flag.PrintDefaults()
@@ -346,6 +358,10 @@ func main() {
 	flag.Parse()
 	if flag.NArg() != 0 {
 		flag.Usage()
+		os.Exit(2)
+	}
+	if err := opts.setPairCheck(pairStart, pairEnd); err != nil {
+		fmt.Fprintln(os.Stderr, "go-trace:", err)
 		os.Exit(2)
 	}
 	if err := convert(os.Stdin, os.Stdout, os.Stderr, opts); err != nil {

@@ -67,6 +67,11 @@ func (c *converter) logPoint(e trace.Event) error {
 	if 2*c.starts+c.marks >= 2*maxSpans {
 		return errors.New("more than 4000000 span boundaries and points")
 	}
+	if c.pairs != nil {
+		if err := c.pairs.observe(name, log.Task, e.Time()); err != nil {
+			return err
+		}
+	}
 	if err := c.ensureTrack(g); err != nil {
 		return err
 	}
