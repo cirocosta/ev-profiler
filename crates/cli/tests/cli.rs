@@ -513,6 +513,43 @@ fn line_numbers_without_a_file_are_one_unknown_group() {
 }
 
 #[test]
+fn native_sample_line_groups_keep_physical_sites_and_logical_totals() {
+    let input = b"Call graph:\n  10 Thread_1\n    5 check (in fixture) + 1 [0x10] check.rs:8\n    3 check (in fixture) + 2 [0x11] check.rs:6\n    1 ??? (in fixture) + 1 [0x12] check.rs:8\n    1 check (in fixture) + 1 [0x10] check.rs:0\n";
+    let run = |args: &[&str]| {
+        let ran = run_with(args, input);
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        serde_json::from_str::<serde_json::Value>(&ran.out).unwrap()
+    };
+    let got = run(&["top", "-", "--by", "line", "--json"]);
+    assert_eq!(
+        got["groups"]["source_line_evidence"],
+        serde_json::json!({
+            "observed":9, "symbol":0, "unknown":1
+        })
+    );
+    let rows = got["groups"]["rows"].as_array().unwrap();
+    let line8 = rows.iter().find(|r| r["line"] == 8).unwrap();
+    assert_eq!(
+        (line8["own"].as_u64(), line8["functions"].as_u64()),
+        (Some(6), Some(2))
+    );
+    let logical = run(&["top", "-", "--json"]);
+    let logical = logical["functions"]["rows"].as_array().unwrap();
+    let check = logical.iter().find(|r| r["name"] == "check").unwrap();
+    assert_eq!(check["line"], 0);
+    assert_eq!(check["own"], 9);
+    let stacks = run(&["stacks", "-", "--json"]);
+    let frames = stacks["stacks"]["rows"].as_array().unwrap();
+    let address = frames
+        .iter()
+        .find(|r| r["frames"][0]["name"] == "0x12")
+        .unwrap();
+    assert_eq!(address["frames"][0]["source_line_origin"], "observed");
+    assert_eq!(address["frames"][0]["line"], 8);
+    assert!(address["frames"][0].get("address").is_some());
+}
+
+#[test]
 fn go_trace_source_metadata_is_optional_and_only_used_for_complete_span_frames() {
     let input = br#"{"traceEvents":[
       {"ph":"B","cat":"go.syscall","name":"same","tid":1,"ts":0,"args":{"ev_profiler_source_file":"fixture.go","ev_profiler_source_line":6}},

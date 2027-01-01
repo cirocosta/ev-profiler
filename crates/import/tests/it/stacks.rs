@@ -276,6 +276,90 @@ fn sample_lines_of_one_function_are_one_symbol() {
 }
 
 #[test]
+fn sample_observed_sites_preserve_parent_remainders_and_unknown_lines() {
+    let text = "Call graph:
+  13 Thread_1
+    10 visit (in App) + 2 [0x1] View.mm:18
+      4 visit (in App) + 3 [0x2] View.mm:20
+      3 visit (in App) + 4 [0x3] View.mm:0
+    2 visit (in App) + 5 [0x4] View.mm:4294967296
+";
+    let p = forced(Format::Sample, text).unwrap();
+    let track = &p.tracks()[0];
+    assert_eq!(track.total(), 13);
+    assert_eq!(
+        p.symbols().iter().filter(|s| &*s.name == "visit").count(),
+        1
+    );
+    assert_eq!(
+        p.symbols()
+            .iter()
+            .find(|s| &*s.name == "visit")
+            .unwrap()
+            .line,
+        0
+    );
+    let got: Vec<_> = track
+        .samples()
+        .iter()
+        .map(|sample| {
+            (
+                sample.weight,
+                p.frame_location(sample.path).unwrap(),
+                p.depth(sample.path),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (4, ("View.mm", 20), 2),
+            (3, ("View.mm", 0), 2),
+            (3, ("View.mm", 18), 1),
+            (2, ("View.mm", 0), 1),
+            (1, ("", 0), 1),
+        ]
+    );
+}
+
+#[test]
+fn sample_recent_frames_remain_valid_across_site_activation_and_cache_retry() {
+    use std::fmt::Write as _;
+    let mut text = String::from("Call graph:\n  604 Thread_1\n");
+    // Cache a frame before the source-site table exists, then alternate it
+    // with a located frame. Both cached ids must remain valid.
+    for row in [
+        "    1 work (in app) + 1 [0x1]\n",
+        "    1 work (in app) + 1 [0x1] work.rs:7\n",
+        "    1 work (in app) + 1 [0x1]\n",
+        "    1 work (in app) + 1 [0x1] work.rs:7\n",
+    ] {
+        text.push_str(row);
+    }
+    // Enough distinct labels to exercise bypass and retry, then a
+    // concentrated stream. Counts and sites survive both phases.
+    for i in 0..544 {
+        writeln!(text, "    1 work (in app) + {} [0x2]", i + 2).unwrap();
+    }
+    for _ in 0..56 {
+        text.push_str("    1 work (in app) + 1 [0x1] work.rs:7\n");
+    }
+    let p = forced(Format::Sample, &text).unwrap();
+    let mut observed = 0;
+    let mut unknown = 0;
+    for sample in p.tracks()[0].samples() {
+        match p.frame_location(sample.path).unwrap() {
+            ("work.rs", 7) => observed += sample.weight,
+            ("", 0) => unknown += sample.weight,
+            other => panic!("unexpected location {other:?}"),
+        }
+    }
+    assert_eq!((observed, unknown), (58, 546));
+    assert_eq!(p.tracks()[0].total(), 604);
+    assert_eq!(p.symbols().len(), 2);
+}
+
+#[test]
 fn sample_only_the_call_graph_section_is_read() {
     assert_eq!(
         flaw(read("capture", "Analysis of sampling x (pid 1)\n")),
