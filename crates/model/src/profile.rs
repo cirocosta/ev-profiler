@@ -152,6 +152,13 @@ impl Profile {
         self.go_mark_tasks.get(index)
     }
 
+    /// Whether the raw task context table contains this value. It may
+    /// include pending marks not retained by the builder, so absence is
+    /// definitive but presence alone is not a query match.
+    pub fn contains_go_task_context(&self, task: u64) -> bool {
+        self.go_mark_tasks.contains(&task)
+    }
+
     pub fn track_ids(&self) -> impl ExactSizeIterator<Item = TrackId> + use<> {
         (0..u32::try_from(self.tracks.len()).expect("the track limit fits u32")).map(TrackId)
     }

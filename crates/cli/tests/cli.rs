@@ -144,6 +144,72 @@ fn marks_cli_exposes_raw_go_task_ids_as_exact_decimal_text() {
     assert!(text.out.contains("18446744073709551615"));
 }
 #[test]
+fn marks_cli_filters_exact_task_across_emitters_and_prints_empty_scope() {
+    let input=br#"[
+        {"ph":"i","pid":1,"tid":7,"ts":1,"name":"sent","cat":"go.log","args":{"task_id":9007199254740993}},
+        {"ph":"i","pid":1,"tid":8,"ts":2,"name":"reply","cat":"go.log","args":{"task_id":9007199254740993}},
+        {"ph":"i","pid":1,"tid":8,"ts":2,"name":"other","cat":"go.log","args":{"task_id":18446744073709551615}},
+        {"ph":"i","pid":1,"tid":8,"ts":3,"name":"ordinary"}
+    ]"#;
+    let ran = run_with(
+        &[
+            "marks",
+            "-",
+            "--go-task",
+            "9007199254740993",
+            "--limit",
+            "1",
+            "--json",
+        ],
+        input,
+    );
+    assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+    let value: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!(value["marks"]["go_task"], "9007199254740993");
+    assert_eq!(value["marks"]["total"], 2);
+    assert_eq!(value["marks"]["rows"][0]["name"], "sent");
+    let second = run_with(
+        &[
+            "marks",
+            "-",
+            "--go-task",
+            "9007199254740993",
+            "--range",
+            "1us..2us",
+            "--json",
+        ],
+        input,
+    );
+    let j: serde_json::Value = serde_json::from_str(&second.out).unwrap();
+    assert_eq!(j["marks"]["total"], 1);
+    assert_eq!(j["marks"]["rows"][0]["track"], 2);
+    let empty = run_with(&["marks", "-", "--go-task", "0"], input);
+    assert_eq!((empty.status, empty.err.as_str()), (0, ""));
+    assert!(empty.out.contains("Go task filter: 0"));
+    assert!(empty.out.contains("Marks by time (0 of 0"));
+    let maximum = run_with(
+        &["marks", "-", "--go-task", "18446744073709551615", "--json"],
+        input,
+    );
+    assert_eq!((maximum.status, maximum.err.as_str()), (0, ""));
+    let j: serde_json::Value = serde_json::from_str(&maximum.out).unwrap();
+    assert_eq!(j["marks"]["go_task"], "18446744073709551615");
+    assert_eq!(j["marks"]["total"], 1);
+    for value in ["", "-1", "+1", "1.0", "1e0", "18446744073709551616"] {
+        let invalid = run(&["marks", "a", "--go-task", value]);
+        assert_eq!(invalid.status, 2, "{value}: {}", invalid.err);
+    }
+    for flags in [
+        vec!["top", "a", "--go-task", "1"],
+        vec!["marks", "a", "--go-task", "1", "--go-task", "2"],
+    ] {
+        let invalid = run(&flags);
+        assert_eq!(invalid.status, 2, "{flags:?}: {}", invalid.err);
+        assert_eq!(invalid.out, "");
+    }
+}
+
+#[test]
 fn marks_cli_bounds_default_rows_and_refuses_cost_filters() {
     let input = format!(
         "[{}]",

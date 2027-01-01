@@ -288,3 +288,246 @@ fn mark_prefix_scale_comparison() {
         }
     }
 }
+
+#[test]
+fn task_filter_counts_all_and_preserves_global_order_and_bounds() {
+    use evp_query::mark_rows_for_task;
+    let mut b = Builder::new("go");
+    let symbol = b.symbol(SymbolRef::new("phase").module("go.log")).unwrap();
+    let a = b
+        .track(TrackSpec::new("one", Kind::Intervals, Unit::Time))
+        .unwrap();
+    let c = b
+        .track(TrackSpec::new("two", Kind::Points, Unit::Samples))
+        .unwrap();
+    for (track, at, task) in [
+        (a, 10, 1),
+        (c, 10, 1),
+        (a, 12, 2),
+        (c, 12, 1),
+        (a, 13, 1),
+        (a, 14, u64::MAX),
+        (c, 14, 0),
+    ] {
+        let mark = b.go_task_mark(at, symbol, task).unwrap();
+        b.mark_value(track, mark).unwrap();
+    }
+    b.mark(c, 11, symbol).unwrap();
+    let p = b.finish().unwrap();
+    let a = mark_rows_for_task(
+        &p,
+        &Tracks::Numbers(vec![2, 1, 2]),
+        None,
+        RowLimit::new(2),
+        1,
+    )
+    .unwrap();
+    assert_eq!(a.go_task.as_deref(), Some("1"));
+    assert_eq!(a.tracks, [1, 2]);
+    assert_eq!(a.total, 4);
+    assert_eq!(
+        a.rows
+            .iter()
+            .map(|r| (r.at_ns, r.track))
+            .collect::<Vec<_>>(),
+        [(0, 1), (0, 2)]
+    );
+    let full = mark_rows_for_task(&p, &Tracks::All, None, RowLimit::NONE, 1).unwrap();
+    assert_eq!(
+        full.rows
+            .iter()
+            .map(|r| (r.at_ns, r.track))
+            .collect::<Vec<_>>(),
+        [(0, 1), (0, 2), (2, 2), (3, 1)]
+    );
+    let range = mark_rows_for_task(
+        &p,
+        &Tracks::All,
+        Some(AskedRange {
+            start: Some(2),
+            end: Some(3),
+        }),
+        RowLimit::NONE,
+        1,
+    )
+    .unwrap();
+    assert_eq!(range.total, 1);
+    assert_eq!((range.rows[0].at_ns, range.rows[0].track), (2, 2));
+    for task in [0, u64::MAX] {
+        let result = mark_rows_for_task(&p, &Tracks::All, None, RowLimit::NONE, task).unwrap();
+        assert_eq!(result.total, 1);
+        assert_eq!(result.rows[0].go_task_id.unwrap().0, &task);
+    }
+    let missing = mark_rows_for_task(&p, &Tracks::Default, None, RowLimit::NONE, 99).unwrap();
+    assert_eq!(missing.go_task.as_deref(), Some("99"));
+    assert_eq!(missing.total, 0);
+    assert_eq!(missing.rows, []);
+    let outside = mark_rows_for_task(
+        &p,
+        &Tracks::Numbers(vec![2]),
+        Some(AskedRange {
+            start: Some(3),
+            end: Some(4),
+        }),
+        RowLimit::NONE,
+        1,
+    )
+    .unwrap();
+    assert_eq!(outside.total, 0);
+    let ordinary = mixed();
+    let missing = mark_rows_for_task(&ordinary, &Tracks::Default, None, RowLimit::NONE, 1).unwrap();
+    assert_eq!(missing.total, 0);
+    assert!(matches!(
+        mark_rows_for_task(
+            &ordinary,
+            &Tracks::Numbers(vec![3]),
+            None,
+            RowLimit::NONE,
+            1
+        ),
+        Err(PickError::NoClock { .. })
+    ));
+}
+
+#[test]
+fn task_filter_bounded_prefix_equals_full_reference_across_dense_and_sparse_marks() {
+    use evp_query::mark_rows_for_task;
+    let mut b = Builder::new("go");
+    let symbol = b.symbol(SymbolRef::new("phase")).unwrap();
+    let mut random = 123u64;
+    for i in 0..64 {
+        let track = b
+            .track(TrackSpec::new(
+                &format!("t{i}"),
+                Kind::Intervals,
+                Unit::Time,
+            ))
+            .unwrap();
+        for j in 0..513 {
+            random = random
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            let task = if j == 512 {
+                u64::MAX
+            } else if j % 31 == 0 {
+                2
+            } else {
+                1
+            };
+            let mark = b.go_task_mark(random % 1_000_000, symbol, task).unwrap();
+            b.mark_value(track, mark).unwrap();
+        }
+    }
+    let p = b.finish().unwrap();
+    let all = mark_rows(&p, &Tracks::All, None, RowLimit::NONE).unwrap();
+    for task in [1, 2, u64::MAX, 0] {
+        let expected: Vec<_> = all
+            .rows
+            .iter()
+            .filter(|m| m.go_task_id.is_some_and(|id| *id.0 == task))
+            .cloned()
+            .collect();
+        for limit in [1, 20, usize::MAX] {
+            let filtered =
+                mark_rows_for_task(&p, &Tracks::Default, None, RowLimit::new(limit), task).unwrap();
+            assert_eq!(filtered.total, expected.len());
+            assert_eq!(filtered.rows, expected[..limit.min(expected.len())]);
+        }
+    }
+}
+
+#[test]
+#[ignore = "manual task-filter scale comparison; no wall-time assertion"]
+fn task_filter_scale_comparison() {
+    use evp_query::{GoTaskId, MarkRow, mark_rows_for_task};
+    use std::{hint::black_box, time::Instant};
+    let mut b = Builder::new("task-scale");
+    let symbol = b.symbol(SymbolRef::new("phase")).unwrap();
+    let mut random = 123u64;
+    for i in 0..128 {
+        let track = b
+            .track(TrackSpec::new(
+                &format!("t{i}"),
+                Kind::Intervals,
+                Unit::Time,
+            ))
+            .unwrap();
+        for j in 0..(500_000 / 128) {
+            random = random
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            let task = if j == 3905 { 2 } else { 1 };
+            let mark = b.go_task_mark(random % 10_000_000, symbol, task).unwrap();
+            b.mark_value(track, mark).unwrap();
+        }
+    }
+    let p = b.finish().unwrap();
+    for task in [1, 2, 3] {
+        let reference = || {
+            let mut matches: Vec<_> = p
+                .track_ids()
+                .flat_map(|id| {
+                    p.track(id)
+                        .marks()
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(idx, m)| {
+                            (p.go_mark_task_id(m) == Some(&task)).then_some((m.at, id, idx))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            let total = matches.len();
+            matches.sort_unstable();
+            let rows: Vec<_> = matches
+                .into_iter()
+                .take(20)
+                .map(|(at, id, i)| {
+                    let mark = &p.track(id).marks()[i];
+                    let label = p.symbol(mark.label);
+                    MarkRow {
+                        at_ns: at,
+                        track: id.number(),
+                        name: &label.name,
+                        module: &label.module,
+                        go_task_id: p.go_mark_task_id(mark).map(GoTaskId),
+                    }
+                })
+                .collect();
+            (total, rows)
+        };
+        let query = || mark_rows_for_task(&p, &Tracks::All, None, RowLimit::new(20), task).unwrap();
+        let expected = reference();
+        let actual = query();
+        assert_eq!((actual.total, actual.rows), expected);
+        let mut ref_ns = Vec::new();
+        let mut query_ns = Vec::new();
+        for i in 0..10 {
+            let mut measure = |reference_first| {
+                let t = Instant::now();
+                if reference_first {
+                    black_box(reference());
+                    ref_ns.push(t.elapsed().as_nanos());
+                } else {
+                    black_box(query());
+                    query_ns.push(t.elapsed().as_nanos());
+                }
+            };
+            if i % 2 == 0 {
+                measure(true);
+                measure(false);
+            } else {
+                measure(false);
+                measure(true);
+            }
+        }
+        ref_ns.sort_unstable();
+        query_ns.sort_unstable();
+        println!(
+            "task={task} matches={} collect_sort_ns={} query_ns={}",
+            expected.0,
+            u128::midpoint(ref_ns[4], ref_ns[5]),
+            u128::midpoint(query_ns[4], query_ns[5])
+        );
+    }
+}

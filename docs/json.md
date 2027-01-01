@@ -345,7 +345,9 @@ Go log instant with a valid recorded task ID, a row optionally adds
 Background/no-task sentinel values are preserved literally. No sample,
 weight, duration, or inferred task relationship is implied. Add decimal `recording.origin_ns` to
 `at_ns` using an integer-capable parser when precise absolute timestamps
-are needed.
+are needed. When `--go-task ID` is specified, the marks object includes
+optional `go_task` as the normalized decimal string. Its total and row
+scope are filtered to that exact recorded ID, including zero matches.
 
 ```json
 {"marks":{"tracks":[1,2],"range_ns":[0,1000],"rows":[{"at_ns":250,"track":2,"name":"phase=sent","module":"go.log"}],"total":1}}

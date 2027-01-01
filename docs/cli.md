@@ -302,6 +302,7 @@ An aggregate-only recording has no clock for this query.
 ```sh
 ev-profiler marks timeline.json --limit 20
 ev-profiler marks timeline.json --track 1,3 --range 100ms..250ms --json
+ev-profiler marks go-trace.json --go-task 1 --json
 ```
 
 Rows are chronological with ties in recording track order, then the
@@ -312,7 +313,13 @@ relative nanoseconds and the exact original clock origin; add that origin
 (`recording.origin_ns` in JSON) for the original clock timestamp. A mark has no elapsed weight and cannot establish a paired
 interval or causal relationship. Tagged Go log instants can retain their
 raw recorded task ID; it is displayed as decimal text and omitted if
-unknown. This is not a task join or a unique request ID in another trace.
+unknown. This is not a task join or a unique request ID in another trace. Use `--go-task ID`
+to retain only marks with the exact recorded unsigned decimal ID (leading
+zeros are accepted and normalized). Raw sentinel values 0 and
+18446744073709551615 can be selected but do not identify individual requests.
+Unrecorded task IDs cannot match; a valid scope with no match reports zero
+rows and the explicit filter. The exact total counts matching marks before
+the row limit; no elapsed cost or causal relationship is inferred.
 The command does not calculate sample
 costs. Its default row limit is 20; `--limit 0` asks for all matching
 rows and may produce a large output. Stack filters, span windows and
