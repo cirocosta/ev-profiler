@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/cirocosta/ev-profiler/tools/go-trace/internal/traceinput"
 	"golang.org/x/exp/trace"
 )
 
@@ -120,7 +121,7 @@ func (c *runtimeRangeConverter) finish(out, diag io.Writer) error {
 
 // Select the optional loop once. Keep ordinary iteration and converter
 // dispatch unchanged; the same input cap and error precedence apply.
-func convertRuntimeRanges(input *io.LimitedReader, r *trace.Reader, base *converter, out, diag io.Writer) error {
+func convertRuntimeRanges(input *traceinput.Input, r *trace.Reader, base *converter, out, diag io.Writer) error {
 	c := runtimeRangeConverter{converter: base}
 	for {
 		e, err := r.ReadEvent()
@@ -128,6 +129,9 @@ func convertRuntimeRanges(input *io.LimitedReader, r *trace.Reader, base *conver
 			return errors.New("Go trace exceeds 256 MiB")
 		}
 		if err == io.EOF {
+			if err := input.CheckEOF(); err != nil {
+				return err
+			}
 			return c.finish(out, diag)
 		}
 		if err != nil {

@@ -173,8 +173,8 @@ synchronization. Single-frame and empty stacks use the ordinary encoder.
 The encoded output limit is unchanged. Frames with both a zero PC and
 an empty name are skipped. A sample with no usable stack is retained as
 a header-only observation if at least one sample has a usable stack. If all lack stacks, no CPU samples were
-recorded, or the reader detects invalid/truncated input, conversion
-fails without publishing output. The line-oriented compatibility
+recorded, or the reader detects invalid/truncated input or premature
+EOF before physical stream exhaustion, conversion fails without publishing output. The line-oriented compatibility
 format rejects ambiguous/control-bearing labels instead of silently
 misreading a symbol/source line, including literal names that collide with
 the reader's unknown/stackless sentinels; missing/invalid line numbers remain

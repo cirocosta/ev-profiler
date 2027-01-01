@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"unicode/utf8"
 
+	"github.com/cirocosta/ev-profiler/tools/go-trace/internal/traceinput"
 	"golang.org/x/exp/trace"
 )
 
@@ -342,8 +343,7 @@ func (c *converter) finish(out, diag io.Writer) error {
 }
 
 func convert(in io.Reader, out, diag io.Writer, opts options) error {
-	input := &io.LimitedReader{R: in, N: maxBytes + 1}
-	r, err := trace.NewReader(input)
+	input, r, err := traceinput.Open(in, maxBytes)
 	if err != nil {
 		return err
 	}
@@ -357,6 +357,9 @@ func convert(in io.Reader, out, diag io.Writer, opts options) error {
 			return errors.New("Go trace exceeds 256 MiB")
 		}
 		if err == io.EOF {
+			if err := input.CheckEOF(); err != nil {
+				return err
+			}
 			return c.finish(out, diag)
 		}
 		if err != nil {
