@@ -348,8 +348,8 @@ func main() {
 	flag.BoolVar(&opts.sourceLines, "source-lines", false, "retain recorded source paths and lines in state stacks (may include private paths)")
 	flag.Var(&opts.logPoints, "log-point", "retain an exact CATEGORY=MESSAGE log point (repeatable, may include private data)")
 	var pairStart, pairEnd string
-	flag.StringVar(&pairStart, "check-log-pair-start", "", "selected CATEGORY=MESSAGE marking one task start")
-	flag.StringVar(&pairEnd, "check-log-pair-end", "", "selected CATEGORY=MESSAGE marking one task end")
+	flag.Func("check-log-pair-start", "selected CATEGORY=MESSAGE marking one task start", func(value string) error { return setEndpoint(&pairStart, value) })
+	flag.Func("check-log-pair-end", "selected CATEGORY=MESSAGE marking one task end", func(value string) error { return setEndpoint(&pairEnd, value) })
 
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: go-trace [options] < input.trace > events.json")
