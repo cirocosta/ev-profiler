@@ -2892,3 +2892,37 @@ fn inline_groups_without_physical_sites_are_unknown() {
         (5, 5, 2)
     );
 }
+
+#[test]
+fn sparse_inline_groups_count_each_symbol_once_in_each_physical_class() {
+    use evp_model::PathId;
+    use evp_query::{GroupBy, InlineEvidence, groups};
+
+    let mut b = Builder::new("inline evidence");
+    for i in 0..64 {
+        b.symbol(SymbolRef::new(&format!("unused{i}"))).unwrap();
+    }
+    let f = b.symbol(SymbolRef::new("f")).unwrap();
+    let marked = b.frame_id_with_inline(f, "", 0, true).unwrap();
+    let root = b.push_frame(PathId::ROOT, marked).unwrap();
+    let unknown = b.push(root, f).unwrap();
+    let t = b.track(track("all", Kind::Aggregate, Unit::Count)).unwrap();
+    b.add(t, 3, unknown).unwrap();
+    b.add(t, 5, root).unwrap();
+    let p = b.finish().unwrap();
+    let costs = Costs::of(&pick(&p, &Pick::default()).unwrap().selection);
+    assert_eq!(costs.functions().len(), 1);
+    let out = groups(&p, &costs, GroupBy::Inline, Sort::Name, RowLimit::NONE);
+    assert_eq!(
+        out.inline_evidence,
+        Some(InlineEvidence {
+            leaf_recorded_inline: 5,
+            leaf_unknown: 3,
+            stack_with_recorded_inline: 8,
+            stack_with_unknown: 3,
+        })
+    );
+    assert_eq!(out.rows.len(), 2);
+    assert_eq!(out.rows[0].functions, 1);
+    assert_eq!(out.rows[1].functions, 1);
+}
