@@ -40,6 +40,13 @@ and quads are emitted only for visible, pixel-wide bars. Scene analysis runs
 on the standalone latest-only worker; a host wake delivers the result rather
 than continuously polling.
 
+The aggregate flame uses physical stack paths. The same logical symbol name
+can therefore label different bars. Use the CLI `stacks --json` or
+`top --by observed-line` to distinguish recorded source coordinates; missing
+or symbol-derived source information is not an observed sampled line. These
+coordinates do not verify build or source identity, and no source files are
+opened by the viewer.
+
 ## Chronological spans
 
 Open the shipped explicit-span trace instead of `viewer/example.folded`:
