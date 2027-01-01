@@ -57,7 +57,7 @@ func (c *converter) transition(e trace.Event) error {
 		// the event's stack and context belong to the waker. the
 		// transition resource above identifies the goroutine waiting to run.
 		if waker := e.Goroutine(); waker != trace.NoGoroutine {
-			begin.Args = map[string]trace.GoID{"waker_id": waker}
+			begin.Args = wakeArgs{WakerID: waker}
 		}
 	default:
 		return nil
