@@ -282,7 +282,7 @@ Change in own cost per file, by share (2 of 4 changed; 8 unchanged)
   38.32 ms  38.25 ms  -69.23 us  -74.14pp  sync/mutex.go
          -  88.11 ms  +88.11 ms  +59.47pp  runtime/chan.go  (new)
 ```
-Unnamed pprof frames can match by recorded build ID, file offset and module when all exist. Different builds do not match those offsets; affected new/gone locations are counted before row limits. Absolute-address labels from pprof, perf or sample match only address labels in the same module (with aliases applied). An address can move or be reused by different code; the tool reports address-location counts even for unchanged weights. Do not interpret these matches as proof of function identity.
+Unnamed pprof frames can match by recorded build ID, file offset and module when all exist. Different builds do not match those offsets; affected new/gone locations are counted before row limits. Absolute-address labels from pprof, perf or sample match only address labels in the same module (with aliases applied). An address can move or be reused by different code; the tool reports address-location counts even for unchanged weights. Do not interpret these matches as proof of function identity. The tool also reports differing recorded build identities for shared basenames when both recordings have comparable catalogs. This advisory whole-recording check does not change function matching. Use JSON for counts of equal, different and unresolved recorded identities; an incomplete catalog cannot establish an unambiguous comparison.
 
 ```
 $ ev-profiler diff mutex.pprof block.pprof --limit 3
