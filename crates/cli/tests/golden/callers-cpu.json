@@ -45,6 +45,7 @@
       "The profile covers 2.028 s."
     ],
     "pprof": {
+      "capture_time_unix_ns": "1797771988661946000",
       "capture_duration_ns": 2028542791,
       "period": 10000000,
       "period_type": "cpu",

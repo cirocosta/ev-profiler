@@ -75,6 +75,7 @@
       "39 samples carry labels. Labels are not used."
     ],
     "pprof": {
+      "capture_time_unix_ns": "1797771990691669000",
       "capture_duration_ns": null,
       "period": 4096,
       "period_type": "space",

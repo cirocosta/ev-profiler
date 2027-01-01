@@ -6,7 +6,7 @@ Use `--json` for programmatic queries, including `formats`. Successful commands 
 
 Check `schema` before consuming an answer. Under schema 2 existing fields and meanings are preserved; additive fields may appear, so ignore unknown fields. Schema 2 separates a logical function from physical sampled source sites. Function counts, function rows, tree paths and caller chains aggregate logical identity; physical stacks preserve observed locations, and grouped file/line function counts refer to distinct logical functions. Schema 1 consumers must not assume identical identity semantics.
 
-Times and weights are exact integers, never floating-point percentages. Time is in nanoseconds (`*_ns`, and weights in tracks of unit `time`); bytes or counts use their respective units. Weights can require the full unsigned 64-bit range. `origin_ns` is a signed 128-bit decimal integer represented as a string. Use an integer-capable parser rather than a double when exactness matters. Values of `null` indicate unknown or not requested, except that unknown function module/file strings are empty, and unknown line is zero. Names and messages contain the raw input strings, including control characters: escape or sanitize them before display.
+Times and weights are exact integers, never floating-point percentages. Time is in nanoseconds (`*_ns`, and weights in tracks of unit `time`); bytes or counts use their respective units. Weights can require the full unsigned 64-bit range. `origin_ns` is a signed 128-bit decimal integer represented as a string. Pprof capture time is also a signed decimal string (64-bit Unix nanoseconds). Use an integer-capable parser rather than a double when exactness matters. Values of `null` indicate unknown or not requested, except that unknown function module/file strings are empty, and unknown line is zero. Names and messages contain the raw input strings, including control characters: escape or sanitize them before display.
 
 ## Read an example
 
@@ -46,10 +46,20 @@ $ ev-profiler top mutex.pprof --limit 1 --json
       "Sampled every 1 count of contentions."
     ],
     "pprof": {
+      "capture_time_unix_ns": "1797771990692426000",
       "capture_duration_ns": null,
       "period": 1,
       "period_type": "contentions",
       "period_unit": "count"
+    },
+    "pprof_mappings": {
+      "entries": [
+        {
+          "module": "workload",
+          "build_id": null
+        }
+      ],
+      "omitted": 0
     }
   },
   "selection": {
@@ -169,7 +179,7 @@ For Instruments, `recording.image_catalog.entries` lists binary definitions as t
 
 For pprof, `recording.pprof_mappings.entries` lists mapping definitions in file order, including those not referenced by any sample. Each contains `module` (recorded UTF-8 path basename up to 4,096 bytes or null) and `build_id` (opaque recorded UTF-8 text up to 256 bytes without control characters, or null for unknown/invalid). No build-ID namespace or architecture is inferred. Different definitions with the same basename are retained separately. Only the first 1,024 definitions are considered, with a further 1 MiB text cap; `omitted` counts all definitions not retained. Invalid string-table indices or invalid UTF-8 in this advisory metadata do not create new import errors. This is not an address map or verified artifact identity. Mapping filename directories and addresses are not copied; opaque build IDs and module labels can still contain sensitive text, so treat them as raw recording metadata. No artifact access or measurement changes are introduced.
 
-For pprof, `recording.pprof` has `capture_duration_ns` and `period` (positive
+For pprof, `recording.pprof.capture_time_unix_ns` is the recorded nonzero signed Unix timestamp as a decimal string, omitted for unknown (absent, zero, duplicate or wrong wire type). This preserves exact nanoseconds beyond JavaScript's safe integer range. Go's runtime records the builder's start time and the pprof merge operation keeps the earliest nonzero timestamp; neither establishes a single interval, chronological sample order, or a process identity. No normalized clock is created. `recording.pprof` also has `capture_duration_ns` and `period` (positive
 integers or null for missing/nonpositive values), plus `period_type` and
 `period_unit` (raw text for a positive period, or null if unknown or outside the text budget).
 Period is expressed in its own unit; a heap period may be bytes. This is

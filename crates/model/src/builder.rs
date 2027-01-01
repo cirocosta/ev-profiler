@@ -644,7 +644,14 @@ impl Builder {
 
     /// Capture metadata is informational; it never extends the shared clock.
     /// Record once, after importing samples. Omit strings that exceed text limits.
-    pub fn pprof_metadata(&mut self, duration_ns: i64, period: i64, kind: &str, unit: &str) {
+    pub fn pprof_metadata(
+        &mut self,
+        time_ns: Option<i64>,
+        duration_ns: i64,
+        period: i64,
+        kind: &str,
+        unit: &str,
+    ) {
         let mut keep = |name: &str| {
             if name.is_empty()
                 || name.len() > self.limits.label_bytes
@@ -658,6 +665,7 @@ impl Builder {
         let period_type = keep(kind);
         let period_unit = keep(unit);
         self.pprof = Some(Box::new(crate::PprofMetadata {
+            capture_time_unix_ns: time_ns.filter(|&n| n != 0),
             capture_duration_ns: u64::try_from(duration_ns).ok().filter(|&n| n > 0),
             period: u64::try_from(period).ok().filter(|&n| n > 0),
             period_type,

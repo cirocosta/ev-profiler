@@ -124,6 +124,7 @@ struct Tables<'a> {
     line_budget: Budget,
     functions: Table<Function>,
     strings: Vec<&'a [u8]>,
+    time_nanos: Option<i64>,
     duration_nanos: i64,
     period_type: Option<(i64, i64)>,
     period: i64,
@@ -154,12 +155,14 @@ impl<'a> Tables<'a> {
             line_budget: Budget::new(MAX_LINES, "pprof lines"),
             functions: Table::new("pprof functions"),
             strings: Vec::new(),
+            time_nanos: None,
             duration_nanos: 0,
             period_type: None,
             period: 0,
             default_sample_type: 0,
         };
         let mut strings = Budget::new(MAX_STRINGS, "pprof strings");
+        let mut seen_time = false;
         let mut fields = Fields::new(bytes);
         while let Some((field, value)) = fields.next()? {
             match field {
@@ -182,6 +185,17 @@ impl<'a> Tables<'a> {
                 6 => {
                     strings.take(1)?;
                     tables.strings.push(value.bytes()?);
+                }
+                9 => {
+                    // Field 9 was previously ignored. Malformed/duplicate
+                    // advisory metadata must not turn an old valid import
+                    // into an error or guess at a timestamp.
+                    tables.time_nanos = if seen_time {
+                        None
+                    } else {
+                        value.signed().ok().filter(|&n| n != 0)
+                    };
+                    seen_time = true;
                 }
                 10 => tables.duration_nanos = value.signed()?,
                 11 => tables.period_type = Some(value_type(value.bytes()?)?),
@@ -551,7 +565,13 @@ fn notes(
     if !kind.is_empty() && !unit.is_empty() {
         builder.note(format!("Sampled every {} {unit} of {kind}.", tables.period));
     }
-    builder.pprof_metadata(tables.duration_nanos, tables.period, &kind, &unit);
+    builder.pprof_metadata(
+        tables.time_nanos,
+        tables.duration_nanos,
+        tables.period,
+        &kind,
+        &unit,
+    );
     // The existing mapping table is already parsed. Only the bounded advisory
     // catalog gets these fields; never interpret an opaque ID or address.
     builder.pprof_mappings(tables.mappings.rows.iter().map(|mapping| {
