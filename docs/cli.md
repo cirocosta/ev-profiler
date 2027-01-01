@@ -387,6 +387,15 @@ aggregate label selectors do not apply.
 
 `diff BEFORE AFTER` applies the selection options to both files. `--before-track SELECTOR`, `--before-range START..END` and `--before-run N` override the corresponding choices for BEFORE. Units must match and stated events must agree when present on both; kinds may differ. Match named functions by name, module and name origin, not location. If multiple distinct active model symbols (including inclusive-only callers) share a named key on either side, a diagnostic counts coalesced groups (including unchanged and undisplayed groups), and changed rows mark the affected side. This can conceal changes within a group. Use individual top rows or compare by file when appropriate; this is not a count of discarded raw names or proof of distinct machine code. `--alias OLD=NEW` (repeatable) renames modules of BEFORE; reject an OLD with no function in its selected data. A file or origin comparison cannot accept module aliases. Aliases apply before grouping; group totals deduplicate stacks even when several old modules map to one.
 
+When both arguments name the same saved regular file with exactly the same
+path spelling and identical import options, a diff or two-file report
+imports it once and makes independent selections over that one snapshot.
+This avoids loading the same recording twice, for example when comparing
+ranges in a saved execution trace. Different label filters, streams, final
+path components that are symlinks, and trace bundles are still imported
+separately. Save the recording before comparing it: this is not an atomic
+snapshot of a live changing file.
+
 For recordings independently known to use the same source coordinates,
 `diff BEFORE AFTER --by observed-line` (also two-file `report`) compares
 only explicitly observed positive source locations by exact recorded file and
