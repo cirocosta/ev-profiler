@@ -1614,6 +1614,41 @@ fn a_mixed_or_malformed_dispatch_omits_the_entire_table_not_the_cpu_marks() {
 }
 
 #[test]
+fn go_log_task_identity_is_exact_optional_and_kept_with_ordered_marks() {
+    let p = read(r#"[
+        {"ph":"i","ts":2,"pid":1,"tid":7,"name":"max","cat":"go.log","args":{"task_id":18446744073709551615}},
+        {"ph":"i","ts":1,"pid":1,"tid":7,"name":"zero","cat":"go.log","args":{"task_id":0}},
+        {"ph":"i","ts":1,"pid":1,"tid":7,"name":"large","cat":"go.log","args":{"task_id":9007199254740993}},
+        {"ph":"i","ts":1,"pid":1,"tid":7,"name":"dup","cat":"go.log","args":{"task_id":1,"task_id":1}},
+        {"ph":"i","ts":1,"pid":1,"tid":7,"name":"string","cat":"go.log","args":{"task_id":"1"}},
+        {"ph":"i","ts":1,"pid":1,"tid":7,"name":"negative","cat":"go.log","args":{"task_id":-1}},
+        {"ph":"i","ts":1,"pid":1,"tid":7,"name":"overflow","cat":"go.log","args":{"task_id":18446744073709551616}},
+        {"ph":"i","ts":1,"pid":1,"tid":7,"name":"other","cat":"other","args":{"task_id":17}},
+        {"ph":"X","ts":1,"dur":0,"pid":1,"tid":7,"name":"zero-span","cat":"go.log","args":{"task_id":18}}
+    ]"#).unwrap();
+    let rows: Vec<_> = p.tracks()[0]
+        .marks()
+        .iter()
+        .map(|m| (m.at, p.symbol(m.label).name.as_ref(), p.go_mark_task_id(m)))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (0, "zero", Some(0)),
+            (0, "large", Some(9_007_199_254_740_993)),
+            (0, "dup", None),
+            (0, "string", None),
+            (0, "negative", None),
+            (0, "overflow", None),
+            (0, "other", None),
+            (0, "zero-span", None),
+            (1000, "max", Some(u64::MAX)),
+        ]
+    );
+    quiet(&p);
+}
+
+#[test]
 fn go_log_mark_does_not_poison_a_toolkit_dispatch_table() {
     let p = read(&format!(r#"[
         {{"ph":"i","ts":1000,"pid":1,"tid":1,"name":"Clock dispatch","args":{DRAW_ARGS}}},

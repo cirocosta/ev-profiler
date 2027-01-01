@@ -339,8 +339,11 @@ tracks; `range_ns` is the clipped half-open range on the normalized
 clock. `total` counts all marks in that range before the row limit, and
 `rows` are in chronological order (track number then original per-track
 order for ties). Each row has `at_ns`, `track`, raw `name`, and `module`
-(the recorded event category or module, empty if absent). No sample,
-weight, or duration is implied. Add decimal `recording.origin_ns` to
+(the recorded event category or module, empty if absent). On a tagged
+Go log instant with a valid recorded task ID, a row optionally adds
+`go_task_id` as unsigned decimal text (not a floating-point number).
+Background/no-task sentinel values are preserved literally. No sample,
+weight, duration, or inferred task relationship is implied. Add decimal `recording.origin_ns` to
 `at_ns` using an integer-capable parser when precise absolute timestamps
 are needed.
 
