@@ -735,6 +735,50 @@ fn notes_state_the_period_and_the_duration() {
 }
 
 #[test]
+fn trace_count_period_is_reported_without_claiming_a_sampling_interval() {
+    // The Go trace pprof projections all use this generic header. It does
+    // not identify which event selection produced the recording.
+    let header = strings(
+        Message::default()
+            .message(1, &value_type(13, 2))
+            .message(1, &value_type(14, 4))
+            .message(4, &location(1, 0, 0, &[1]))
+            .message(5, &function(1, 6, 8, 20)),
+    )
+    .bytes(6, b"trace")
+    .bytes(6, b"contentions")
+    .bytes(6, b"delay")
+    .message(11, &value_type(12, 2));
+    for period in [1, 7] {
+        let m = header
+            .clone()
+            .number(12, period)
+            .message(2, &sample(&[1], &[3, 23]));
+        let p = read(&m).unwrap();
+        assert_eq!(
+            p.notes(),
+            [format!("Recorded pprof period: {period} count of trace.")]
+        );
+        let metadata = p.pprof().unwrap();
+        assert_eq!(metadata.period, Some(period));
+        assert_eq!(metadata.period_type.as_deref(), Some("trace"));
+        assert_eq!(metadata.period_unit.as_deref(), Some("count"));
+        assert_eq!(metadata.capture_duration_ns, None);
+        assert_eq!(
+            p.tracks()
+                .iter()
+                .map(evp_model::Track::total)
+                .collect::<Vec<_>>(),
+            [3, 23]
+        );
+        assert!(p.tracks().iter().all(|t| t.kind() == Kind::Aggregate));
+    }
+    // This generic header does not opt an empty projection into the
+    // specialized zero-result goroutine-leak import.
+    assert!(read(&header.number(12, 1)).is_err());
+}
+
+#[test]
 fn repeated_numbers_may_be_unpacked() {
     let unpacked = Message::default()
         .number(1, 2)
