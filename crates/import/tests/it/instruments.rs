@@ -2617,12 +2617,14 @@ fn observed_source_lines_survive_references_and_lazy_site_activation() {
         r#"<frame name="f"><source line="9"><path ref="21"/></source></frame>"#,
         r#"<frame name="f"><source line="7"><path>/private/two/v.c</path></source></frame>"#,
         r#"<frame ref="10"/>"#,
+        r#"<frame id="14" name="unlocated"/>"#,
+        r#"<frame ref="14"/>"#,
     ];
     let text = frames.iter().map(|f| stack(f)).collect::<String>();
     let p = read(&table(&text)).unwrap();
     let paths: Vec<_> = p.tracks().iter().map(|t| t.samples()[0].path).collect();
-    assert_eq!(p.symbols().len(), 2);
-    assert_eq!(paths.len(), 7);
+    assert_eq!(p.symbols().len(), 3);
+    assert_eq!(paths.len(), 9);
     for (path, line) in paths.iter().zip([0, 7, 7, 7, 9, 7, 0]) {
         assert_eq!(p.frame_location(*path), Some(("v.c", line)));
         assert_eq!(p.symbol(p.leaf(*path).unwrap()).line, 0);
@@ -2635,7 +2637,13 @@ fn observed_source_lines_survive_references_and_lazy_site_activation() {
     assert_eq!(paths[1], paths[3]);
     assert_ne!(paths[1], paths[4]);
     assert_ne!(paths[1], paths[5]);
-    assert_eq!(p.tracks().iter().map(Track::total).sum::<u64>(), 7);
+    assert_eq!(paths[7], paths[8]);
+    assert_eq!(p.frame_location(paths[7]), Some(("", 0)));
+    assert_eq!(
+        p.symbol(p.leaf(paths[7]).unwrap()).name.as_ref(),
+        "unlocated"
+    );
+    assert_eq!(p.tracks().iter().map(Track::total).sum::<u64>(), 9);
 }
 
 #[test]
@@ -2675,5 +2683,16 @@ fn invalid_or_missing_observed_lines_stay_unknown() {
     assert_eq!(
         p.frame_location(p.tracks()[0].samples()[0].path),
         Some(("v.c", u32::MAX))
+    );
+}
+
+#[test]
+fn observed_line_reread_stays_inside_its_own_source_tag() {
+    let p = read(&table(&stack(
+        r#"<frame name="f"><source fmt="quoted > &amp;" line="37"><path>/private/v.c</path></source></frame>"#,
+    ))).unwrap();
+    assert_eq!(
+        p.frame_location(p.tracks()[0].samples()[0].path),
+        Some(("v.c", 37))
     );
 }

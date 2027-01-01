@@ -574,6 +574,9 @@ struct SourceSite {
     line: u32,
 }
 
+const _: () =
+    assert!(std::mem::size_of::<Option<SourceSite>>() == std::mem::size_of::<Option<u32>>());
+
 impl SourceSite {
     fn new(path: u32, line: u32) -> Self {
         Self {
@@ -1125,6 +1128,7 @@ struct Decoder<'a> {
     /// frames of the open backtraces, innermost frame first, as the
     /// export lists them.
     frames: Vec<FrameId>,
+    last_sampled_frame: Option<(SymbolId, SourceSite, FrameId)>,
     /// the path of a sample without frames, once there is one.
     no_stack: Option<PathId>,
     stackless: u64,
@@ -1181,6 +1185,7 @@ impl<'a> Decoder<'a> {
             open: Vec::with_capacity(xml::MAX_DEPTH),
             scratch: String::new(),
             frames: Vec::new(),
+            last_sampled_frame: None,
             no_stack: None,
             stackless: 0,
             first: Schema::Missing,
@@ -1735,14 +1740,24 @@ impl<'a> Decoder<'a> {
         let symbol = self.builder.symbol_in(symbol, slot).map_err(refused)?;
         // Preserve observed lines in the physical frame, not the logical
         // function. Instruments deliberately exposes only file basenames.
-        let (observed_file, line) = match (file, source) {
-            (Some((name, _)), Some(site)) if site.line != 0 => (name, site.line),
-            _ => ("", 0),
+        let frame = match (file, source) {
+            (Some((name, _)), Some(site)) if site.line != 0 => {
+                if let Some((previous, previous_site, frame)) = self.last_sampled_frame
+                    && previous == symbol
+                    && previous_site == site
+                {
+                    frame
+                } else {
+                    let frame = self
+                        .builder
+                        .frame_id(symbol, name, site.line)
+                        .map_err(refused)?;
+                    self.last_sampled_frame = Some((symbol, site, frame));
+                    frame
+                }
+            }
+            _ => self.builder.frame_id(symbol, "", 0).map_err(refused)?,
         };
-        let frame = self
-            .builder
-            .frame_id(symbol, observed_file, line)
-            .map_err(refused)?;
         Ok(ElementValue::Frame(frame))
     }
 
