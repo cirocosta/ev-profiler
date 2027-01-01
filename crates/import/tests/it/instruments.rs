@@ -1867,6 +1867,49 @@ fn signposts_that_are_all_events_are_noted_as_marks() {
 }
 
 #[test]
+fn signposts_prefer_the_most_point_rows_not_weight_or_distinct_paths() {
+    // Main has two repeated observations of the same stack at the same
+    // tick. Worker has two different stacks and much greater weight.
+    // The first track wins the raw row-count tie, not the heavier track.
+    const SAMPLES: &str = r#"<row><sample-time>5</sample-time><thread id="1" fmt="Main"/>
+  <weight>1</weight><backtrace id="2"><frame name="work"/></backtrace></row>
+<row><sample-time>5</sample-time><thread ref="1"/>
+  <weight>1</weight><backtrace ref="2"/></row>
+<row><sample-time>6</sample-time><thread id="3" fmt="Worker"/>
+  <weight>100</weight><backtrace><frame name="first"/></backtrace></row>
+<row><sample-time>7</sample-time><thread ref="3"/>
+  <weight>100</weight><backtrace><frame name="second"/></backtrace></row>"#;
+    const EXTRA: &str = r#"<row><sample-time>8</sample-time><thread ref="3"/>
+  <weight>100</weight><backtrace><frame name="second"/></backtrace></row>"#;
+    // This export defines only an emitting thread, without any point
+    // samples. Its marks cannot compete for the preferred point track.
+    let events = signposts(&[
+        post(1, MAIN, "Event", 0, "start", ""),
+        post(2, MAIN, "Event", 0, "tick", ""),
+        post(3, MAIN, "Event", 0, "end", ""),
+    ]);
+    for (extra, expected, worker_count) in [("", "Main", 2), (EXTRA, "Worker", 3)] {
+        let samples = table(&format!("{SAMPLES}{extra}"));
+        let plain = read(&samples).unwrap();
+        assert_eq!(plain.preferred(), None);
+        for text in [format!("{samples}{events}"), format!("{events}{samples}")] {
+            let profile = read(&text).unwrap();
+            assert_eq!(track_names(&profile), ["Main", "Worker", SIGNPOSTS]);
+            let [main, worker, events] = profile.tracks() else {
+                panic!();
+            };
+            assert_eq!((main.samples().len(), main.total()), (2, 2));
+            assert_eq!(main.samples()[0], main.samples()[1]);
+            assert_eq!(worker.samples().len(), worker_count);
+            assert_eq!(worker.total(), worker_count as u64 * 100);
+            assert_eq!(events.marks().len(), 3);
+            let preferred = profile.preferred().map(|id| profile.track(id).name());
+            assert_eq!(preferred, Some(expected));
+        }
+    }
+}
+
+#[test]
 fn signpost_two_exports_of_one_run_in_one_file() {
     // the second table of an export has no schema, and here it repeats
     // the first by reference, as the export of a real run does.
