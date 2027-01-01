@@ -201,29 +201,42 @@ own-cost comparison, not a verified source or executable identity.
 
 ### Inspect the callers of one observed leaf line
 
-For one recording, first find an observed coordinate in `top --by observed-line`.
+For one recording, first find an observed coordinate in `top --by observed-line --json`.
 The exact recorded filename is the group name in JSON; it is not a file to
 open. Set the recording and matching source label, then inspect all physical
 stack rows, matching the innermost frame's evidence and coordinate:
 
 ```sh
-ev-profiler stacks "$profile" --focus "$symbol" --limit 0 --json > stacks.json
-python3 - "$recorded_file" 7 <<'PYCODE'
+profile=crates/import/tests/fixtures/pprof/cpu.pprof
+recorded_file=slices/zsortordered.go
+ev-profiler stacks "$profile" --limit 0 --json > stacks.json
+python3 - "$recorded_file" 159 <<'PYCODE'
 import json, sys
 with open('stacks.json') as f:
     result = json.load(f)
+matched = []
 for row in result['stacks']['rows']:
     leaf = row['frames'][0] if row['frames'] else {}
     if (leaf.get('source_line_origin') == 'observed'
             and leaf.get('file') == sys.argv[1]
             and leaf.get('line') == int(sys.argv[2])):
+        matched.append(row)
         print(row['own'], [frame['name'] for frame in row['frames'][1:]])
+print('matching paths:', len(matched))
+print('matching own:', sum(row['own'] for row in matched))
 PYCODE
 ```
 
-Python preserves exact integer weights. Stack frames are ordered innermost first; increase `--depth` if the
-outer callers are truncated. The predicate excludes a
-symbol-definition fallback with the same file and line, as well as a stack
+For the checked-in fixture this returns 10 paths with a total own cost of
+130,000,000 ns (130 ms), out of 1,750,000,000 ns selected. To limit a
+workflow to stacks containing a function-name substring, add the same
+`--focus` to both the initial observed-line query and the stacks export.
+Focus can match any ancestor; a coordinate need not belong to just one
+logical symbol.
+
+Python preserves exact integer weights. Stack frames are ordered innermost
+first; increase `--depth` if outer callers are truncated. The predicate
+excludes a symbol-definition fallback with the same file and line, as well as a stack
 with that coordinate only in an ancestor. Sum the retained `own` weights
 to get the matching leaf cost; the original selection's weight is still the
 whole pre-predicate selection, not this narrowed denominator. Use the
