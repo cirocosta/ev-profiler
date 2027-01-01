@@ -450,6 +450,36 @@ fn line_groups_deduplicate_cost_not_distinct_functions_and_order_numbers() {
 }
 
 #[test]
+fn exported_stack_lines_distinguish_symbol_metadata_from_unknown() {
+    // Speedscope provides frame-level names and source metadata, not a
+    // distinct sampled-site table. Do not claim an instruction location.
+    let input = br#"{"$schema":"https://www.speedscope.app/file-format-schema.json","shared":{"frames":[{"name":"known","file":"work.rs","line":7},{"name":"no_file","line":8},{"name":"no_line","file":"work.rs"},{"name":"unknown"},{"name":"no_basename","file":"/","line":9}]},"profiles":[{"type":"sampled","name":"thread","unit":"none","startValue":0,"endValue":5,"samples":[[0],[1],[2],[3],[4]],"weights":[1,1,1,1,1]}]}"#;
+    let ran = run_with(&["stacks", "-", "--json"], input);
+    assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+    let json: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+    let frames: Vec<_> = json["stacks"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| &row["frames"][0])
+        .collect();
+    assert_eq!(frames.len(), 5);
+    for frame in frames {
+        if frame["name"] == "known" || frame["name"] == "no_basename" {
+            assert_eq!(frame["source_line_origin"], "symbol");
+        } else {
+            assert!(frame.get("source_line_origin").is_none(), "{frame}");
+        }
+    }
+    for command in ["stacks", "report"] {
+        let rendered = run_with(&[command, "-"], input);
+        assert_eq!((rendered.status, rendered.err.as_str()), (0, ""));
+        assert!(rendered.out.contains("(symbol line)"));
+        assert_eq!(rendered.out.matches("(symbol line)").count(), 1);
+    }
+}
+
+#[test]
 fn line_numbers_without_a_file_are_one_unknown_group() {
     let input = br#"{"$schema":"https://www.speedscope.app/file-format-schema.json","shared":{"frames":[{"name":"a","line":7},{"name":"b","line":12},{"name":"c"}]},"profiles":[{"type":"sampled","name":"thread","unit":"none","startValue":0,"endValue":3,"samples":[[0],[1],[2]],"weights":[1,1,1]}]}"#;
     let ran = run_with(&["top", "-", "--json", "--by", "line"], input);

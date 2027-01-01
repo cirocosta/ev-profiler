@@ -37,6 +37,10 @@ pub enum SourceLineOrigin {
     Symbol,
 }
 
+// Keep query rows at their previous size; provenance occupies existing padding.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Function<'_>>() == 56);
+
 impl<'a> Function<'a> {
     pub(crate) fn at_site(profile: &'a Profile, frame: FrameId) -> Self {
         let site = profile.site(frame);

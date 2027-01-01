@@ -177,6 +177,9 @@ fn place(function: &Function<'_>, parents: usize) -> Option<String> {
     place.push_str(file);
     if function.line != 0 {
         let _ = write!(place, ":{}", function.line);
+        if function.source_line_origin == Some(SourceLineOrigin::Symbol) {
+            place.push_str(" (symbol line)");
+        }
     }
     Some(place)
 }
@@ -861,16 +864,7 @@ pub fn stacks(out: &mut String, list: &Stacks<'_>, selected: &SelectionSummary<'
                 (String::new(), String::new())
             };
             let indent = if i == 0 { "" } else { "  " };
-            let fallback = if frame.source_line_origin == Some(SourceLineOrigin::Symbol) {
-                " (symbol line)"
-            } else {
-                ""
-            };
-            table.row(vec![
-                own,
-                part,
-                format!("{indent}{}{fallback}", function(frame)),
-            ]);
+            table.row(vec![own, part, format!("{indent}{}", function(frame))]);
         }
         if row.omitted != 0 {
             let more = format!("  ({})", count(row.omitted, "more frame"));
