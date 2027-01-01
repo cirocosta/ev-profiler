@@ -163,9 +163,16 @@ bounded slabs until the native trace reader validates the recording. The
 limits are encoded bytes, not a hard process memory cap; the reader,
 stack scratch and track table also consume memory. At most 2,000,000
 sample observations, 8,192 actor/thread tracks and 1,024 frames per
-stack. Frames with both a zero PC and an empty name are skipped. A sample with
-no usable stack is retained as a header-only observation if at least one
-sample has a usable stack. If all lack stacks, no CPU samples were
+stack. Validated multi-frame suffixes can be reused when the native reader
+reports the same stack handle. Each observation still gets its own exact
+decoded timestamp and execution context. The cache holds at most 256
+stack handles and output offsets, not another copy of their encoded
+bytes; reader synchronization clears it. A generation with no reuse
+after 64 distinct multi-frame stacks bypasses the cache until the next
+synchronization. Single-frame and empty stacks use the ordinary encoder.
+The encoded output limit is unchanged. Frames with both a zero PC and
+an empty name are skipped. A sample with no usable stack is retained as
+a header-only observation if at least one sample has a usable stack. If all lack stacks, no CPU samples were
 recorded, or the reader detects invalid/truncated input, conversion
 fails without publishing output. The line-oriented compatibility
 format rejects ambiguous/control-bearing labels instead of silently
@@ -192,3 +199,24 @@ go -C tools/go-trace test ./samples -run '^$' -bench BenchmarkEncodeSamples -ben
 The benchmark encodes a deterministic 100,000-sample, eight-frame
 workload; it measures only text encoding, not sampling or CPU behavior
 of the captured application.
+
+To benchmark replay (native decoding plus text export) rather than
+encoding alone, use the included owned workload in a disposable directory:
+
+```sh
+fixture_dir=$(mktemp -d)
+go build -trimpath -o "$fixture_dir/fixture" tools/go-trace/samples/testdata/replay/main.go
+(cd "$fixture_dir" && ./fixture && ./fixture -distinct)
+EV_GO_CPU_TRACE="$fixture_dir/repeat.trace" \
+EV_GO_CPU_TRACE_DISTINCT="$fixture_dir/distinct.trace" \
+  go -C tools/go-trace test ./samples -run '^$' \
+    -bench BenchmarkConvertNativeTrace -benchmem -count=5
+```
+
+The generator takes about 13 seconds and uses four CPU workers. It writes
+two traces and two co-captured CPU profiles; keep them private. The
+repeated workload uses stable recursive stack depths; the distinct control
+changes them frequently. Native sample counts and stack diversity vary
+by machine and run. The default benchmark also exercises two small saved
+traces. `BenchmarkStackCacheDistinct` is an encode-only adversarial
+control with no repeated stack handles.

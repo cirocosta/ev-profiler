@@ -15,6 +15,19 @@ import (
 	"golang.org/x/exp/trace"
 )
 
+// Uncached reference path for tests and encode-only benchmarks.
+func (e *exporter) sample(m trace.ThreadID, g trace.GoID, at trace.Time, frames []trace.StackFrame) error {
+	if err := e.sampleHeader(m, g, at); err != nil {
+		return err
+	}
+	usable, err := e.sampleFrames(frames)
+	if err != nil {
+		return err
+	}
+	e.finishSample(usable)
+	return nil
+}
+
 func TestExactSampleText(t *testing.T) {
 	e := newExporter(true, maxBytes)
 	frames := []trace.StackFrame{
