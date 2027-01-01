@@ -95,6 +95,7 @@ impl Command {
 enum Opt {
     Format,
     PprofKeepLabel,
+    BeforePprofKeepLabel,
     Run,
     BeforeRun,
     HitchesRun,
@@ -123,9 +124,10 @@ enum Opt {
 }
 
 impl Opt {
-    const ALL: [Self; 27] = [
+    const ALL: [Self; 28] = [
         Self::Format,
         Self::PprofKeepLabel,
+        Self::BeforePprofKeepLabel,
         Self::Run,
         Self::BeforeRun,
         Self::HitchesRun,
@@ -158,6 +160,7 @@ impl Opt {
         match self {
             Self::Format => "format",
             Self::PprofKeepLabel => "pprof-keep-label",
+            Self::BeforePprofKeepLabel => "before-pprof-keep-label",
             Self::Run => "run",
             Self::BeforeRun => "before-run",
             Self::HitchesRun => "hitches-run",
@@ -219,7 +222,11 @@ impl Opt {
             Self::Depth => matches!(command, Tree | Callers | Stacks),
             Self::Function => command == Callers,
             Self::Cost => matches!(command, Callers | Diff | Report),
-            Self::BeforeRun | Self::BeforeTrack | Self::BeforeRange | Self::Alias => {
+            Self::BeforePprofKeepLabel
+            | Self::BeforeRun
+            | Self::BeforeTrack
+            | Self::BeforeRange
+            | Self::Alias => {
                 matches!(command, Diff | Report)
             }
         }
@@ -230,7 +237,8 @@ impl Opt {
     /// the option goes with any number of files.
     fn files_of_report(self) -> Option<usize> {
         match self {
-            Self::BeforeRun
+            Self::BeforePprofKeepLabel
+            | Self::BeforeRun
             | Self::BeforeTrack
             | Self::BeforeRange
             | Self::Alias
@@ -250,6 +258,7 @@ pub struct Args {
     pub files: Vec<PathBuf>,
     pub format: Option<Format>,
     pub pprof_keep_label: Option<(String, String)>,
+    pub before_pprof_keep_label: Option<(String, String)>,
     /// the run of a `.trace` bundle.
     pub run: Option<u32>,
     pub before_run: Option<u32>,
@@ -310,6 +319,7 @@ impl Args {
             files: Vec::new(),
             format: None,
             pprof_keep_label: None,
+            before_pprof_keep_label: None,
             run: None,
             before_run: None,
             hitches_run: None,
@@ -448,6 +458,8 @@ Output:
   --function TEXT        callers: start at functions whose name contains TEXT
 
 Comparing:
+  --before-pprof-keep-label KEY=VALUE
+                         override the pprof label predicate on BEFORE
   --before-track SEL     tracks of BEFORE, where they differ from --track
   --before-run N         the run of BEFORE, where it differs from --run
   --before-range A..B    range of BEFORE, where it differs from --range
@@ -612,11 +624,25 @@ impl Args {
                     ))
                 })?);
             }
-            Opt::PprofKeepLabel => {
-                let (key, value) = value.split_once('=')
-                    .filter(|(key, value)| !key.is_empty() && !value.is_empty() && key.len().saturating_add(value.len()) <= 4096)
-                    .ok_or_else(|| UsageError("--pprof-keep-label takes a nonempty KEY=VALUE pair (at most 4096 bytes)".to_owned()))?;
-                self.pprof_keep_label = Some((key.to_owned(), value.to_owned()));
+            Opt::PprofKeepLabel | Opt::BeforePprofKeepLabel => {
+                let (key, value) = value
+                    .split_once('=')
+                    .filter(|(key, value)| {
+                        !key.is_empty()
+                            && !value.is_empty()
+                            && key.len().saturating_add(value.len()) <= 4096
+                    })
+                    .ok_or_else(|| {
+                        UsageError(format!(
+                            "--{name} takes a nonempty KEY=VALUE pair (at most 4096 bytes)"
+                        ))
+                    })?;
+                let pair = Some((key.to_owned(), value.to_owned()));
+                if opt == Opt::BeforePprofKeepLabel {
+                    self.before_pprof_keep_label = pair;
+                } else {
+                    self.pprof_keep_label = pair;
+                }
             }
             Opt::Run => self.run = Some(parse_run(name, &value)?),
             Opt::BeforeRun => self.before_run = Some(parse_run(name, &value)?),
@@ -740,6 +766,9 @@ impl Args {
                 (_, 0) => format!("{} needs a file", command.name()),
                 (_, _) => format!("{} takes one file", command.name()),
             });
+        }
+        if self.before_pprof_keep_label.is_some() && self.pprof_keep_label.is_none() {
+            return usage("--before-pprof-keep-label needs --pprof-keep-label for AFTER");
         }
         if self.pprof_keep_label.is_some() {
             if self.format.is_some_and(|format| format != Format::Pprof) {

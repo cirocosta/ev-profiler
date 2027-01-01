@@ -476,11 +476,18 @@ fn load_all(args: &Args) -> Result<Vec<Loaded>, Failure> {
         } else {
             run
         };
+        let label = if two && i == 0 {
+            args.before_pprof_keep_label
+                .as_ref()
+                .or(args.pprof_keep_label.as_ref())
+        } else {
+            args.pprof_keep_label.as_ref()
+        };
         loaded.push(Loaded {
             path: path.to_string_lossy().into_owned(),
             profile: match args.hitches_run.filter(|_| args.spans.is_none()) {
                 Some(run) => load_hitches(path, run)?,
-                None => load(path, args.format, run, args.pprof_keep_label.as_ref())?,
+                None => load(path, args.format, run, label)?,
             },
         });
     }
