@@ -696,7 +696,7 @@ fn pprof_keep_label_is_an_input_scope_not_a_stack_filter() {
     );
     let missing = run_with(&["top", "-", "--pprof-keep-label", "phase=render"], &input);
     assert_eq!(missing.status, 1);
-    assert!(missing.out.is_empty());
+    assert_eq!(missing.out, "");
     assert!(missing.err.contains("no pprof sample messages match"));
     let wrong = run_with(
         &["top", "-", "--pprof-keep-label", "phase=parse"],

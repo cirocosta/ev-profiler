@@ -148,7 +148,10 @@ fn exact_string_label_filter_distinguishes_samples_sharing_one_path() {
         sample(&[1], &[1, 10]),
         sample(&[1], &[4, 40])
             .message(3, &parse)
-            .message(3, &other_numeric),
+            .message(3, &other_numeric)
+            // Both encodings of the legitimate empty unrelated key.
+            .message(3, &Message::default().number(2, 13))
+            .message(3, &Message::default().number(1, 0).number(2, 14)),
         sample(&[1], &[5, 50]).message(3, &parse).message(3, &parse),
         sample(&[1], &[6, 60])
             .message(3, &parse)
@@ -193,7 +196,10 @@ fn exact_string_label_filter_distinguishes_samples_sharing_one_path() {
     let p = selected("parse").unwrap();
     assert_eq!(p.symbols(), plain.symbols());
     assert_eq!(
-        p.tracks().iter().map(|t| t.total()).collect::<Vec<_>>(),
+        p.tracks()
+            .iter()
+            .map(evp_model::Track::total)
+            .collect::<Vec<_>>(),
         [7, 70]
     );
     let first = p.tracks()[1].samples()[0].path;
@@ -208,7 +214,7 @@ fn exact_string_label_filter_distinguishes_samples_sharing_one_path() {
         render
             .tracks()
             .iter()
-            .map(|t| t.total())
+            .map(evp_model::Track::total)
             .collect::<Vec<_>>(),
         [2, 20]
     );
