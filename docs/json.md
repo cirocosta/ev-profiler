@@ -293,6 +293,9 @@ $ ev-profiler diff mutex.pprof block.pprof --by file --limit 1 --json
 ```
 For function comparisons, optional `raw_addresses` counts distinct absolute-address groups across selections, including unchanged and omitted groups (absent when zero). Their rows have `address: absolute`. An offset in a known build has `address: build_offset` and includes the offset and build ID in its name; it does not count toward `raw_addresses`. Optional `other_builds` counts such rows absent from the other side when that side has cost in a different build of the same module (absent when zero). Address similarity is not proof of identical code.
 
+When both recordings have catalogs of the same format, `diff.recorded_identity_context` describes whole-recording advisory metadata, independent of selection, row limit, grouping or aliases. `source` is `pprof_build_id` or `instruments_uuid_architecture`; `omitted_before` and `omitted_after` are the catalog omission counts. If either is nonzero, `shared_basenames` is null rather than guessing about omitted definitions. Otherwise it has `equal_reported_identity` (count), `different_reported_identity` (sorted list of shared basenames), and `unresolved` (count). Exact recorded identifiers are compared only for nonempty basenames with one unambiguous known identity on each side (duplicate equal entries are permitted; Mach-O requires both UUID and architecture). Missing or conflicting values are unresolved; basenames present only on one side are not compared. Absence, equality or zero differences is not evidence of identical artifacts or selected frame identity. No local files are opened and existing function/group matching and weights are unchanged.
+
+
 ## Truncated results
 
 | Result | Omitted information |

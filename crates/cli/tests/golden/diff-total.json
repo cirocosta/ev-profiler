@@ -167,6 +167,16 @@
     "aliases": [],
     "changed": 30,
     "unchanged": 0,
+    "recorded_identity_context": {
+      "source": "pprof_build_id",
+      "omitted_before": 0,
+      "omitted_after": 0,
+      "shared_basenames": {
+        "equal_reported_identity": 0,
+        "different_reported_identity": [],
+        "unresolved": 1
+      }
+    },
     "rows": [
       {
         "name": "main.main",

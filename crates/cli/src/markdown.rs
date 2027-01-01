@@ -4,7 +4,8 @@
 
 use crate::text::{
     address_notes, caveats, count, differ_in_weight, group_noun, grouping, listed, narrowed,
-    places, points, record_noun, share, time, totals_overlap, unknown_note, weight,
+    places, points, record_noun, recorded_identity_note, share, time, totals_overlap, unknown_note,
+    weight,
 };
 use evp_model::{SymbolOrigin, Unit};
 use evp_query::{
@@ -339,6 +340,9 @@ fn changes(out: &mut String, diff: &Diff<'_>, change: &Change) {
         let _ = write!(out, "{note}\n\n");
     }
     for note in address_notes(diff) {
+        let _ = write!(out, "{note}\n\n");
+    }
+    if let Some(note) = recorded_identity_note(diff) {
         let _ = write!(out, "{note}\n\n");
     }
     if cost == DiffCost::Total {

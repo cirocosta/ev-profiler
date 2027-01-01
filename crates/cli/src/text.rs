@@ -7,8 +7,8 @@ use evp_analysis::Sort;
 use evp_model::{Kind, SymbolOrigin, Unit};
 use evp_query::{
     CallerRows, Diff, DiffCost, DiffSort, Function, Functions, GroupBy, Groups, Omitted,
-    REPLACEMENT, Recording, SelectionSummary, ShareChange, SpanNames, SpanRows, Stacks, Status,
-    Tree, share_change, unsafe_to_print,
+    REPLACEMENT, RecordedIdentitySource, Recording, SelectionSummary, ShareChange, SpanNames,
+    SpanRows, Stacks, Status, Tree, share_change, unsafe_to_print,
 };
 use std::cmp::Reverse;
 use std::fmt::Write as _;
@@ -979,6 +979,29 @@ pub fn address_notes(diff: &Diff<'_>) -> Vec<String> {
     notes
 }
 
+/// A warning about whole-recording metadata, not an attribution of samples.
+pub fn recorded_identity_note(diff: &Diff<'_>) -> Option<String> {
+    let context = diff.recorded_identity_context.as_ref()?;
+    let Some(shared) = &context.shared_basenames else {
+        return Some(
+            "Recorded identity comparison unavailable: at least one catalog is incomplete."
+                .to_owned(),
+        );
+    };
+    let count = shared.different_reported_identity.len();
+    if count == 0 {
+        return None;
+    }
+    let kind = match context.source {
+        RecordedIdentitySource::PprofBuildId => "pprof build IDs",
+        RecordedIdentitySource::InstrumentsUuidArchitecture => "Mach-O UUID/architecture labels",
+    };
+    let basenames = if count == 1 { "basename" } else { "basenames" };
+    Some(format!(
+        "Recorded {kind} differ for {count} shared {basenames}. This is whole-recording metadata; name matches are not proof of identical code."
+    ))
+}
+
 /// The table of what changed between two selections, in own or in
 /// total cost. A line before it warns when the selections differ in
 /// weight by more than a tenth of the larger: share and weight then
@@ -1007,6 +1030,9 @@ pub fn diff(
         let _ = writeln!(out, "\n{note}");
     }
     for note in address_notes(diff) {
+        let _ = writeln!(out, "\n{note}");
+    }
+    if let Some(note) = recorded_identity_note(diff) {
         let _ = writeln!(out, "\n{note}");
     }
     if diff.cost == DiffCost::Total {

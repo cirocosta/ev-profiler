@@ -1026,6 +1026,63 @@ fn diff_matches_a_relocated_address_only_in_the_same_build() {
 }
 
 #[test]
+fn diff_reports_recording_identity_changes_even_for_unchanged_rows() {
+    // The mapping is unused by this sample; the warning is about the
+    // recording, not an invented frame-level attribution.
+    let input = |id: u8| {
+        [
+            PPROF_SAMPLE,
+            &b"\x1a\x06\x08\x01\x28\x03\x30\x04\x32\x03app\x32\x01"[..],
+            &[id],
+        ]
+        .concat()
+    };
+    let path =
+        std::env::temp_dir().join(format!("ev-recorded-identity-{}.pprof", std::process::id()));
+    let mut file = std::fs::File::create_new(&path).unwrap();
+    file.write_all(&input(b'A')).unwrap();
+    drop(file);
+    let file = path.to_str().unwrap();
+    for (id, expected_equal, expected_diff) in [(b'A', 1, vec![]), (b'B', 0, vec!["app"])] {
+        let after = input(id);
+        let args = [
+            "diff", file, "-", "--sort", "weight", "--limit", "1", "--json",
+        ];
+        let ran = run_with(&args, &after);
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        let result: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+        let diff = &result["diff"];
+        assert_eq!(diff["changed"], 0);
+        assert_eq!(
+            diff["recorded_identity_context"],
+            serde_json::json!({
+                "source": "pprof_build_id",
+                "omitted_before": 0,
+                "omitted_after": 0,
+                "shared_basenames": {
+                    "equal_reported_identity": expected_equal,
+                    "different_reported_identity": expected_diff,
+                    "unresolved": 0,
+                }
+            })
+        );
+        for command in ["diff", "report"] {
+            let text = run_with(
+                &[command, file, "-", "--sort", "weight", "--limit", "1"],
+                &after,
+            );
+            assert_eq!((text.status, text.err.as_str()), (0, ""));
+            assert_eq!(
+                text.out
+                    .contains("Recorded pprof build IDs differ for 1 shared basename."),
+                id == b'B'
+            );
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn diff_total_cost_is_asked_for_and_says_that_rows_overlap() {
     let args = [
         "diff",

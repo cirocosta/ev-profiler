@@ -132,6 +132,9 @@ pub struct Diff<'a> {
     /// cost without a module or file, even if unchanged or outside the limit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unknown: Option<UnknownCosts>,
+    /// Whole-recording advisory identity comparison, independent of selections.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recorded_identity_context: Option<super::RecordedIdentityContext<'a>>,
     pub rows: Vec<DiffRow<'a>>,
 }
 
@@ -415,6 +418,10 @@ pub fn diff_by<'a>(
         unknown,
         raw_addresses: std::num::NonZeroUsize::new(raw_addresses),
         other_builds: std::num::NonZeroUsize::new(other_builds),
+        recorded_identity_context: super::recorded_identity::context(
+            before.selection.profile(),
+            after.selection.profile(),
+        ),
         rows: rank_rows(rows, limit, &names)
             .map(|i| diff_row(names[i], costs_b[i], costs_a[i]))
             .collect(),
