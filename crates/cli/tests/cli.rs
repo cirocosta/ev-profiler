@@ -755,8 +755,7 @@ fn pprof_keep_label_is_an_input_scope_not_a_stack_filter() {
     assert_eq!(diff["diff"]["changed"], 0);
 }
 
-#[test]
-fn pprof_comparison_can_select_distinct_recorded_labels() {
+fn label_comparison_fixture(suffix: &str) -> PathBuf {
     // Three samples at the same physical location, with distinct recorded
     // weights: 1 unlabelled, 7 parse, 11 render.
     let input = [
@@ -766,12 +765,18 @@ fn pprof_comparison_can_select_distinct_recorded_labels() {
     ]
     .concat();
     let path = std::env::temp_dir().join(format!(
-        "ev-pprof-before-label-{}.pprof",
+        "ev-pprof-before-label-{}-{suffix}.pprof",
         std::process::id()
     ));
     let mut file = std::fs::File::create_new(&path).unwrap();
     file.write_all(&input).unwrap();
     drop(file);
+    path
+}
+
+#[test]
+fn pprof_comparison_can_select_distinct_recorded_labels() {
+    let path = label_comparison_fixture("valid");
     let path_str = path.to_str().unwrap();
     let compare = |options: &[&str]| {
         let mut args = vec!["diff", path_str, path_str, "--json"];
@@ -840,6 +845,13 @@ fn pprof_comparison_can_select_distinct_recorded_labels() {
         let after = ran.out.find(render).unwrap();
         assert!(before < after, "{}", ran.out);
     }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn pprof_comparison_refuses_unmatched_or_non_pprof_sides() {
+    let path = label_comparison_fixture("invalid");
+    let path_str = path.to_str().unwrap();
     for (before, after) in [
         ("phase=missing", "phase=render"),
         ("phase=parse", "phase=missing"),
@@ -854,7 +866,7 @@ fn pprof_comparison_can_select_distinct_recorded_labels() {
             after,
         ]);
         assert_eq!(ran.status, 1);
-        assert!(ran.out.is_empty());
+        assert_eq!(ran.out, "");
         assert!(ran.err.contains("no pprof sample messages match"));
     }
     for (before, after) in [("-", path_str), (path_str, "-")] {
@@ -873,7 +885,7 @@ fn pprof_comparison_can_select_distinct_recorded_labels() {
             b"main;work 2\n",
         );
         assert_eq!(ran.status, 1);
-        assert!(ran.out.is_empty());
+        assert_eq!(ran.out, "");
         assert!(ran.err.contains("requires pprof input"));
     }
     std::fs::remove_file(path).unwrap();
@@ -967,7 +979,7 @@ fn pprof_before_scope_is_only_for_explicit_comparisons() {
         let ran = run(&args);
         assert_eq!(ran.status, 2, "{args:?}: {}", ran.err);
         assert!(ran.err.contains(message), "{args:?}: {}", ran.err);
-        assert!(ran.out.is_empty());
+        assert_eq!(ran.out, "");
     }
 }
 
