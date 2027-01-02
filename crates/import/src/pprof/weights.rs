@@ -336,6 +336,85 @@ mod tests {
     }
 
     #[test]
+    fn samples_can_precede_and_interleave_declarations() {
+        let mut ordered = Vec::new();
+        declaration(&mut ordered, 1, 2);
+        declaration(&mut ordered, 3, 2);
+        sample(&mut ordered, &[i64::MIN, 4], true);
+        sample(&mut ordered, &[7, -9], false);
+        for value in [b"".as_slice(), b"first", b"count", b"second"] {
+            bytes_field(&mut ordered, 6, value);
+        }
+
+        let mut interleaved = Vec::new();
+        sample(&mut interleaved, &[i64::MIN, 4], true);
+        declaration(&mut interleaved, 1, 2);
+        sample(&mut interleaved, &[7, -9], false);
+        declaration(&mut interleaved, 3, 2);
+        for value in [b"".as_slice(), b"first", b"count", b"second"] {
+            bytes_field(&mut interleaved, 6, value);
+        }
+        let expected = weights(&ordered, Limits::default()).unwrap();
+        assert_eq!(weights(&interleaved, Limits::default()).unwrap(), expected);
+        assert_eq!(
+            expected.rows[0].totals.net_decimal(),
+            "-9223372036854775801"
+        );
+        assert_eq!(expected.rows[1].totals.net_decimal(), "-5");
+
+        // The track limit and declared width apply regardless of
+        // sample/declaration order.
+        let narrow = Limits {
+            tracks: 1,
+            ..Limits::default()
+        };
+        assert!(weights(&interleaved, narrow).is_err());
+        let mut extra_column = interleaved.clone();
+        declaration(&mut extra_column, 1, 2);
+        assert!(weights(&extra_column, Limits::default()).is_err());
+
+        for values in [&[1][..], &[1, 2, 3][..], &[][..]] {
+            let mut mismatch = interleaved.clone();
+            sample(&mut mismatch, values, true);
+            assert!(weights(&mismatch, Limits::default()).is_err());
+        }
+        // Even if the eventual declarations match its prefix, a first
+        // sample wider than the track limit is not accepted.
+        let mut too_wide = Vec::new();
+        sample(&mut too_wide, &[1, 2], true);
+        declaration(&mut too_wide, 1, 2);
+        strings(&mut too_wide, b"");
+        assert!(weights(&too_wide, narrow).is_err());
+
+        // A repeated measurement field may mix scalar, empty packed and
+        // nonempty packed segments within the same sample.
+        let mut mixed = Vec::new();
+        declaration(&mut mixed, 1, 2);
+        declaration(&mut mixed, 1, 2);
+        let mut row = Vec::new();
+        number(&mut row, 2, 3);
+        bytes_field(&mut row, 2, &[]);
+        bytes_field(&mut row, 2, &[7]);
+        bytes_field(&mut mixed, 2, &row);
+        strings(&mut mixed, b"");
+        let mixed = weights(&mixed, Limits::default()).unwrap();
+        assert_eq!(mixed.rows[0].totals.net_decimal(), "3");
+        assert_eq!(mixed.rows[1].totals.net_decimal(), "7");
+
+        // A zero-width first sample cannot hide a later valid sample.
+        let mut zero_first = Vec::new();
+        sample(&mut zero_first, &[], true);
+        zero_first.extend_from_slice(&ordered);
+        assert!(weights(&zero_first, Limits::default()).is_err());
+
+        // Location encodings still need to be valid even though they are
+        // not resolved. Reject a malformed late sample before returning.
+        let mut malformed = interleaved.clone();
+        bytes_field(&mut malformed, 2, &[0x0a, 1, 0x80, 0x12, 2, 1, 2]);
+        assert!(weights(&malformed, Limits::default()).is_err());
+    }
+
+    #[test]
     fn time_unit_and_period_are_not_normalized() {
         let mut profile = Vec::new();
         declaration(&mut profile, 1, 2);
