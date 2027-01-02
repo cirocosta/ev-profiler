@@ -150,7 +150,7 @@ impl fmt::Display for RecordError {
             Self::Stuck { tool } => write!(
                 f,
                 "{tool} did not end at its time limit or when it was interrupted, and was \
-                 terminated. Another recording or export at the same time can cause this"
+                 terminated. Record again when no other recording or export is running"
             ),
             Self::Script(error) => write!(f, "perf script {error}"),
             Self::Export(error) => write!(f, "cannot write the export ({error})"),
