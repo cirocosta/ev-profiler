@@ -281,7 +281,8 @@ impl<'a> Event<'a> {
 
 /// Source metadata explicitly recorded by the optional Go converter.
 fn source_site<'a>(event: &Event<'a>) -> Result<Option<(Cow<'a, str>, u32)>, Flaw> {
-    if !matches!(&event.cat, Field::Is(cat) if cat == "go.syscall" || cat == "go.wake") {
+    if !matches!(&event.cat, Field::Is(cat) if matches!(&**cat, "go.syscall" | "go.wake" | "go.block"))
+    {
         return Ok(None);
     }
     let Some(mut args) = event.args.clone() else {

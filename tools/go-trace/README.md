@@ -3,7 +3,7 @@
 Use this optional converter to find slow calls to `runtime/trace.WithRegion`
 or intervals between `StartRegion` and `End`. A region includes time spent
 asleep, blocked or waiting to run. Its duration measures elapsed time.
-Add `-syscalls`, `-wakes`, `-stw`, `-gc-mark` or `-gc-assists` to inspect individual
+Add `-syscalls`, `-wakes`, `-blocks`, `-stw`, `-gc-mark` or `-gc-assists` to inspect individual
 delays and recorded garbage-collection ranges.
 For a saved trace containing CPU stack observations, use the separate
 [sample-point exporter](samples/README.md) instead of elapsed intervals.
@@ -173,6 +173,65 @@ The native test exercises the overlapping captures and queries each
 import separately.
 
 
+## Distinguish resource waiting from scheduler waiting
+
+Use `-blocks` to retain complete native Running → Waiting → Runnable
+intervals on the waiting goroutine. A synthetic parent frame is named
+`Go block: <recorded reason>` (or `Go block` if the reason is absent),
+and the nested stack is the target's recorded blocking entry stack.
+Reasons such as `chan receive`, `sync`, and `sleep` describe the
+recorded waiting state, not necessarily a mutex or I/O call.
+
+```sh
+go -C tools/go-trace run . -blocks -wakes -source-lines \
+  < tools/go-trace/testdata/blocks/blocks.trace > blocks.json
+ev-profiler spans blocks.json --limit 0
+ev-profiler spans blocks.json --track all --during 'Go block: chan receive' --limit 0 --json
+```
+
+The adjacent `-wakes` interval starts when the same target becomes runnable
+and ends when it starts running. Its stack comes from the waking context,
+not the blocked target; enabling both options retains these different
+non-overlapping intervals on that target instead of skipping the wake
+that closes the block. Incomplete waiting intervals and waits that were
+already active at the start (or created blocked) are reported separately,
+without fabricating entry timestamps. A complete interval with no usable
+stack retains only the synthetic block frame.
+
+In the saved owned [fixture](testdata/blocks/main.go) native trace parsing
+finds 16 complete blocks (14 channel receive, 1 synchronization, 1 sleep),
+4 incomplete entries, and one unmatched exit. The channel worker's
+own four waiting intervals total 2,304 ns; its recorded stack is
+`runtime.chanrecv1` through `main.channelWait`. The mutex worker's
+sync block totals 896 ns. Native `go tool trace -pprof=sync` agrees
+on these two focused stack totals, but it does not include the sleep
+worker's 1,200,960 ns timer wait. `-blocks` is broader than the
+native synchronization projection.
+
+```sh
+go tool trace -pprof=sync tools/go-trace/testdata/blocks/blocks.trace > sync.pprof
+ev-profiler top sync.pprof --track prefix:delay --focus main.channelWait --json
+ev-profiler top blocks.json --track 3 --during 'Go block: chan receive' --focus main.channelWait --json
+```
+
+For this saved fixture, track 3 is the channel worker (goroutine 9).
+Both commands select 2,304 ns. With `--track all`, the same elapsed
+query selects 2,816 ns because it also selects overlapping time on
+other tracks. Inspect occurrence `range_ns` plus the exact origin
+and target track, rather than assuming an occurrence's `weight`
+sums only its own elapsed interval. This is not CPU time; different
+goroutines can wait simultaneously. The source-line opt-in retains
+the blocking target's recorded line, not the waker's line.
+
+The native reader exposes the state transitions and reasons
+([pinned reader implementation](https://github.com/golang/exp/blob/e3970619a1a4/trace/event.go)).
+The native [sync pprof projection](https://github.com/golang/go/blob/go1.27.1/src/cmd/trace/pprof.go)
+selects waiting reasons containing channel, synchronization or select
+labels. That projection is aggregate; this converter retains the trace
+clock of actual observed entry/exit pairs. The [verifier](testdata/blocks/verify.py)
+compares every complete target interval and blocking stack with native
+parsed events, then queries the EV Profiler occurrences.
+
 ## Find the region that paid for a syscall
 
 Add `-syscalls` to include time in the Go syscall state, even outside user
@@ -200,7 +259,7 @@ waits and unobserved operations. It does not measure CPU time.
 In older Go 1.11 through 1.21 traces, the reader assigns 1 ns to
 instantaneous nonblocking syscall events. Treat this as a placeholder.
 
-Add `-source-lines` to either `-syscalls` or `-wakes` to retain source files
+Add `-source-lines` to `-syscalls`, `-wakes` or `-blocks` to retain source files
 and positive lines actually recorded by Go's trace reader for those stack
 frames. EV Profiler preserves the physical sites in `stacks` and
 `top --by line`; logical function totals stay aggregated. The state

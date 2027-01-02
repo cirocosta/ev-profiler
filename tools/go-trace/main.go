@@ -64,6 +64,7 @@ type options struct {
 	stw         bool
 	gcAssists   bool
 	gcMark      bool
+	blocks      bool
 	logPoints   logPoints
 	pairCheck   *pairSpec
 }
@@ -89,6 +90,8 @@ type converter struct {
 	marks                 int
 	pairs                 *pairTracker
 	hasEnd                bool
+	blocksWithoutStack    int
+	unmatchedBlockExits   int
 }
 
 func newConverter(opts options) *converter {
@@ -231,7 +234,7 @@ func timestamp(t trace.Time) eventTime {
 }
 
 func (c *converter) accept(e trace.Event) error {
-	if (c.opts.syscalls || c.opts.wakes) && e.Kind() == trace.EventStateTransition {
+	if (c.opts.syscalls || c.opts.wakes || c.opts.blocks) && e.Kind() == trace.EventStateTransition {
 		return c.transition(e)
 	}
 	if len(c.opts.logPoints) != 0 && e.Kind() == trace.EventLog {
@@ -285,12 +288,15 @@ func (c *converter) finish(out, diag io.Writer) error {
 	if unmatched != 0 || c.unmatchedEnds != 0 {
 		fmt.Fprintf(diag, "go-trace: skipped incomplete regions (unmatched begins=%d, unmatched ends=%d)\n", unmatched, c.unmatchedEnds)
 	}
-	var syscalls, wakes int
+	var syscalls, wakes, blocks int
 	for _, s := range c.pending {
 		c.events.discard(s.first, s.depth)
-		if s.state == trace.GoSyscall {
+		switch s.state {
+		case trace.GoSyscall:
 			syscalls++
-		} else {
+		case trace.GoWaiting:
+			blocks++
+		default:
 			wakes++
 		}
 	}
@@ -299,6 +305,9 @@ func (c *converter) finish(out, diag io.Writer) error {
 	}
 	if wakes != 0 || c.wakesWithoutStack != 0 {
 		fmt.Fprintf(diag, "go-trace: wake-to-run (incomplete wakes=%d, complete without stack=%d)\n", wakes, c.wakesWithoutStack)
+	}
+	if blocks != 0 || c.unmatchedBlockExits != 0 || c.blocksWithoutStack != 0 {
+		fmt.Fprintf(diag, "go-trace: blocks (unmatched entries=%d, unmatched exits=%d, complete without stack=%d)\n", blocks, c.unmatchedBlockExits, c.blocksWithoutStack)
 	}
 	if c.pairs != nil {
 		c.pairs.report(diag)
@@ -379,6 +388,7 @@ func main() {
 	flag.BoolVar(&opts.stw, "stw", false, "include recorded stop-the-world intervals on a separate runtime lane")
 	flag.BoolVar(&opts.syscalls, "syscalls", false, "include syscall intervals and entry stacks")
 	flag.BoolVar(&opts.wakes, "wakes", false, "include wake-to-run delays and waking stacks")
+	flag.BoolVar(&opts.blocks, "blocks", false, "include recorded running-to-waiting intervals and blocking stacks")
 	flag.BoolVar(&opts.sourceLines, "source-lines", false, "retain recorded source paths and lines in state stacks (may include private paths)")
 	flag.Var(&opts.logPoints, "log-point", "retain an exact CATEGORY=MESSAGE log point (repeatable, may include private data)")
 	var pairStart, pairEnd string

@@ -829,6 +829,33 @@ fn go_trace_source_metadata_is_optional_and_only_used_for_complete_span_frames()
 }
 
 #[test]
+fn go_block_source_metadata_preserves_only_the_exact_category() {
+    let input = br#"{"traceEvents":[
+      {"ph":"B","cat":"go.block","name":"runtime.chanrecv1","tid":7,"ts":0,"args":{"ev_profiler_source_file":"chan.go","ev_profiler_source_line":509}},
+      {"ph":"E","tid":7,"ts":1},
+      {"ph":"B","cat":"go.blocked","name":"unrelated","tid":7,"ts":1,"args":{"ev_profiler_source_file":"other.go","ev_profiler_source_line":4}},
+      {"ph":"E","tid":7,"ts":2}
+    ]}"#;
+    let result = run_with(
+        &["top", "-", "--by", "line", "--json", "--limit", "0"],
+        input,
+    );
+    assert_eq!((result.status, result.err.as_str()), (0, ""));
+    let got: serde_json::Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(
+        got["groups"]["source_line_evidence"],
+        serde_json::json!({
+            "observed": 1000, "symbol": 0, "unknown": 1000
+        })
+    );
+    let rows = got["groups"]["rows"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|r| r["name"] == "chan.go" && r["line"] == 509 && r["own"] == 1000)
+    );
+}
+
+#[test]
 fn line_group_comparisons_are_explicitly_rejected() {
     for command in ["diff", "report"] {
         let ran = run(&[command, "before", "after", "--by", "line"]);
