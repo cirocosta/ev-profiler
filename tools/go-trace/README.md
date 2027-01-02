@@ -56,7 +56,9 @@ and `tid` is the Go goroutine ID. The optional STW and GC mark-assist lanes are
 synthetic, not additional goroutines. Regions stay together across OS thread
 changes. Begin events retain the Go task ID in `args.task_id` in the
 converted file. EV Profiler reads the intervals and names. It does not
-use task IDs to join goroutines. Selected log points are optional, as described below.
+use task IDs to join goroutines. For native task begin/end and parent
+observations, use the separate [task catalog](tasks/README.md). Selected
+log points are optional, as described below.
 
 The converter preserves the reader's nanosecond timestamps as decimal
 microseconds. Add `recording.origin_ns` to the endpoints of a query's
