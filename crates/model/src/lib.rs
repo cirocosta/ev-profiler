@@ -30,6 +30,6 @@ pub use profile::{
     RecordedImage,
 };
 pub use site::{FrameId, FrameSite, SourceFileId};
-pub use skip::Shortened;
+pub use skip::{SKIPPED, Shortened};
 pub use symbol::{Symbol, SymbolId, SymbolOrigin, SymbolRef};
 pub use track::{Kind, LabelId, Mark, Sample, Span, Thread, ThreadCpu, Track, TrackId, Unit};

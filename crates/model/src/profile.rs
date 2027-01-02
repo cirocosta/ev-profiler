@@ -3,7 +3,8 @@
 use crate::path::{Frame, LogicalPathId, Node};
 use crate::site::Sites;
 use crate::{
-    Draw, FrameId, FrameSite, LabelId, Mark, PathId, SourceFileId, Symbol, SymbolId, Track, TrackId,
+    Draw, FrameId, FrameSite, LabelId, Mark, PathId, SourceFileId, Symbol, SymbolId, SymbolOrigin,
+    Track, TrackId,
 };
 use std::ops::Range;
 
@@ -218,6 +219,15 @@ impl Profile {
 
     pub fn symbol_ids(&self) -> impl ExactSizeIterator<Item = SymbolId> + use<> {
         (0..u32::try_from(self.symbols.len()).expect("the symbol limit fits u32")).map(SymbolId)
+    }
+
+    /// The function that stands for the stacks that lost all of their
+    /// frames, if there are any: [`Profile::without_frames`] adds it
+    /// last, and a recording has none.
+    pub fn skipped(&self) -> Option<SymbolId> {
+        let last = self.symbols.len().checked_sub(1)?;
+        (self.symbols[last].origin == SymbolOrigin::Skipped)
+            .then(|| SymbolId(u32::try_from(last).expect("the symbol limit fits u32")))
     }
 
     /// All call paths including the root, which is index 0.

@@ -6,9 +6,9 @@ use evp_analysis::{Cost, Costs, SelectError, Sort};
 use evp_model::{Builder, Kind, Profile, SymbolRef, TrackSpec, Unit};
 use evp_query::RowLimit;
 use evp_query::{
-    AskedRange, ClockFor, Cut, DiffCost, DiffError, DiffSort, EmptySide, Omitted, Pick, PickError,
-    Picked, Recording, SelectionSummary, Side, Skip, Status, Tracks, callers, default_track, diff,
-    folded, functions, pick, share_change, tree,
+    AskedRange, ClockFor, Cut, DiffCost, DiffError, DiffSort, EmptySide, GroupBy, Omitted, Pick,
+    PickError, Picked, Recording, SelectionSummary, Side, Skip, Status, Tracks, callers,
+    default_track, diff, folded, functions, groups, pick, share_change, tree,
 };
 
 fn track(name: &str, kind: Kind, unit: Unit) -> TrackSpec<'_> {
@@ -328,6 +328,160 @@ fn skipped_frames_are_named_in_the_selection_and_gone_from_the_answers() {
             row(0, "[skipped]", 1, 1)
         ]
     );
+}
+
+/// One stack of each kind: left as it is, shortened, and left out as a
+/// whole. The sites say where the two frames of the program were seen.
+fn partly_skipped(sites: bool) -> Profile {
+    let mut b = Builder::new("test");
+    let t = b
+        .track(track("all", Kind::Aggregate, Unit::Samples))
+        .unwrap();
+    let main = b.symbol(SymbolRef::new("main").module("app")).unwrap();
+    let bare = b.symbol(SymbolRef::new("bare")).unwrap();
+    let idle = b
+        .symbol(SymbolRef::new("idle").module("[kernel]").file("idle.c", 9))
+        .unwrap();
+    if sites {
+        b.sampled_sites();
+    }
+    let in_main = if sites {
+        b.push_site(evp_model::PathId::ROOT, main, "main.c", 3)
+            .unwrap()
+    } else {
+        b.push(evp_model::PathId::ROOT, main).unwrap()
+    };
+    let in_bare = b.push(evp_model::PathId::ROOT, bare).unwrap();
+    let main_idle = b.push(in_main, idle).unwrap();
+    let alone = b.push(evp_model::PathId::ROOT, idle).unwrap();
+    for (path, weight) in [(in_main, 1), (main_idle, 2), (in_bare, 4), (alone, 8)] {
+        b.add(t, weight, path).unwrap();
+    }
+    b.finish().unwrap()
+}
+
+#[test]
+fn stacks_that_were_skipped_as_a_whole_are_a_group_of_their_own() {
+    let skip = [Skip::Module("[kernel]".into())];
+    let asked = Pick {
+        skip: &skip,
+        ..Pick::default()
+    };
+    for sites in [false, true] {
+        let p = partly_skipped(sites);
+        let picked = pick(&p, &asked).unwrap();
+        let costs = Costs::of(&picked.selection);
+        for by in [
+            GroupBy::Module,
+            GroupBy::File,
+            GroupBy::Line,
+            GroupBy::ObservedLine,
+            GroupBy::Origin,
+            GroupBy::Inline,
+        ] {
+            let all = groups(
+                picked.selection.table(),
+                &costs,
+                by,
+                Sort::Own,
+                RowLimit::NONE,
+            );
+            let first = &all.rows[0];
+            assert_eq!(
+                (
+                    first.name,
+                    first.line,
+                    first.functions,
+                    first.own,
+                    first.total
+                ),
+                ("[skipped]", None, 1, 8, 8),
+                "{by:?} {sites}"
+            );
+            assert_eq!(all.count, all.rows.len());
+            let rest: u64 = all.rows[1..].iter().map(|row| row.own).sum();
+            assert_eq!(rest, 7, "{by:?} {sites}");
+            assert!(all.rows[1..].iter().all(|row| row.name != "[skipped]"));
+            // what was left out was not unknown.
+            let json = serde_json::to_value(&all).unwrap();
+            if matches!(by, GroupBy::Line | GroupBy::ObservedLine) {
+                let seen = if sites { 3 } else { 0 };
+                assert_eq!(
+                    json["source_line_evidence"],
+                    serde_json::json!({
+                        "observed": seen, "symbol": 0, "unknown": 7 - seen, "skipped": 8,
+                    })
+                );
+            }
+            if by == GroupBy::Inline {
+                assert_eq!(
+                    json["inline_evidence"],
+                    serde_json::json!({
+                        "leaf_recorded_inline": 0, "leaf_unknown": 7,
+                        "stack_with_recorded_inline": 0, "stack_with_unknown": 7,
+                        "skipped": 8,
+                    })
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_comparison_does_not_call_skipped_stacks_unknown() {
+    let skip = [Skip::Module("[kernel]".into())];
+    let asked = Pick {
+        skip: &skip,
+        ..Pick::default()
+    };
+    let nothing = Pick {
+        focus: Some("main"),
+        ..asked.clone()
+    };
+    for sites in [false, true] {
+        let p = partly_skipped(sites);
+        let before = pick(&p, &nothing).unwrap();
+        let after = pick(&p, &asked).unwrap();
+        let (costs_b, costs_a) = (Costs::of(&before.selection), Costs::of(&after.selection));
+        for by in [
+            GroupBy::Module,
+            GroupBy::File,
+            GroupBy::ObservedLine,
+            GroupBy::Origin,
+        ] {
+            let answer = evp_query::diff_by(
+                Side {
+                    selection: &before.selection,
+                    costs: &costs_b,
+                },
+                Side {
+                    selection: &after.selection,
+                    costs: &costs_a,
+                },
+                &[],
+                DiffSort::Weight,
+                DiffCost::Own,
+                RowLimit::NONE,
+                Some(by),
+            )
+            .unwrap();
+            let first = &answer.rows[0];
+            assert_eq!(
+                (first.name, first.line, first.before.own, first.after.own),
+                ("[skipped]", None, 0, 8),
+                "{by:?} {sites}"
+            );
+            let unknown = answer.unknown.map_or(0, |unknown| unknown.after.own);
+            // `bare` has no module, and only `main` was seen on a line.
+            let expected = match by {
+                GroupBy::Origin => 0,
+                GroupBy::Module => 4,
+                _ if sites => 4,
+                _ => 7,
+            };
+            assert_eq!(unknown, expected, "{by:?} {sites}");
+        }
+    }
 }
 
 fn work() -> Profile {
@@ -2200,7 +2354,8 @@ fn observed_and_definition_files_share_one_cumulative_group() {
             Some(evp_query::SourceLineEvidence {
                 observed: 6,
                 symbol: 1,
-                unknown: 0
+                unknown: 0,
+                skipped: 0
             }),
         );
     }
@@ -2296,12 +2451,14 @@ fn line_evidence_partitions_own_weight_with_same_line_and_unknown_sites() {
                     observed,
                     symbol,
                     unknown,
+                    skipped: 0,
                 }
             } else {
                 SourceLineEvidence {
                     observed: 0,
                     symbol: observed + symbol,
                     unknown,
+                    skipped: 0,
                 }
             }
         };
@@ -2872,12 +3029,14 @@ fn recorded_inline_groups_partition_own_and_deduplicate_inclusive_stacks() {
         leaf_unknown: 18,
         stack_with_recorded_inline: 25,
         stack_with_unknown: 23,
+        skipped: 0,
     };
     let selected = InlineEvidence {
         leaf_recorded_inline: 5,
         leaf_unknown: 18,
         stack_with_recorded_inline: 12,
         stack_with_unknown: 23,
+        skipped: 0,
     };
     for (focus, evidence) in [
         (None, full),
@@ -2952,6 +3111,7 @@ fn inline_groups_without_physical_sites_are_unknown() {
             leaf_unknown: 5,
             stack_with_recorded_inline: 0,
             stack_with_unknown: 5,
+            skipped: 0
         })
     );
     assert_eq!(out.count, 1);
@@ -2989,6 +3149,7 @@ fn sparse_inline_groups_count_each_symbol_once_in_each_physical_class() {
             leaf_unknown: 3,
             stack_with_recorded_inline: 8,
             stack_with_unknown: 3,
+            skipped: 0
         })
     );
     assert_eq!(out.rows.len(), 2);
@@ -3128,7 +3289,8 @@ fn observed_line_comparison_keeps_unobserved_cost_and_real_inclusive_weight() {
         Some(evp_query::SourceLineEvidence {
             observed: 8,
             symbol: 3,
-            unknown: 1
+            unknown: 1,
+            skipped: 0
         })
     );
 
