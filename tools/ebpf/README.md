@@ -106,16 +106,31 @@ does. It is followed through eight threads at most.
 
 The thread that ends a wait can be in another process, also where the two
 talk over a pipe, a Unix socket or TCP on the same machine. With
-`--follow`, a process is recorded from when a recorded one wakes it, which
-is when the request reaches it, or from when it ends a wait of a recorded
-one. You do not have to know which processes there are.
+`--follow`, a process is recorded from when a recorded one wakes it, or
+from when it ends a wait of a recorded one. For a server that sleeps, that
+is when the request reaches it. You do not have to know which processes
+there are.
 
 **This records programs that you did not name**, of any user, and all
-that they do meanwhile, also for other people. Use it only on a machine
-where everything that runs is yours, apart from other work. It says at the
-end which processes it followed. To choose them yourself, give a `--pid`
-for each instead, also together with a program to run. Processes that a
-recorded one starts are recorded in either case.
+that they do and start from then on, also for other people. Use it only on
+a machine where everything that runs is yours, apart from other work. It
+goes as far as the waits go:
+
+- whoever reads what the program prints, as `grep` in a pipe or the server
+  of an ssh session, with all that is done in that session. Write to a
+  file or `/dev/null`;
+- what a shell or `sudo` asks: the journal, D-Bus, the name service;
+- all others that a shared server works for. Of a busy nginx it was each
+  of its workers, its other client and 394 processes of PostgreSQL.
+
+It says at the end how many it followed, and the first 20 by name. Keep a
+recording short with `--time-limit`. To choose the processes yourself, give
+a `--pid` for each instead, also together with a program to run. Processes
+that a recorded one starts are recorded in either case.
+
+It does not follow a wait for a lock or a page of the kernel, which
+programs that have nothing to do with each other share, and never the
+first process of the system.
 
 The recorder knows who woke whom and when. It does not know what a request
 is. Time of a server in the track of a client is what the thread that ended
