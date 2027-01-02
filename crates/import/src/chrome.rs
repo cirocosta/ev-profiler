@@ -511,6 +511,8 @@ struct Trace<'a> {
     names: Names<'a>,
     lanes: Vec<Lane>,
     lane_of: HashMap<(i64, i64), usize>,
+    /// the place of the lane that was asked for last.
+    last_lane: usize,
     chunked: Vec<Chunked<'a>>,
     chunked_of: HashMap<(i64, &'a str), usize>,
     singles: Vec<Single<'a>>,
@@ -544,6 +546,7 @@ impl<'a> Trace<'a> {
             names: HashMap::new(),
             lanes: Vec::new(),
             lane_of: HashMap::new(),
+            last_lane: 0,
             chunked: Vec::new(),
             chunked_of: HashMap::new(),
             singles: Vec::new(),
@@ -728,6 +731,12 @@ impl<'a> Trace<'a> {
     }
 
     fn lane(&mut self, (pid, tid): (i64, i64)) -> Result<&mut Lane, Skip> {
+        // a thread mostly writes many events in a row.
+        if let Some(lane) = self.lanes.get(self.last_lane)
+            && (lane.pid, lane.tid) == (pid, tid)
+        {
+            return Ok(&mut self.lanes[self.last_lane]);
+        }
         let at = if let Some(&at) = self.lane_of.get(&(pid, tid)) {
             at
         } else {
@@ -742,6 +751,7 @@ impl<'a> Trace<'a> {
             });
             self.lanes.len() - 1
         };
+        self.last_lane = at;
         Ok(&mut self.lanes[at])
     }
 
