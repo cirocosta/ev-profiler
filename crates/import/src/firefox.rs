@@ -229,37 +229,49 @@ fn for_each_row<'a>(
     column.close()
 }
 
-/// A column that a file can do without, 0 for `null`. `None` when it is
-/// not `length` integers of 32 bits. A positional error would walk the
-/// document, and every table of a file can have such a column.
+/// A column that a file can do without, 0 for `null`. A value that is no
+/// integer of 32 bits is 0 too, and a column that does not have `length`
+/// rows gives none: which of them it has is not known. Either is a
+/// `misfit`. A positional error would walk the document, and every table
+/// of a file can have such a column.
 fn spare_column<T>(
     mut json: Json<'_>,
     length: usize,
+    misfit: &mut bool,
     cell: impl Fn(usize, i32) -> T,
-) -> Option<Vec<T>> {
-    if json.peek().ok()? != ValueKind::Array {
-        return None;
-    }
-    let mut column = Column::open(json).ok()?;
+) -> Vec<T> {
     let mut cells = Vec::new();
-    for row in 0..length {
-        let value = if let Some(value) = column.0.few_element() {
-            i32::try_from(value).ok()?
-        } else {
-            let json = column.next().ok()?;
-            match json.peek().ok()? {
-                ValueKind::Null => {
-                    json.skip().ok()?;
-                    0
-                }
-                ValueKind::Number => json.number().ok()?.parse().ok()?,
-                _ => return None,
-            }
-        };
-        cells.push(cell(row, value));
+    if matches!(json.peek(), Ok(ValueKind::Array))
+        && let Ok(mut column) = Column::open(json)
+    {
+        while cells.len() < length {
+            let value = match column.0.few_element() {
+                Some(value) => i32::try_from(value).ok(),
+                None => match column.next() {
+                    Ok(json) => spare_cell(json),
+                    Err(_) => break,
+                },
+            };
+            *misfit |= value.is_none();
+            cells.push(cell(cells.len(), value.unwrap_or(0)));
+        }
+        if cells.len() == length && column.close().is_ok() {
+            return cells;
+        }
     }
-    column.close().ok()?;
-    Some(cells)
+    *misfit = true;
+    Vec::new()
+}
+
+/// Passes over the value, whatever it is.
+fn spare_cell(json: &mut Json<'_>) -> Option<i32> {
+    match json.peek().ok()? {
+        ValueKind::Number => json.number().ok()?.parse().ok(),
+        kind => {
+            json.skip().ok()?;
+            (kind == ValueKind::Null).then_some(0)
+        }
+    }
 }
 
 /// The top-level members this decoder reads.
@@ -797,7 +809,7 @@ struct Stacks {
     /// whether the file says that a frame is the expansion of an
     /// inlined call. empty when frames do not say.
     inlined: Vec<bool>,
-    /// one of these two columns does not fit the table.
+    /// something in these two columns does not fit.
     misfit: bool,
     functions: Vec<Function>,
     resources: Vec<Resource>,
@@ -1015,8 +1027,8 @@ impl Stacks {
     }
 
     /// the line of each frame, and whether it is inlined. a file without
-    /// them is as good, so it is not refused for a column of these that
-    /// does not fit the table: that column says nothing.
+    /// them is as good, so it is not refused for what does not fit in
+    /// these columns.
     fn read_evidence(
         &mut self,
         line: Option<Json<'_>>,
@@ -1025,7 +1037,7 @@ impl Stacks {
         length: usize,
     ) {
         if let Some(line) = line {
-            let lines = spare_column(line, length, |row, line| {
+            self.line = spare_column(line, length, &mut self.misfit, |row, line| {
                 let line = u32::try_from(line).unwrap_or(0);
                 if is_present(bits, row, HAS_FRAME_LINE) {
                     line
@@ -1033,8 +1045,6 @@ impl Stacks {
                     0
                 }
             });
-            self.misfit |= lines.is_none();
-            self.line = lines.unwrap_or_default();
         }
         // the functions at one address are its outermost one, of depth 0,
         // and those that were inlined into it. files with flags have a
@@ -1042,9 +1052,7 @@ impl Stacks {
         if !bits.is_empty() {
             self.inlined = bits.iter().map(|bits| bits & IS_INLINED != 0).collect();
         } else if let Some(depth) = depth {
-            let inlined = spare_column(depth, length, |_, depth| depth > 0);
-            self.misfit |= inlined.is_none();
-            self.inlined = inlined.unwrap_or_default();
+            self.inlined = spare_column(depth, length, &mut self.misfit, |_, depth| depth > 0);
         }
     }
 
@@ -1583,7 +1591,7 @@ struct Decoder {
     row_budget: Budget,
     spans: Spans,
     evidence: Evidence,
-    /// frame tables with such a column that does not fit.
+    /// frame tables in which some of it does not fit.
     misfit_frames: u64,
     /// how many spans there are to place.
     intervals: usize,
@@ -2378,8 +2386,8 @@ impl Decoder {
         note(
             n > 0,
             format!(
-                "Source lines or inline evidence of frames are not read where their column \
-                 does not fit the table ({n})."
+                "Source lines or inline evidence of frames are unknown where a column does \
+                 not fit its table or a value is no 32-bit integer (frame tables: {n})."
             ),
         );
         let version = meta.version;
