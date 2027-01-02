@@ -232,7 +232,7 @@ Replace the run and table as needed (use `os-signpost` for signposts).
 
 Reads the text and the JSON (`-f json`) output of bpftrace. [The recipes](../tools/ebpf/bpftrace.md) have tested one-liners. Each map whose key holds a stack becomes one aggregate track with the name of the map, in the order of the output. The name is also the event of the track, so `--track all` does not add up two maps. No clock and no thread IDs.
 
-**Units come from the last word of the map's name**, after the last `_`: `ns`, `us` and `ms` are time and are converted to ns, `bytes` is bytes. Any other map is a count. The output does not say what was summed, and a sum of nanoseconds looks like a sum of bytes.
+**Units come from the last word of the map's name**, after the last `_`: `ns`, `us` and `ms` are time and are converted to ns, `bytes` is bytes. Any other map is a count. The output does not say what was summed, and a sum of nanoseconds looks like a sum of bytes. A note says so for every recording.
 
 | Map | Track |
 | --- | --- |
@@ -250,7 +250,7 @@ The scalar parts are frames outside the stack, with the module `[map key]`: `--f
 
 A map that is printed twice is refused. `print(@a)` at an interval repeats what was there before, unless `clear(@a)` follows, and bpftrace prints every map again when it exits. The output does not say which of these happened, and a sum could count events twice. The same key twice within one print is added up: bpftrace keeps the stacks of two processes apart.
 
-**Text or JSON.** Prefer text. JSON has no spaces in its keys: `operator new(unsigned long)` is written `operatornew(unsignedlong)`, and names then do not match those of another recording. But JSON records the values that a full map lost, as `helper_error`, and a note then says so. The text form prints that warning on the terminal only. Neither shows a `print(@a, 5)` that kept five entries.
+**Text or JSON.** Prefer text. JSON has no spaces in its keys: `operator new(unsigned long)` is written `operatornew(unsignedlong)`, and names then do not match those of another recording. But JSON records the values that a full map lost, as `helper_error`, and lost events, as `lost_events`. A note then says that it is not known whether the maps are complete: a lost value can make a sum too small, and a lost end of an interval can make another too large. The text form prints these warnings on the terminal only. Neither shows a `print(@a, 5)` that kept five entries.
 
 Reject a file without a readable map, a key without an end and JSON that is cut short. A cut between two entries of a text file cannot be seen.
 
@@ -264,6 +264,8 @@ workload.txt: bpftrace, 5 tracks, 86 functions
      3  aggregate  count       14        1074  @syscalls
      4  aggregate  time         2   234.57 ms  @offcpu_ns
      5  aggregate  bytes        1  256.00 KiB  @io_bytes
+...
+Note: The unit of a map comes from its name, and its values are taken as counts or sums: the output says neither.
 ...
 Note: Map @io_size is left out: its values are not integers, and only a count or a sum is a weight.
 Note: Map @on is left out: its key holds no stack.

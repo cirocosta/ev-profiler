@@ -6,6 +6,9 @@ use evp_model::{BuildError, Kind, Limit, Profile, SymbolOrigin, Track, Unit};
 use std::collections::BTreeMap;
 
 const TEXT: &str = include_str!("../fixtures/bpftrace/workload.txt");
+/// The note that every recording has.
+const UNITS: &str = "The unit of a map comes from its name, and its values are taken as counts \
+     or sums: the output says neither.";
 const JSON: &str = include_str!("../fixtures/bpftrace/workload.json");
 
 fn read(text: &str) -> Result<Profile, ImportError> {
@@ -180,14 +183,14 @@ fn perf_mode_names_the_module_and_shows_the_side_by_address() {
     );
     let f = p.symbols().iter().find(|s| &*s.name == "int f(int)");
     assert_eq!(&*f.unwrap().module, "app");
-    assert!(p.notes().is_empty(), "{:?}", p.notes());
+    assert_eq!(p.notes(), [UNITS]);
 }
 
 #[test]
 fn an_order_that_no_key_shows_is_said() {
     let p = read("@[\n        a+1\n, \n        b+1\n]: 2\n").unwrap();
     assert_eq!(rows(&p, &p.tracks()[0]), [("b;a".into(), 2)]);
-    assert!(p.notes()[0].contains("no key shows which stack is the kernel's"));
+    assert!(p.notes()[1].contains("no key shows which stack is the kernel's"));
     // one entry of the map is enough to show it for all.
     let p = read(
         "@[\n        a+1\n, \n        b+1\n]: 2\n\
@@ -198,10 +201,10 @@ fn an_order_that_no_key_shows_is_said() {
         rows(&p, &p.tracks()[0]),
         [("a;b".into(), 2), ("a;ret_from_fork;b".into(), 3)]
     );
-    assert_eq!(p.notes(), [] as [String; 0]);
+    assert_eq!(p.notes(), [UNITS]);
     // without frames on one side there is no order.
     let p = read("@[\n, \n        b+1\n]: 2\n").unwrap();
-    assert_eq!(p.notes(), [] as [String; 0]);
+    assert_eq!(p.notes(), [UNITS]);
 }
 
 // ---- values and units ----
@@ -248,6 +251,7 @@ fn what_is_no_weight_is_left_out_with_a_note() {
     assert_eq!(
         p.notes(),
         [
+            UNITS.to_owned(),
             "Map @a: 1 negative values are left out.".to_owned(),
             format!("Map @avg is left out: {integers}."),
             format!("Map @hist is left out: {integers}."),
@@ -327,7 +331,8 @@ fn two_prints_of_a_map_are_refused() {
 
 #[test]
 fn what_bpftrace_lost_is_said() {
-    let lost = "bpftrace reported lost events or values, 2 times: the weights are too small.";
+    let lost = "bpftrace reported lost events or values 2 times: whether the maps are \
+         complete is not known.";
     for text in [
         "@a[\n        f+1\n]: 1\nLost 3 events\nstdin:1:1-2: WARNING: Map full\n\
          Additional Info - helper: map_update_elem, retcode: -7\n",
@@ -336,10 +341,10 @@ fn what_bpftrace_lost_is_said() {
          {\"type\":\"map\",\"data\":{\"@a\":{\"\\nf+1\\n\":1}}}\n",
     ] {
         let p = read(text).unwrap();
-        assert_eq!(p.notes()[0], lost);
+        assert_eq!(p.notes()[..2], [UNITS, lost]);
     }
     let p = read("@a[\n        0x1000\n]: 1\n").unwrap();
-    assert!(p.notes()[0].contains("the process must still run"));
+    assert!(p.notes()[1].contains("the process must still run"));
 }
 
 // ---- detection and damage ----

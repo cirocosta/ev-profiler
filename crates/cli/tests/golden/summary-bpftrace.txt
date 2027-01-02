@@ -26,6 +26,7 @@ Functions by own cost (14 of 14)
     1   0.37%      1   0.37%  0xfcc87a02e788
     1   0.37%      1   0.37%  getppid
 
+Note: The unit of a map comes from its name, and its values are taken as counts or sums: the output says neither.
 Note: Map @faults: 2 stacks have addresses and no names. bpftrace looks names up when it prints, and the process must still run then.
 Note: Map @io_size is left out: its values are not integers, and only a count or a sum is a weight.
 Note: Map @on is left out: its key holds no stack.
