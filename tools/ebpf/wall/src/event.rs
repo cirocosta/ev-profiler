@@ -1,0 +1,88 @@
+//! What the kernel side sends, `struct event` of `wall.bpf.c`.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Runnable,
+    Blocked,
+    Dead,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// left the CPU. `since` is when it had entered it, or 0.
+    Out(State),
+    /// entered a CPU. `since` is when it became runnable, or 0.
+    In,
+    Sample,
+    Exec,
+    /// entered the function of a span, and returned from it.
+    Begin(u32),
+    End(u32),
+}
+
+#[derive(Debug)]
+pub struct Event {
+    pub kind: Kind,
+    pub tgid: u32,
+    pub tid: u32,
+    pub seq: u32,
+    pub time: u64,
+    pub since: u64,
+    pub comm: [u8; 16],
+    /// both the innermost first.
+    pub kernel: Vec<u64>,
+    pub user: Vec<u64>,
+}
+
+struct Bytes<'a>(&'a [u8]);
+
+impl Bytes<'_> {
+    fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
+        let (head, rest) = self.0.split_first_chunk()?;
+        self.0 = rest;
+        Some(*head)
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        self.take().map(u32::from_ne_bytes)
+    }
+
+    fn u64(&mut self) -> Option<u64> {
+        self.take().map(u64::from_ne_bytes)
+    }
+}
+
+impl Event {
+    pub fn read(bytes: &[u8]) -> Option<Self> {
+        let mut bytes = Bytes(bytes);
+        let (kind, tgid, tid, seq) = (bytes.u32()?, bytes.u32()?, bytes.u32()?, bytes.u32()?);
+        let (time, since) = (bytes.u64()?, bytes.u64()?);
+        let (state, kernel, user, _) = (bytes.u32()?, bytes.u32()?, bytes.u32()?, bytes.u32()?);
+        let comm = bytes.take()?;
+        let kind = match (kind, state) {
+            (1, 0) => Kind::Out(State::Runnable),
+            (1, 1) => Kind::Out(State::Blocked),
+            (1, 2) => Kind::Out(State::Dead),
+            (2, _) => Kind::In,
+            (3, _) => Kind::Sample,
+            (4, _) => Kind::Exec,
+            (5, span) => Kind::Begin(span),
+            (6, span) => Kind::End(span),
+            _ => return None,
+        };
+        let mut addresses = |bytes_long: u32| -> Option<Vec<u64>> {
+            (0..bytes_long / 8).map(|_| bytes.u64()).collect()
+        };
+        Some(Self {
+            kind,
+            tgid,
+            tid,
+            seq,
+            time,
+            since,
+            comm,
+            kernel: addresses(kernel)?,
+            user: addresses(user)?,
+        })
+    }
+}
