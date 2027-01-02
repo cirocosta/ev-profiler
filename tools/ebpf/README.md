@@ -20,8 +20,8 @@ on any system.
 
 `evp-wall` needs root, clang, libelf, and a kernel with type information
 (`/sys/kernel/btf/vmlinux`), which distributions ship. It was tried on
-Linux 7.0 on arm64. Before 5.19 the kernel reports a switch in another
-way, and it does not load.
+Linux 7.0 on arm64, and on 7.0 and 6.8 on an emulated x86-64. Before 5.19
+the kernel reports a switch in another way, and it does not load.
 
 It runs as root and sees more than one program's speed, so it matters where
 it is used. Record only programs that are yours to look into, on a machine
@@ -210,7 +210,9 @@ return of 64 nested calls in a thread, and deeper ones are left out.
   virtual machine, a switch took 0.65 us with its two stacks, a wakeup 0.2
   us and a CPU sample 0.2 to 0.7 us. Two processes that only pass
   a byte to each other on one CPU took about a third longer.
-- On x86-64 it compiles and was not run.
+- With `--span` on a kernel before 6.11, a stack taken inside the function
+  has a bare address in place of its caller. The kernel's probe changes
+  where the function returns to.
 
 When events come faster than they are read, some are lost. The recorder
 says how many, and the time of a thread that they leave unknown is a hole
