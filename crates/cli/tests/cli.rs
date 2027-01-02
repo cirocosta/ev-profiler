@@ -266,6 +266,7 @@ fn marks_cli_bounds_default_rows_and_refuses_cost_filters() {
     for flag in [
         "--focus",
         "--ignore",
+        "--skip",
         "--during",
         "--pprof-keep-label",
         "--cost",
@@ -3246,6 +3247,159 @@ fn a_clocked_recording_from_standard_input() {
     );
 }
 
+/// A lock that is waited for in two ways, a callback from libc, a stack
+/// of the kernel alone and a function that runs.
+const WAITS: &str = "\
+app 10/10 [000] 5.000000000: 1 cpu-clock:
+    1 futex_do_wait ([kernel.kallsyms])
+    2 do_futex ([kernel.kallsyms])
+    3 pthread_mutex_lock (/lib/libc.so.6)
+    4 take (/bin/app)
+    5 request (/bin/app)
+    6 main (/bin/app)
+
+app 10/10 [000] 5.001000000: 1 cpu-clock:
+    1 futex_do_wait ([kernel.kallsyms])
+    7 syscall (/lib/libc.so.6)
+    4 take (/bin/app)
+    5 request (/bin/app)
+    6 main (/bin/app)
+
+app 10/10 [000] 5.002000000: 1 cpu-clock:
+    8 compare (/bin/app)
+    9 qsort (/lib/libc.so.6)
+    5 request (/bin/app)
+    6 main (/bin/app)
+
+app 10/10 [000] 5.003000000: 1 cpu-clock:
+    a idle ([kernel.kallsyms])
+
+app 10/10 [000] 5.004000000: 1 cpu-clock:
+    4 take (/bin/app)
+    5 request (/bin/app)
+    6 main (/bin/app)
+
+";
+
+const SKIP: [&str; 4] = ["--skip", "[kernel", "--skip", "libc.so"];
+
+fn waits(args: &[&str], skip: &[&str]) -> Ran {
+    let ran = run_with(&[args, skip].concat(), WAITS.as_bytes());
+    assert_eq!((ran.status, ran.err.as_str()), (0, ""), "{args:?}");
+    ran
+}
+
+#[test]
+fn skipped_frames_are_left_out_of_every_answer() {
+    for (name, args) in [
+        ("top-skip.txt", &["top", "-"][..]),
+        ("top-skip.json", &["top", "-", "--json"]),
+        ("tree-skip.txt", &["tree", "-"]),
+        ("stacks-skip.txt", &["stacks", "-"]),
+        ("report-skip.md", &["report", "-"]),
+    ] {
+        golden(name, &[args, &SKIP].concat(), WAITS.as_bytes());
+    }
+    assert_eq!(
+        waits(&["folded", "-"], &SKIP).out,
+        "main;request;take 3\nmain;request;compare 1\n[skipped] 1\n"
+    );
+    for args in [
+        &["top", "-", "--by", "module"][..],
+        &["top", "-", "--by", "line"],
+        &["callers", "-"],
+    ] {
+        let out = waits(args, &SKIP).out;
+        // below the recording, its tracks and the selection.
+        let rows = out.splitn(4, "\n\n").last().unwrap();
+        for name in ["kernel", "libc", "futex", "qsort", "idle"] {
+            assert!(!rows.contains(name), "{args:?} {out}");
+        }
+    }
+}
+
+#[test]
+fn a_skip_is_a_module_or_with_a_prefix_a_function() {
+    // `take` is a function and no module.
+    let folded = |skip: &[&str]| waits(&["folded", "-"], skip).out;
+    assert_eq!(folded(&["--skip", "take"]), folded(&[]));
+    assert!(
+        waits(&["top", "-"], &["--skip", "take"])
+            .out
+            .contains("\nSkip: module \"take\": 0 functions left out of the stacks; ")
+    );
+    let out = folded(&["--skip=function:futex", "--skip=function:qsort"]);
+    assert_eq!(
+        out,
+        "main;request;take 1\nmain;request;take;pthread_mutex_lock 1\n\
+         main;request;take;syscall 1\nmain;request;compare 1\nidle 1\n"
+    );
+    for (args, message) in [
+        (
+            &["top", "-", "--skip", ""][..],
+            "--skip needs text to look for",
+        ),
+        (
+            &["top", "-", "--skip", "function:"],
+            "--skip needs text to look for",
+        ),
+        (&["marks", "-", "--skip", "a"], "marks does not take --skip"),
+        (
+            &["spans", "-", "--skip", "a"],
+            "spans lists the names of every span: --skip needs --during NAME",
+        ),
+    ] {
+        let ran = run(args);
+        assert_eq!(ran.status, 2, "{args:?}");
+        assert!(ran.err.contains(message), "{args:?} {}", ran.err);
+    }
+}
+
+#[test]
+fn a_filter_sees_the_frames_that_are_skipped() {
+    let skip = ["--skip", "[kernel", "--skip", "libc.so"];
+    let focused = waits(&["folded", "-", "--focus", "futex"], &skip);
+    assert_eq!(focused.out, "main;request;take 2\n");
+    let ignored = waits(&["folded", "-", "--ignore", "qsort"], &skip);
+    assert_eq!(ignored.out, "main;request;take 3\n[skipped] 1\n");
+}
+
+#[test]
+fn both_sides_of_a_comparison_skip_the_same_frames() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let (before, after) = (dir.join("skip-a.perf"), dir.join("skip-b.perf"));
+    std::fs::write(&before, WAITS).unwrap();
+    // the lock is waited for elsewhere, and in another way.
+    std::fs::write(
+        &after,
+        WAITS.replace("    4 take (/bin/app)\n    5", "    5"),
+    )
+    .unwrap();
+    let (before, after) = (before.to_str().unwrap(), after.to_str().unwrap());
+    for by in ["function", "module", "file", "observed-line"] {
+        let ran = run(&[&["diff", before, after, "--json", "--by", by][..], &SKIP].concat());
+        assert_eq!(ran.status, 0, "{}", ran.err);
+        let value: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+        for side in ["before", "after"] {
+            assert_eq!(value[side]["selection"]["weight"], 5);
+            assert_eq!(value[side]["selection"]["skip"]["functions"], 6);
+        }
+        let rows = value["diff"]["rows"].as_array().unwrap();
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                let own = |side: &str| row[side]["own"].as_u64().unwrap();
+                (row["name"].as_str().unwrap(), own("before"), own("after"))
+            })
+            .collect();
+        let expected: &[_] = match by {
+            "function" => &[("request", 0, 3), ("take", 3, 0)],
+            _ => &[],
+        };
+        assert_eq!(rows, expected, "{by}");
+    }
+}
+
 #[test]
 fn record_needs_a_directory_and_one_target() {
     for args in [
@@ -3738,6 +3892,7 @@ fn help_version_and_formats() {
         "range",
         "focus",
         "ignore",
+        "skip",
         "json",
         "limit",
         "sort",

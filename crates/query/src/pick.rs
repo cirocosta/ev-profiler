@@ -2,7 +2,8 @@
 
 use evp_analysis::{SelectError, Selection};
 use evp_analysis::{spans::Choice, spans::occurrences};
-use evp_model::{Kind, Profile, Track, TrackId};
+use evp_model::{Kind, Profile, Symbol, Track, TrackId};
+use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::fmt;
@@ -24,6 +25,25 @@ pub enum Tracks {
     Prefix(String),
 }
 
+/// Frames that a user leaves out of every stack.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Skip {
+    /// those of a module whose name contains this text.
+    Module(String),
+    /// those of a function whose name contains this text.
+    Function(String),
+}
+
+impl Skip {
+    fn matches(&self, symbol: &Symbol) -> bool {
+        match self {
+            Self::Module(text) => symbol.module.contains(text),
+            Self::Function(text) => symbol.name.contains(text),
+        }
+    }
+}
+
 /// What a user asks to look at.
 #[derive(Clone, Debug, Default)]
 pub struct Pick<'a> {
@@ -32,6 +52,9 @@ pub struct Pick<'a> {
     pub range: Option<AskedRange>,
     pub focus: Option<&'a str>,
     pub ignore: Option<&'a str>,
+    /// the frames that match any of these are left out of the stacks,
+    /// and what called them is charged.
+    pub skip: &'a [Skip],
     /// only while a span of this name was open.
     pub during: Option<&'a str>,
     /// which of its occurrences.
@@ -652,7 +675,8 @@ fn compatible_tracks(
 /// The selection that a user asks for. A track that is not named is
 /// the default one, chosen among the samples of a thread that has the
 /// span when one is asked for. Then come the range, the occurrences
-/// of the span, and the filter.
+/// of the span, the filter, and the frames that are left out of what
+/// the filter kept.
 pub fn pick<'p>(profile: &'p Profile, pick: &Pick<'p>) -> Result<Picked<'p>, PickError> {
     let count = profile.tracks().len();
     let clocked = pick.range.is_some() || pick.during.is_some();
@@ -730,6 +754,9 @@ pub fn pick<'p>(profile: &'p Profile, pick: &Pick<'p>) -> Result<Picked<'p>, Pic
     }
     if let Some(text) = pick.ignore {
         selection = selection.ignore(|symbol| symbol.name.contains(text));
+    }
+    if !pick.skip.is_empty() {
+        selection = selection.skip(|symbol| pick.skip.iter().any(|skip| skip.matches(symbol)));
     }
     let compatible = compatible_tracks(&all, &tracks, same, pick.tracks == Tracks::All);
     Ok(Picked {

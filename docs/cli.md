@@ -24,7 +24,7 @@ ev-profiler record DIR [--time-limit TIME] [--template NAME] [--instrument NAME]
 | `formats` | None | Recognized format names |
 | `help` | Optional command | Usage |
 
-When the first argument is not a command, it is the file for `summary`; use `./top` or `summary top` for a file named like a command. Options may appear before, between or after query operands. `--name value` and `--name=value` are equivalent. `--` ends option parsing. Duplicate or inapplicable options are usage errors, except repeatable `--alias`. `-h`, `--help` and `--version` take precedence before `--`.
+When the first argument is not a command, it is the file for `summary`; use `./top` or `summary top` for a file named like a command. Options may appear before, between or after query operands. `--name value` and `--name=value` are equivalent. `--` ends option parsing. Duplicate or inapplicable options are usage errors, except repeatable `--alias` and `--skip`. `-h`, `--help` and `--version` take precedence before `--`.
 
 ## Recording a program
 
@@ -207,7 +207,7 @@ label predicates do not apply to this separate command.
 
 ## Selecting
 
-Selections apply track, range, occurrence windows, then stack filters. See [model](model.md#select-before-counting) for their exact meaning.
+Selections apply track, range, occurrence windows, stack filters, then `--skip`. See [model](model.md#select-before-counting) for their exact meaning.
 
 | Option | Syntax and effect |
 | --- | --- |
@@ -220,8 +220,22 @@ Selections apply track, range, occurrence windows, then stack filters. See [mode
 | `--slowest N` | N longest after other occurrence filters; positive. Nth/longer/labelled are intersected, then slowest is applied. A choice retaining nothing fails. |
 | `--focus TEXT` | Keep stacks containing a function name with this case-sensitive substring. |
 | `--ignore TEXT` | Drop stacks containing a function name with this case-sensitive substring. Both filters can apply; nonempty text only; module/file are not matched. |
+| `--skip TEXT` | Leave the frames of every module whose name contains this case-sensitive text out of the stacks, wherever they are, and charge their cost to what called them. `--skip function:TEXT` does so for functions by name. Repeatable; nonempty text only. Samples and weights do not change. |
 
 The default track comes from the format when possible; otherwise most samples, then marks, then lowest number. Time queries restrict to timed tracks. Span windows favor a track on the same thread as the spans: the preferred track if it is one and holds stacks, then points, then intervals with recorded stacks. When that thread has none of these, the default track is used, which can be another thread. A recording of multiple threads is not necessarily selected in its entirety: always read the selection and compatible-track hint.
+
+### Leave out the kernel and libc
+
+In a profile of waiting, the innermost frames are those of the kernel and libc, so `top` ranks `futex_do_wait` and not the function that waits. `--focus` and `--ignore` choose whole stacks and cannot change that. `--skip` shortens the stacks:
+
+```sh
+ev-profiler top waits.perf --skip '[kernel' --skip libc.so
+ev-profiler top cpu.perf --skip function:memcpy --skip function:malloc
+```
+
+The text is looked for in the module as `top` prints it after the name. `perf` calls the kernel `[kernel.kallsyms]`, which `[kernel` matches and `[kernel]` does not. Input without modules, such as folded stacks, needs `function:TEXT`.
+
+The `Skip` line says how many functions of the recording matched and the share of the weight that was their own cost. `0 functions` is most often a slip in the text; it is not an error, because one side of a comparison may have no such module. A stack that loses all of its frames is listed as `[skipped]`. Every command that selects takes the option, `folded` and both sides of a comparison included. It changes neither the filters, which see the recorded stacks, nor the rows of `spans`. See [the model](model.md#leave-frames-out) for the arithmetic.
 
 ### Cross-recording spans
 
@@ -276,7 +290,7 @@ Functions by own cost (2 of 2)
    3.00 ms  11.11%   3.00 ms   11.11%  mach_absolute_time  libsystem_kernel.dylib
 ...
 ```
-The header identifies the recording and whole-track counts (selected tracks marked `>`). With more than 12 tracks, only summary and spans without `--during` list every track. The other commands list the selected ones, and of more than 12 the heaviest 12; the selection line then says how many there are. JSON has every number. Selection describes the actual denominator, range, windows, sample and mark counts; `During`, `Anchor`, `Coverage` and `Filter` describe additional scope. Row headings include retained/available counts. The [model reference](model.md) defines exact units and rounding. An empty denominator prints `-`; zero costs in tree/diff also print `-`.
+The header identifies the recording and whole-track counts (selected tracks marked `>`). With more than 12 tracks, only summary and spans without `--during` list every track. The other commands list the selected ones, and of more than 12 the heaviest 12; the selection line then says how many there are. JSON has every number. Selection describes the actual denominator, range, windows, sample and mark counts; `During`, `Anchor`, `Coverage`, `Filter` and `Skip` describe additional scope. Row headings include retained/available counts. The [model reference](model.md) defines exact units and rounding. An empty denominator prints `-`; zero costs in tree/diff also print `-`.
 
 `top --by origin` groups by the retained name origin: `named` (ordinary names, including generated event or missing-stack labels), `build_offset` (fallback using a recorded build ID and file offset), and `absolute` (address fallback). Own weights partition the selected measurements; inclusive totals can overlap. Use `--limit 0` for every present category. `diff --by origin` and two-file reports compare these category weights, not code identity: differences can reflect changes in symbolization or capture rather than execution. Module aliases do not apply to this grouping. A named label or build offset is not proof that a local executable was verified.
 

@@ -5,7 +5,8 @@
 use crate::text::{
     address_notes, caveats, coalesced_names_note, coalesced_symbols_suffix, count,
     differ_in_weight, group_noun, grouping, listed, narrowed, places, points, record_noun,
-    recorded_identity_note, sample_period_note, share, time, totals_overlap, unknown_note, weight,
+    recorded_identity_note, sample_period_note, share, skipped, time, totals_overlap, unknown_note,
+    weight,
 };
 use evp_model::{SymbolOrigin, Unit};
 use evp_query::{
@@ -153,6 +154,9 @@ fn selection(out: &mut String, label: &str, part: &Part<'_>) {
             count(filter.samples, noun),
             share(selected.weight, filter.weight)
         );
+    }
+    if let Some(text) = skipped(selected, code) {
+        let _ = writeln!(out, "  - skip: {text}");
     }
     for line in caveats(selected) {
         let _ = writeln!(out, "  - {line}");

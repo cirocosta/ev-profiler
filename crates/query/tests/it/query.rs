@@ -7,7 +7,7 @@ use evp_model::{Builder, Kind, Profile, SymbolRef, TrackSpec, Unit};
 use evp_query::RowLimit;
 use evp_query::{
     AskedRange, ClockFor, Cut, DiffCost, DiffError, DiffSort, EmptySide, Omitted, Pick, PickError,
-    Picked, Recording, SelectionSummary, Side, Status, Tracks, callers, default_track, diff,
+    Picked, Recording, SelectionSummary, Side, Skip, Status, Tracks, callers, default_track, diff,
     folded, functions, pick, share_change, tree,
 };
 
@@ -259,6 +259,75 @@ fn the_recording_and_the_selection_as_values() {
         ([0, 5], false, 5)
     );
     assert!(selected.filter.is_none() && selected.default);
+}
+
+#[test]
+fn skipped_frames_are_named_in_the_selection_and_gone_from_the_answers() {
+    let p = stacks(&[
+        ("main@app;take@app;lock@libc.so;wait@[kernel]", 5),
+        ("main@app;take@app;wait@[kernel]", 2),
+        ("main@app;take@app", 1),
+        ("wait@[kernel]", 1),
+        ("main@app;copy@libc.so;main@app", 1),
+    ]);
+    let skip = [
+        Skip::Module("[kernel]".into()),
+        Skip::Function("lock".into()),
+        Skip::Function("copy".into()),
+    ];
+    let asked = Pick {
+        // a filter sees what is skipped.
+        focus: Some("wait"),
+        skip: &skip,
+        ..Pick::default()
+    };
+    let picked = pick(&p, &asked).unwrap();
+    let costs = Costs::of(&picked.selection);
+    let selected = SelectionSummary::of(&picked, &asked, &costs);
+    assert_eq!(
+        serde_json::to_value(selected.skip).unwrap(),
+        serde_json::json!({
+            "frames": [{"module": "[kernel]"}, {"function": "lock"}, {"function": "copy"}],
+            "functions": 3, "weight": 8,
+        })
+    );
+    assert_eq!((selected.weight, selected.filter.unwrap().weight), (8, 10));
+    let rows = |pick: &Pick<'_>| {
+        let picked = evp_query::pick(&p, pick).unwrap();
+        let costs = Costs::of(&picked.selection);
+        let all = Cut {
+            min_weight: 0,
+            depth: 64,
+            limit: RowLimit::NONE,
+        };
+        tree(picked.selection.table(), &costs, all)
+            .rows
+            .iter()
+            .map(|r| (r.depth, r.function.name.to_owned(), r.own, r.total))
+            .collect::<Vec<_>>()
+    };
+    let row = |depth, name: &str, own, total| (depth, name.to_owned(), own, total);
+    assert_eq!(
+        rows(&asked),
+        [
+            row(0, "main", 0, 7),
+            row(1, "take", 7, 7),
+            row(0, "[skipped]", 1, 1)
+        ]
+    );
+    // without the filter a callback is next to what it was called for.
+    assert_eq!(
+        rows(&Pick {
+            focus: None,
+            ..asked
+        }),
+        [
+            row(0, "main", 0, 9),
+            row(1, "take", 8, 8),
+            row(1, "main", 1, 1),
+            row(0, "[skipped]", 1, 1)
+        ]
+    );
 }
 
 fn work() -> Profile {

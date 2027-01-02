@@ -364,7 +364,7 @@ enum DiffGroups {
 
 impl DiffGroups {
     fn cost(&self, side: Side<'_>, groups: usize) -> Vec<Cost> {
-        let profile = side.selection.profile();
+        let profile = side.selection.table();
         match self {
             Self::Symbols(ids) => side.costs.by_group(profile, ids, groups),
             Self::Sites(ids) => ids.cost(profile, side.costs, groups),
@@ -439,7 +439,7 @@ impl<'a> DiffKeys<'a> {
         side_index: usize,
         rename: &mut dyn FnMut(&'a str) -> &'a str,
     ) -> DiffGroups {
-        let profile = side.selection.profile();
+        let profile = side.selection.table();
         if self.by == Some(GroupBy::File) && profile.has_sampled_sites() {
             return DiffGroups::Sites(super::functions::site_index(profile, side.costs, |site| {
                 self.intern((site.file, "", SymbolOrigin::Named), side_index)
@@ -596,7 +596,7 @@ fn diff_observed_lines<'a>(
     let mut index = HashMap::new();
     let mut names = Vec::new();
     let mut group = |side: Side<'a>| {
-        super::functions::site_index(side.selection.profile(), side.costs, |site| {
+        super::functions::site_index(side.selection.table(), side.costs, |site| {
             let key = super::functions::observed_line_key(site);
             *index.entry(key).or_insert_with(|| {
                 names.push(key);
@@ -606,8 +606,8 @@ fn diff_observed_lines<'a>(
     };
     let groups_b = group(before);
     let groups_a = group(after);
-    let costs_b = groups_b.cost(before.selection.profile(), before.costs, names.len());
-    let costs_a = groups_a.cost(after.selection.profile(), after.costs, names.len());
+    let costs_b = groups_b.cost(before.selection.table(), before.costs, names.len());
+    let costs_a = groups_a.cost(after.selection.table(), after.costs, names.len());
     let unknown = index.get(&("", 0)).map(|&id| UnknownCosts {
         before: costs_b[id as usize],
         after: costs_a[id as usize],

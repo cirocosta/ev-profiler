@@ -1,7 +1,7 @@
 //! What a selection is, as an answer says it: the tracks, the range,
-//! the windows and the filter.
+//! the windows, the filter and the frames that are left out.
 
-use super::{Pick, Picked};
+use super::{Pick, Picked, Skip};
 use evp_analysis::Costs;
 use evp_model::{Kind, TrackId, Unit};
 use serde::Serialize;
@@ -24,6 +24,9 @@ pub struct SelectionSummary<'a> {
     pub marks: usize,
     pub weight: u64,
     pub filter: Option<Filter<'a>>,
+    /// the frames that were left out of the stacks, if any were to be.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip: Option<Skipped<'a>>,
     /// the span that the selection was narrowed to, if any.
     pub during: Option<During<'a>>,
     /// the windows, when the selection was narrowed to some.
@@ -75,6 +78,18 @@ pub struct Filter<'a> {
     pub weight: u64,
 }
 
+/// Which frames were left out of the stacks, and what that moved.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Skipped<'a> {
+    pub frames: &'a [Skip],
+    /// how many functions of the recording match. None is most often a
+    /// slip in the text.
+    pub functions: usize,
+    /// the weight whose innermost frame was left out. It is part of the
+    /// weight of the selection.
+    pub weight: u64,
+}
+
 impl<'a> SelectionSummary<'a> {
     /// `costs` must have been computed from `picked.selection`.
     pub fn of(picked: &Picked<'a>, pick: &Pick<'a>, costs: &Costs) -> Self {
@@ -104,6 +119,11 @@ impl<'a> SelectionSummary<'a> {
                 ignore: pick.ignore,
                 samples: costs.unfiltered().samples,
                 weight: costs.unfiltered().weight,
+            }),
+            skip: (!pick.skip.is_empty()).then(|| Skipped {
+                frames: pick.skip,
+                functions: selection.skipped_functions(),
+                weight: costs.skipped(),
             }),
             during: picked.during.as_ref().map(|narrowed| During {
                 name: pick.during.unwrap_or_default(),

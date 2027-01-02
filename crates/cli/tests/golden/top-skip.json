@@ -1,0 +1,113 @@
+{
+  "schema": 2,
+  "command": "top",
+  "recording": {
+    "path": "-",
+    "format": "perf-script",
+    "origin_ns": "5000000000",
+    "duration_ns": 4000001,
+    "functions": 10,
+    "tracks": [
+      {
+        "number": 1,
+        "name": "app 10/10  cpu-clock",
+        "kind": "points",
+        "unit": "samples",
+        "event": "cpu-clock",
+        "process": null,
+        "pid": 10,
+        "tid": 10,
+        "samples": 5,
+        "marks": 0,
+        "weight": 5,
+        "extent_ns": [
+          0,
+          4000001
+        ],
+        "cpu": null
+      }
+    ],
+    "preferred": null,
+    "notes": [
+      "Each perf observation counts once. Event periods are ignored."
+    ]
+  },
+  "selection": {
+    "tracks": [
+      1
+    ],
+    "compatible": [],
+    "kind": "points",
+    "unit": "samples",
+    "event": "cpu-clock",
+    "range": [
+      0,
+      4000001
+    ],
+    "explicit": false,
+    "samples": 5,
+    "marks": 0,
+    "weight": 5,
+    "filter": null,
+    "skip": {
+      "frames": [
+        {
+          "module": "[kernel"
+        },
+        {
+          "module": "libc.so"
+        }
+      ],
+      "functions": 6,
+      "weight": 3
+    },
+    "during": null,
+    "windows": null
+  },
+  "functions": {
+    "sort": "own",
+    "count": 5,
+    "rows": [
+      {
+        "name": "take",
+        "module": "app",
+        "file": "",
+        "line": 0,
+        "own": 3,
+        "total": 3
+      },
+      {
+        "name": "compare",
+        "module": "app",
+        "file": "",
+        "line": 0,
+        "own": 1,
+        "total": 1
+      },
+      {
+        "name": "[skipped]",
+        "module": "",
+        "file": "",
+        "line": 0,
+        "own": 1,
+        "total": 1
+      },
+      {
+        "name": "main",
+        "module": "app",
+        "file": "",
+        "line": 0,
+        "own": 0,
+        "total": 4
+      },
+      {
+        "name": "request",
+        "module": "app",
+        "file": "",
+        "line": 0,
+        "own": 0,
+        "total": 4
+      }
+    ]
+  }
+}
