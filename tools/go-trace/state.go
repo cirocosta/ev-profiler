@@ -31,23 +31,49 @@ func (c *converter) transition(e trace.Event) error {
 	}
 	// a goroutine can have at most one active state interval. only the
 	// target's transition out of that state can close its stack.
+	closedBlock := false
 	if s, ok := c.pending[g]; ok {
-		if from != s.state || (from == trace.GoRunnable && to != trace.GoRunning) {
+		if from != s.state || (from == trace.GoRunnable && to != trace.GoRunning) ||
+			(from == trace.GoWaiting && to != trace.GoRunnable) {
 			return fmt.Errorf("unexpected %s -> %s during %s on goroutine %d", from, to, s.state, g)
 		}
 		delete(c.pending, g)
 		if s.depth == 1 {
-			if from == trace.GoSyscall {
+			switch from {
+			case trace.GoSyscall:
 				c.syscallsWithoutStack++
-			} else {
+			case trace.GoWaiting:
+				c.blocksWithoutStack++
+			default:
 				c.wakesWithoutStack++
 			}
 		}
-		return c.endStack(g, e.Time(), s)
+		if err := c.endStack(g, e.Time(), s); err != nil {
+			return err
+		}
+		// Waiting -> runnable closes the blocked interval and can also
+		// open the adjacent wake-to-run interval on the same target.
+		if from != trace.GoWaiting || !c.opts.wakes {
+			return nil
+		}
+		closedBlock = true
 	}
 
 	var begin event
+	if c.opts.blocks && from == trace.GoWaiting && to == trace.GoRunnable && !closedBlock {
+		// A goroutine already waiting at capture start (or created
+		// blocked) has no observed Running -> Waiting entry.
+		c.unmatchedBlockExits++
+	}
 	switch {
+	case c.opts.blocks && from == trace.GoRunning && to == trace.GoWaiting:
+		begin.Name, begin.Category = "Go block", "go.block"
+		if st.Reason != "" {
+			if len(st.Reason) > 16<<10 {
+				return errors.New("recorded Go block reason exceeds 16 KiB")
+			}
+			begin.Name = "Go block: " + st.Reason
+		}
 	case c.opts.syscalls && to == trace.GoSyscall:
 		begin.Name, begin.Category = "Go syscall", "go.syscall"
 	case c.opts.syscalls && from == trace.GoSyscall:
@@ -64,7 +90,13 @@ func (c *converter) transition(e trace.Event) error {
 		return nil
 	}
 	begin.Phase, begin.G, begin.Time = "B", g, timestamp(e.Time())
-	return c.beginStack(begin, e.Stack(), to)
+	stack := e.Stack()
+	if to == trace.GoWaiting {
+		// This is the target's recorded entry stack, not the later
+		// waker's event-context stack.
+		stack = st.Stack
+	}
+	return c.beginStack(begin, stack, to)
 }
 
 func (c *converter) beginStack(begin event, stack trace.Stack, state trace.GoState) error {
