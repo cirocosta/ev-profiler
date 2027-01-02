@@ -82,7 +82,7 @@ fn both_forms_hold_what_the_program_did() {
         for map in ["@io_size", "@on"] {
             assert!(notes.contains(&format!("Map {map} is left out")), "{notes}");
         }
-        assert!(!notes.contains("no key shows"), "{notes}");
+        assert!(!notes.contains("do not show"), "{notes}");
     }
 }
 
@@ -186,11 +186,67 @@ fn perf_mode_names_the_module_and_shows_the_side_by_address() {
     assert_eq!(p.notes(), [UNITS]);
 }
 
+/// The note on a map whose keys do not show the side of their stacks.
+fn written_order(map: &str) -> String {
+    format!(
+        "Map {map}: the keys do not show which stack is the kernel's. The first is read as \
+         called by the second."
+    )
+}
+
+#[test]
+fn a_broken_frame_chain_does_not_make_a_stack_the_kernels() {
+    // a user stack that goes on into nothing has any address at its end.
+    let p = read("@a[\n        foo+1\n, \n        g+1\n        0xffffffffffffffff\n]: 3\n");
+    let p = p.unwrap();
+    assert_eq!(
+        rows(&p, &p.tracks()[0]),
+        [("0xffffffffffffffff;g;foo".into(), 3)]
+    );
+    assert_eq!(p.notes(), [UNITS, &written_order("@a")]);
+
+    // the kernel's stack is known by its entry, in the other order too.
+    let user = "\n        g+1\n        0xffffffffffffffff\n";
+    let kernel = "\n        schedule+1\n        el0t_64_sync+4\n";
+    let path = "0xffffffffffffffff;g;el0t_64_sync;schedule";
+    for key in [format!("{user}, {kernel}"), format!("{kernel}, {user}")] {
+        let p = read(&format!("@a[{key}]: 45\n@a[{key}, x]: 425\n")).unwrap();
+        assert_eq!(
+            rows(&p, &p.tracks()[0]),
+            [(path.into(), 45), (format!("x;{path}"), 425)]
+        );
+        assert_eq!(p.notes(), [UNITS]);
+    }
+}
+
+#[test]
+fn most_innermost_addresses_tell_the_side_without_an_entry() {
+    let user = "\n\te29 g+1 (/bin/app)\n\tffffffffffffffff 0xffffffffffffffff ([unknown])\n";
+    let wild = "\n\tfffffffffffffff0 0xfffffffffffffff0 ([unknown])\n";
+    let kernel = "\n\tffff800000000010 schedule+1\n";
+    let text: String = [user, user, wild]
+        .map(|user| format!("@a[{user}, {kernel}]: 1\n"))
+        .concat();
+    let p = read(&text).unwrap();
+    assert!(
+        rows(&p, &p.tracks()[0])
+            .iter()
+            .all(|(s, _)| s.ends_with(";schedule"))
+    );
+    assert!(!p.notes().iter().any(|n| n.contains("do not show")));
+
+    // a function with the name of an entry that runs at a user address.
+    let odd = "\n\te29 ret_from_fork+1 (/bin/app)\n";
+    let p = read(&format!("@a[\n\te30 f+1 (/bin/app)\n, {odd}]: 1\n")).unwrap();
+    assert_eq!(rows(&p, &p.tracks()[0]), [("ret_from_fork;f".into(), 1)]);
+    assert_eq!(p.notes(), [UNITS, &written_order("@a")]);
+}
+
 #[test]
 fn an_order_that_no_key_shows_is_said() {
     let p = read("@[\n        a+1\n, \n        b+1\n]: 2\n").unwrap();
     assert_eq!(rows(&p, &p.tracks()[0]), [("b;a".into(), 2)]);
-    assert!(p.notes()[1].contains("no key shows which stack is the kernel's"));
+    assert_eq!(p.notes(), [UNITS, &written_order("@")]);
     // one entry of the map is enough to show it for all.
     let p = read(
         "@[\n        a+1\n, \n        b+1\n]: 2\n\
