@@ -33,7 +33,10 @@ strings, on the reader trace clock (not Unix time). The recorded
 1.27.1 [runtime sweep bookkeeping](https://github.com/golang/go/blob/go1.27.1/src/runtime/mgcsweep.go)
 and [trace sweep events](https://github.com/golang/go/blob/go1.27.1/src/runtime/traceruntime.go).
 These are not cumulative allocated bytes, unique bytes over the whole
-recording, heap-object gauge changes, or bytes returned to the OS.
+recording, heap-object gauge changes, or bytes returned to the OS. The
+[trace heap-object label](../metrics/README.md) measures the GC pacer
+estimate, which can drop at mark termination before objects are swept;
+do not reconcile that drop directly with these sweep counters.
 The same memory can be visited in multiple sweeps. The runtime emits
 these trace ranges only inside traced sweep loops with at least one
 span swept: an absent event is not proof that no sweeping occurred. Do not divide

@@ -20,11 +20,63 @@ The three metric names from the pinned reader are:
 
 | Name | Meaning and boundary |
 | --- | --- |
-| `/memory/classes/heap/objects:bytes` | Recorded heap-object bytes; includes memory of dead objects not yet marked free, not process RSS or cumulative allocation volume. |
-| `/gc/heap/goal:bytes` | Recorded GC heap goal, a target for the end of a GC cycle, not a measurement of current retained memory or a hard process-memory limit. |
+| `/memory/classes/heap/objects:bytes` | The trace reader labels the GC pacer live-heap estimate, not a fresh runtime/metrics heap-object gauge. |
+| `/gc/heap/goal:bytes` | Recorded GC heap goal, or a zero sentinel when heap-based triggering is disabled; not a hard process-memory limit. |
 | `/sched/gomaxprocs:threads` | Recorded setting for Go execution concurrency, not the number of busy threads or sampled CPU utilization. |
 
-See the [Go runtime metrics definitions](https://pkg.go.dev/runtime/metrics).
+### The producer matters more than the shared metric label
+
+The Go 1.27.1 [trace reader](https://github.com/golang/go/blob/go1.27.1/src/internal/trace/event.go)
+names `EvHeapAlloc` as `/memory/classes/heap/objects:bytes`. But the
+[runtime pacer](https://github.com/golang/go/blob/go1.27.1/src/runtime/mgcpacer.go)
+emits its `heapLive` estimate when it changes and resets it to
+the marked byte count at GC mark termination. It excludes newly
+unmarked garbage after marking, even before it is swept, and can
+include unused slots in newly acquired spans. The similarly named
+[runtime/metrics gauge](https://github.com/golang/go/blob/go1.27.1/src/runtime/metrics.go)
+instead reads `heapStats.inObjects`, which includes objects not yet
+freed. Neither is process RSS or cumulative allocation traffic.
+The producer has the same distinction in [Go 1.26.4](https://github.com/golang/go/blob/go1.26.4/src/runtime/mgcpacer.go).
+Do not subtract a drop in the trace gauge from the
+[recorded sweep counters](../sweeps/README.md) as if both measure the
+same accounting or time window. A drop alone does not prove sweeping
+has finished or memory has been released to the operating system.
+The original trace label and exact value are preserved.
+
+The [trace heap-goal emitter](https://github.com/golang/go/blob/go1.27.1/src/runtime/traceruntime.go)
+writes zero if the calculated heap goal is unlimited or GOGC is
+negative. This is a producer sentinel, not a missing observation,
+a zero-byte allocation limit, or evidence that GC never ran. An
+explicit collection can still run, as can GC driven by a memory limit
+with GOGC disabled (see [runtime/debug.SetGCPercent](https://pkg.go.dev/runtime/debug#SetGCPercent)).
+
+A disposable Go 1.27.1 workload disables ordinary GOGC triggering,
+sets a very large memory limit, and explicitly calls `runtime.GC()`:
+```sh
+go -C tools/go-trace build -o /tmp/go-goal-off ./metrics/testdata/goal-off
+/tmp/go-goal-off > /tmp/goal-off.trace
+go -C tools/go-trace run ./metrics -metric /gc/heap/goal:bytes < /tmp/goal-off.trace
+go -C tools/go-trace run . -gc-mark -stw < /tmp/goal-off.trace > /tmp/goal-off.json
+ev-profiler spans /tmp/goal-off.json --track all --during "GC concurrent mark phase" --json
+```
+
+In one native trace, both goal observations were exactly zero, at
+11527341149182400 and 11527341149468160 ns. EV Profiler returned a
+complete mark interval at relative [6208, 284352] ns, with recorded
+origin 11527341149182272 ns: the interval lasted 278144 ns. A zero
+trace goal therefore does not imply zero GC activity. In the same
+recording, the heap-object trace value fell from 2,864,136 to 2,657,800
+bytes at 11527341149465984 ns, within the recorded GC mark-termination
+range. The source shows this is the pacer reset; these two observations
+do not measure sweep reclamation. This is a toy forced-collection
+example, not a claim about automatic collection frequency or service
+performance.
+
+### Reading the catalog
+
+See also the [Go runtime metrics definitions](https://pkg.go.dev/runtime/metrics)
+for the separately sampled API, not as a substitute for tracing
+producer semantics.
 The catalog preserves the reader's name and value, not a fresh runtime
 metrics sample. Observations can be repeated, irregularly spaced and
 interleaved. Overlapping FlightRecorder snapshots may retain the same observations; they are not independent points. Missing observations are unknown. No inferred time series,
