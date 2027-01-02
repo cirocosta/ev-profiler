@@ -136,6 +136,49 @@ fn resolve_period(
     }))
 }
 
+// The first sample establishes a provisional width. Declarations can
+// appear before or after samples, so resolve that width only at the end.
+// A bounded vector is enough even when the string table is last.
+fn sample_totals(
+    bytes: &[u8],
+    totals: &mut Vec<WeightTotals>,
+    first: bool,
+    track_limit: usize,
+) -> Result<(), Flaw> {
+    let mut sample = Fields::new(bytes);
+    let mut seen = 0usize;
+    let mut complete = true;
+    while let Some((field, value)) = sample.next()? {
+        match field {
+            1 => value.numbers(|_| {})?,
+            2 => value.numbers(|raw| {
+                if first && totals.len() < track_limit {
+                    totals.push(WeightTotals::default());
+                }
+                if let Some(total) = totals.get_mut(seen) {
+                    complete &= total.add(raw);
+                }
+                seen += 1;
+            })?,
+            3 => {
+                value.bytes()?;
+            }
+            _ => {}
+        }
+    }
+    if seen != totals.len() {
+        return Err(format!(
+            "a sample has {seen} values for {} accumulated measurement columns",
+            totals.len()
+        )
+        .into());
+    }
+    if !complete {
+        return Err("pprof weight inventory total overflows".into());
+    }
+    Ok(())
+}
+
 // Only declaration tables and raw sample values are retained/inspected.
 // Outer wire shape and packed encodings are checked; stack IDs and label
 // contents aren't resolved. This intentionally isn't full profile validation.
@@ -144,6 +187,7 @@ fn resolve_period(
 pub(crate) fn weights(bytes: &[u8], limits: Limits) -> Result<WeightInventory, Flaw> {
     let mut strings = Vec::new();
     let mut types = Vec::new();
+    let mut totals = Vec::new();
     let mut samples = Budget::new(limits.records, "pprof weight inventory sample messages");
     let mut string_budget = Budget::new(MAX_STRINGS, "pprof strings");
     let mut time = Advisory::default();
@@ -160,8 +204,9 @@ pub(crate) fn weights(bytes: &[u8], limits: Limits) -> Result<WeightInventory, F
                 types.push(value_type(value.bytes()?)?);
             }
             2 => {
-                value.bytes()?;
+                let bytes = value.bytes()?;
                 samples.take(1)?;
+                sample_totals(bytes, &mut totals, samples.taken() == 1, limits.tracks)?;
             }
             3..=5 => {
                 value.bytes()?;
@@ -183,9 +228,19 @@ pub(crate) fn weights(bytes: &[u8], limits: Limits) -> Result<WeightInventory, F
                 .into(),
         );
     }
+    if samples.taken() == 0 {
+        totals.resize_with(types.len(), WeightTotals::default);
+    } else if totals.len() != types.len() {
+        return Err(format!(
+            "a sample has {} values for {} sample types",
+            totals.len(),
+            types.len()
+        )
+        .into());
+    }
     let mut rows = Vec::with_capacity(types.len());
     let mut text = Budget::new(limits.text_bytes, "pprof measurement text bytes");
-    for (kind, unit) in types {
+    for ((kind, unit), totals) in types.into_iter().zip(totals) {
         let name = string(&strings, kind, limits.label_bytes)?;
         let unit = string(&strings, unit, limits.label_bytes)?;
         // A compact string table can be referenced by many declarations.
@@ -195,43 +250,11 @@ pub(crate) fn weights(bytes: &[u8], limits: Limits) -> Result<WeightInventory, F
         rows.push(WeightRow {
             sample_type: name.into(),
             raw_unit: unit.into(),
-            totals: WeightTotals::default(),
+            totals,
         });
     }
     let recorded_period =
         resolve_period(period.value, period_kind.value, &strings, limits, &mut text);
-    let mut fields = Fields::new(bytes);
-    while let Some((field, value)) = fields.next()? {
-        if field != 2 {
-            continue;
-        }
-        let mut sample = Fields::new(value.bytes()?);
-        let mut seen = 0usize;
-        let mut complete = true;
-        while let Some((field, value)) = sample.next()? {
-            match field {
-                1 => value.numbers(|_| {})?,
-                2 => value.numbers(|raw| {
-                    if let Some(row) = rows.get_mut(seen) {
-                        complete &= row.totals.add(raw);
-                    }
-                    seen += 1;
-                })?,
-                3 => {
-                    value.bytes()?;
-                }
-                _ => {}
-            }
-        }
-        if seen != rows.len() {
-            return Err(
-                format!("a sample has {seen} values for {} sample types", rows.len()).into(),
-            );
-        }
-        if !complete {
-            return Err("pprof weight inventory total overflows".into());
-        }
-    }
     Ok(WeightInventory {
         sample_messages: samples.taken(),
         capture_time_unix_ns: time.value.filter(|&n| n != 0),
