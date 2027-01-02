@@ -6162,3 +6162,78 @@ fn the_markers_of_a_thread_ask_that_thread_whatever_its_id_is() {
     let costs = own_costs(&["top", "-", "--during", "pulse", "--track", "2"], &doc);
     assert_eq!(costs, [("main".into(), 2)]);
 }
+
+/// `outer` with `step` inlined into it, on two lines each, and a script
+/// function with a line of its own.
+const LINES: &str = r#"{"meta":{"preprocessedProfileVersion":58},"threads":[{"name":"t",
+   "stringArray":["outer","step","tick","/src/app.rs","tick.js"],
+   "funcTable":{"length":3,"name":[0,1,2],"fileName":[3,3,4],"lineNumber":[null,null,8]},
+   "frameTable":{"length":5,"func":[0,1,0,1,2],"line":[30,12,31,13,11],
+                 "inlineDepth":[0,1,0,1,0]},
+   "stackTable":{"length":5,"frame":[0,1,2,3,4],"prefix":[null,0,null,2,0]},
+   "samples":{"length":4,"stack":[1,3,2,4],"time":[0,1,2,3],"weight":[5,4,2,1]}}]}"#;
+
+#[test]
+fn firefox_frames_keep_their_lines_in_physical_answers_alone() {
+    let ask = |args: &[&str], doc: &str| {
+        let ran = run_with(&[args, &["--json"]].concat(), doc.as_bytes());
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        serde_json::from_str::<serde_json::Value>(&ran.out).unwrap()
+    };
+    let top = ask(&["top", "-", "--by", "line"], LINES);
+    let lines: Vec<_> = top["groups"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["name"].as_str().unwrap(),
+                row["line"].as_u64().unwrap(),
+                row["own"].as_u64().unwrap(),
+                row["total"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            ("/src/app.rs", 12, 5, 5),
+            ("/src/app.rs", 13, 4, 4),
+            ("/src/app.rs", 31, 2, 6),
+            ("tick.js", 11, 1, 1),
+            ("/src/app.rs", 30, 0, 6),
+        ]
+    );
+    let inline = ask(&["top", "-", "--by", "inline"], LINES);
+    assert_eq!(
+        inline["groups"]["inline_evidence"],
+        serde_json::json!({
+            "leaf_recorded_inline": 9,
+            "leaf_unknown": 3,
+            "stack_with_recorded_inline": 9,
+            "stack_with_unknown": 12,
+        })
+    );
+    let stacks = ask(&["stacks", "-"], LINES);
+    let frames = &stacks["stacks"]["rows"][0]["frames"];
+    assert_eq!(frames[0]["line"], 12, "{stacks}");
+    assert_eq!(frames[0]["source_line_origin"], "observed");
+    assert_eq!(frames[0]["recorded_inline"], true);
+    assert_eq!(frames[1]["line"], 30);
+    assert!(frames[1].get("recorded_inline").is_none());
+
+    // questions about functions have the answer of a file without lines.
+    let plain = LINES
+        .replace(r#""line":[30,12,31,13,11],"#, "")
+        .replace(r#""inlineDepth":[0,1,0,1,0]"#, r#""column":[0,0,0,0,0]"#);
+    for (args, member) in [
+        (&["top", "-"][..], "functions"),
+        (&["top", "-", "--by", "file"], "groups"),
+        (&["tree", "-"], "tree"),
+        (&["callers", "-", "--function", "step"], "callers"),
+    ] {
+        let (with, without) = (ask(args, LINES), ask(args, &plain));
+        assert!(!with[member].is_null(), "{with}");
+        assert_eq!(with[member], without[member], "{args:?}");
+    }
+}

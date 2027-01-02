@@ -17,8 +17,8 @@ use crate::json::{self, Json, ValueKind};
 use crate::lanes::{Lanes, MAX_LANES};
 use crate::text::count;
 use evp_model::{
-    BuildError, Builder, Kind, LabelId, Limit, Limits, PathId, Profile, SymbolId, SymbolRef,
-    ThreadCpu, TrackId, TrackSpec, Unit,
+    BuildError, Builder, FrameId, Kind, LabelId, Limit, Limits, PathId, Profile, SymbolId,
+    SymbolRef, ThreadCpu, TrackId, TrackSpec, Unit,
 };
 use std::borrow::Cow;
 use std::cmp::Reverse;
@@ -54,8 +54,10 @@ const HAS_FILE: u8 = 8;
 const HAS_LINE: u8 = 16;
 
 // bits of `frameTable.flags`.
+const IS_INLINED: u8 = 1;
 const HAS_LIBRARY: u8 = 2;
 const HAS_CATEGORY: u8 = 4;
+const HAS_FRAME_LINE: u8 = 16;
 
 /// what a frame says about the category of its stack.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -225,6 +227,39 @@ fn for_each_row<'a>(
         row(i, column.next()?)?;
     }
     column.close()
+}
+
+/// A column that a file can do without, 0 for `null`. `None` when it is
+/// not `length` integers of 32 bits. A positional error would walk the
+/// document, and every table of a file can have such a column.
+fn spare_column<T>(
+    mut json: Json<'_>,
+    length: usize,
+    cell: impl Fn(usize, i32) -> T,
+) -> Option<Vec<T>> {
+    if json.peek().ok()? != ValueKind::Array {
+        return None;
+    }
+    let mut column = Column::open(json).ok()?;
+    let mut cells = Vec::new();
+    for row in 0..length {
+        let value = if let Some(value) = column.0.few_element() {
+            i32::try_from(value).ok()?
+        } else {
+            let json = column.next().ok()?;
+            match json.peek().ok()? {
+                ValueKind::Null => {
+                    json.skip().ok()?;
+                    0
+                }
+                ValueKind::Number => json.number().ok()?.parse().ok()?,
+                _ => return None,
+            }
+        };
+        cells.push(cell(row, value));
+    }
+    column.close().ok()?;
+    Some(cells)
 }
 
 /// The top-level members this decoder reads.
@@ -756,10 +791,22 @@ struct Stacks {
     /// the library of each frame that has one with a name.
     /// empty when frames do not say.
     library: Vec<Option<Index>>,
+    /// the line that each frame was sampled at or called from, and 0
+    /// where that is not known. empty when frames do not say.
+    line: Vec<u32>,
+    /// whether the file says that a frame is the expansion of an
+    /// inlined call. empty when frames do not say.
+    inlined: Vec<bool>,
+    /// one of these two columns does not fit the table.
+    misfit: bool,
     functions: Vec<Function>,
     resources: Vec<Resource>,
     /// the symbol of each function that a sample reached.
     symbols: Vec<Option<SymbolId>>,
+    /// for each function, one of its frames that has an observed line.
+    observed: Vec<Option<FrameId>>,
+    /// what was made of each frame that a sample reached.
+    sites: Vec<Option<FrameId>>,
     /// the path of each stack row that a sample reached. the root path
     /// stands for "not yet": a stack row has at least one frame.
     paths: Vec<PathId>,
@@ -775,6 +822,7 @@ impl Stacks {
         string_table: &StringTable<'_>,
         libraries: &[Cow<'_, str>],
         idle: Option<u32>,
+        evidence: bool,
     ) -> Result<Self, Flaw> {
         let what = tables.what;
         // every length is checked before a column is read.
@@ -783,7 +831,7 @@ impl Stacks {
         // a stack table needs a frame table and a function table
         // beside it.
         let frame = tables.frame.ok_or("missing Firefox frame table")?;
-        let names = ["func", "flags", "category", "lib"];
+        let names = ["func", "flags", "category", "lib", "line", "inlineDepth"];
         let frame = Table::read(&mut frame.named(what), names, MAX_STACKS, STACKS)?;
         let function = tables.function.ok_or("missing Firefox function table")?;
         let names = [
@@ -811,9 +859,11 @@ impl Stacks {
             stacks.read_resources(resource, string_table, libraries)?;
         }
         stacks.read_functions(function, string_table)?;
-        stacks.read_frames(frame, idle, libraries)?;
+        stacks.read_frames(frame, idle, libraries, evidence)?;
         stacks.read_rows(stack)?;
         stacks.symbols = vec![None; stacks.functions.len()];
+        stacks.observed = vec![None; stacks.functions.len()];
+        stacks.sites = vec![None; stacks.function.len()];
         stacks.paths = vec![PathId::ROOT; stacks.prefix.len()];
         if !stacks.class.is_empty() {
             stacks.idle = vec![false; stacks.prefix.len()];
@@ -917,16 +967,18 @@ impl Stacks {
         })
     }
 
-    /// the function of each frame, its library where frames say, and
-    /// whether its category is the idle one.
+    /// the function of each frame, its library, line and inline
+    /// evidence where frames say, and whether its category is the idle
+    /// one.
     fn read_frames(
         &mut self,
-        table: Table<'_, 4>,
+        table: Table<'_, 6>,
         idle: Option<u32>,
         libraries: &[Cow<'_, str>],
+        evidence: bool,
     ) -> Result<(), Flaw> {
         let length = table.length;
-        let [function, bits, category, library] = table.members;
+        let [function, bits, category, library, line, depth] = table.members;
         let function = function.ok_or_else(|| table.at.invalid())?;
         let functions = self.functions.len();
         for_each_row(function, length, |_, json| {
@@ -944,6 +996,9 @@ impl Stacks {
                 Ok(())
             })?;
         }
+        if evidence {
+            self.read_evidence(line, depth, &bits, length);
+        }
         // the categories are read only when one of them is idle time.
         if let (Some(idle), Some(category)) = (idle, category) {
             for_each_row(category, length, |row, json| {
@@ -957,6 +1012,40 @@ impl Stacks {
             })?;
         }
         Ok(())
+    }
+
+    /// the line of each frame, and whether it is inlined. a file without
+    /// them is as good, so it is not refused for a column of these that
+    /// does not fit the table: that column says nothing.
+    fn read_evidence(
+        &mut self,
+        line: Option<Json<'_>>,
+        depth: Option<Json<'_>>,
+        bits: &[u8],
+        length: usize,
+    ) {
+        if let Some(line) = line {
+            let lines = spare_column(line, length, |row, line| {
+                let line = u32::try_from(line).unwrap_or(0);
+                if is_present(bits, row, HAS_FRAME_LINE) {
+                    line
+                } else {
+                    0
+                }
+            });
+            self.misfit |= lines.is_none();
+            self.line = lines.unwrap_or_default();
+        }
+        // the functions at one address are its outermost one, of depth 0,
+        // and those that were inlined into it. files with flags have a
+        // bit in place of the depth.
+        if !bits.is_empty() {
+            self.inlined = bits.iter().map(|bits| bits & IS_INLINED != 0).collect();
+        } else if let Some(depth) = depth {
+            let inlined = spare_column(depth, length, |_, depth| depth > 0);
+            self.misfit |= inlined.is_none();
+            self.inlined = inlined.unwrap_or_default();
+        }
     }
 
     /// a parent is an earlier row, so the rows
@@ -1047,6 +1136,46 @@ impl Stacks {
         Ok(symbol)
     }
 
+    /// a frame as the samples have it: its function, with the line and
+    /// the inline evidence of the frame itself. made when a sample first
+    /// reaches the frame.
+    fn site(
+        &mut self,
+        frame: usize,
+        names: Names<'_, '_>,
+        decoder: &mut Decoder,
+    ) -> Result<FrameId, Flaw> {
+        if let Some(site) = self.sites[frame] {
+            return Ok(site);
+        }
+        let symbol = self.symbol(frame, names, decoder)?;
+        let function = self.function[frame] as usize;
+        let line = self.line.get(frame).copied().unwrap_or(0);
+        let inlined = self.inlined.get(frame).copied().unwrap_or(false);
+        // the line is one of the file that the function is in. without
+        // that file it is no place.
+        let file = self.functions[function]
+            .file
+            .filter(|_| line != 0)
+            .map_or("", |file| &*names.strings[file.get()]);
+        if inlined || !file.is_empty() {
+            decoder.evidence = Evidence::Found;
+        }
+        let builder = &mut decoder.builder;
+        let site = if file.is_empty() {
+            builder.frame_id_with_inline(symbol, "", 0, inlined)?
+        } else {
+            let site = match self.observed[function] {
+                Some(other) => builder.frame_at_line(other, line, inlined)?,
+                None => builder.frame_id_with_inline(symbol, file, line, inlined)?,
+            };
+            self.observed[function] = Some(site);
+            site
+        };
+        self.sites[frame] = Some(site);
+        Ok(site)
+    }
+
     /// the call path of a stack row, and whether the row is
     /// idle. Climbs to the nearest row whose path is known and comes
     /// back down, so each row is worked out once and nothing recurses.
@@ -1076,8 +1205,8 @@ impl Stacks {
         while let Some(row) = chain.pop() {
             let row = row.get();
             let frame = self.frame[row] as usize;
-            let symbol = self.symbol(frame, names, decoder)?;
-            path = decoder.builder.push(path, symbol)?;
+            let site = self.site(frame, names, decoder)?;
+            path = decoder.builder.push_frame(path, site)?;
             // a frame without a category takes its caller's.
             idle = match self.class.get(frame) {
                 Some(FrameCategory::Idle) => true,
@@ -1311,7 +1440,7 @@ struct SharedTables<'a> {
 }
 
 impl<'a> SharedTables<'a> {
-    fn read(document: &Document<'a>, meta: &Meta) -> Result<Self, Flaw> {
+    fn read(document: &Document<'a>, meta: &Meta, evidence: bool) -> Result<Self, Flaw> {
         let what = "Firefox shared tables";
         let (mut array, mut sources, mut resource) = (None, None, None);
         let (mut stack, mut frame, mut function) = (None, None, None);
@@ -1347,7 +1476,13 @@ impl<'a> SharedTables<'a> {
                     what,
                 };
                 let libraries = libraries.as_deref().unwrap_or_default();
-                Some(Stacks::read(tables, string_table, libraries, meta.idle)?)
+                Some(Stacks::read(
+                    tables,
+                    string_table,
+                    libraries,
+                    meta.idle,
+                    evidence,
+                )?)
             }
             // no real layout has shared call path tables and strings
             // in each thread.
@@ -1422,6 +1557,16 @@ enum Spans {
     Marks,
 }
 
+/// What is made of the lines and the inline evidence of frames. They too
+/// are left out when they exceed a limit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Evidence {
+    LeftOut,
+    Wanted,
+    /// a sample reached a frame that has some.
+    Found,
+}
+
 /// How a thread ranks when the reader names no track: whether the file
 /// selects it, its samples, and the endpoints of its markers.
 type Rank = (bool, usize, usize);
@@ -1437,6 +1582,9 @@ struct Decoder {
     /// declared sample and marker rows of all threads.
     row_budget: Budget,
     spans: Spans,
+    evidence: Evidence,
+    /// frame tables with such a column that does not fit.
+    misfit_frames: u64,
     /// how many spans there are to place.
     intervals: usize,
     /// bytes of the labels of spans, each text once.
@@ -1466,7 +1614,14 @@ struct Decoder {
 }
 
 impl Decoder {
-    fn new(document: &Document<'_>, meta: &Meta, limits: Limits, base: i64, spans: Spans) -> Self {
+    fn new(
+        document: &Document<'_>,
+        meta: &Meta,
+        limits: Limits,
+        base: i64,
+        spans: Spans,
+        evidence: Evidence,
+    ) -> Self {
         let mut builder = Builder::with_limits(FORMAT, limits);
         builder.clock_base(base);
         Self {
@@ -1475,6 +1630,8 @@ impl Decoder {
             lowest: base,
             row_budget: Budget::new(MAX_ROWS, ROWS),
             spans,
+            evidence,
+            misfit_frames: 0,
             intervals: 0,
             label_budget: Budget::new(MAX_SPAN_LABELS, "bytes of Firefox payload names"),
             unlabelled: 0,
@@ -1495,7 +1652,9 @@ impl Decoder {
     }
 
     fn run(&mut self, document: &Document<'_>, meta: &Meta) -> Result<(), Flaw> {
-        let mut shared = SharedTables::read(document, meta)?;
+        let evidence = self.evidence != Evidence::LeftOut;
+        let mut shared = SharedTables::read(document, meta, evidence)?;
+        self.misfit_frames += u64::from(shared.stacks.as_ref().is_some_and(|s| s.misfit));
         let mut json = document.threads.clone().named("Firefox threads");
         let mut place = 0u64;
         json.array()?;
@@ -1602,6 +1761,7 @@ impl Decoder {
         };
         // shared call path tables are for every thread, and a thread's
         // own are then not read. a thread without any has no call paths.
+        let evidence = self.evidence != Evidence::LeftOut;
         let mut own_stacks = None;
         let stacks = match (&mut shared.stacks, thread.stack) {
             (Some(stacks), _) => Some(stacks),
@@ -1613,7 +1773,9 @@ impl Decoder {
                     resource: thread.resource,
                     what,
                 };
-                Some(own_stacks.insert(Stacks::read(tables, string_table, libraries, meta.idle)?))
+                let stacks = Stacks::read(tables, string_table, libraries, meta.idle, evidence)?;
+                self.misfit_frames += u64::from(stacks.misfit);
+                Some(own_stacks.insert(stacks))
             }
             (None, None) => None,
         };
@@ -2154,7 +2316,12 @@ impl Decoder {
     /// The notes, in a fixed order, and the finished profile.
     /// `over` is the limit that the file exceeded when more was made of its
     /// intervals.
-    fn finish(mut self, meta: &Meta, over: Option<(Limit, u64)>) -> Result<Profile, Flaw> {
+    fn finish(
+        mut self,
+        meta: &Meta,
+        over: Option<(Limit, u64)>,
+        over_lines: Option<(Limit, u64)>,
+    ) -> Result<Profile, Flaw> {
         let placed = self.place_intervals()?;
         let about_spans = self.span_notes(placed, over);
         let mut note = |when: bool, text: String| {
@@ -2198,6 +2365,23 @@ impl Decoder {
         for text in about_spans {
             note(true, text);
         }
+        if let Some((limit, max)) = over_lines {
+            note(
+                true,
+                format!(
+                    "Source lines and inline evidence of frames are left out. With them the \
+                     recording exceeds {max} {limit}."
+                ),
+            );
+        }
+        let n = self.misfit_frames;
+        note(
+            n > 0,
+            format!(
+                "Source lines or inline evidence of frames are not read where their column \
+                 does not fit the table ({n})."
+            ),
+        );
         let version = meta.version;
         note(
             version > NEWEST,
@@ -2224,10 +2408,15 @@ pub(crate) fn read(json: Json<'_>, limits: Limits) -> Result<Profile, Flaw> {
     let document = Document::find(json)?;
     let meta = Meta::read(document.meta.clone())?;
     let (mut base, mut spans, mut over) = (0, Spans::Labelled, None);
-    // each turn starts from an earlier time or makes less of the
-    // intervals, and lets go of the turn before.
+    let mut over_lines = None;
+    // each turn starts from an earlier time or makes less of the frames
+    // or the intervals, and lets go of the turn before.
     loop {
-        let mut decoder = Decoder::new(&document, &meta, limits, base, spans);
+        let evidence = match over_lines {
+            None => Evidence::Wanted,
+            Some(_) => Evidence::LeftOut,
+        };
+        let mut decoder = Decoder::new(&document, &meta, limits, base, spans, evidence);
         let read = decoder.run(&document, &meta);
         // the builder counts ticks from zero up, and a file may
         // hold times below its own zero. such a file is read once to find
@@ -2237,7 +2426,18 @@ pub(crate) fn read(json: Json<'_>, limits: Limits) -> Result<Profile, Flaw> {
             continue;
         }
         let (intervals, labels) = (decoder.intervals > 0, decoder.label_budget.taken() > 0);
-        match read.and_then(|()| decoder.finish(&meta, over)) {
+        let evident = decoder.evidence == Evidence::Found;
+        match read.and_then(|()| decoder.finish(&meta, over, over_lines)) {
+            // one function at many lines takes as many frames, and its
+            // callees as many paths. those go first, so that the spans are
+            // what they are in a file without lines.
+            Err(Flaw::Build(
+                BuildError::Limit {
+                    limit: limit @ (Limit::Symbols | Limit::Paths | Limit::TextBytes),
+                    max,
+                },
+                _,
+            )) if evident => over_lines = Some((limit, max)),
             Err(Flaw::Build(BuildError::Limit { limit, max }, _)) if intervals => {
                 // labels take room among the names and nowhere else.
                 spans = if labels && limit == Limit::TextBytes {
