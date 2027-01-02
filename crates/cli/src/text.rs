@@ -758,6 +758,12 @@ pub fn groups(out: &mut String, list: &Groups<'_>, selected: &SelectionSummary<'
                 "The unknown group combines symbol metadata and missing source-line evidence.\n",
             );
         }
+        if evidence.observed == 0 && evidence.symbol == 0 && evidence.unknown > 0 {
+            out.push_str(
+                "No own cost has a source line. A program needs line information when it is \
+                 recorded; on macOS, run dsymutil on it first.\n",
+            );
+        }
     }
 }
 
