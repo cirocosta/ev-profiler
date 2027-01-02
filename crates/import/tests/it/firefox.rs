@@ -2612,6 +2612,70 @@ fn many_columns_that_do_not_fit_are_passed_over_in_linear_time() {
 }
 
 #[test]
+fn lines_stay_where_the_spans_alone_exceed_a_limit() {
+    let default = Limits::default();
+    let lined = r#","line":[0,20,21,22,11,12],"inlineDepth":[0,1,1,0,0,0]"#;
+    let with = |frames: &str, markers: &str, limits| {
+        let markers = format!(r#""markers":{{{markers}}},"samples""#);
+        let doc = change(&lines(58, frames), r#""samples""#, &markers);
+        decode_as(Format::Firefox, doc.as_bytes(), limits).unwrap()
+    };
+    // a label of 1,000 bytes, and spans that are ten deep.
+    let labelled = format!(
+        r#""length":1,"name":[0],"phase":[1],"startTime":[0],"endTime":[3],
+           "data":[{{"name":"{}"}}]"#,
+        "l".repeat(1000)
+    );
+    let nested = r#""length":10,"name":[0,0,0,0,0,0,0,0,0,0],"phase":[1,1,1,1,1,1,1,1,1,1],
+        "startTime":[0,1,2,3,4,5,6,7,8,9],"endTime":[29,28,27,26,25,24,23,22,21,20]"#;
+    let text = Limits {
+        text_bytes: 500,
+        ..default
+    };
+    // the stacks take four paths, and six with their lines.
+    let paths = |paths| Limits { paths, ..default };
+    let labels_left = "Names in the payloads of markers are left out. With them the recording \
+                       exceeds 500 bytes of names.";
+    let marks = |max| {
+        format!(
+            "Interval markers stay marks at their start and end. As spans they exceed {max} call \
+             paths."
+        )
+    };
+    let lines_left = "Source lines and inline evidence of frames are left out. With them the \
+                      recording exceeds 5 call paths.";
+    for (markers, limits, kept, notes) in [
+        (&*labelled, text, true, vec![labels_left.to_owned()]),
+        (nested, paths(8), true, vec![marks(8)]),
+        // both are too much, and each is for itself.
+        (
+            nested,
+            paths(5),
+            false,
+            vec![marks(5), lines_left.to_owned()],
+        ),
+    ] {
+        let p = with(lined, markers, limits);
+        assert_eq!(p.has_sampled_sites(), kept, "{notes:?}");
+        let left: Vec<_> = p
+            .notes()
+            .iter()
+            .filter(|note| !note.starts_with("Interval markers appear"))
+            .collect();
+        assert_eq!(left, notes.iter().collect::<Vec<_>>());
+        // the spans are what they are without the lines.
+        let plain = with("", markers, limits);
+        let of = |p: &Profile| {
+            p.tracks()
+                .iter()
+                .map(|t| (format!("{:?}", spans(p, t)), labels(p, t)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of(&p), of(&plain));
+    }
+}
+
+#[test]
 fn lines_give_way_to_a_limit() {
     let base = lines(58, "");
     let lined = lines(

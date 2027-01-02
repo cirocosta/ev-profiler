@@ -2410,7 +2410,9 @@ pub(crate) fn read(json: Json<'_>, limits: Limits) -> Result<Profile, Flaw> {
     let (mut base, mut spans, mut over) = (0, Spans::Labelled, None);
     let mut over_lines = None;
     // each turn starts from an earlier time or makes less of the frames
-    // or the intervals, and lets go of the turn before.
+    // or the intervals, and lets go of the turn before. there are at most
+    // seven: with and without the lines for each of the three that can be
+    // made of the intervals, and one to find the earliest time.
     loop {
         let evidence = match over_lines {
             None => Evidence::Wanted,
@@ -2446,6 +2448,9 @@ pub(crate) fn read(json: Json<'_>, limits: Limits) -> Result<Profile, Flaw> {
                     Spans::Marks
                 };
                 over = Some((limit, max));
+                // the intervals are too much without the lines too. these
+                // may fit now.
+                over_lines = None;
             }
             done => return done,
         }
