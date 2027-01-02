@@ -586,7 +586,9 @@ fn run(args: &Args) -> Result<io::Result<()>, Failure> {
             let asked = one()?;
             // all input and selection validation has finished. Keep only a
             // bounded output buffer, even for an unbounded stack listing.
-            let mut out = io::BufWriter::new(io::stdout().lock());
+            // what a pipe holds: standard output splits every buffer at its
+            // last line feed, so a small one is two small writes.
+            let mut out = io::BufWriter::with_capacity(64 * 1024, io::stdout().lock());
             let result = query::folded(&asked.loaded.profile, &asked.costs, &mut out)
                 .and_then(|()| out.flush());
             // on error, do not retry buffered bytes when dropping the writer.
