@@ -112,7 +112,24 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
         let mut path = PathId::ROOT;
         // frames run root first: the leftmost is the outermost caller.
         let mut depth = 0;
-        for frame in stack.split(';') {
+        let mut rest = Some(stack);
+        while let Some(text) = rest {
+            // a shared frame that is written as before is one comparison,
+            // without a search for its end. no frame holds a `;`.
+            if let Some(&(same, known)) = last.get(depth)
+                && let Some(after) = text.strip_prefix(same)
+                && let Some(after) = after.strip_prefix(';')
+            {
+                path = known;
+                depth += 1;
+                rest = Some(after);
+                continue;
+            }
+            let (frame, after) = match text.split_once(';') {
+                Some((frame, after)) => (frame, Some(after)),
+                None => (text, None),
+            };
+            rest = after;
             let frame = frame.trim();
             if frame.is_empty() {
                 return Err(format!("empty frame on line {line_number}").into());
@@ -178,6 +195,35 @@ mod tests {
         }
         assert!(names.ids.is_empty());
         assert_eq!(names.pause, Names::PAUSE);
+    }
+
+    #[test]
+    fn a_shared_frame_ends_where_its_separator_is() {
+        // a longer name, a frame set off by spaces, a shorter stack and
+        // the same stack again.
+        let shared = read(
+            "a;b;c 1\na;bc;c 2\na; b ;c 4\na;b 8\na;b;c 16\n",
+            Limits::default(),
+        );
+        let apart = read("a;b;c 21\na;bc;c 2\na;b 8\n", Limits::default());
+        let weights = |profile: &Profile| {
+            let mut weights = std::collections::BTreeMap::new();
+            for sample in profile.tracks()[0].samples() {
+                let names: Vec<_> = profile
+                    .frames(sample.path)
+                    .iter()
+                    .map(|symbol| profile.symbols()[symbol.index()].name.to_string())
+                    .collect();
+                *weights.entry(names.join(";")).or_insert(0) += sample.weight;
+            }
+            weights
+        };
+        let shared = weights(&shared.unwrap());
+        assert_eq!(shared, weights(&apart.unwrap()));
+        assert_eq!(shared["a;b;c"], 21);
+        for bad in ["a;b 1\na;;b 1", "a;b 1\na; 1", "a;b 1\n;a 1"] {
+            assert!(read(bad, Limits::default()).is_err(), "{bad}");
+        }
     }
 
     #[test]
