@@ -37,7 +37,8 @@ struct ThreadHeader {
 }
 
 /// `Thread_23 ...`, `Thread 0x1a2b`, but not a frame that
-/// happens to be named like one.
+/// happens to be named like one. `Thread_<multiple>` is a dispatch queue
+/// that several threads served, which the tool reports as one.
 fn thread_header(label: &str) -> Option<ThreadHeader> {
     let rest = label
         .strip_prefix("Thread_")
@@ -46,6 +47,9 @@ fn thread_header(label: &str) -> Option<ThreadHeader> {
         return None;
     }
     let id = rest.split([' ', ':']).next().unwrap_or_default();
+    if id == "<multiple>" {
+        return Some(ThreadHeader { tid: None });
+    }
     // an id too long for 64 bits is still a thread. it has no number.
     let tid = match id.strip_prefix("0x") {
         Some(hex) if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
@@ -587,6 +591,11 @@ mod tests {
             ("Thread_1", Some(1)),
             ("Thread 0x1a2b", Some(0x1a2b)),
             ("Thread_99999999999999999999", Some(u64::MAX)),
+            (
+                "Thread_<multiple>   DispatchQueue_47: events  (serial)",
+                Some(u64::MAX),
+            ),
+            ("Thread_<other>", None),
             ("Thread_", None),
             ("Thread_0x", None),
             ("Thread_x1", None),
