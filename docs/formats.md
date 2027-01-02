@@ -33,7 +33,7 @@ The detector uses the first matching rule, and never falls back after the chosen
 2. After leading ASCII whitespace, reject raw perf magic `PERFILE2`, `2ELIFREP` or `PERFFILE`, then empty content.
 3. `.folded`/`.collapsed` or `.perf`/`.perf-script` extension.
 4. UTF-8 check. A leading `<`, `[` or `{` with a folded stack on its first line takes precedence over structured formats (e.g. `[kernel]`). Otherwise `<` selects XML; `{` or `[` selects JSON below.
-5. A macOS sample report header or `Call graph:` line, then perf sample header, then folded text (semicolon in first nonblank noncomment line), then any line that starts an entry of a bpftrace map (`@name[`). Otherwise unrecognized.
+5. A macOS sample report header or `Call graph:` line, then perf sample header, then the maps of bpftrace: an entry that starts on the first nonblank line, or on any line if the first nonblank noncomment line is not a whole folded stack. An entry is `@name[` with a stack on the next line, or with `]: INTEGER` or `]:` at the end of the line. Then folded text (semicolon in first nonblank noncomment line). Otherwise unrecognized.
 
 A single-frame folded line like `main 5` is ambiguous; name the file `.folded` or use `--format folded`. Override detection with `--format NAME`; bundle format is always instruments. Positional diagnostics use the content's original whitespace after BOM/decompression so they match editor lines and columns.
 
@@ -45,7 +45,7 @@ A single-frame folded line like `main 5` is ambiguous; name the file `.folded` o
 | `profiles`, `$schema`, or `shared` without `meta` | `speedscope` |
 | `snapshot` | Unsupported V8 heap snapshot |
 | `head` | Unsupported legacy CPU/sampling heap layout |
-| First object has a string `type`, `data` or `helper`, and none of the members above | `bpftrace` |
+| First object has a `type` that bpftrace writes (such as `map`, `printf` or `attached_probes`), `data` or `helper`, and none of the members above | `bpftrace` |
 
 Objects are syntax-checked through the entire document, even ignored fields; null counts as absent. bpftrace writes one object after another: its first object chooses the format and the decoder checks the rest. Array syntax is handled by the Chrome decoder, which additionally accepts a cut between complete events with an explicit missing-bracket note.
 

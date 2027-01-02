@@ -120,16 +120,18 @@ pub(crate) fn detect(name: &str, bytes: &[u8]) -> Result<Format, ImportError> {
         _ => {}
     }
     // in this order. folded stacks have the loosest test, a `;` in one
-    // line. the maps of bpftrace can follow anything a program printed,
-    // so they only get what nothing else takes.
+    // line, which is also in what a program printed before its maps. a
+    // file whose first line is a whole stack stays one of folded stacks.
     if sample::looks_like(text) {
         Ok(Format::Sample)
     } else if perf::looks_like(text) {
         Ok(Format::PerfScript)
+    } else if bpftrace::starts(text)
+        || !folded::first_is_a_stack(text) && bpftrace::looks_like(text)
+    {
+        Ok(Format::Bpftrace)
     } else if folded::looks_like(text) {
         Ok(Format::Folded)
-    } else if bpftrace::looks_like(text) {
-        Ok(Format::Bpftrace)
     } else {
         Err(ImportError::Unrecognized)
     }
@@ -154,7 +156,10 @@ fn json(text: &str) -> Result<Format, Flaw> {
     let (mut kind, mut printed) = (false, false);
     json.object()?;
     while let Some(key) = json.key()? {
-        kind |= key == "type" && json.peek()? == ValueKind::String;
+        if key == "type" && json.peek()? == ValueKind::String {
+            kind |= bpftrace::TYPES.contains(&&*json.string()?);
+            continue;
+        }
         printed |= key == "data" || key == "helper";
         // a member that is null is absent.
         let present = json.nullable(Json::skip)?.is_some();

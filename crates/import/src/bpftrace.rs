@@ -38,11 +38,56 @@ const LINE_BREAK: &str = "a string in its key holds a line break, which JSON wri
 const PERF_IN_JSON: &str = "its stacks are in stack mode perf, which loses its spaces in JSON. \
      Save the text output instead";
 
-/// A line that starts an entry of a map that has a key. It is asked
-/// last, of a text that no other decoder takes.
+/// The types of the objects that bpftrace writes. It has names for
+/// more kinds of output than a map.
+pub(crate) const TYPES: [&str; 14] = [
+    "attached_probes",
+    "cat",
+    "errorf",
+    "helper_error",
+    "hist",
+    "join",
+    "lost_events",
+    "map",
+    "printf",
+    "stats",
+    "syscall",
+    "time",
+    "tseries",
+    "value",
+];
+
+/// Whether any line starts an entry of a map that has a key. Before it can
+/// be what the program printed.
 pub(crate) fn looks_like(text: &str) -> bool {
-    text.lines()
-        .any(|line| header(line).is_some_and(|(_, rest)| rest.starts_with('[')))
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        if starts_entry(line, lines.peek().copied().unwrap_or_default()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the first line that is not empty starts an entry.
+pub(crate) fn starts(text: &str) -> bool {
+    let mut lines = text.lines().skip_while(|line| line.trim().is_empty());
+    lines
+        .next()
+        .is_some_and(|line| starts_entry(line, lines.next().unwrap_or_default()))
+}
+
+/// The key ends on the same line, before an integer or a histogram, or a
+/// stack starts on the next.
+fn starts_entry(line: &str, next: &str) -> bool {
+    let Some(key) = header(line).and_then(|(_, rest)| rest.strip_prefix('[')) else {
+        return false;
+    };
+    let key = key.trim_end();
+    integer_at_end(line).is_some()
+        || key.ends_with("]:")
+        || (key.is_empty() || key.ends_with(','))
+            && (next.starts_with(INDENT) || next.starts_with(['\t', ',', ']']) || is_address(next))
 }
 
 /// The name of the map on the first line of an entry, with its `@`, and

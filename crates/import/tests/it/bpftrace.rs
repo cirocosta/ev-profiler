@@ -480,6 +480,8 @@ fn no_other_format_loses_a_recording() {
     for (text, format) in [
         // each of these holds a line that starts a map.
         (format!("main;f 3\n{map}"), "folded"),
+        (format!("# a comment\n\nmain;f 3\n{map}"), "folded"),
+        (format!("@items[0];f 3\nmain;f 3\n{map}"), "folded"),
         (
             format!("app 1 1.0: cpu:\n 1 main (app)\n\n{map}"),
             "perf-script",
@@ -497,11 +499,39 @@ fn no_other_format_loses_a_recording() {
             .to_string()
             .starts_with("chrome-trace")
     );
-    for other in ["@a: 1\n", "@a b[\n", "x @a[\n"] {
+    for other in [
+        "@a: 1\n",
+        "@a b[\n",
+        "x @a[\n",
+        "@foo[1] = 3\n",
+        "@foo[1]; x\n@foo[\n",
+    ] {
+        if other.contains(';') {
+            assert!(read(other).unwrap_err().to_string().starts_with("folded"));
+            continue;
+        }
         assert!(matches!(read(other), Err(ImportError::Unrecognized)));
     }
-    for other in [r#"{"type":"map"}"#, r#"{"type":1,"data":{}}"#] {
+    for other in [
+        r#"{"type":"map"}"#,
+        r#"{"type":1,"data":{}}"#,
+        r#"{"type":"x","data":{"a":1}}"#,
+    ] {
         assert!(read(other).unwrap_err().to_string().starts_with("json"));
+    }
+}
+
+#[test]
+fn a_semicolon_does_not_make_maps_folded_stacks() {
+    for text in [
+        // in the key of the first entry, and in what was printed before.
+        "@a[x;y, \n        f+1\n]: 3\n",
+        "\nTracing; hit Ctrl-C to end.\n@a[\n        f+1\n]: 3\n",
+        "@n[x;y]: 2\n@a[\n        f+1\n]: 3\n",
+        "x;y\n@a[\n, \n        f+1\n]: 3\n",
+    ] {
+        let p = read(text).unwrap_or_else(|error| panic!("{text}: {error}"));
+        assert_eq!((p.format(), p.tracks()[0].total()), ("bpftrace", 3));
     }
 }
 
