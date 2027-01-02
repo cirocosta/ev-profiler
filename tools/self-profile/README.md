@@ -18,6 +18,15 @@ Name formats to write only those, `--samples N` to change the size, and
 `--gzip` to also write a compressed copy. The default set takes about 430
 MiB, and twice the formats at once (`--jobs`) need about twice the memory.
 
+`check.py` writes small recordings of the same tree and compares what each
+command answers with a count made in Python. It covers `top`, `tree`,
+`stacks`, `callers`, `folded`, `diff`, stack filters, `--range`, gzip and the
+shares in text. It prints every difference and exits 1 if there is one:
+
+```sh
+python3 tools/self-profile/check.py $EVP
+```
+
 Record one program at a time. Instruments captures that overlap can come
 back without samples.
 
