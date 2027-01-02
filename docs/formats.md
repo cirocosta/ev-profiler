@@ -172,7 +172,9 @@ Interval markers become [spans](model.md#spans-and-coverage), so `spans` lists t
 
 An interval that finds no track also stays two marks, and a note counts these: it crosses others or is nested too deep on all eight, or the recording has all the [tracks](#limits) it may have, which earlier threads take first. Marks that stand for one end of an interval have names ending in ` (start)` or ` (end)`. The default track is the thread that it would be without the spans; for a thread that holds nothing but intervals it is its first markers track.
 
-The label of a span, which `--labelled` selects by, is the text under `name` in the payload (`data`) of its marker. For a start and an end it is that of the start, or else of the end. In a payload of type `Text` a number there is the place of the text in the strings, as newer files write it; any other value gives no label. Labels over 4,096 bytes each, or 32 MiB together, are left out with a note.
+The label of a span, which `--labelled` selects by, is the text under `name` in the payload (`data`) of its marker. For a start and an end it is that of the end, or else of the start, as in Firefox Profiler. In a payload of type `Text` a number there is the place of the text in the strings, as newer files write it; any other value gives no label. Labels over 4,096 bytes each, or 32 MiB of different ones together, are left out with a note.
+
+Spans are the intervals that the file holds, and not always those that Firefox Profiler shows. It derives some from several markers: for network loads it joins the markers with the status `STATUS_START` and `STATUS_STOP` by the `id` in their payloads. Here these are two spans, so `--during NAME --slowest 1` can answer for a part of a load.
 
 Counters, allocation tables and the rest of marker payloads are not imported. Idle-category samples count and their share is noted. Versions above 79 are read by available members with a note. Raw Gecko profiles must be saved through Firefox Profiler first. Other time units, negative/comparison weights and unknown weight types fail.
 

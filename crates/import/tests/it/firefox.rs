@@ -2671,19 +2671,19 @@ fn the_name_in_the_payload_of_an_interval_is_its_label() {
         r#""length":8,"name":[0,0,0,0,0,1,0,1],"phase":[1,1,1,1,0,2,2,3],
            "startTime":[0,10,20,30,40,50,60,0],"endTime":[1,11,21,31,0,0,0,51],
            "data":[{"type":"Text","name":"GET /a"},null,{"name":7},"x",{"name":"instant"},
-                   {"x":{"name":"deep"},"name":"at the start"},{"name":"open"},{"name":"at the end"}]"#,
+                   {"x":{"name":"deep"},"name":"at the start"},{"name":"open"},{"name":7}]"#,
     ))
     .unwrap();
     let given = labels(&p, &p.tracks()[1]);
     let given: Vec<_> = given.iter().map(Option::as_deref).collect();
-    // of the two halves the start says it, and the end when it does not.
+    // of two halves the end says it, and the start when the end does not.
     assert_eq!(
         given,
         [Some("GET /a"), None, None, None, Some("at the start")]
     );
     let p = read(&markers(
         r#""length":2,"name":[0,0],"phase":[2,3],"startTime":[0,0],"endTime":[0,1],
-           "data":[null,{"name":"at the end"}]"#,
+           "data":[{"name":"at the start"},{"name":"at the end"}]"#,
     ))
     .unwrap();
     assert_eq!(labels(&p, &p.tracks()[0]), [Some("at the end".to_owned())]);
@@ -2723,6 +2723,9 @@ fn labels_of_intervals_are_bounded_and_refuse_nothing() {
     };
     let long = |i: usize| "n".repeat(4096 + i);
     assert_eq!(with(2, &long), (1, note(1)));
+    // one text is kept once, however many rows say it.
+    let same = |_: usize| "n".repeat(4096);
+    assert_eq!(with(8200, &same).0, 8200);
     // 32 MiB of names, where the model takes 64 and then refuses.
     let many = |i: usize| format!("{i:04096}");
     assert_eq!(with(8200, &many), (8192, note(8)));
@@ -2766,4 +2769,45 @@ fn marks_of_one_time_keep_the_order_of_the_file() {
     assert_eq!(at(7), ["paint", "(unnamed)"]);
     assert_eq!(at(8), ["paint", "pulse (start)", "(unnamed)"]);
     assert_eq!(at(108), ["pulse (end)", "(unnamed)"]);
+}
+
+#[test]
+fn only_the_names_that_label_a_span_are_counted() {
+    // 8200 pairs. each start has a name of 4096 bytes that the end
+    // replaces, and every end names the same string.
+    let pairs = 8200;
+    let column =
+        |cell: &dyn Fn(usize) -> String| (0..pairs * 2).map(cell).collect::<Vec<_>>().join(",");
+    let p = read(&markers(&format!(
+        r#""length":{},"name":[{}],"phase":[{}],"startTime":[{}],"endTime":[{}],"data":[{}]"#,
+        pairs * 2,
+        column(&|_| "0".into()),
+        column(&|i| (2 + i % 2).to_string()),
+        column(&|i| i.to_string()),
+        column(&|i| i.to_string()),
+        column(&|i| match i % 2 {
+            0 => format!(r#"{{"name":"{i:04096}"}}"#),
+            _ => r#"{"type":"Text","name":1}"#.into(),
+        }),
+    )))
+    .unwrap();
+    let given = labels(&p, &p.tracks()[0]);
+    assert_eq!(given.len(), pairs);
+    assert!(given.iter().all(|label| label.as_deref() == Some("paint")));
+    assert_eq!(p.notes().len(), 1);
+}
+
+#[test]
+fn the_two_fragments_of_a_network_load_are_two_spans() {
+    // Firefox Profiler shows these as one load of 9 ms, by their id.
+    let p = read(&markers(
+        r#""length":2,"name":[0,0],"phase":[1,1],"startTime":[1,2],"endTime":[2,10],
+           "data":[{"type":"Network","id":7,"status":"STATUS_START"},
+                   {"type":"Network","id":7,"status":"STATUS_STOP"}]"#,
+    ))
+    .unwrap();
+    assert_eq!(
+        spans(&p, &p.tracks()[0]),
+        [(0, 1_000_000, "pulse"), (1_000_000, 9_000_000, "pulse")]
+    );
 }

@@ -17,8 +17,8 @@ use crate::json::{self, Json, ValueKind};
 use crate::lanes::{Lanes, MAX_LANES};
 use crate::text::count;
 use evp_model::{
-    Builder, Kind, Limits, PathId, Profile, SymbolId, SymbolRef, ThreadCpu, TrackId, TrackSpec,
-    Unit,
+    Builder, Kind, LabelId, Limits, PathId, Profile, SymbolId, SymbolRef, ThreadCpu, TrackId,
+    TrackSpec, Unit,
 };
 use std::borrow::Cow;
 use std::cmp::Reverse;
@@ -36,9 +36,8 @@ const MAX_STACKS: usize = 2_000_000;
 const MAX_FUNCS: usize = 500_000;
 const MAX_RESOURCES: usize = 500_000;
 const MAX_LABEL_WORK: usize = 256 * 1024 * 1024;
-/// bytes of the label of one interval, and of all of them. The model
-/// refuses a file with more text than it takes, and a label is not worth
-/// that: what is over these is left out.
+/// bytes of the label of one span, and of all labels that differ. A
+/// label is not worth refusing a file: what is over these is left out.
 const MAX_SPAN_LABEL: usize = 4096;
 const MAX_SPAN_LABELS: usize = 32 * 1024 * 1024;
 
@@ -552,6 +551,40 @@ impl<'a> MarkerRows<'a> {
     }
 }
 
+/// The text that the payload of a marker has under `name`.
+enum Payload<'a> {
+    Text(Cow<'a, str>),
+    /// the text is this string.
+    Place(u32),
+}
+
+impl<'a> Payload<'a> {
+    /// `null` is no payload. The file has this many `strings`.
+    fn read(json: &mut Json<'a>, strings: usize, used: bool) -> Result<Option<Self>, Flaw> {
+        if !used || json.peek()? != ValueKind::Object {
+            json.skip()?;
+            return Ok(None);
+        }
+        let (mut name, mut place, mut text) = (None, None, false);
+        json.object()?;
+        while let Some(key) = json.key()? {
+            match (&*key, json.peek()?) {
+                ("name", ValueKind::String) => name = Some(json.string()?),
+                ("name", ValueKind::Number) => place = count_weight(json.number()?),
+                ("type", ValueKind::String) => text = json.string()? == "Text",
+                _ => json.skip()?,
+            }
+        }
+        // newer files give a `Text` marker the place of its text in the
+        // strings. in another payload a number is only a number.
+        let place = place
+            .filter(|_| text)
+            .and_then(|at| u32::try_from(at).ok())
+            .filter(|&at| (at as usize) < strings);
+        Ok(name.map(Self::Text).or(place.map(Self::Place)))
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Suffix {
     Plain,
@@ -578,6 +611,9 @@ struct StringTable<'a> {
     sources: Vec<u32>,
     /// the label of each marker name that was used.
     marks: HashMap<(u32, Suffix), SymbolId>,
+    /// what each string that a payload names gives as the label of a span.
+    /// every row can name one long string.
+    labels: HashMap<u32, Option<LabelId>>,
 }
 
 impl<'a> StringTable<'a> {
@@ -932,7 +968,7 @@ impl Stacks {
         &mut self,
         frame: usize,
         names: Names<'_, '_>,
-        decoder: &mut Decoder<'_>,
+        decoder: &mut Decoder,
     ) -> Result<SymbolId, Flaw> {
         let function = self.function[frame] as usize;
         if let Some(symbol) = self.symbols[function] {
@@ -980,7 +1016,7 @@ impl Stacks {
         &mut self,
         row: Index,
         names: Names<'_, '_>,
-        decoder: &mut Decoder<'_>,
+        decoder: &mut Decoder,
     ) -> Result<(PathId, bool), Flaw> {
         let known = |stacks: &Self, row: Index| {
             let idle = stacks.idle.get(row.get()).copied().unwrap_or(false);
@@ -1301,8 +1337,7 @@ struct Interval {
     /// the rows it starts and ends on. They order intervals of one range,
     /// and marks of one time.
     rows: [u32; 2],
-    /// its label in [`Decoder::labels`].
-    label: Option<Index>,
+    label: Option<LabelId>,
 }
 
 /// A mark that waits for what comes of the intervals around it.
@@ -1345,7 +1380,7 @@ type Rank = (bool, usize, usize);
 
 /// One pass over the threads: the profile being built and what the
 /// notes will say.
-struct Decoder<'a> {
+struct Decoder {
     builder: Builder,
     /// the file time that is tick 0 of the builder.
     base: i64,
@@ -1354,8 +1389,7 @@ struct Decoder<'a> {
     /// declared sample and marker rows of all threads.
     row_budget: Budget,
     interval_budget: Budget,
-    /// what the payloads of markers say, for the labels of spans.
-    labels: Vec<Cow<'a, str>>,
+    /// bytes of the labels of spans, each text once.
     label_budget: Budget,
     unlabelled: u64,
     /// the threads that have intervals, in file order.
@@ -1379,8 +1413,8 @@ struct Decoder<'a> {
     unread: bool,
 }
 
-impl<'a> Decoder<'a> {
-    fn run(document: &Document<'a>, limits: Limits, base: i64) -> Result<(Self, Meta), Flaw> {
+impl Decoder {
+    fn run(document: &Document<'_>, limits: Limits, base: i64) -> Result<(Self, Meta), Flaw> {
         let meta = Meta::read(document.meta.clone())?;
         let interval_budget = Budget::new(limits.spans, "Firefox interval markers");
         let mut builder = Builder::with_limits(FORMAT, limits);
@@ -1391,7 +1425,6 @@ impl<'a> Decoder<'a> {
             lowest: base,
             row_budget: Budget::new(MAX_ROWS, ROWS),
             interval_budget,
-            labels: Vec::new(),
             label_budget: Budget::new(MAX_SPAN_LABELS, "bytes of Firefox payload names"),
             unlabelled: 0,
             timelines: Vec::new(),
@@ -1464,7 +1497,7 @@ impl<'a> Decoder<'a> {
 
     /// one thread becomes one track. Gives the track, its samples and
     /// the endpoints of its markers, of which two may be an interval.
-    fn thread(
+    fn thread<'a>(
         &mut self,
         thread: Thread<'a>,
         shared: &mut SharedTables<'a>,
@@ -1697,7 +1730,7 @@ impl<'a> Decoder<'a> {
     /// a mark, and so is a start or an end that has no other half: its
     /// label ends in ` (start)` or ` (end)`. An interval that takes no
     /// time is two such marks.
-    fn markers(
+    fn markers<'a>(
         &mut self,
         table: Table<'a, 6>,
         track: TrackId,
@@ -1712,7 +1745,7 @@ impl<'a> Decoder<'a> {
         let mut given = Markers::default();
         let mut hold = false;
         // the starts of each name that wait for their end, and their rows.
-        let mut open: HashMap<u32, Vec<(u32, u64, Option<Index>)>> = HashMap::new();
+        let mut open: HashMap<u32, Vec<(u32, u64, Option<Payload<'a>>)>> = HashMap::new();
         for row in 0..length {
             let MarkerRow {
                 phase,
@@ -1720,10 +1753,10 @@ impl<'a> Decoder<'a> {
                 from,
                 to,
             } = rows.next(strings)?;
-            let label = match &mut data {
+            let payload = match &mut data {
                 Some(data) => {
                     let used = phase != MarkerPhase::Instant;
-                    self.payload_name(data.next()?, &string_table.strings, used)?
+                    Payload::read(data.next()?, strings, used)?
                 }
                 None => None,
             };
@@ -1746,10 +1779,10 @@ impl<'a> Decoder<'a> {
                     continue;
                 }
                 MarkerPhase::IntervalStart => {
-                    open.entry(name).or_default().push((row, at, label));
+                    open.entry(name).or_default().push((row, at, payload));
                     continue;
                 }
-                MarkerPhase::Interval => Some((row, at, label)),
+                MarkerPhase::Interval => Some((row, at, None)),
                 // an end closes the last open start of its name. so does
                 // the Firefox Profiler.
                 MarkerPhase::IntervalEnd => open.get_mut(&name).and_then(Vec::pop),
@@ -1761,12 +1794,18 @@ impl<'a> Decoder<'a> {
                 if start < end {
                     self.interval_budget.take(1)?;
                     let name = self.mark_label(string_table, name, Suffix::Plain)?;
+                    // what the end says stands over what the start says, as
+                    // in the Firefox Profiler.
+                    let label = match payload.or(said) {
+                        Some(payload) => self.span_label(string_table, payload)?,
+                        None => None,
+                    };
                     given.intervals.push(Interval {
                         start,
                         end,
                         name,
                         rows: [first_row, row],
-                        label: said.or(label),
+                        label,
                     });
                     continue;
                 }
@@ -1799,45 +1838,40 @@ impl<'a> Decoder<'a> {
         Ok(given)
     }
 
-    /// the text that the payload of a marker has under `name`, as an index
-    /// of [`Decoder::labels`]. `null` is no payload.
-    fn payload_name(
+    /// what the payload of a marker says, as the label of its span.
+    fn span_label(
         &mut self,
-        json: &mut Json<'a>,
-        strings: &[Cow<'a, str>],
-        used: bool,
-    ) -> Result<Option<Index>, Flaw> {
-        if !used || json.peek()? != ValueKind::Object {
-            json.skip()?;
-            return Ok(None);
-        }
-        let (mut name, mut place, mut text) = (None, None, false);
-        json.object()?;
-        while let Some(key) = json.key()? {
-            match (&*key, json.peek()?) {
-                ("name", ValueKind::String) => name = Some(json.string()?),
-                ("name", ValueKind::Number) => place = count_weight(json.number()?),
-                ("type", ValueKind::String) => text = json.string()? == "Text",
-                _ => json.skip()?,
+        string_table: &mut StringTable<'_>,
+        payload: Payload<'_>,
+    ) -> Result<Option<LabelId>, Flaw> {
+        let label = match payload {
+            Payload::Text(text) => self.keep_label(&text)?,
+            Payload::Place(at) => {
+                if let Some(&label) = string_table.labels.get(&at) {
+                    label
+                } else {
+                    let label = self.keep_label(&string_table.strings[at as usize])?;
+                    string_table.labels.insert(at, label);
+                    label
+                }
             }
-        }
-        // newer files give a `Text` marker the place of its text in the
-        // strings. in another payload a number is only a number.
-        let place = place
-            .filter(|_| text)
-            .and_then(|at| usize::try_from(at).ok());
-        let Some(name) = name.as_ref().or_else(|| strings.get(place?)) else {
-            return Ok(None);
         };
-        if name.len() > MAX_SPAN_LABEL || self.label_budget.take(name.len()).is_err() {
-            self.unlabelled += 1;
+        self.unlabelled += u64::from(label.is_none());
+        Ok(label)
+    }
+
+    /// a text as a label, or none when it is too long or there are too many.
+    fn keep_label(&mut self, text: &str) -> Result<Option<LabelId>, Flaw> {
+        if text.len() > MAX_SPAN_LABEL {
             return Ok(None);
         }
-        let at = u32::try_from(self.labels.len()).expect("MAX_ROWS fits u32");
-        // one text can be named by every row, so its length is known to
-        // be small before it is copied.
-        self.labels.push(name.clone());
-        Ok(Index::new(at))
+        if let Some(label) = self.builder.label_id(text) {
+            return Ok(Some(label));
+        }
+        if self.label_budget.take(text.len()).is_err() {
+            return Ok(None);
+        }
+        Ok(Some(self.builder.label(text)?))
     }
 
     /// the marks that were held, in the order of the file. The model keeps
@@ -1908,8 +1942,8 @@ impl<'a> Decoder<'a> {
                 }
                 placed += 1;
                 crossing += u64::from(lane != 0);
-                let label = interval.label.map(|label| &*self.labels[label.get()]);
-                self.builder.span(on[lane], range, interval.name, label)?;
+                let Interval { name, label, .. } = *interval;
+                self.builder.labelled_span(on[lane], range, name, label)?;
             }
             self.release(thread.track, thread.held)?;
             // the track of a thread that has nothing but spans goes away.
