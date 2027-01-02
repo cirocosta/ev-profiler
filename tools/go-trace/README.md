@@ -13,6 +13,8 @@ changing any converted timestamps.
 For exact recorded heap-object, heap-goal and Go concurrency observations,
 use the separate [metric catalog](metrics/README.md). These values are
 not stack weights or an inferred metric timeline.
+For recorded incremental GC sweep intervals and byte counters per Go
+processor, use the optional [sweep catalog](sweeps/README.md).
 
 From the repository root, use Go 1.26 or later to convert an execution
 trace on stdin. The converter uses the pinned `golang.org/x/exp/trace`
