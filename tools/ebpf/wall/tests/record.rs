@@ -4,6 +4,7 @@
 use evp_import::Options;
 use evp_model::{Kind, PathId, Profile, Track};
 use std::fs;
+use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Mutex, PoisonError};
@@ -249,7 +250,7 @@ fn nothing_is_left_when_it_cannot_record() {
             vec!["-o", file, "--pid", "999999999"],
             "no process 999999999",
         ),
-        (vec!["-o", file], "--pid PID or -- PROGRAM"),
+        (vec!["-o", file], "give --pid PID or -- PROGRAM"),
         (
             vec!["-o", file, "--time-limit", "5", "--", "true"],
             "--time-limit does not take 5",
@@ -436,4 +437,45 @@ fn a_program_may_map_more_files_than_are_open_by_default() {
     let samples = track(&profile, "cases cpu samples");
     let spinning = weight(&profile, samples, &["spin", "main"]);
     assert!(spinning > 250, "{spinning} samples in spin");
+}
+
+#[test]
+fn a_wait_for_another_process_is_what_that_one_did() {
+    let directory = directory("network");
+    let program = built(&directory, "cases");
+    let program = program.to_str().unwrap();
+    for attached in [true, false] {
+        let out = directory.join(format!("{attached}.json"));
+        let mut server = Command::new(program)
+            .arg("serve")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut port = String::new();
+        let mut says = BufReader::new(server.stdout.take().unwrap());
+        says.read_line(&mut port).unwrap();
+        let pid = server.id().to_string();
+        let mut arguments = vec!["-o", out.to_str().unwrap()];
+        if attached {
+            arguments.extend(["--pid", &pid]);
+        }
+        arguments.extend(["--", program, "ask", port.trim()]);
+        let output = wall(&arguments);
+        let _ = server.kill();
+        server.wait().unwrap();
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        assert!(!text(&output.stderr).contains("failed"));
+
+        let profile = read(&out);
+        let causes = track(&profile, "cases causes");
+        let waker = match attached {
+            true => vec!["ask", "[woken by server]", "serve", "do_nanosleep"],
+            false => vec!["ask", "[woken by server, not recorded]"],
+        };
+        let blamed = weight(&profile, causes, &waker);
+        assert!(
+            (100_000_000..150_000_000).contains(&blamed),
+            "{blamed} ns of 20 answers that take 5 ms, {waker:?}"
+        );
+    }
 }

@@ -53,12 +53,13 @@ const HELP: &str = "\
 evp-wall - record where the time of a program goes, on a CPU and off it
 
 Usage: evp-wall [options] -o FILE -- PROGRAM [ARGUMENT...]
-       evp-wall [options] -o FILE --pid PID
+       evp-wall [options] -o FILE --pid PID [--pid PID...]
 
 It needs root. With sudo, the program runs as the user who called sudo.
 
   -o FILE                  the recording to write. It must not exist.
-  --pid PID                record a running process, until Ctrl-C.
+  --pid PID                record a running process, until Ctrl-C. Can be
+                           given more than once, and with a PROGRAM.
   --span [NAME=]FILE:FUNCTION
                            record each call of a function as a span.
   --time-limit DURATION    stop after a while, such as 5s or 300ms.
@@ -76,7 +77,7 @@ struct Span {
 
 struct Options {
     out: PathBuf,
-    pid: Option<u32>,
+    pids: Vec<u32>,
     program: Vec<OsString>,
     spans: Vec<Span>,
     limit: Option<Duration>,
@@ -113,7 +114,7 @@ fn span(text: &str) -> Result<Span> {
 
 fn options() -> Result<Option<Options>> {
     let mut arguments = std::env::args_os().skip(1);
-    let (mut out, mut pid, mut limit) = (None, None, None);
+    let (mut out, mut pids, mut limit) = (None, Vec::new(), None);
     let (mut spans, mut program) = (Vec::new(), Vec::new());
     let mut frequency = 999;
     while let Some(argument) = arguments.next() {
@@ -138,7 +139,7 @@ fn options() -> Result<Option<Options>> {
         let value = value.to_str().ok_or_else(|| format!("{name}: not UTF-8"))?;
         let bad = || format!("{name} does not take {value}");
         match &*name {
-            "--pid" => pid = Some(value.parse().ok().filter(|&pid| pid > 0).ok_or_else(bad)?),
+            "--pid" => pids.push(value.parse().ok().filter(|&pid| pid > 0).ok_or_else(bad)?),
             "--span" => spans.push(span(value)?),
             "--time-limit" => limit = Some(duration(value).ok_or_else(bad)?),
             _ => {
@@ -151,12 +152,12 @@ fn options() -> Result<Option<Options>> {
             }
         }
     }
-    if pid.is_some() != program.is_empty() {
-        return Err("give either --pid PID or -- PROGRAM. See evp-wall --help".into());
+    if pids.is_empty() && program.is_empty() {
+        return Err("give --pid PID or -- PROGRAM. See evp-wall --help".into());
     }
     Ok(Some(Options {
         out: out.ok_or("-o FILE is missing")?,
-        pid,
+        pids,
         program,
         spans,
         limit,
@@ -254,6 +255,33 @@ fn alive(pid: u32) -> bool {
     }
 }
 
+/// Where the function is that serves the soft interrupts that a thread
+/// raised itself, as with what it sends over the loopback device.
+fn own_softirqs() -> Option<[u64; 2]> {
+    let symbols = fs::read_to_string("/proc/kallsyms").ok()?;
+    let address = |line: &str| u64::from_str_radix(line.split(' ').next()?, 16).ok();
+    let own = |line: &&str| line.ends_with(" __local_bh_enable_ip");
+    let from = address(symbols.lines().find(own)?).filter(|&from| from > 0)?;
+    // it ends where the next one begins.
+    let later = symbols.lines().filter_map(address).filter(|&at| at > from);
+    Some([from, later.min()?])
+}
+
+/// Writes the range to `state` of the kernel side, after two counts.
+fn set_own_softirqs(object: &Object, [from, to]: [u64; 2]) -> Result<()> {
+    let globals = object
+        .maps()
+        .find(|map| map.name().to_string_lossy().ends_with(".bss"))
+        .ok_or("the eBPF program has no state")?;
+    let key = 0u32.to_ne_bytes();
+    let mut state = globals
+        .lookup(&key, MapFlags::ANY)?
+        .ok_or("the eBPF program has no state")?;
+    state[16..24].copy_from_slice(&from.to_ne_bytes());
+    state[24..32].copy_from_slice(&to.to_ne_bytes());
+    Ok(globals.update(&key, &state, MapFlags::ANY)?)
+}
+
 /// how many events found the ring buffer full, and how many processes
 /// found no place in the map.
 fn counters(object: &Object) -> Result<[u64; 2]> {
@@ -281,19 +309,24 @@ fn record(options: &Options, file: File, started: &Cell<bool>) -> Result<()> {
         .open_memory(PROGRAM)?
         .load()
         .map_err(|error| format!("cannot load the eBPF program, which needs root: {error}"))?;
-    let (root, value) = match options.pid {
-        Some(pid) if !Path::new(&format!("/proc/{pid}")).exists() => {
+    let processes = map(&object, "processes")?;
+    let record = |pid: u32, role: u32| {
+        // `struct process`: the role, and no time when it began.
+        let value = [role, 0, 0, 0].map(u32::to_ne_bytes).concat();
+        processes.update(&pid.to_ne_bytes(), &value, MapFlags::ANY)
+    };
+    for &pid in &options.pids {
+        if !Path::new(&format!("/proc/{pid}")).exists() {
             return Err(format!("there is no process {pid}").into());
         }
-        Some(pid) => (pid, RECORDED),
-        None => (std::process::id(), PARENT),
-    };
-    map(&object, "processes")?.update(
-        &root.to_ne_bytes(),
-        // `struct process`: the role, and no time when it began.
-        &[value, 0, 0, 0].map(u32::to_ne_bytes).concat(),
-        MapFlags::ANY,
-    )?;
+        record(pid, RECORDED)?;
+    }
+    if !options.program.is_empty() {
+        record(std::process::id(), PARENT)?;
+    }
+    if let Some(range) = own_softirqs() {
+        set_own_softirqs(&object, range)?;
+    }
 
     let stop = Arc::new(AtomicBool::new(false));
     for signal in [libc::SIGINT, libc::SIGTERM] {
@@ -318,7 +351,10 @@ fn record(options: &Options, file: File, started: &Cell<bool>) -> Result<()> {
         let Some(event) = Event::read(bytes) else {
             return 0;
         };
-        if event.seq == 1 && event.tid == event.tgid {
+        if event.seq == 1
+            && event.tid == event.tgid
+            && matches!(event.kind, Kind::In(_) | Kind::Out(_))
+        {
             // the id can have been another process before.
             symbols.forget(event.tgid);
         }
@@ -353,9 +389,9 @@ fn record(options: &Options, file: File, started: &Cell<bool>) -> Result<()> {
         let limit = limit.as_nanos().try_into().unwrap_or(u64::MAX);
         deadline.set(sys::monotonic().saturating_add(limit));
     }
-    let mut child = match options.pid {
-        Some(_) => None,
-        None => Some(launch(&options.program, open_files)?),
+    let mut child = match options.program.is_empty() {
+        true => None,
+        false => Some(launch(&options.program, open_files)?),
     };
     started.set(true);
     let mut exit = None;
@@ -382,7 +418,7 @@ fn record(options: &Options, file: File, started: &Cell<bool>) -> Result<()> {
                 exit = child.try_wait()?;
                 exit.is_some()
             }
-            None => !alive(root),
+            None => !options.pids.iter().any(|&pid| alive(pid)),
         };
         let full = state.borrow().0.records >= MAX_RECORDS;
         if ended || full || stop.load(Ordering::Relaxed) || sys::monotonic() >= deadline.get() {

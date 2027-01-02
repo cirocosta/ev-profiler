@@ -6,7 +6,8 @@ eBPF programs in the kernel can watch every switch between threads, and
 what they see fits what `ev-profiler` already answers.
 
 - [evp-wall](#record-wall-time) records what every thread of a program did
-  at every instant, and what each wait was for.
+  at every instant, and what each wait was for, also where that is
+  [another process](#a-request-through-several-processes).
 - [bpftrace.md](bpftrace.md) has one-liners for other questions, such as
   who allocates, faults or writes. `ev-profiler` reads what they print.
 - [self.md](self.md) has the probes that were useful on `ev-profiler`.
@@ -99,8 +100,53 @@ ended the last one is taken as the cause of all. That is a conclusion, not
 an observation.
 
 A wait stays as it is where an interrupt ended it, as a timer or a disk
-does, or a thread that is not recorded. It is followed through eight
-threads at most.
+does. It is followed through eight threads at most.
+
+### A request through several processes
+
+The thread that ends a wait can be in another process, also where the two
+talk over a pipe, a Unix socket or TCP on the same machine. `--pid` can be
+given for each process that has a part in it, and together with a program
+to run. Processes that they start meanwhile are recorded as well.
+
+Here `curl` asks nginx, which asks a Python program, which asks PostgreSQL.
+All are the packages of the distribution, and none of them knows of this:
+
+```sh
+sudo evp-wall -o web.json $(pgrep 'nginx|postgres|python3' | sed 's/^/--pid /') \
+  -- curl -s -o /dev/null http://127.0.0.1:8080/
+```
+```
+$ ev-profiler tree web.json --track 'prefix:curl / curl causes [' \
+    --skip '[kernel' --skip .so --skip python3 --skip function:0x --skip function:ngx_
+     total   total%       own  function
+  18.19 ms  100.00%         -  (all)
+  14.17 ms   77.88%  84.71 us    [blocked]
+  14.08 ms   77.42%         -      [woken by nginx]
+  13.89 ms   76.34%         -        [blocked]
+  13.89 ms   76.34%         -        > main  nginx
+  13.89 ms   76.34%         -        > [woken by Thread-6 (proce]
+  13.13 ms   72.17%         -          [blocked]
+  13.00 ms   71.47%         -            [woken by postgres]
+   7.24 ms   39.81%   7.24 ms              [on cpu]
+   4.29 ms   23.58%         -              [waiting for a cpu]
+   ...
+   1.47 ms    8.08%         -              [blocked]
+   ...
+   3.96 ms   21.75%   3.96 ms    [on cpu]
+```
+
+So 71% of this request was PostgreSQL, and a third of that was waiting
+for a CPU. The stacks below each row say where in PostgreSQL. The track
+`curl causes cpu samples` has the functions that the request was on a CPU
+in, whichever process they belong to.
+
+Where a thread is not recorded, its name is all that is known, as in
+`[woken by postgres, not recorded]`. That says which `--pid` to add.
+
+A server that works on several requests at once is followed by what it did
+while this one waited. That can be work for another request, which is a
+reason for the wait as well.
 
 ### What one request did
 
@@ -143,8 +189,10 @@ return of 64 nested calls in a thread, and deeper ones are left out.
 - With `--pid`, a thread is known from its first switch on. One that never
   ran during the recording is not in it, nor is a child process that it
   had before.
-- A wakeup that is done in an interrupt is not followed, and that includes
-  data over a loopback connection.
+- A wakeup that is done in an interrupt is not followed. For data that
+  another process sends over the loopback device, the kernel does that in
+  the thread that sends. Under much traffic it can leave it to a thread of
+  its own, and then the wait stays as it is.
 - A process that ends within a millisecond or so can keep bare addresses,
   as its memory map is read after it starts. A library that is there for
   less than that can have the names of the one that took its place.
