@@ -807,8 +807,10 @@ const RECORDER: (Format, &str, &str) = (
 /// directory is not this recording's to speak of.
 #[cfg(unix)]
 fn failed(dir: &Path, error: &evp_record::record::RecordError) -> Failure {
-    use evp_record::record::RecordError::{Bundle, Empty, Export, Script};
-    if matches!(error, Script(_) | Export(_) | Bundle(_) | Empty) {
+    use evp_record::record::RecordError::{Bundle, Empty, Export, Script, Stuck};
+    // a recorder that was ended by force may have left part of one.
+    let partial = matches!(error, Stuck { .. }) && dir.join(RECORDER.1).exists();
+    if partial || matches!(error, Script(_) | Export(_) | Bundle(_) | Empty) {
         lost(dir, error)
     } else {
         at(dir, error)
