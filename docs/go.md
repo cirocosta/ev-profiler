@@ -170,6 +170,80 @@ sampling settings and profile kind. Do not synthesize samples to make a
 comparison succeed. See [issue #216](https://github.com/cirocosta/ev-profiler/issues/216)
 for the deferred function-level improvement and performance gate.
 
+## Scheduler latency: histogram samples versus stack-attributed events
+
+For a long-running Go service, the cumulative
+[`/sched/latencies:seconds` histogram](https://pkg.go.dev/runtime/metrics)
+is useful for tracking the distribution of observed runnable time without
+keeping a full execution trace. It is process-wide, has no stack or
+goroutine identity, and its bucket counts are **not** an exact count of
+runnable-to-running intervals.
+
+Go 1.26.4 and 1.27.1 use a tracking period of eight eligible per-goroutine
+departures from the running or syscall state. The
+[Go 1.27.1 scheduler](https://github.com/golang/go/blob/go1.27.1/src/runtime/proc.go)
+starts tracking on a sampled departure (excluding direct running/syscall
+interchange), accumulates runnable time and records the observation on
+entry to running. A new goroutine can also start tracked;
+[the period](https://github.com/golang/go/blob/go1.27.1/src/runtime/runtime2.go)
+is an implementation detail, not one sample per eight arbitrary runnable
+events. The [metric implementation](https://github.com/golang/go/blob/go1.27.1/src/runtime/metrics.go)
+exports the histogram's recorded counts directly, rather than multiplying
+them by the sampling period.
+
+By contrast, Go's native `trace -pprof=sched` projects completed,
+positive-duration runnable intervals in its selected time scope into
+aggregate stack weights. The [projection](https://github.com/golang/go/blob/go1.27.1/src/cmd/trace/pprof.go)
+attributes the interval to its entry stack; the generic
+`contentions/count` track is not necessarily lock contention.
+
+Use this [owned fixture](../crates/import/tests/fixtures/pprof/scheduler-histogram-workload/main.go)
+to compare both from the same process. With one Go P and an explicit
+80,000 calls to `runtime.Gosched`, it reads the cumulative histogram
+immediately before and after the loop, during a saved trace:
+
+```sh
+fixture=crates/import/tests/fixtures/pprof/scheduler-histogram-workload
+out=$(mktemp -d)
+go build -trimpath -o "$out/workload" "$fixture/main.go"
+GOGC=off GOMEMLIMIT=off "$out/workload" "$out/schedule.trace" > "$out/stats.txt"
+go tool trace -pprof=sched "$out/schedule.trace" > "$out/schedule.pprof"
+ev-profiler top "$out/schedule.pprof" --track prefix:contentions --focus main.yieldLoop
+ev-profiler top "$out/schedule.pprof" --track prefix:delay --focus main.yieldLoop --by observed-line
+python3 "$fixture/verify.py" "$out/schedule.pprof" "$out/stats.txt"
+```
+
+Twenty native Linux/amd64 runs (ten per Go version) gave:
+
+| Producer | Process-wide histogram count delta | Native and EV Profiler count at `runtime.Gosched` under `main.yieldLoop` |
+| --- | ---: | ---: |
+| Go 1.26.4 | 10,001–10,004 | 80,000 each |
+| Go 1.27.1 | 10,001–10,003 | 80,000 each |
+
+In one Go 1.27.1 capture, the matching native profile row had 80,000
+events and 12,681,728 ns of accumulated runnable delay at the recorded
+`runtime/proc.go:403` site; the process-wide histogram increased from
+2 to 10,005 observations. EV Profiler agreed on both focused weights.
+This difference is expected from the producer's tracking policy and
+process-wide scope. It is not an exact ratio that can be used to
+reconstruct stack attribution, elapsed wall time or CPU utilization.
+
+For a continuous dashboard, retain the histogram bucket edges and
+copy the counts before reusing a metrics sample. Difference the
+cumulative count in each bucket between observations of the **same
+process**, build and bucket layout; do not difference across restarts,
+changed layouts or decreasing counters. If the total delta is zero, no
+new histogram observation was recorded, not necessarily no waiting.
+A percentile of the delta is bounded by its bucket edges (not an exact
+event timestamp). Individual bucket loads are not a synchronized
+global snapshot. Use the histogram to identify trends, then collect a
+bounded owned trace and query the appropriate native stack projection
+when you need attribution. Do not multiply all histogram counts by
+eight to claim exact event totals. See the
+[trace projection guide](../tools/go-trace/README.md#use-gos-aggregate-pprof-projections-when-a-clock-is-not-needed)
+for the difference between a native scheduler projection and EV
+Profiler's narrower wake-to-run intervals.
+
 ## Benchmark and profile separately
 
 [Go's benchmark tools](https://go.googlesource.com/perf/) cover statistical
