@@ -12,6 +12,10 @@ PHASES = {
         "release-headers", "first-byte", "headers", "release-body", "body-done",
     },
     "pre-write-failure": {"admitted", "get-conn", "request-error"},
+    "buffered-write-failure": {
+        "admitted", "get-conn", "got-conn", "write-ok",
+        "underlying-write-error", "request-error",
+    },
     "local-guard": {"guard-reject"},
 }
 
@@ -94,6 +98,12 @@ def main():
             assert by_phase["first-byte"][0] != by_phase["headers"][0]
         elif mode == "pre-write-failure":
             assert timestamps["admitted"] <= timestamps["get-conn"] <= timestamps["request-error"]
+        elif mode == "buffered-write-failure":
+            ordered = ["admitted", "get-conn", "got-conn", "write-ok",
+                       "underlying-write-error", "request-error"]
+            times = [timestamps[p] for p in ordered]
+            assert times == sorted(times)
+            assert by_phase["write-ok"][0] == by_phase["underlying-write-error"][0]
         origin = min(timestamps.values())
         print(f"{mode} task={task} marks={len(rows)}")
         for p, g, ns in sorted(rows, key=lambda row: row[2]):

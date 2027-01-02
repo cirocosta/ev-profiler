@@ -90,6 +90,8 @@ one inside an open parent and one after it ends.
 For an end-to-end latency investigation that distinguishes application queue
 residence, resource waiting, runnable scheduling and CPU observations, see the
 [owned two-request incident](testdata/incident/README.md).
+For HTTP client phase attribution, including a successful write callback
+followed by a failed buffered write, see the [owned HTTP fixture](testdata/http-client/README.md).
 
 For lifecycle investigations, the independent [goroutine catalog](goroutines/README.md)
 records initial status, creation and destruction edges before any derived
