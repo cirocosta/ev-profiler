@@ -6184,6 +6184,27 @@ fn speedscope_spans_below_zero_line_up_with_samples_of_another_file() {
 }
 
 #[test]
+fn samples_of_another_thread_than_the_spans_are_told() {
+    let cpu = r#""name":"A","tid":"44","samples":{"length":3,"stack":[1,1,1],"time":[0,1,2]}"#;
+    let log = r#""name":"B","tid":"45",
+        "markers":{"length":1,"name":[0],"phase":[1],"startTime":[1],"endTime":[3]}"#;
+    let doc = firefox(&[cpu, log]);
+    let said = "No thread with these spans has timed stacks in this recording. \
+                The default, track 1, is of another thread.";
+    for (command, track, tells) in [
+        ("top", None, true),
+        ("report", None, true),
+        ("top", Some("1"), false),
+    ] {
+        let mut args = vec![command, "-", "--during", "pulse"];
+        args.extend(track.iter().flat_map(|&track| ["--track", track]));
+        let ran = run_with(&args, doc.as_bytes());
+        assert_eq!(ran.status, 0, "{}", ran.err);
+        assert_eq!(ran.out.contains(said), tells, "{args:?}: {}", ran.out);
+    }
+}
+
+#[test]
 fn the_markers_of_a_thread_ask_that_thread_whatever_its_id_is() {
     let busy = r#""samples":{"length":6,"stack":[1,1,1,1,1,1],"time":[0,1,2,3,4,5]}"#;
     let owner = r#""samples":{"length":3,"stack":[0,0,0],"time":[0,1,2]},

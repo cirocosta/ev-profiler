@@ -266,6 +266,10 @@ pub struct Narrowed<'p> {
     /// lie outside its range or, when the spans are of another
     /// recording, end before its clock begins.
     pub outside: usize,
+    /// no track was named and the default one is not of a thread of the
+    /// spans, because none of those has stacks on the clock. false when
+    /// they may be one thread, as far as is known.
+    pub other_thread: bool,
     /// the chosen that are on the clock of the selection, in order of
     /// start. one that ends before the clock begins is not among them.
     pub on_clock: Vec<PlacedOccurrence<'p>>,
@@ -309,6 +313,18 @@ fn thread_key(track: &Track, one: bool) -> Option<ThreadKey> {
 fn same_thread(a: &Track, b: &Track, one: bool) -> bool {
     let key = thread_key(a, one);
     key.is_some() && key == thread_key(b, one)
+}
+
+/// Whether two tracks surely are of different threads. One id under a
+/// process that is not known can be the same thread.
+fn other_threads(a: &Track, b: &Track, one: bool) -> bool {
+    match (thread_key(a, one), thread_key(b, one)) {
+        (Some(ThreadKey::Number(a)), Some(ThreadKey::Number(b))) => a != b,
+        (Some(ThreadKey::Ids(p, a)), Some(ThreadKey::Ids(q, b))) => {
+            a != b || (p.is_some() && q.is_some() && p != q)
+        }
+        _ => false,
+    }
 }
 
 fn thread_keys(profile: &Profile, tracks: &[TrackId], one: bool) -> HashSet<ThreadKey> {
@@ -501,6 +517,11 @@ fn narrow<'p>(
             })
             .collect()
     };
+    let other_thread = pick.tracks == Tracks::Default
+        && selection.tracks().all(|track| {
+            let apart = |&id| other_threads(track, span_profile.track(id), one);
+            span_tracks.iter().all(apart)
+        });
     let used = if near.is_empty() { span_tracks } else { near };
     let found = occurrences(span_profile, &used, name);
     let found_count = found.len();
@@ -555,6 +576,7 @@ fn narrow<'p>(
         found: found_count,
         chosen: chosen.len(),
         outside: chosen.len() - inside,
+        other_thread,
         on_clock,
     };
     Ok((selection, narrowed))

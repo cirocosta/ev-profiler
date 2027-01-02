@@ -126,7 +126,8 @@
       "numbers": null,
       "longer_ns": null,
       "label": "serial=10",
-      "slowest": null
+      "slowest": null,
+      "other_thread": false
     },
     "windows": {
       "count": 1,

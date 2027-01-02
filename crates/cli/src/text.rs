@@ -649,6 +649,13 @@ pub fn skipped(selected: &SelectionSummary<'_>, quote: impl Fn(&str) -> String) 
 /// sentence each. Every form that a person reads prints them.
 pub fn caveats(selected: &SelectionSummary<'_>) -> Vec<String> {
     let mut lines = Vec::new();
+    if selected.during.as_ref().is_some_and(|d| d.other_thread) {
+        lines.push(format!(
+            "No thread with these spans has timed stacks in this recording. The default, {}, \
+             is of another thread.",
+            numbers(&selected.tracks)
+        ));
+    }
     if selected.default && !selected.compatible.is_empty() {
         let more = selected.compatible.len();
         lines.push(format!(

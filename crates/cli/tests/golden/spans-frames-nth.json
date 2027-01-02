@@ -129,7 +129,8 @@
       ],
       "longer_ns": null,
       "label": null,
-      "slowest": null
+      "slowest": null,
+      "other_thread": false
     },
     "windows": {
       "count": 2,

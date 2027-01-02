@@ -668,7 +668,7 @@ fn the_selection_says_what_narrowed_it() {
         json["during"],
         serde_json::json!({
             "name": "paint", "file": null, "anchor_ns": null,
-            "tracks": [1], "occurrences": 3, "chosen": 2,
+            "tracks": [1], "other_thread": false, "occurrences": 3, "chosen": 2,
             "numbers": null, "longer_ns": 30, "label": null, "slowest": null,
         })
     );
@@ -1537,6 +1537,74 @@ fn exact_threads(points_too: bool, prefer: Option<&str>) -> Profile {
         b.point(points, 11, 1, on_c).unwrap();
     }
     b.finish().unwrap()
+}
+
+/// The process and the thread of a track, as far as they are known.
+type Ids = (Option<u64>, Option<u64>);
+
+/// A track of spans and one of samples, on the threads given.
+fn apart(spans: Ids, samples: Ids) -> Profile {
+    let mut b = Builder::new("test");
+    let [request, work] = ["request", "work"].map(|n| b.symbol(SymbolRef::new(n)).unwrap());
+    let path = b.path(&[work]).unwrap();
+    let spec = |name, kind, (pid, tid)| TrackSpec::new(name, kind, Unit::Time).thread(pid, tid);
+    let log = b.track(spec("log", Kind::Intervals, spans)).unwrap();
+    let cpu = b.track(spec("cpu", Kind::Points, samples)).unwrap();
+    b.span(log, 0..20, request, None).unwrap();
+    for at in [0, 10, 20] {
+        b.point(cpu, at, 10, path).unwrap();
+    }
+    b.finish().unwrap()
+}
+
+#[test]
+fn a_default_track_of_another_thread_is_told() {
+    let told = |p: &Profile, asked: &Pick<'_>| {
+        let picked = pick(p, asked).unwrap();
+        let selected = SelectionSummary::of(&picked, asked, &Costs::of(&picked.selection));
+        assert_eq!(selected.tracks, [2]);
+        selected.during.unwrap().other_thread
+    };
+    let request = |tracks| during("request", tracks, Choice::default());
+    let default = request(Tracks::Default);
+    let ids = |pid, tid| (Some(pid), Some(tid));
+    for (spans, samples, other) in [
+        (ids(7, 70), ids(7, 71), true),
+        (ids(7, 70), ids(8, 70), true),
+        ((None, Some(70)), ids(7, 71), true),
+        (ids(7, 70), ids(7, 70), false),
+        // they can be one thread.
+        ((None, Some(70)), ids(7, 70), false),
+        ((Some(7), None), ids(7, 71), false),
+        (ids(7, 70), (None, None), false),
+        ((None, None), (None, None), false),
+    ] {
+        let p = apart(spans, samples);
+        assert_eq!(told(&p, &default), other, "{spans:?} {samples:?}");
+        // the same when the spans are of another recording.
+        let (log, cpu) = (apart(spans, (None, None)), apart((None, None), samples));
+        let across = Pick {
+            spans: Some(SpanSource {
+                profile: &log,
+                path: "log.json",
+                anchor: Anchor {
+                    there_ns: 0,
+                    here_ns: 0,
+                },
+            }),
+            ..default.clone()
+        };
+        assert_eq!(told(&cpu, &across), other, "{spans:?} {samples:?}");
+    }
+    // the user named the tracks.
+    let p = apart(ids(7, 70), ids(7, 71));
+    for tracks in [
+        Tracks::All,
+        Tracks::Numbers(vec![2]),
+        Tracks::Prefix("cpu".into()),
+    ] {
+        assert!(!told(&p, &request(tracks)));
+    }
 }
 
 #[test]

@@ -52,6 +52,9 @@ pub struct During<'a> {
     pub longer_ns: Option<u64>,
     pub label: Option<String>,
     pub slowest: Option<usize>,
+    /// the tracks were chosen for the user and are of another thread than
+    /// the spans, because no thread of the spans has stacks on the clock.
+    pub other_thread: bool,
 }
 
 /// the windows of a narrowed
@@ -138,6 +141,7 @@ impl<'a> SelectionSummary<'a> {
                 longer_ns: pick.choice.longer,
                 label: pick.choice.label.clone(),
                 slowest: pick.choice.slowest,
+                other_thread: narrowed.other_thread,
             }),
             windows: selection.narrowed().then(|| {
                 let coverage = selection.coverage_with_totals(Some(costs.unfiltered()));
