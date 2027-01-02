@@ -6597,6 +6597,30 @@ fn the_markers_of_a_thread_ask_that_thread_whatever_its_id_is() {
     assert_eq!(costs, [("main".into(), 2)]);
 }
 
+#[test]
+fn a_thread_that_is_in_the_file_twice_asks_its_own_spans() {
+    // the spans are with the first of its two, as evp-wall writes them.
+    let samples = r#""samples":{"length":6,"stack":[0,0,0,0,1,1],"time":[0,1,2,3,4,5]}"#;
+    let pulse = |from: u32, to: u32| {
+        format!(
+            r#"{samples},"markers":{{"length":1,"name":[0],"phase":[1],
+               "startTime":[{from}],"endTime":[{to}]}}"#
+        )
+    };
+    let doc = firefox(&[
+        &format!(r#""name":"A wall","pid":"1","tid":7,{}"#, pulse(1, 3)),
+        &format!(r#""name":"A causes","pid":"1","tid":7,{samples}"#),
+        &format!(r#""name":"B wall","pid":"1","tid":8,{}"#, pulse(3, 6)),
+        &format!(r#""name":"B causes","pid":"1","tid":8,{samples}"#),
+    ]);
+    let ask = |track: &str| own_costs(&["top", "-", "--during", "pulse", "--track", track], &doc);
+    assert_eq!(ask("1"), [("main".into(), 2)]);
+    assert_eq!(ask("2"), [("main".into(), 2)]);
+    assert_eq!(ask("4"), [("work".into(), 2), ("main".into(), 1)]);
+    // both of them, where one has spans of its own.
+    assert_eq!(ask("1,4"), [("main".into(), 6), ("work".into(), 4)]);
+}
+
 /// `outer` with `step` inlined into it, on two lines each, and a script
 /// function with a line of its own.
 const LINES: &str = r#"{"meta":{"preprocessedProfileVersion":58},"threads":[{"name":"t",
