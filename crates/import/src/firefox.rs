@@ -119,7 +119,13 @@ fn read_fine(json: &mut Json<'_>) -> Result<i128, Flaw> {
 
 /// whole nanoseconds, half away from zero, within 64 bits.
 fn fine_to_nanos(fine: i128) -> Result<i64, Flaw> {
-    let whole = (fine.abs() + FINE_PER_NANO / 2) / FINE_PER_NANO;
+    let up = fine.abs() + FINE_PER_NANO / 2;
+    // the divisor is 2^9 times this, so for some hours of time the
+    // division is one of 64 bits, which costs a fraction of one of 128.
+    let whole = match u64::try_from(up >> 9) {
+        Ok(up) => i128::from(up / (1_000_000_000 >> 9)),
+        Err(_) => up / FINE_PER_NANO,
+    };
     i64::try_from(if fine < 0 { -whole } else { whole }).map_err(|_| BAD_TIME.into())
 }
 
