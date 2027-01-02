@@ -21,6 +21,14 @@ pub(crate) fn looks_like(text: &str) -> bool {
         .is_some_and(|line| line.contains(';'))
 }
 
+/// As [`starts_with_a_stack`], of the first line that is not empty and no
+/// comment.
+pub(crate) fn first_is_a_stack(text: &str) -> bool {
+    text.lines()
+        .find(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+        .is_some_and(starts_with_a_stack)
+}
+
 /// Whether the first line of `text` is a line of this format and
 /// nothing else: frames with a `;` between them, then whitespace and a
 /// weight in digits. It tells a stack whose outermost frame is
