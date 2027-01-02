@@ -1,0 +1,321 @@
+//! Turns addresses into functions. A process may end at any time, and its
+//! address space with it, so an address becomes a place in a file as soon
+//! as it arrives. The names are looked up once, after the recording.
+
+use crate::timeline::StackId;
+use blazesym::symbolize::source::{Elf, Kernel, Source};
+use blazesym::symbolize::{CodeInfo, Input, Symbolized, Symbolizer};
+use blazesym::{MaybeDefault, inspect};
+use std::collections::HashMap;
+use std::fs;
+use std::ops::ControlFlow;
+use std::path::Path;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Place {
+    Kernel(u64),
+    /// an offset in the file with this number.
+    File(u32, u64),
+    /// an address in no file that is known.
+    Nowhere(u64),
+}
+
+struct Mapping {
+    from: u64,
+    to: u64,
+    offset: u64,
+    file: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Frame {
+    pub name: String,
+    pub module: String,
+    pub file: String,
+    pub line: u32,
+}
+
+#[derive(Default)]
+pub struct Symbols {
+    files: Vec<String>,
+    file_numbers: HashMap<String, u32>,
+    processes: HashMap<u32, Vec<Mapping>>,
+    places: Vec<Place>,
+    place_numbers: HashMap<Place, u32>,
+    stacks: Vec<Vec<u32>>,
+    stack_numbers: HashMap<Vec<u32>, StackId>,
+}
+
+/// The executable mappings in `/proc/PID/maps`.
+fn mappings(text: &str, mut file: impl FnMut(&str) -> u32) -> Vec<Mapping> {
+    text.lines()
+        .filter_map(|line| {
+            let mut words = line.splitn(6, ' ');
+            let (from, to) = words.next()?.split_once('-')?;
+            if !words.next()?.contains('x') {
+                return None;
+            }
+            let hex = |text| u64::from_str_radix(text, 16).ok();
+            let offset = hex(words.next()?)?;
+            let path = words.nth(2)?.trim();
+            if path.is_empty() {
+                return None;
+            }
+            Some(Mapping {
+                from: hex(from)?,
+                to: hex(to)?,
+                offset,
+                file: file(path.trim_end_matches(" (deleted)")),
+            })
+        })
+        .collect()
+}
+
+impl Symbols {
+    /// The process replaced its address space.
+    pub fn forget(&mut self, tgid: u32) {
+        self.processes.remove(&tgid);
+    }
+
+    fn read_mappings(&mut self, tgid: u32) {
+        // gone already. what is known of it stays.
+        let Ok(text) = fs::read_to_string(format!("/proc/{tgid}/maps")) else {
+            return;
+        };
+        let (files, numbers) = (&mut self.files, &mut self.file_numbers);
+        let maps = mappings(&text, |path| {
+            *numbers.entry(path.to_owned()).or_insert_with(|| {
+                files.push(path.to_owned());
+                files.len() as u32 - 1
+            })
+        });
+        if !maps.is_empty() {
+            self.processes.insert(tgid, maps);
+        }
+    }
+
+    fn user_place(&mut self, tgid: u32, address: u64, reread: &mut bool) -> Place {
+        loop {
+            let maps = self.processes.get(&tgid).map_or(&[][..], |maps| maps);
+            if let Some(map) = maps
+                .iter()
+                .find(|map| (map.from..map.to).contains(&address))
+            {
+                return Place::File(map.file, address - map.from + map.offset);
+            }
+            // one look for each stack: an address can be in no file.
+            if *reread {
+                return Place::Nowhere(address);
+            }
+            *reread = true;
+            self.read_mappings(tgid);
+        }
+    }
+
+    /// The number of a stack, both parts with the innermost frame first.
+    /// `interrupted` says that the first address is an instruction that
+    /// was about to run. the others are where a call returns to.
+    pub fn stack(&mut self, tgid: u32, kernel: &[u64], user: &[u64]) -> StackId {
+        let mut reread = false;
+        let mut stack = Vec::with_capacity(kernel.len() + user.len());
+        let returns = |i: usize, address: u64| if i == 0 { address } else { address - 1 };
+        for (i, &address) in kernel.iter().enumerate() {
+            let place = Place::Kernel(returns(i, address));
+            stack.push(self.number(place));
+        }
+        for (i, &address) in user
+            .iter()
+            .enumerate()
+            .filter(|&(_, &address)| address != 0)
+        {
+            let place = self.user_place(tgid, returns(i, address), &mut reread);
+            stack.push(self.number(place));
+        }
+        if let Some(&known) = self.stack_numbers.get(&stack) {
+            return known;
+        }
+        self.stacks.push(stack.clone());
+        let id = self.stacks.len() as StackId;
+        self.stack_numbers.insert(stack, id);
+        id
+    }
+
+    fn number(&mut self, place: Place) -> u32 {
+        *self.place_numbers.entry(place).or_insert_with(|| {
+            self.places.push(place);
+            self.places.len() as u32 - 1
+        })
+    }
+
+    /// Looks up every name. Gives the frames of each place, the outermost
+    /// first: a place inside inlined calls has several.
+    pub fn resolve(self) -> Resolved {
+        let mut frames = vec![Vec::new(); self.places.len()];
+        let mut by_file: HashMap<Option<u32>, Vec<(usize, u64)>> = HashMap::new();
+        for (at, place) in self.places.iter().enumerate() {
+            match *place {
+                Place::Kernel(address) => by_file.entry(None).or_default().push((at, address)),
+                Place::File(file, offset) => {
+                    by_file.entry(Some(file)).or_default().push((at, offset));
+                }
+                Place::Nowhere(address) => {
+                    frames[at] = vec![Frame {
+                        name: format!("{address:#x}"),
+                        ..Frame::default()
+                    }];
+                }
+            }
+        }
+        let symbolizer = Symbolizer::builder().enable_demangling(false).build();
+        for (file, wanted) in by_file {
+            let addresses: Vec<u64> = wanted.iter().map(|&(_, address)| address).collect();
+            let (source, input, module) = match file {
+                None => {
+                    let mut kernel = Kernel::default();
+                    kernel.vmlinux = MaybeDefault::None;
+                    kernel.debug_syms = false;
+                    (
+                        Source::Kernel(kernel),
+                        Input::AbsAddr(&addresses[..]),
+                        "[kernel]",
+                    )
+                }
+                Some(file) => {
+                    let path = &self.files[file as usize];
+                    let name = path.rsplit('/').next().unwrap_or(path);
+                    (
+                        Source::Elf(Elf::new(path)),
+                        Input::FileOffset(&addresses[..]),
+                        name,
+                    )
+                }
+            };
+            let found = symbolizer.symbolize(&source, input).unwrap_or_default();
+            for (i, &(at, address)) in wanted.iter().enumerate() {
+                frames[at] = match found.get(i) {
+                    Some(Symbolized::Sym(sym)) => {
+                        let outer = frame(&sym.name, module, sym.code_info.as_deref());
+                        let inlined = sym
+                            .inlined
+                            .iter()
+                            .map(|call| frame(&call.name, module, call.code_info.as_ref()));
+                        std::iter::once(outer).chain(inlined).collect()
+                    }
+                    _ => vec![Frame {
+                        name: format!("{address:#x}"),
+                        module: module.to_owned(),
+                        ..Frame::default()
+                    }],
+                };
+            }
+        }
+        Resolved {
+            stacks: self.stacks,
+            frames,
+        }
+    }
+}
+
+fn frame(name: &str, module: &str, code: Option<&CodeInfo<'_>>) -> Frame {
+    Frame {
+        name: name.to_owned(),
+        module: module.to_owned(),
+        file: code.map_or_else(String::new, |code| {
+            code.to_path().to_string_lossy().into_owned()
+        }),
+        line: code.and_then(|code| code.line).unwrap_or(0),
+    }
+}
+
+pub struct Resolved {
+    stacks: Vec<Vec<u32>>,
+    frames: Vec<Vec<Frame>>,
+}
+
+/// the scheduler's own frames. a thread is in some of them whenever it is
+/// not on a CPU. why it is there is what called them.
+const SCHEDULER: [&str; 13] = [
+    "__schedule",
+    "schedule",
+    "schedule_preempt_disabled",
+    "schedule_timeout",
+    "schedule_hrtimeout_range",
+    "schedule_hrtimeout_range_clock",
+    "io_schedule",
+    "io_schedule_timeout",
+    "schedule_idle",
+    "preempt_schedule",
+    "preempt_schedule_common",
+    "preempt_schedule_irq",
+    "__cond_resched",
+];
+
+impl Resolved {
+    /// The frames of a stack, the outermost first, without the scheduler
+    /// and the probe in it at the inner end.
+    pub fn stack(&self, id: StackId) -> impl Iterator<Item = &Frame> {
+        let places: &[u32] = match id {
+            0 => &[],
+            id => &self.stacks[id as usize - 1],
+        };
+        let name = |place: &u32| &*self.frames[*place as usize][0].name;
+        let kernel = |place: &u32| self.frames[*place as usize][0].module == "[kernel]";
+        let switch = places
+            .iter()
+            .take_while(|place| kernel(place))
+            .position(|place| name(place) == "__schedule");
+        let inner = switch.map_or(0, |switch| {
+            switch
+                + places[switch..]
+                    .iter()
+                    .take_while(|place| kernel(place) && SCHEDULER.contains(&name(place)))
+                    .count()
+        });
+        places[inner..]
+            .iter()
+            .rev()
+            .flat_map(|&place| &self.frames[place as usize])
+    }
+}
+
+/// Where the function that `wanted` names begins in the file `path`.
+pub fn function(path: &Path, wanted: &str) -> Result<usize, String> {
+    let mut source = inspect::source::Elf::new(path);
+    source.debug_syms = false;
+    let mut found: Vec<(String, usize)> = Vec::new();
+    inspect::Inspector::new()
+        .for_each(&inspect::source::Source::Elf(source), |symbol| {
+            let name = format!("{:#}", rustc_demangle::demangle(&symbol.name));
+            let same = *symbol.name == *wanted
+                || name == wanted
+                || name
+                    .strip_suffix(wanted)
+                    .is_some_and(|before| before.ends_with("::"));
+            if let (true, blazesym::SymType::Function, Some(offset)) =
+                (same, symbol.sym_type, symbol.file_offset)
+            {
+                found.push((name, offset as usize));
+            }
+            ControlFlow::Continue(())
+        })
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    // one function can have several names.
+    found.sort_by_key(|&(_, offset)| offset);
+    found.dedup_by_key(|&mut (_, offset)| offset);
+    match &found[..] {
+        [] => Err(format!(
+            "{} has no function {wanted}. It can be inlined, or its symbols stripped.",
+            path.display()
+        )),
+        [(_, offset)] => Ok(*offset),
+        several => {
+            let names: Vec<&str> = several.iter().take(8).map(|(name, _)| &**name).collect();
+            Err(format!(
+                "{} functions are named {wanted} in {}: {}",
+                several.len(),
+                path.display(),
+                names.join(", ")
+            ))
+        }
+    }
+}
