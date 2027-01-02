@@ -7,6 +7,7 @@ mod num_labels;
 mod text;
 
 use args::{Args, Command, Parsed, PprofLabelArg, RecordTarget, UsageError};
+use evp_analysis::spans::Choice;
 use evp_analysis::{Costs, Sort};
 use evp_import::{Format, Options};
 use evp_model::Profile;
@@ -183,6 +184,7 @@ impl<'a> Question<'a> {
         args: &'a Args,
         tracks: &Tracks,
         range: Option<AskedRange>,
+        choice: &Choice,
         spans: Option<SpanSource<'a>>,
     ) -> Result<Self, Failure> {
         let pick = Pick {
@@ -192,7 +194,7 @@ impl<'a> Question<'a> {
             ignore: args.ignore.as_deref(),
             skip: &args.skip,
             during: args.during.as_deref(),
-            choice: args.choice.clone(),
+            choice: choice.clone(),
             spans,
         };
         let picked = query::pick(&loaded.profile, &pick).map_err(|error| {
@@ -578,7 +580,16 @@ fn run(args: &Args) -> Result<io::Result<()>, Failure> {
             anchor,
         });
     // one recording, asked as the options say.
-    let one = || Question::new(&loaded[0], args, &args.track, args.range, span_source);
+    let one = || {
+        Question::new(
+            &loaded[0],
+            args,
+            &args.track,
+            args.range,
+            &args.choice,
+            span_source,
+        )
+    };
     let text = match (args.command, &loaded[..]) {
         (Command::Formats, _) => formats(args),
         (Command::Presentation, [recording]) => presentation_reply(args, recording),
@@ -712,9 +723,10 @@ fn compare(args: &Args, before: &Loaded, after: &Loaded) -> Result<String, Failu
         args,
         args.before_track.as_ref().unwrap_or(&args.track),
         args.before_range.or(args.range),
+        args.before_choice.as_ref().unwrap_or(&args.choice),
         None,
     )?;
-    let after = Question::new(after, args, &args.track, args.range, None)?;
+    let after = Question::new(after, args, &args.track, args.range, &args.choice, None)?;
     let diff = query::diff_by(
         before.side(),
         after.side(),

@@ -118,6 +118,10 @@ enum Opt {
     Slowest,
     Nth,
     Labelled,
+    BeforeLonger,
+    BeforeSlowest,
+    BeforeNth,
+    BeforeLabelled,
     Spans,
     Anchor,
     Focus,
@@ -136,7 +140,7 @@ enum Opt {
 }
 
 impl Opt {
-    const ALL: [Self; 34] = [
+    const ALL: [Self; 38] = [
         Self::Format,
         Self::PprofKeepLabel,
         Self::BeforePprofKeepLabel,
@@ -156,6 +160,10 @@ impl Opt {
         Self::Slowest,
         Self::Nth,
         Self::Labelled,
+        Self::BeforeLonger,
+        Self::BeforeSlowest,
+        Self::BeforeNth,
+        Self::BeforeLabelled,
         Self::Spans,
         Self::Anchor,
         Self::Focus,
@@ -195,6 +203,10 @@ impl Opt {
             Self::Slowest => "slowest",
             Self::Nth => "nth",
             Self::Labelled => "labelled",
+            Self::BeforeLonger => "before-longer",
+            Self::BeforeSlowest => "before-slowest",
+            Self::BeforeNth => "before-nth",
+            Self::BeforeLabelled => "before-labelled",
             Self::Spans => "spans",
             Self::Anchor => "anchor",
             Self::Focus => "focus",
@@ -272,6 +284,10 @@ impl Opt {
             | Self::BeforeRun
             | Self::BeforeTrack
             | Self::BeforeRange
+            | Self::BeforeLonger
+            | Self::BeforeSlowest
+            | Self::BeforeNth
+            | Self::BeforeLabelled
             | Self::Alias => {
                 matches!(command, Diff | Report)
             }
@@ -288,6 +304,10 @@ impl Opt {
             | Self::BeforeRun
             | Self::BeforeTrack
             | Self::BeforeRange
+            | Self::BeforeLonger
+            | Self::BeforeSlowest
+            | Self::BeforeNth
+            | Self::BeforeLabelled
             | Self::Alias
             | Self::Sort
             | Self::By
@@ -320,6 +340,8 @@ pub struct Args {
     pub during: Option<String>,
     /// which occurrences of the span.
     pub choice: Choice,
+    /// which of them on BEFORE, in place of `choice` as a whole.
+    pub before_choice: Option<Choice>,
     /// the recording that has the spans, when it is another.
     pub spans: Option<PathBuf>,
     /// one instant on the clock of the spans and on the clock
@@ -388,6 +410,7 @@ impl Args {
             go_task: None,
             during: None,
             choice: Choice::default(),
+            before_choice: None,
             spans: None,
             anchor: None,
             focus: None,
@@ -539,6 +562,10 @@ Comparing:
   --before-track SEL     tracks of BEFORE, where they differ from --track
   --before-run N         the run of BEFORE, where it differs from --run
   --before-range A..B    range of BEFORE, where it differs from --range
+  --before-longer TIME, --before-nth LIST, --before-labelled TEXT,
+  --before-slowest N     occurrences of --during on BEFORE. With one of these
+                         BEFORE takes none of --longer, --nth, --labelled and
+                         --slowest; --before-longer 0 is every occurrence
   --alias OLD=NEW        read module OLD of BEFORE as NEW; may be repeated;
                          not with --by file, origin or observed-line
 
@@ -761,6 +788,31 @@ fn parse_count(option: &str, text: &str, least: usize) -> Result<usize, UsageErr
     }
 }
 
+/// Take one of the options that choose occurrences, of AFTER or BEFORE.
+fn set_choice(choice: &mut Choice, opt: Opt, name: &str, value: String) -> Result<(), UsageError> {
+    match opt {
+        Opt::Longer | Opt::BeforeLonger => {
+            choice.longer = Some(parse_time(&value).ok_or_else(|| {
+                UsageError(format!(
+                    "--{name} takes a time with unit ns, us, ms or s, such as 4ms: {value}"
+                ))
+            })?);
+        }
+        Opt::Slowest | Opt::BeforeSlowest => {
+            choice.slowest = Some(parse_count(name, &value, 1)?);
+        }
+        Opt::Nth | Opt::BeforeNth => {
+            choice.numbers = Some(parse_numbers(&value).ok_or_else(|| {
+                UsageError(format!(
+                    "--{name} takes numbers from 1 joined by commas: {value}"
+                ))
+            })?);
+        }
+        _ => choice.label = Some(value),
+    }
+    Ok(())
+}
+
 /// runs are numbered from 1.
 fn parse_run(option: &str, text: &str) -> Result<u32, UsageError> {
     match text.parse() {
@@ -885,22 +937,13 @@ impl Args {
             Opt::BeforeRange => self.before_range = Some(parse_range(opt.name(), &value)?),
             Opt::GoTask => self.go_task = Some(parse_go_task(&value)?),
             Opt::During => self.during = Some(value),
-            Opt::Longer => {
-                self.choice.longer = Some(parse_time(&value).ok_or_else(|| {
-                    UsageError(format!(
-                        "--longer takes a time with unit ns, us, ms or s, such as 4ms: {value}"
-                    ))
-                })?);
+            Opt::Longer | Opt::Slowest | Opt::Nth | Opt::Labelled => {
+                set_choice(&mut self.choice, opt, name, value)?;
             }
-            Opt::Slowest => self.choice.slowest = Some(parse_count(name, &value, 1)?),
-            Opt::Nth => {
-                self.choice.numbers = Some(parse_numbers(&value).ok_or_else(|| {
-                    UsageError(format!(
-                        "--nth takes numbers from 1 joined by commas: {value}"
-                    ))
-                })?);
+            Opt::BeforeLonger | Opt::BeforeSlowest | Opt::BeforeNth | Opt::BeforeLabelled => {
+                let choice = self.before_choice.get_or_insert_default();
+                set_choice(choice, opt, name, value)?;
             }
-            Opt::Labelled => self.choice.label = Some(value),
             Opt::Spans => self.spans = Some(value.into()),
             Opt::Anchor => {
                 let anchor = value.split_once('=').and_then(|(there, here)| {
@@ -1099,6 +1142,17 @@ impl Args {
         // a choice is a choice among the occurrences of a span.
         if self.during.is_none() && !self.choice.is_all() {
             return usage("--longer, --slowest, --nth and --labelled need --during NAME");
+        }
+        let of_spans = |opt: &&Opt| {
+            matches!(
+                opt,
+                Opt::BeforeLonger | Opt::BeforeSlowest | Opt::BeforeNth | Opt::BeforeLabelled
+            )
+        };
+        if self.during.is_none()
+            && let Some(opt) = given.iter().find(of_spans)
+        {
+            return usage(format!("--{} needs --during NAME", opt.name()));
         }
         if self.hitches_run.is_some() && self.spans.is_none() {
             if !matches!(command, Command::Summary | Command::Spans) {
@@ -1627,6 +1681,55 @@ mod tests {
         ] {
             assert_eq!(run(line), Err(message.to_owned()), "{line}");
         }
+    }
+
+    #[test]
+    fn a_choice_for_before_goes_with_a_comparison_of_a_span() {
+        for (line, message) in [
+            (
+                "diff a b --before-slowest 3",
+                "--before-slowest needs --during NAME",
+            ),
+            (
+                "report a b --slowest 2 --before-labelled x",
+                "--longer, --slowest, --nth and --labelled need --during NAME",
+            ),
+            (
+                "top x --during p --before-nth 1",
+                "top does not take --before-nth",
+            ),
+            (
+                "report x --during p --before-longer 1",
+                "report with one file does not take --before-longer",
+            ),
+            (
+                "diff a b --during p --before-longer soon",
+                "--before-longer takes a time with unit ns, us, ms or s, such as 4ms: soon",
+            ),
+            (
+                "diff a b --during p --before-nth 0",
+                "--before-nth takes numbers from 1 joined by commas: 0",
+            ),
+            (
+                "diff a b --during p --before-slowest 0",
+                "--before-slowest takes a whole number from 1: 0",
+            ),
+        ] {
+            assert_eq!(run(line).map(drop), Err(message.to_owned()), "{line}");
+        }
+        let args = run(
+            "diff a b --during p --slowest 2 --before-nth 2,1 --before-longer 0 \
+             --before-labelled x --before-slowest 3",
+        )
+        .unwrap();
+        let before = Choice {
+            numbers: Some(vec![2, 1]),
+            longer: Some(0),
+            label: Some("x".into()),
+            slowest: Some(3),
+        };
+        assert_eq!(args.before_choice, Some(before));
+        assert_eq!(args.choice.slowest, Some(2));
     }
 
     #[test]

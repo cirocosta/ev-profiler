@@ -90,6 +90,10 @@ Comparing:
   --before-track SEL     tracks of BEFORE, where they differ from --track
   --before-run N         the run of BEFORE, where it differs from --run
   --before-range A..B    range of BEFORE, where it differs from --range
+  --before-longer TIME, --before-nth LIST, --before-labelled TEXT,
+  --before-slowest N     occurrences of --during on BEFORE. With one of these
+                         BEFORE takes none of --longer, --nth, --labelled and
+                         --slowest; --before-longer 0 is every occurrence
   --alias OLD=NEW        read module OLD of BEFORE as NEW; may be repeated;
                          not with --by file, origin or observed-line
 
