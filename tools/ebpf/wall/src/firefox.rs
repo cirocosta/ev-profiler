@@ -118,7 +118,8 @@ struct Names<'a> {
 }
 
 /// the name that a thread has.
-fn comm(name: &[u8; 16]) -> String {
+/// the name of a thread, as far as it is text.
+pub fn comm(name: &[u8; 16]) -> String {
     let name = name.split(|&byte| byte == 0).next().unwrap_or(&[]);
     String::from_utf8_lossy(name).into_owned()
 }

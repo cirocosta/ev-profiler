@@ -105,13 +105,17 @@ does. It is followed through eight threads at most.
 ### A request through several processes
 
 The thread that ends a wait can be in another process, also where the two
-talk over a pipe, a Unix socket or TCP on the same machine. `--pid` can be
-given for each process that has a part in it, and together with a program
-to run. Processes that they start meanwhile are recorded as well.
+talk over a pipe, a Unix socket or TCP on the same machine. With
+`--follow`, a process is recorded from when a recorded one wakes it, which
+is when the request reaches it, or from when it ends a wait of a recorded
+one. You do not have to know which processes there are.
 
-This records every request that those processes serve meanwhile, also those
-of other people. Use it only where all of them are yours, apart from other
-work, and treat the file as private.
+**This records programs that you did not name**, of any user, and all
+that they do meanwhile, also for other people. Use it only on a machine
+where everything that runs is yours, apart from other work. It says at the
+end which processes it followed. To choose them yourself, give a `--pid`
+for each instead, also together with a program to run. Processes that a
+recorded one starts are recorded in either case.
 
 The recorder knows who woke whom and when. It does not know what a request
 is. Time of a server in the track of a client is what the thread that ended
@@ -122,37 +126,39 @@ what it logs itself.
 Here `curl` asks nginx, which asks a Python program, which asks PostgreSQL.
 All are the packages of the distribution, and none of them knows of this:
 
-```sh
-sudo evp-wall -o web.json $(pgrep 'nginx|postgres|python3' | sed 's/^/--pid /') \
-  -- curl -s -o /dev/null http://127.0.0.1:8080/
 ```
-```
-$ ev-profiler tree web.json --track 'prefix:curl / curl causes [' \
-    --skip '[kernel' --skip .so --skip python3 --skip function:0x --skip function:ngx_
-     total   total%       own  function
-  18.19 ms  100.00%         -  (all)
-  14.17 ms   77.88%  84.71 us    [blocked]
-  14.08 ms   77.42%         -      [woken by nginx]
-  13.89 ms   76.34%         -        [blocked]
-  13.89 ms   76.34%         -        > main  nginx
-  13.89 ms   76.34%         -        > [woken by Thread-6 (proce]
-  13.13 ms   72.17%         -          [blocked]
-  13.00 ms   71.47%         -            [woken by postgres]
-   7.24 ms   39.81%   7.24 ms              [on cpu]
-   4.29 ms   23.58%         -              [waiting for a cpu]
+$ sudo evp-wall -o web.json --follow -- curl -s -o /dev/null http://127.0.0.1:8080/
+evp-wall: 8 threads, 58 stretches, 31 CPU samples, 0 spans. Read them with: ev-profiler summary web.json
+evp-wall: it followed waits into nginx (173173), python3 (173181), postgres (173183), postgres (166311)
+
+$ ev-profiler tree web.json --track 'prefix:curl / curl causes [' --min 5 \
+    --skip '[kernel' --skip .so --skip function:0x --skip python3 \
+    --skip function:ngx_ --skip postgres
+      total   total%        own  function
+   12.75 ms  100.00%          -  (all)
+   10.36 ms   81.27%          -    [blocked]
+   10.36 ms   81.27%          -    > [woken by nginx]
+   10.28 ms   80.63%          -      [blocked]
+   10.28 ms   80.63%          -      > _start  nginx
+   10.28 ms   80.63%          -      > main  nginx
+   10.28 ms   80.63%          -      > [woken by Thread-6016 (pr]
+    9.59 ms   75.24%          -        [blocked]
+    9.52 ms   74.69%          -          [woken by postgres]
+    8.62 ms   67.61%    8.62 ms            [on cpu]
+  876.25 us    6.87%          -            [blocked]
    ...
-   1.47 ms    8.08%         -              [blocked]
-   ...
-   3.96 ms   21.75%   3.96 ms    [on cpu]
+    2.37 ms   18.63%    2.37 ms    [on cpu]
 ```
 
-It was the only request, so 71% of its time was PostgreSQL, and a third of
-that was waiting for a CPU. The stacks below each row say where in PostgreSQL. The track
+It was the only request, so 75% of its time was PostgreSQL, most of it on a
+CPU. Without `--skip postgres` the rows say where in PostgreSQL. The track
 `curl causes cpu samples` has the functions that the request was on a CPU
 in, whichever process they belong to.
 
 Where a thread is not recorded, its name is all that is known, as in
-`[woken by postgres, not recorded]`. That says which `--pid` to add.
+`[woken by postgres, not recorded]`. That says which `--pid` to add, or to
+use `--follow`. With that, the name is left where a process was first seen
+as it ended a wait: what it did before is not known.
 
 With several requests at once, the work of a server for another one is in
 the track too. It is a reason for the wait, but not a part of the request.
@@ -195,9 +201,9 @@ return of 64 nested calls in a thread, and deeper ones are left out.
   deeper one is without its outer end.
 - The scheduler's own frames are left out, and so are those that every
   system call enters the kernel through.
-- With `--pid`, a thread is known from its first switch on. One that never
-  ran during the recording is not in it, nor is a child process that it
-  had before.
+- With `--pid` or `--follow`, a thread is known from its first switch on.
+  One that never ran during the recording is not in it, nor is a child
+  process that it had before.
 - A wait that an interrupt ends, as for a timer, a disk or another
   machine, stays as it is. For data that another process on this machine
   sends, the kernel ends the wait in the thread that sends. Under much

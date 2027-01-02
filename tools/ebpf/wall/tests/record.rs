@@ -463,8 +463,8 @@ fn a_wait_for_another_process_is_what_that_one_did() {
     let directory = directory("network");
     let program = built(&directory, "cases");
     let program = program.to_str().unwrap();
-    for attached in [true, false] {
-        let out = directory.join(format!("{attached}.json"));
+    for how in ["pid", "follow", "alone"] {
+        let out = directory.join(format!("{how}.json"));
         let mut server = Command::new(program)
             .arg("serve")
             .stdout(Stdio::piped())
@@ -475,8 +475,10 @@ fn a_wait_for_another_process_is_what_that_one_did() {
         says.read_line(&mut port).unwrap();
         let pid = server.id().to_string();
         let mut arguments = vec!["-o", out.to_str().unwrap()];
-        if attached {
-            arguments.extend(["--pid", &pid]);
+        match how {
+            "pid" => arguments.extend(["--pid", &pid]),
+            "follow" => arguments.push("--follow"),
+            _ => (),
         }
         arguments.extend(["--", program, "ask", port.trim()]);
         let output = wall(&arguments);
@@ -487,15 +489,17 @@ fn a_wait_for_another_process_is_what_that_one_did() {
 
         let profile = read(&out);
         let causes = track(&profile, "cases causes");
-        let waker = match attached {
-            true => vec!["ask", "[woken by server]", "serve", "do_nanosleep"],
-            false => vec!["ask", "[woken by server, not recorded]"],
+        let waker = match how {
+            "pid" | "follow" => vec!["ask", "[woken by server]", "serve", "do_nanosleep"],
+            _ => vec!["ask", "[woken by server, not recorded]"],
         };
         let blamed = weight(&profile, causes, &waker);
         assert!(
             (100_000_000..150_000_000).contains(&blamed),
-            "{blamed} ns of 20 answers that take 5 ms, {waker:?}"
+            "{how}: {blamed} ns of 20 answers that take 5 ms, {waker:?}"
         );
+        let told = format!("server ({pid})");
+        assert_eq!(text(&output.stderr).contains(&told), how == "follow");
     }
 }
 
