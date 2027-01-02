@@ -346,6 +346,15 @@ impl<'p> Selection<'p> {
         &self.range
     }
 
+    /// from the first to the last sample of any selected track, whatever
+    /// the range is. Empty without a sample.
+    pub fn recorded(&self) -> Range<u64> {
+        self.tracks()
+            .filter_map(Track::sampled)
+            .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
+            .unwrap_or(0..0)
+    }
+
     /// where the selection lies inside its range: the windows
     /// it was narrowed to, or the range itself.
     #[inline]
@@ -434,12 +443,7 @@ impl<'p> Selection<'p> {
                 }
             }
         }
-        // from the first to the last sample of any track.
-        let recorded = self
-            .tracks()
-            .filter_map(Track::sampled)
-            .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
-            .unwrap_or(0..0);
+        let recorded = self.recorded();
         for (window, holds) in windows.iter().zip(holds) {
             coverage.ticks += window.end - window.start;
             if holds {

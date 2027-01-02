@@ -8,8 +8,8 @@ use evp_analysis::{spans::Choice, spans::Occurrence, spans::occurrences};
 use evp_model::{Builder, Kind, Profile, SymbolRef, TrackId, TrackSpec, Unit};
 use evp_query::RowLimit;
 use evp_query::{
-    Anchor, AskedRange, ClockFor, Pick, PickError, SelectionSummary, SpanSource, Tracks, pick,
-    span_names, span_rows,
+    Anchor, AskedRange, ClockFor, DiffCost, DiffError, DiffSort, EmptySide, Occurrences, Pick,
+    PickError, SelectionSummary, Side, SpanSource, Tracks, pick, span_names, span_rows,
 };
 use std::ops::Range;
 
@@ -1642,4 +1642,131 @@ fn a_thread_with_exact_stacks_is_asked_for_them_and_not_for_its_spans() {
     assert_eq!(selected(&p, "request"), (vec![1], 20));
     let p = exact_threads(true, Some("worker"));
     assert_eq!(selected(&p, "request"), (vec![4], 1));
+}
+
+// ---- comparing per occurrence ----
+
+/// Spans named `op` on a track for each list, all of one thread, and
+/// samples at a tick with a weight.
+fn ops(spans: &[&[Range<u64>]], samples: &[(u64, &str, u64)]) -> Profile {
+    let mut b = Builder::new("test");
+    let op = b.symbol(SymbolRef::new("op")).unwrap();
+    let spec = |name, kind| TrackSpec::new(name, kind, Unit::Time).thread(Some(7), Some(70));
+    let cpu = b.track(spec("cpu", Kind::Points)).unwrap();
+    for spans in spans {
+        let log = b.track(spec("log", Kind::Intervals)).unwrap();
+        for span in *spans {
+            b.span(log, span.clone(), op, None).unwrap();
+        }
+    }
+    for &(at, name, weight) in samples {
+        let symbol = b.symbol(SymbolRef::new(name)).unwrap();
+        let path = b.path(&[symbol]).unwrap();
+        b.point(cpu, at, weight, path).unwrap();
+    }
+    b.finish().unwrap()
+}
+
+/// The order of a comparison by weight, with the two own costs of each
+/// row, and how many did not change.
+type Compared = (Vec<(String, u64, u64)>, usize);
+
+fn compared(before: &Profile, after: &Profile, each: bool) -> Result<Compared, DiffError> {
+    let asked = during("op", Tracks::Default, Choice::default());
+    let picked = [before, after].map(|p| pick(p, &asked).unwrap());
+    let costs = [&picked[0], &picked[1]].map(|p| Costs::of(&p.selection));
+    let side = |i: usize| Side {
+        selection: &picked[i].selection,
+        costs: &costs[i],
+        occurrences: Occurrences::of(&picked[i]).filter(|_| each),
+    };
+    let (sort, cost) = (DiffSort::Weight, DiffCost::Own);
+    let diff = evp_query::diff(side(0), side(1), &[], sort, cost, RowLimit::new(0))?;
+    assert_eq!(diff.each.is_some(), each);
+    let rows = diff.rows.iter();
+    let rows = rows.map(|row| (row.name.to_owned(), row.before.own, row.after.own));
+    Ok((rows.collect(), diff.unchanged))
+}
+
+#[test]
+fn means_are_compared_exactly_and_the_rows_keep_the_sums() {
+    let thirds = ops(
+        &[&[0..10, 10..20, 20..30]],
+        &[(0, "same", 2), (1, "wait", 1), (2, "gone", 4), (29, "x", 3)],
+    );
+    let half = ops(
+        &[&[0..10, 10..28, 28..30, 30..40, 40..50, 50..60]],
+        &[(0, "same", 4), (1, "wait", 20), (2, "new", 9), (59, "x", 6)],
+    );
+    let row = |name: &str, before, after| (name.to_owned(), before, after);
+    // 20/6 - 1/3 = 18/6, 9/6, 4/3 = 8/6. 2/3 is 4/6, and 3/3 is 6/6.
+    assert_eq!(
+        compared(&thirds, &half, true).unwrap(),
+        (
+            vec![row("wait", 1, 20), row("new", 0, 9), row("gone", 4, 0)],
+            2
+        )
+    );
+    // the sums rank otherwise and nothing stays the same.
+    let (sums, unchanged) = compared(&thirds, &half, false).unwrap();
+    assert_eq!((sums.len(), unchanged), (5, 0));
+    // means that a float cannot tell apart.
+    let large = 1 << 61;
+    let two = ops(&[&[0..10, 10..20]], &[(0, "f", large), (19, "f", large)]);
+    let one = ops(&[&[0..10]], &[(0, "f", large + 1)]);
+    assert_eq!(
+        compared(&two, &one, true).unwrap(),
+        (vec![row("f", 2 * large, large + 1)], 0)
+    );
+    let one = ops(&[&[0..10]], &[(0, "f", large)]);
+    assert_eq!(compared(&two, &one, true).unwrap(), (vec![], 1));
+}
+
+#[test]
+fn occurrences_are_counted_where_samples_were_recorded() {
+    let counted = |spans: &[&[Range<u64>]], samples: &[u64], range| {
+        let samples: Vec<_> = samples.iter().map(|&at| (at, "f", 1)).collect();
+        let p = ops(spans, &samples);
+        let asked = Pick {
+            range,
+            ..during("op", Tracks::Default, Choice::default())
+        };
+        let n = Occurrences::of(&pick(&p, &asked).unwrap()).unwrap();
+        (n.counted, n.left_out, n.overlapping)
+    };
+    let all: [&[Range<u64>]; 1] = [&[0..5, 10..20, 20..30, 40..50, 60..70]];
+    // the samples go from 12 to 45: the first and the last are left out.
+    // 20..30 holds none and counts.
+    assert_eq!(counted(&all, &[12, 45], None), (3, 2, 0));
+    // the end of the last sample is the end of what was recorded.
+    assert_eq!(counted(&all, &[12, 39], None), (2, 3, 0));
+    let range = |start, end| {
+        Some(AskedRange {
+            start: Some(start),
+            end: Some(end),
+        })
+    };
+    assert_eq!(counted(&all, &[0, 69], range(15, 41)), (3, 2, 0));
+    // on two tracks they can overlap. touching is not overlapping.
+    let two: [&[Range<u64>]; 2] = [&[0..30, 40..50], &[10..20, 25..40]];
+    assert_eq!(counted(&two, &[0, 49], None), (4, 0, 2));
+    // no window holds a sample: there is no mean.
+    let (a, b) = (
+        ops(&[&[0..5]], &[(8, "f", 1)]),
+        ops(&[&[0..5]], &[(2, "f", 1)]),
+    );
+    for (before, after, side) in [
+        (&a, &b, EmptySide::Before),
+        (&b, &a, EmptySide::After),
+        (&a, &a, EmptySide::Both),
+    ] {
+        assert_eq!(
+            compared(before, after, true).unwrap_err(),
+            DiffError::NoOccurrence(side)
+        );
+        assert!(compared(before, after, false).is_ok());
+    }
+    // without a span there are none.
+    let whole = Pick::default();
+    assert_eq!(Occurrences::of(&pick(&b, &whole).unwrap()), None);
 }

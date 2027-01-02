@@ -458,6 +458,19 @@ aggregate label selectors do not apply.
 
 `diff BEFORE AFTER` applies the selection options to both files. `--before-track SELECTOR`, `--before-range START..END` and `--before-run N` override the corresponding choices for BEFORE. `--before-nth LIST`, `--before-longer TIME`, `--before-labelled TEXT` and `--before-slowest N` choose the occurrences of `--during` on BEFORE. With one of them BEFORE takes only those given and none of `--nth`, `--longer`, `--labelled` and `--slowest`, so `--slowest 20 --before-longer 0` compares the 20 longest with every occurrence: each is at least 0 ns long. Units must match and stated events must agree when present on both; kinds may differ. Match named functions by name, module and name origin, not location. If multiple distinct active model symbols (including inclusive-only callers) share a named key on either side, a diagnostic counts coalesced groups (including unchanged and undisplayed groups), and changed rows mark the affected side. This can conceal changes within a group. Use individual top rows or compare by file when appropriate; this is not a count of discarded raw names or proof of distinct machine code. `--alias OLD=NEW` (repeatable) renames modules of BEFORE; reject an OLD with no function in its selected data. A file or origin comparison cannot accept module aliases. Aliases apply before grouping; group totals deduplicate stacks even when several old modules map to one.
 
+`--each` (also in a two-file `report`) compares one occurrence of `--during` with one: it divides the weights of each side by the number of occurrences that were chosen there and reach into the range and into the time from the first to the last sample of the selected tracks. The others are left out of the number and counted in a line of their own. Rows are then ranked by the change of this mean unless `--sort share` asks otherwise; shares do not change by it. It needs `--during`. Any unit has a mean: samples and counts print with two decimals. Use it to ask what slow occurrences of a span spend more of:
+
+```
+$ ev-profiler diff frames.xml.gz frames.xml.gz --during paint --slowest 12 --before-longer 0 --each --limit 2
+Mean weight of one occurrence: 2.27 ms before (of 120), 9.00 ms after (of 12), +6.73 ms.
+Change in own cost for one occurrence, by weight (2 of 4 changed; 4 unchanged)
+     before      after      change    share  function
+    2.13 ms    8.33 ms    +6.20 ms  -1.53pp  spin  frames
+  108.33 us  583.33 us  +475.00 us  +1.70pp  mach_absolute_time  libsystem_kernel.dylib
+```
+
+One of the 12 longest takes 6.20 ms more of `spin` than an average one, although its share is smaller. `--before-longer 0` is every occurrence, the 12 longest too; `--before-nth` can name the others. See [the model](model.md#comparing-per-occurrence) for what the mean counts.
+
 When both arguments name the same saved regular file with exactly the same
 path spelling and identical import options, a diff or two-file report
 imports it once and makes independent selections over that one snapshot.
