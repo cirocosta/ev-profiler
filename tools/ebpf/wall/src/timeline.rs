@@ -23,6 +23,8 @@ pub struct Stretch {
     pub stack: StackId,
     /// the place of the thread that ended this, or that started a thread.
     pub by: Option<usize>,
+    /// no thread ended this, but an interrupt: a timeout, or a device.
+    pub alone: bool,
     /// a timeout ended this, and the thread waited again in the same
     /// place. `by` ended the last of these waits.
     pub retried: bool,
@@ -44,8 +46,19 @@ pub struct Thread {
     pub samples: Vec<(u64, StackId)>,
     pub spans: Vec<Span>,
     open: Open,
-    begun: Vec<(u32, u64)>,
+    begun: Vec<Call>,
     seq: Option<u32>,
+    marks: Option<u32>,
+}
+
+/// A call of a span function that did not return yet.
+#[derive(Debug)]
+struct Call {
+    name: u32,
+    from: u64,
+    /// where the stack of the caller ends. no other call that has not
+    /// returned has the same.
+    place: u64,
 }
 
 #[derive(Debug)]
@@ -86,6 +99,7 @@ impl Timeline {
             open: Open::Unknown,
             begun: Vec::new(),
             seq: None,
+            marks: None,
         });
         let at = self.threads.len() - 1;
         self.latest.insert(event.tid, at);
@@ -97,6 +111,17 @@ impl Timeline {
             Kind::In(waker) => self.latest.get(&waker).copied(),
             _ => None,
         };
+        if let Kind::Exec(old) = event.kind
+            && old != 0
+        {
+            // all threads ended but this one, which has the id of the
+            // first now.
+            for tid in [old, event.tid] {
+                if let Some(&at) = self.latest.get(&tid) {
+                    self.halves += self.threads[at].end(event.time);
+                }
+            }
+        }
         let at = self.thread(event);
         let thread = &mut self.threads[at];
         // a program or a thread names itself after it began.
@@ -110,6 +135,17 @@ impl Timeline {
                 self.gaps += 1;
             }
             thread.seq = Some(event.seq);
+        }
+        if matches!(event.kind, Kind::Begin(_) | Kind::End(_)) {
+            if thread
+                .marks
+                .is_some_and(|marks| marks.wrapping_add(1) != event.seq)
+            {
+                // it is not known which of these returned.
+                self.halves += thread.begun.len() as u64;
+                thread.begun.clear();
+            }
+            thread.marks = Some(event.seq);
         }
         let before = thread.stretches.len();
         match event.kind {
@@ -134,6 +170,11 @@ impl Timeline {
                             since => since.clamp(out, event.time),
                         };
                         thread.stretch(out, woken, Doing::Blocked, stack, by);
+                        if let (Kind::In(0), true, Some(wait)) =
+                            (event.kind, event.since != 0, thread.stretches.last_mut())
+                        {
+                            wait.alone = true;
+                        }
                         thread.stretch(woken, event.time, Doing::Waiting, stack, None);
                     }
                     // a new thread waits for its first CPU.
@@ -148,18 +189,35 @@ impl Timeline {
                 thread.samples.push((event.time, stack));
                 self.records += 1;
             }
-            Kind::Exec => {
+            Kind::Exec(_) => {
                 self.halves += thread.begun.len() as u64;
                 thread.begun.clear();
+                if thread.seq.is_none() {
+                    thread.open = Open::Running(event.time);
+                }
             }
-            Kind::Begin(name) => thread.begun.push((name, event.time)),
+            Kind::Map => {}
+            Kind::Begin(name) => {
+                // one that ended without returning, as in a panic or a
+                // longjmp, was where this one is now.
+                let same = |call: &Call| call.name == name && call.place == event.since;
+                if let Some(place) = thread.begun.iter().position(same) {
+                    self.halves += (thread.begun.len() - place) as u64;
+                    thread.begun.truncate(place);
+                }
+                thread.begun.push(Call {
+                    name,
+                    from: event.time,
+                    place: event.since,
+                });
+            }
             Kind::End(name) => {
-                match thread.begun.iter().rposition(|&(begun, _)| begun == name) {
+                let same = |call: &Call| call.name == name && call.place == event.since;
+                match thread.begun.iter().rposition(same) {
                     Some(place) => {
-                        // what is above it ended without returning, as
-                        // in a panic or a longjmp.
+                        // what is above it ended without returning.
                         self.halves += (thread.begun.len() - place - 1) as u64;
-                        let (_, from) = thread.begun[place];
+                        let from = thread.begun[place].from;
                         thread.begun.truncate(place);
                         thread.spans.push(Span {
                             from,
@@ -175,9 +233,16 @@ impl Timeline {
         self.records += self.threads[at].stretches.len() - before;
     }
 
-    /// Ends what is still open at the end of the recording.
-    pub fn finish(&mut self, now: u64) {
+    /// Ends the recording at `now`. What a thread did last goes on until
+    /// then if its last event is known to be the last that it had, which
+    /// `last` says of its id and the count of its events.
+    pub fn finish(&mut self, now: u64, last: impl Fn(u32, u32) -> bool) {
         for thread in &mut self.threads {
+            let open = !matches!(thread.open, Open::Out(_, State::Dead, _) | Open::Unknown);
+            if open && !last(thread.tid, thread.seq.unwrap_or(0)) {
+                thread.open = Open::Unknown;
+                self.gaps += 1;
+            }
             match thread.open {
                 Open::Running(from) => thread.stretch(from, now, Doing::Running, 0, None),
                 Open::Out(from, State::Blocked, stack) => {
@@ -189,28 +254,54 @@ impl Timeline {
                 Open::Out(_, State::Dead, _) | Open::Unknown => {}
             }
             self.halves += thread.begun.len() as u64;
+            // events go on while the probes are taken away.
+            thread.stretches.retain_mut(|stretch| {
+                stretch.to = stretch.to.min(now);
+                stretch.from < stretch.to
+            });
+            thread.samples.retain(|&(time, _)| time < now);
+            thread.spans.retain(|span| span.to <= now);
         }
         for thread in &mut self.threads {
             // calls end from the inside out. a reader wants them by start.
             thread
                 .spans
                 .sort_by_key(|span| (span.from, u64::MAX - span.to));
-            thread.join_retries();
+        }
+    }
+
+    /// A wait for another thread that has a timeout is often repeated
+    /// until what it is for happens. All of the waits are for what the
+    /// last of them got. `other` says of a stack whether only a thread
+    /// or a timeout can end a wait there.
+    pub fn join_retries(&mut self, other: impl Fn(StackId) -> bool) {
+        for thread in &mut self.threads {
+            thread.join_retries(&other);
         }
     }
 }
 
 impl Thread {
-    /// A wait with a timeout is often repeated until what it is for
-    /// happens. All of the waits are for what the last of them got.
-    fn join_retries(&mut self) {
+    /// The thread is no more. Gives how many calls did not return.
+    fn end(&mut self, now: u64) -> u64 {
+        if let Open::Running(from) = self.open {
+            self.stretch(from, now, Doing::Running, 0, None);
+        }
+        self.open = Open::Out(now, State::Dead, 0);
+        let calls = self.begun.len() as u64;
+        self.begun.clear();
+        calls
+    }
+
+    fn join_retries(&mut self, other: impl Fn(StackId) -> bool) {
         let mut next: Option<(StackId, Option<usize>)> = None;
         for stretch in self.stretches.iter_mut().rev() {
             if stretch.doing != Doing::Blocked {
                 continue;
             }
-            if let (None, Some((stack, Some(by)))) = (stretch.by, next)
+            if let (true, Some((stack, Some(by)))) = (stretch.alone, next)
                 && stack == stretch.stack
+                && other(stack)
             {
                 stretch.by = Some(by);
                 stretch.retried = true;
@@ -227,6 +318,7 @@ impl Thread {
                 doing,
                 stack,
                 by,
+                alone: false,
                 retried: false,
             });
         }
@@ -268,7 +360,7 @@ pub mod tests {
         timeline.add(&event(Kind::In(0), 7, 3, 70, 60), 0);
         timeline.add(&event(Kind::Out(State::Runnable), 7, 4, 80, 70), 6);
         timeline.add(&event(Kind::In(0), 7, 5, 85, 80), 0);
-        timeline.finish(100);
+        timeline.finish(100, |_, _| true);
         assert_eq!(
             seen(&timeline, 0),
             [
@@ -292,7 +384,7 @@ pub mod tests {
         timeline.add(&event(Kind::Out(State::Blocked), 7, 4, 90, 80), 5);
         // now the one that it left.
         timeline.add(&event(Kind::In(0), 7, 7, 200, 190), 0);
-        timeline.finish(210);
+        timeline.finish(210, |_, _| true);
         assert_eq!(
             seen(&timeline, 0),
             [
@@ -309,28 +401,80 @@ pub mod tests {
         let mut timeline = Timeline::default();
         timeline.add(&event(Kind::Out(State::Dead), 7, 2, 30, 10), 0);
         timeline.add(&event(Kind::In(0), 7, 1, 50, 40), 0);
-        timeline.finish(60);
+        timeline.finish(60, |_, _| true);
         assert_eq!(timeline.threads.len(), 2);
         assert_eq!(seen(&timeline, 0), [(10, 30, Doing::Running, 0)]);
         assert_eq!(timeline.gaps, 0);
     }
 
-    #[test]
-    fn a_call_that_does_not_return_is_left_out() {
+    /// adds the marks of calls, each at ten times its place in `marks`,
+    /// and gives the spans and how many calls are left out.
+    fn spans(marks: &[(Kind, u32, u64)]) -> (Vec<(u64, u64, u32)>, u64) {
         let mut timeline = Timeline::default();
-        timeline.add(&event(Kind::Begin(0), 7, 0, 10, 0), 0);
-        timeline.add(&event(Kind::Begin(1), 7, 0, 20, 0), 0);
-        timeline.add(&event(Kind::Begin(0), 7, 0, 30, 0), 0);
-        timeline.add(&event(Kind::End(0), 7, 0, 40, 0), 0);
-        timeline.add(&event(Kind::End(0), 7, 0, 50, 0), 0);
-        timeline.add(&event(Kind::End(0), 7, 0, 60, 0), 0);
-        timeline.finish(70);
-        let spans: Vec<_> = timeline.threads[0]
-            .spans
-            .iter()
-            .map(|s| (s.from, s.to, s.name))
-            .collect();
-        assert_eq!(spans, [(10, 50, 0), (30, 40, 0)]);
-        assert_eq!(timeline.halves, 2);
+        for (i, &(kind, seq, place)) in marks.iter().enumerate() {
+            timeline.add(&event(kind, 7, seq, 10 * (i as u64 + 1), place), 0);
+        }
+        timeline.finish(1000, |_, _| true);
+        let spans = &timeline.threads[0].spans;
+        let spans = spans.iter().map(|s| (s.from, s.to, s.name)).collect();
+        (spans, timeline.halves)
+    }
+
+    #[test]
+    fn a_call_ends_where_it_began() {
+        use Kind::{Begin, End};
+        // 1 does not return, and neither does the second call of 0.
+        let calls = [
+            (Begin(0), 1, 900),
+            (Begin(1), 2, 800),
+            (Begin(0), 3, 700),
+            (Begin(0), 4, 600),
+            (End(0), 5, 600),
+            (End(0), 6, 900),
+            (End(0), 7, 900),
+        ];
+        assert_eq!(spans(&calls), (vec![(10, 60, 0), (40, 50, 0)], 3));
+        // a call in the place of another says that that one is over.
+        let calls = [(Begin(0), 1, 900), (Begin(0), 2, 900), (End(0), 3, 900)];
+        assert_eq!(spans(&calls), (vec![(20, 30, 0)], 1));
+    }
+
+    #[test]
+    fn two_calls_are_not_one_where_marks_were_lost() {
+        use Kind::{Begin, End};
+        // the end of the first call and the begin of the second.
+        let calls = [(Begin(0), 1, 900), (End(0), 4, 900)];
+        assert_eq!(spans(&calls), (vec![], 2));
+    }
+
+    #[test]
+    fn what_a_thread_did_last_is_known_only_from_its_last_event() {
+        let mut timeline = Timeline::default();
+        for tid in [7, 8] {
+            timeline.add(&event(Kind::In(0), tid, 1, 10, 0), 0);
+            timeline.add(&event(Kind::Out(State::Blocked), tid, 2, 30, 10), 5);
+        }
+        timeline.add(&event(Kind::In(0), 8, 3, 90, 80), 0);
+        // the kernel counted a third event of 7. one of 8 is past the end.
+        timeline.finish(70, |tid, seq| (tid, seq) != (7, 2));
+        let ran = (10, 30, Doing::Running, 0);
+        assert_eq!(seen(&timeline, 0), [ran]);
+        assert_eq!(seen(&timeline, 1), [ran, (30, 70, Doing::Blocked, 5)]);
+        assert_eq!(timeline.gaps, 1);
+    }
+
+    #[test]
+    fn a_thread_that_runs_another_program_takes_the_first_id() {
+        let mut timeline = Timeline::default();
+        timeline.add(&event(Kind::In(0), 7, 1, 10, 0), 0);
+        timeline.add(&event(Kind::Out(State::Blocked), 7, 2, 20, 10), 5);
+        timeline.add(&event(Kind::In(0), 9, 1, 15, 0), 0);
+        timeline.add(&event(Kind::Exec(9), 7, 0, 40, 0), 0);
+        timeline.add(&event(Kind::Out(State::Blocked), 7, 1, 50, 40), 6);
+        timeline.finish(60, |_, _| true);
+        assert_eq!(seen(&timeline, 0), [(10, 20, Doing::Running, 0)]);
+        assert_eq!(seen(&timeline, 1), [(15, 40, Doing::Running, 0)]);
+        let blocked = (50, 60, Doing::Blocked, 6);
+        assert_eq!(seen(&timeline, 2), [(40, 50, Doing::Running, 0), blocked]);
     }
 }

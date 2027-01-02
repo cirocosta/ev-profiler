@@ -21,18 +21,27 @@ struct task_struct {
 	char comm[16];
 } __attribute__((preserve_access_index));
 
+struct vm_area_struct {
+	unsigned long vm_flags;
+} __attribute__((preserve_access_index));
+
 #define DEPTH 127
 #define STACK_BYTES (DEPTH * sizeof(__u64))
 #define TASK_DEAD 0x80
+#define VM_EXEC 0x4
 
 enum kind {
 	OUT = 1,    // left the CPU. `since` is when it had entered it, or 0.
 	IN = 2,     // entered a CPU. `since` is when it became runnable, or 0,
 	            // and `waker` the thread that made it so, or 0.
 	SAMPLE = 3, // was on a CPU.
-	EXEC = 4,   // the process runs another program from here on.
-	BEGIN = 5,  // entered the function of span number `state`.
+	EXEC = 4,   // the process runs another program from here on. `waker`
+	            // is the id that the thread had before, if it changed.
+	BEGIN = 5,  // entered the function of span number `state`. `since` is
+	            // the stack pointer of its caller, and `seq` counts
+	            // these and the next.
 	END = 6,    // returned from it.
+	MAP = 7,    // the process can run another file from here on.
 };
 
 enum state {
@@ -74,7 +83,8 @@ struct process {
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
-	__uint(max_entries, 8192);
+	__uint(max_entries, 65536);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__type(key, __u32);
 	__type(value, struct process);
 } processes SEC(".maps");
@@ -85,11 +95,15 @@ struct thread {
 	__u32 seq;
 	__u32 blocked;
 	__u32 waker;
+	__u32 marks;
 };
+
+// the waker of a thread that something woke, but it is not known what.
+#define SOMETHING (~0U)
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
-	__uint(max_entries, 65536);
+	__uint(max_entries, 262144);
 	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__type(key, __u32);
 	__type(value, struct thread);
@@ -116,15 +130,17 @@ struct {
 // the clock is a hardware counter, so each has its own.
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-	__uint(max_entries, 2);
+	__uint(max_entries, 3);
 	__type(key, __u32);
 	__type(value, struct event);
 } scratch SEC(".maps");
 
-// events that found the ring buffer full.
+// the recorder reads the first two, by their places.
 struct {
-	// the recorder reads this one, by its place.
+	// events that found the ring buffer full.
 	__u64 lost;
+	// processes that found no place in the map.
+	__u64 left_out;
 	__u64 last_bell;
 } state = {};
 
@@ -134,7 +150,7 @@ static __always_inline int recorded(__u32 tgid)
 	return process && process->role == RECORDED;
 }
 
-static __always_inline void ring_bell(struct event *event)
+static __always_inline void ring_bell(struct event *event, int urgent)
 {
 	struct process *process;
 	__u64 now = event->time;
@@ -144,7 +160,7 @@ static __always_inline void ring_bell(struct event *event)
 	// the address space of a process is read while it lives, and a short
 	// life can be over before the recorder looks by itself.
 	process = bpf_map_lookup_elem(&processes, &event->tgid);
-	if ((process && now < process->began + 20 * MILLISECOND) ||
+	if (urgent || (process && now < process->began + 20 * MILLISECOND) ||
 	    bpf_ringbuf_query(&events, BPF_RB_AVAIL_DATA) > EVENT_BYTES / 4) {
 		state.last_bell = now;
 		bpf_ringbuf_output(&bells, &now, sizeof(now), 0);
@@ -155,7 +171,7 @@ static __always_inline void send(struct event *event, __u64 bytes)
 {
 	if (bpf_ringbuf_output(&events, event, bytes, BPF_RB_NO_WAKEUP))
 		__sync_fetch_and_add(&state.lost, 1);
-	ring_bell(event);
+	ring_bell(event, 0);
 }
 
 static __always_inline void send_with_stacks(void *ctx, struct event *event)
@@ -198,7 +214,10 @@ static __always_inline struct thread *thread(__u32 tid)
 	if (known)
 		return known;
 	bpf_map_update_elem(&threads, &tid, &fresh, BPF_NOEXIST);
-	return bpf_map_lookup_elem(&threads, &tid);
+	known = bpf_map_lookup_elem(&threads, &tid);
+	if (!known)
+		__sync_fetch_and_add(&state.lost, 1);
+	return known;
 }
 
 SEC("tp_btf/sched_switch")
@@ -249,23 +268,23 @@ int BPF_PROG(on_switch, _Bool preempt, struct task_struct *prev,
 extern const int __preempt_count __ksym __weak;
 #endif
 
-// whether this is an interrupt, which has nothing to do with the thread
-// that it interrupted.
-static __always_inline int interrupted(struct task_struct *current)
+// the thread that wakes another here, or 0 where it is an interrupt, which
+// has nothing to do with the thread that it interrupted.
+static __always_inline __u32 waker(struct task_struct *current)
 {
 	__u32 count;
 
 #ifdef __TARGET_ARCH_x86
 	// without the symbol it is not known, and no thread is blamed.
 	if (!&__preempt_count)
-		return 1;
+		return SOMETHING;
 	count = *(int *)bpf_this_cpu_ptr(&__preempt_count);
 #else
 	count = BPF_CORE_READ(current, thread_info.preempt.count);
 #endif
 	// a softirq that is served, hardirqs and NMIs. 0x200 is added where
 	// softirqs are only held off.
-	return count & 0x00ff0100;
+	return count & 0x00ff0100 ? 0 : current->pid;
 }
 
 static __always_inline void wake(struct thread *it)
@@ -285,7 +304,7 @@ int BPF_PROG(on_waking, struct task_struct *task)
 
 	if (!it)
 		return 0;
-	it->waker = interrupted(current) ? 0 : current->pid;
+	it->waker = waker(current);
 	wake(it);
 	return 0;
 }
@@ -326,14 +345,15 @@ int BPF_PROG(on_fork, struct task_struct *parent, struct task_struct *child)
 		return 0;
 	value.role = process->role == RECORDED ? RECORDED : FORKED;
 	value.began = bpf_ktime_get_ns();
-	bpf_map_update_elem(&processes, &to, &value, BPF_ANY);
+	if (bpf_map_update_elem(&processes, &to, &value, BPF_ANY))
+		__sync_fetch_and_add(&state.left_out, 1);
 	return 0;
 }
 
 SEC("tp_btf/sched_process_exec")
-int BPF_PROG(on_exec, struct task_struct *task)
+int BPF_PROG(on_exec, struct task_struct *task, int old_pid)
 {
-	__u32 tgid = task->tgid, forked;
+	__u32 tgid = task->tgid, old = old_pid, forked;
 	struct process *process = bpf_map_lookup_elem(&processes, &tgid);
 	__u64 now = bpf_ktime_get_ns();
 	struct event *event;
@@ -349,10 +369,19 @@ int BPF_PROG(on_exec, struct task_struct *task)
 		__sync_fetch_and_add(&state.lost, 1);
 	} else {
 		describe(event, EXEC, task, now);
+		event->waker = old == tgid ? 0 : old;
 		bpf_ringbuf_submit(event, BPF_RB_NO_WAKEUP);
 	}
-	if (forked && (it = thread(task->pid)))
+	if (old != tgid) {
+		// another thread than the first runs the program. it has the
+		// id of the first from now on.
+		struct thread fresh = { .entered = now };
+
+		bpf_map_delete_elem(&threads, &old);
+		bpf_map_update_elem(&threads, &tgid, &fresh, BPF_ANY);
+	} else if (forked && (it = thread(task->pid))) {
 		it->entered = now;
+	}
 	return 0;
 }
 
@@ -363,6 +392,24 @@ int BPF_PROG(on_free, struct task_struct *task)
 
 	if (task->pid == task->tgid)
 		bpf_map_delete_elem(&processes, &tgid);
+	return 0;
+}
+
+// the address space of a process has other files in it from now on.
+SEC("kprobe/perf_event_mmap")
+int BPF_KPROBE(on_map, struct vm_area_struct *vma)
+{
+	struct task_struct *task = (void *)bpf_get_current_task_btf();
+	__u32 two = 2;
+	struct event *event = bpf_map_lookup_elem(&scratch, &two);
+
+	if (!event || !recorded(task->tgid) ||
+	    !(BPF_CORE_READ(vma, vm_flags) & VM_EXEC))
+		return 0;
+	describe(event, MAP, task, bpf_ktime_get_ns());
+	if (bpf_ringbuf_output(&events, event, HEAD_BYTES, BPF_RB_NO_WAKEUP))
+		__sync_fetch_and_add(&state.lost, 1);
+	ring_bell(event, 1);
 	return 0;
 }
 
@@ -383,13 +430,15 @@ int on_sample(struct bpf_perf_event_data *ctx)
 	return 0;
 }
 
-static __always_inline int mark(void *ctx, __u32 kind)
+static __always_inline int mark(struct pt_regs *ctx, __u32 kind)
 {
 	struct task_struct *task = (void *)bpf_get_current_task_btf();
 	struct event *event;
+	struct thread *it;
 
-	if (!recorded(task->tgid))
+	if (!recorded(task->tgid) || !(it = thread(task->pid)))
 		return 0;
+	it->marks++;
 	event = bpf_ringbuf_reserve(&events, HEAD_BYTES, 0);
 	if (!event) {
 		__sync_fetch_and_add(&state.lost, 1);
@@ -397,6 +446,13 @@ static __always_inline int mark(void *ctx, __u32 kind)
 	}
 	describe(event, kind, task, bpf_ktime_get_ns());
 	event->state = bpf_get_attach_cookie(ctx);
+	event->seq = it->marks;
+	event->since = PT_REGS_SP(ctx);
+#ifdef __TARGET_ARCH_x86
+	// the call put the address to return to on the stack.
+	if (kind == BEGIN)
+		event->since += 8;
+#endif
 	bpf_ringbuf_submit(event, BPF_RB_NO_WAKEUP);
 	return 0;
 }

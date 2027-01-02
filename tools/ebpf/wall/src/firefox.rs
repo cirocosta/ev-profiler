@@ -1,6 +1,6 @@
 //! Writes the processed profile format of the Firefox Profiler.
 
-use crate::causes::{self, ChainId, Chains};
+use crate::causes::{self, Causes, ChainId, Chains, Room};
 use crate::symbols::{Frame, Resolved};
 use crate::timeline::{Doing, Span, StackId, Thread, Timeline};
 use std::collections::HashMap;
@@ -204,18 +204,56 @@ impl Track<'_> {
     }
 }
 
+/// how many tracks ev-profiler reads from one recording.
+const MAX_TRACKS: usize = 8192;
+
+/// What is not in the file.
+#[derive(Default)]
+pub struct LeftOut {
+    /// threads, all of their tracks.
+    pub threads: usize,
+    /// whether a thread is without the causes of its waits.
+    pub causes: bool,
+}
+
+/// Which threads are in the file. If their tracks are too many, those
+/// that did the least are not.
+fn kept(threads: &[Thread], causes: &[Option<Causes>]) -> Vec<bool> {
+    let mut order: Vec<usize> = (0..threads.len()).collect();
+    order.sort_by_key(|&at| {
+        let thread = &threads[at];
+        let records = thread.stretches.len() + thread.samples.len();
+        (thread.spans.is_empty(), std::cmp::Reverse(records))
+    });
+    let mut kept = vec![false; threads.len()];
+    let mut tracks = 0;
+    for at in order {
+        let thread = &threads[at];
+        tracks += usize::from(!thread.stretches.is_empty());
+        tracks += usize::from(!thread.samples.is_empty());
+        tracks += if causes[at].is_some() { 2 } else { 0 };
+        // the spans become a track too, or more where they cross.
+        tracks += if thread.spans.is_empty() { 0 } else { 8 };
+        if tracks > MAX_TRACKS {
+            break;
+        }
+        kept[at] = true;
+    }
+    kept
+}
+
 /// Writes up to four tracks for a thread: what it did at every instant,
 /// its CPU samples, and both again with its waits followed to their
-/// causes. `spans` are the names of the spans, and `room` is how many
-/// records the causes may take. Says whether that was enough.
+/// causes. `spans` are the names of the spans, and `room` is what the
+/// causes may take. Says what there was no room for.
 pub fn write(
     out: &mut impl Write,
     timeline: &Timeline,
     resolved: &Resolved,
     spans: &[String],
     frequency: u64,
-    mut room: usize,
-) -> Result<bool> {
+    mut room: Room,
+) -> Result<LeftOut> {
     let mut tables = Tables::default();
     let span_names: Vec<u32> = spans.iter().map(|name| tables.string(name)).collect();
     write!(
@@ -228,12 +266,28 @@ pub fn write(
         millis(1_000_000_000 / frequency)
     )?;
     let mut first = true;
-    let mut enough = true;
+    let mut left_out = LeftOut::default();
     let mut chains = Chains::default();
-    for (at, thread) in timeline.threads.iter().enumerate() {
-        let followed = causes::follow(&timeline.threads, at, &mut chains, room);
+    // where there is no room for all, it is for the threads that are
+    // asked about first: those with a span, and the first of a process.
+    let mut order: Vec<usize> = (0..timeline.threads.len()).collect();
+    order.sort_by_key(|&at| {
+        let thread = &timeline.threads[at];
+        (thread.spans.is_empty(), thread.tid != thread.tgid)
+    });
+    let mut causes: Vec<Option<Causes>> = Vec::new();
+    causes.resize_with(timeline.threads.len(), || None);
+    for at in order {
+        causes[at] = causes::follow(&timeline.threads, at, &mut chains, &mut room);
+    }
+    let kept = kept(&timeline.threads, &causes);
+    left_out.threads = kept.iter().filter(|&&kept| !kept).count();
+    for ((thread, followed), kept) in timeline.threads.iter().zip(causes).zip(kept) {
+        if !kept {
+            continue;
+        }
         let waits = |s: &crate::timeline::Stretch| s.doing == Doing::Blocked && s.by.is_some();
-        enough &= followed.is_some() || !thread.stretches.iter().any(waits);
+        left_out.causes |= followed.is_none() && thread.stretches.iter().any(waits);
         let names = Names {
             resolved,
             chains: &chains,
@@ -261,7 +315,6 @@ pub fn write(
         let Some(followed) = followed else {
             continue;
         };
-        room -= followed.pieces.len() + followed.samples.len();
         let samples = followed.pieces.iter().map(|p| {
             let stack = tables.stack(&names, p.chain, Some(p.doing), p.stack);
             (p.from, Some(p.to - p.from), stack)
@@ -316,5 +369,5 @@ pub fn write(
     column(out, "frame", stacks, |s| s.1.to_string())?;
     column(out, "prefix", stacks, |s| or_null(s.0))?;
     writeln!(out, "}}}}}}")?;
-    Ok(enough)
+    Ok(left_out)
 }

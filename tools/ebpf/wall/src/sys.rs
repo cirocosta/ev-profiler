@@ -1,8 +1,12 @@
 //! The system calls that the standard library and libbpf do not wrap.
 #![allow(unsafe_code)]
 
+use std::ffi::{CStr, CString, OsStr};
 use std::io::{Error, Result};
 use std::os::fd::{FromRawFd as _, OwnedFd};
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::process::CommandExt as _;
+use std::process::Command;
 
 /// the start of `struct perf_event_attr`, as its first version had it.
 /// the kernel takes the size into account.
@@ -71,4 +75,47 @@ pub fn monotonic() -> u64 {
 pub fn terminate(pid: u32) {
     // SAFETY: a signal to a child that was not waited for yet.
     unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+}
+
+/// Makes `command` run as a user, with the groups and the names that the
+/// user has after a login.
+pub fn run_as(command: &mut Command, user: u32, group: u32) -> Result<()> {
+    // SAFETY: nothing else here reads the database of users, which the
+    // answer is in until the next question. What is used is copied.
+    let (name, home) = unsafe {
+        let found = libc::getpwuid(user);
+        if found.is_null() {
+            return Err(Error::other(format!("there is no user {user}")));
+        }
+        let text = |text| CStr::from_ptr(text).to_owned();
+        (text((*found).pw_name), text((*found).pw_dir))
+    };
+    let mut groups = vec![0; 65536];
+    let mut count = groups.len() as libc::c_int;
+    // SAFETY: `groups` has room for `count` of them.
+    if unsafe { libc::getgrouplist(name.as_ptr(), group, groups.as_mut_ptr(), &raw mut count) } < 0
+    {
+        return Err(Error::other("the user has too many groups"));
+    }
+    groups.truncate(count as usize);
+    let value = |text: &CString| OsStr::from_bytes(text.as_bytes()).to_owned();
+    command
+        .env("HOME", value(&home))
+        .env("USER", value(&name))
+        .env("LOGNAME", value(&name));
+    let done = |result: libc::c_int| match result {
+        0 => Ok(()),
+        _ => Err(Error::last_os_error()),
+    };
+    // SAFETY: this runs in the child between fork and exec, and makes
+    // system calls only. The user is last, as it gives up the right to
+    // the others.
+    unsafe {
+        command.pre_exec(move || {
+            done(libc::setgroups(groups.len(), groups.as_ptr()))?;
+            done(libc::setgid(group))?;
+            done(libc::setuid(user))
+        });
+    }
+    Ok(())
 }

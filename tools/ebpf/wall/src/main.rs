@@ -8,22 +8,23 @@ mod symbols;
 mod sys;
 mod timeline;
 
+use causes::Room;
 use event::{Event, Kind};
 use libbpf_rs::{
     Link, MapCore as _, MapFlags, Object, ObjectBuilder, RingBufferBuilder, UprobeOpts,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::error::Error;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write as _};
 use std::os::fd::IntoRawFd as _;
-use std::os::unix::process::CommandExt as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitCode};
+use std::process::{Child, Command, ExitCode, ExitStatus};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use symbols::Symbols;
 use timeline::Timeline;
 
@@ -37,7 +38,16 @@ const RECORDED: u32 = 3;
 const PACE: Duration = Duration::from_millis(20);
 
 /// what ev-profiler reads from one recording.
-const MAX_RECORDS: usize = 4_000_000;
+const MAX_RECORDS: usize = 3_999_000;
+
+/// how many events are read before anything else is looked at.
+const BATCH: u32 = 50_000;
+
+/// what the reader of the events returns to stop the reading.
+const PAUSE: i32 = -1;
+
+/// the number of the first pid namespace, the same in every kernel.
+const FIRST_PID_NAMESPACE: u64 = 0xEFFF_FFFC;
 
 const HELP: &str = "\
 evp-wall - record where the time of a program goes, on a CPU and off it
@@ -164,9 +174,11 @@ fn cpus(list: &str) -> Option<Vec<u32>> {
     Some(cpus)
 }
 
-/// Starts the probes. They end when the links are dropped.
-fn attach(object: &Object, options: &Options) -> Result<Vec<Link>> {
+/// Starts the probes. They end when the links are dropped. Says too
+/// whether the one on new mappings could be started.
+fn attach(object: &Object, options: &Options) -> Result<(Vec<Link>, bool)> {
     let mut links = Vec::new();
+    let mut told = false;
     let online = fs::read_to_string("/sys/devices/system/cpu/online")?;
     for program in object.progs_mut() {
         match program.name().to_str() {
@@ -192,10 +204,17 @@ fn attach(object: &Object, options: &Options) -> Result<Vec<Link>> {
                     )?);
                 }
             }
+            // not a stable name in the kernel, and the rest is as good
+            // for most programs.
+            Some("on_map") => {
+                let link = program.attach().ok();
+                told = link.is_some();
+                links.extend(link);
+            }
             _ => links.push(program.attach()?),
         }
     }
-    Ok(links)
+    Ok((links, told))
 }
 
 /// the user who called sudo.
@@ -208,7 +227,7 @@ fn launch(program: &[OsString]) -> Result<Child> {
     let mut command = Command::new(&program[0]);
     command.args(&program[1..]);
     if let Some((user, group)) = caller() {
-        command.uid(user).gid(group);
+        sys::run_as(&mut command, user, group)?;
     }
     let failed = |error| format!("{}: {error}", Path::new(&program[0]).display());
     Ok(command.spawn().map_err(failed)?)
@@ -221,16 +240,32 @@ fn map<'a>(object: &'a Object, name: &str) -> Result<libbpf_rs::Map<'a>> {
         .ok_or_else(|| format!("the eBPF program has no map {name}").into())
 }
 
-/// how many events found the ring buffer full.
-fn lost(object: &Object) -> Option<u64> {
+/// Whether a process runs. One that ended stays until its parent asks.
+fn alive(pid: u32) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        // the state is after the name, which can have anything in it.
+        let state = stat.rsplit(')').next().unwrap_or("").trim_start();
+        !state.starts_with(['Z', 'X'])
+    })
+}
+
+/// how many events found the ring buffer full, and how many processes
+/// found no place in the map.
+fn counters(object: &Object) -> Option<[u64; 2]> {
     let globals = object
         .maps()
         .find(|map| map.name().to_string_lossy().ends_with(".bss"))?;
     let bytes = globals.lookup(&0u32.to_ne_bytes(), MapFlags::ANY).ok()??;
-    Some(u64::from_ne_bytes(*bytes.first_chunk()?))
+    let count = |at: usize| Some(u64::from_ne_bytes(*bytes.get(at..)?.first_chunk()?));
+    Some([count(0)?, count(8)?])
 }
 
-fn record(options: &Options, file: File) -> Result<()> {
+/// Sets `started` once a program runs that the file may not be deleted
+/// under: it can have put something else in its place.
+fn record(options: &Options, file: File, started: &Cell<bool>) -> Result<()> {
+    if fs::metadata("/proc/self/ns/pid")?.ino() != FIRST_PID_NAMESPACE {
+        return Err("it cannot know its processes in a pid namespace. Run it outside of it".into());
+    }
     let object = ObjectBuilder::default()
         .open_memory(PROGRAM)?
         .load()
@@ -253,67 +288,93 @@ fn record(options: &Options, file: File) -> Result<()> {
     for signal in [libc::SIGINT, libc::SIGTERM] {
         signal_hook::flag::register(signal, Arc::clone(&stop))?;
     }
+    let deadline = Cell::new(u64::MAX);
     let state = RefCell::new((Timeline::default(), Symbols::default()));
+    // events can come as fast as they are read. the loop below looks at
+    // whether to stop only when this pauses the reading.
+    let (batch, draining, last) = (Cell::new(0), Cell::new(false), Cell::new(0));
     let events = map(&object, "events")?;
     let mut ring = RingBufferBuilder::new();
     ring.add(&events, |bytes| {
         let (timeline, symbols) = &mut *state.borrow_mut();
-        if let Some(event) = Event::read(bytes) {
-            if event.kind == Kind::Exec {
-                symbols.forget(event.tgid);
-            }
-            let stack = match event.kind {
-                Kind::Out(_) | Kind::Sample => {
-                    symbols.stack(event.tgid, &event.kernel, &event.user)
-                }
-                _ => 0,
-            };
-            timeline.add(&event, stack);
+        if timeline.records >= MAX_RECORDS {
+            return PAUSE;
         }
-        0
+        let Some(event) = Event::read(bytes) else {
+            return 0;
+        };
+        let stack = match event.kind {
+            Kind::Out(_) | Kind::Sample => symbols.stack(event.tgid, &event.kernel, &event.user),
+            Kind::Exec(_) => {
+                symbols.forget(event.tgid);
+                0
+            }
+            Kind::Map => {
+                symbols.change(event.tgid);
+                return 0;
+            }
+            _ => 0,
+        };
+        timeline.add(&event, stack);
+        last.set(last.get().max(event.time));
+        batch.set(batch.get() + 1);
+        let pause =
+            batch.get() >= BATCH || event.time >= deadline.get() || stop.load(Ordering::Relaxed);
+        if pause && !draining.get() { PAUSE } else { 0 }
     })?;
     let ring = ring.build()?;
     let bells = map(&object, "bells")?;
     let mut bell = RingBufferBuilder::new();
     bell.add(&bells, |_| 0)?;
     let bell = bell.build()?;
-    let probes = attach(&object, options)?;
+    let (probes, told) = attach(&object, options)?;
+    state.borrow_mut().1.told = told;
+    // it takes a while to start the probes.
+    if let Some(limit) = options.limit {
+        let limit = limit.as_nanos().try_into().unwrap_or(u64::MAX);
+        deadline.set(sys::monotonic().saturating_add(limit));
+    }
     let mut child = match options.pid {
         Some(_) => None,
         None => Some(launch(&options.program)?),
     };
-    let started = Instant::now();
-    let mut why = "";
-    loop {
-        bell.poll(PACE).or_else(|error| {
-            // a signal ends the wait.
-            match error.kind() {
-                libbpf_rs::ErrorKind::Interrupted => Ok(()),
-                _ => Err(error),
-            }
-        })?;
-        ring.consume()?;
+    started.set(true);
+    let mut exit = None;
+    let full = loop {
+        if batch.replace(0) < BATCH {
+            bell.poll(PACE).or_else(|error| {
+                // a signal ends the wait.
+                match error.kind() {
+                    libbpf_rs::ErrorKind::Interrupted => Ok(()),
+                    _ => Err(error),
+                }
+            })?;
+        }
+        // the only error is the pause.
+        ring.consume_raw();
         let ended = match &mut child {
-            Some(child) => child.try_wait()?.is_some(),
-            None => !Path::new(&format!("/proc/{root}")).exists(),
+            Some(child) => {
+                exit = child.try_wait()?;
+                exit.is_some()
+            }
+            None => !alive(root),
         };
-        if ended || stop.load(Ordering::Relaxed) {
-            break;
+        let full = state.borrow().0.records >= MAX_RECORDS;
+        if ended || full || stop.load(Ordering::Relaxed) || sys::monotonic() >= deadline.get() {
+            break full;
         }
-        if options
-            .limit
-            .is_some_and(|limit| started.elapsed() >= limit)
-        {
-            break;
-        }
-        if state.borrow().0.records >= MAX_RECORDS {
-            why = "It stopped early, at the most that ev-profiler reads from one recording.";
-            break;
-        }
-    }
-    let end = sys::monotonic();
+    };
+    // the rest was not read, so the recording ends with what was.
+    let end = match full {
+        true => last.get(),
+        false => sys::monotonic().min(deadline.get()),
+    };
+    let [lost, left_out] = counters(&object).unwrap_or([u64::MAX; 2]);
     drop(probes);
-    ring.consume()?;
+    if !full {
+        draining.set(true);
+        ring.consume_raw();
+    }
     drop(ring);
     if let Some(mut child) = child
         && child.try_wait()?.is_none()
@@ -322,12 +383,27 @@ fn record(options: &Options, file: File) -> Result<()> {
     }
 
     let (mut timeline, symbols) = state.into_inner();
-    timeline.finish(end);
+    let threads = map(&object, "threads")?;
+    timeline.finish(end, |tid, count| {
+        let counted = || {
+            let thread = threads
+                .lookup(&tid.to_ne_bytes(), MapFlags::ANY)
+                .ok()
+                .flatten()?;
+            // the third member of `struct thread`, after two of 8 bytes.
+            Some(u32::from_ne_bytes(*thread.get(16..)?.first_chunk()?))
+        };
+        (full && lost == 0) || counted() == Some(count)
+    });
     let names = symbols.resolve();
+    timeline.join_retries(|stack| names.at_futex(stack));
     let spans: Vec<String> = options.spans.iter().map(|span| span.name.clone()).collect();
     let mut file = BufWriter::new(file);
-    let room = MAX_RECORDS.saturating_sub(timeline.records);
-    let enough = firefox::write(
+    let room = Room {
+        records: MAX_RECORDS.saturating_sub(timeline.records),
+        steps: 2 * MAX_RECORDS,
+    };
+    let left = firefox::write(
         &mut file,
         &timeline,
         &names,
@@ -335,20 +411,34 @@ fn record(options: &Options, file: File) -> Result<()> {
         options.frequency,
         room,
     )?;
-    if !enough {
+    if left.threads > 0 {
+        eprintln!(
+            "evp-wall: the {} threads that did the least are left out, as ev-profiler does not \
+             read so many tracks.",
+            left.threads
+        );
+    }
+    if left.causes {
         eprintln!(
             "evp-wall: the causes of waits are left out for some threads, as they are too many."
         );
     }
     file.flush()?;
     if let Some((user, group)) = caller() {
-        std::os::unix::fs::chown(&options.out, Some(user), Some(group))?;
+        // not by the path, where the program can have put a link.
+        std::os::unix::fs::fchown(file.get_ref(), Some(user), Some(group))?;
     }
-    report(&timeline, lost(&object), why, &options.out);
+    report(&timeline, [lost, left_out], full, exit, &options.out);
     Ok(())
 }
 
-fn report(timeline: &Timeline, lost: Option<u64>, why: &str, out: &Path) {
+fn report(
+    timeline: &Timeline,
+    [lost, left_out]: [u64; 2],
+    full: bool,
+    exit: Option<ExitStatus>,
+    out: &Path,
+) {
     let threads = timeline.threads.len();
     let stretches: usize = timeline.threads.iter().map(|t| t.stretches.len()).sum();
     let samples: usize = timeline.threads.iter().map(|t| t.samples.len()).sum();
@@ -358,13 +448,20 @@ fn report(timeline: &Timeline, lost: Option<u64>, why: &str, out: &Path) {
          Read them with: ev-profiler summary {}",
         out.display()
     );
-    if !why.is_empty() {
-        eprintln!("evp-wall: {why}");
+    if let Some(exit) = exit.filter(|exit| !exit.success()) {
+        eprintln!("evp-wall: the program failed ({exit}).");
     }
-    if lost != Some(0) || timeline.gaps > 0 {
+    if full {
         eprintln!(
-            "evp-wall: {} events were lost, which left {} gaps in the time of the threads.",
-            lost.map_or_else(|| "some".to_owned(), |lost| lost.to_string()),
+            "evp-wall: it stopped early, at the most that ev-profiler reads from one recording."
+        );
+    }
+    if left_out > 0 {
+        eprintln!("evp-wall: {left_out} processes were not recorded, as there were too many.");
+    }
+    if lost > 0 || timeline.gaps > 0 {
+        eprintln!(
+            "evp-wall: {lost} events were lost, which left {} gaps in the time of the threads.",
             timeline.gaps
         );
     }
@@ -377,6 +474,7 @@ fn report(timeline: &Timeline, lost: Option<u64>, why: &str, out: &Path) {
 }
 
 fn main() -> ExitCode {
+    let started = Cell::new(false);
     let done = match options() {
         Ok(None) => {
             print!("{HELP}");
@@ -384,8 +482,10 @@ fn main() -> ExitCode {
         }
         Ok(Some(options)) => match File::create_new(&options.out) {
             // nothing is left behind when there is no recording.
-            Ok(file) => record(&options, file).inspect_err(|_| {
-                let _ = fs::remove_file(&options.out);
+            Ok(file) => record(&options, file, &started).inspect_err(|_| {
+                if !started.get() {
+                    let _ = fs::remove_file(&options.out);
+                }
             }),
             Err(error) => Err(format!("{}: {error}", options.out.display()).into()),
         },
