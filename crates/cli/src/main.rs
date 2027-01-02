@@ -255,7 +255,7 @@ impl<'a> Question<'a> {
     }
 
     /// What the command says of the selection.
-    fn answer(&'a self, args: &Args, command: View) -> Answer<'a> {
+    fn answer(&'a self, args: &'a Args, command: View) -> Answer<'a> {
         let (profile, costs) = (&self.loaded.profile, &self.costs);
         match command {
             View::Summary => Answer::Functions(query::functions(
@@ -273,13 +273,12 @@ impl<'a> Question<'a> {
                     args.sort,
                     args.row_limit(),
                 )),
-                None => Answer::Functions(query::functions(
-                    profile,
-                    costs,
-                    args.sort,
-                    false,
-                    args.row_limit(),
-                )),
+                None => Answer::Functions(match &args.function {
+                    Some(text) => {
+                        query::functions_named(profile, costs, args.sort, text, args.row_limit())
+                    }
+                    None => query::functions(profile, costs, args.sort, false, args.row_limit()),
+                }),
             },
             View::Tree => Answer::Tree(query::tree(profile, costs, self.cut(args))),
             View::Callers => {
@@ -306,7 +305,7 @@ impl<'a> Question<'a> {
     }
 
     /// The answer of a command in the form that was asked for.
-    fn reply(&'a self, args: &Args, view: View) -> String {
+    fn reply(&'a self, args: &'a Args, view: View) -> String {
         let answer = self.answer(args, view);
         let summary = view == View::Summary;
         let presentation = summary

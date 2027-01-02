@@ -5688,3 +5688,42 @@ fn same_file_comparison_matches_duplicate_file_for_equal_pprof_filters() {
     std::fs::remove_file(before).unwrap();
     std::fs::remove_file(duplicate).unwrap();
 }
+
+#[test]
+fn top_function_chooses_rows_and_keeps_the_denominator() {
+    let fixture =
+        b"main;sort<A>;swap 30\nmain;sort<A> 20\nmain;sort<B> 10\nmain;sort<B>;sort<A> 15\n\
+                    main;Sort 5\nmain 20\n";
+    let query = |extra: &[&str]| {
+        let args = [&["top", "--format", "folded", "-"], extra].concat();
+        let ran = run_with(&args, fixture);
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        ran.out
+    };
+    let out = query(&["--function", "sort<"]);
+    let (_, table) = out.split_once("\n\n").unwrap();
+    assert_eq!(
+        table.split_once("Functions").unwrap().1,
+        concat!(
+            " named \"sort<\" by own cost (2 of 2; own cost of all 45, 45.00%)\n",
+            "  own    own%  total  total%  function\n",
+            "   35  35.00%     65  65.00%  sort<A>\n",
+            "   10  10.00%     25  25.00%  sort<B>\n",
+        )
+    );
+    // the sum is of what matches, not of what the limit shows.
+    let json = |extra: &[&str]| {
+        let out = query(&[extra, &["--json"]].concat());
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()
+    };
+    let one = json(&["--function", "sort<", "--limit", "1", "--sort", "name"]);
+    assert_eq!(one["selection"]["weight"], 100);
+    assert_eq!(one["functions"]["count"], 2);
+    assert_eq!(one["functions"]["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        one["functions"]["matching"],
+        serde_json::json!({"name_contains": "sort<", "own": 45})
+    );
+    assert_eq!(json(&[])["functions"].get("matching"), None);
+    assert!(query(&["--function", "nope"]).ends_with("No function in the selection matches.\n"));
+}
