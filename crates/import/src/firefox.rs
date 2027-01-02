@@ -1965,7 +1965,8 @@ impl Decoder {
     }
 
     /// the intervals of every thread become spans, on tracks after those
-    /// of the threads, which so keep their numbers. An interval that
+    /// of the threads. Those keep their numbers, except after a thread that
+    /// has nothing else: its own track is empty and goes away. An interval that
     /// finds no place stays two marks on the track of its thread. Gives
     /// how many are spans, how many of those are not on the first track
     /// of their thread, and how many found no place.
