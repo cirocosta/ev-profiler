@@ -467,6 +467,15 @@ fn perf_lines_group_recursive_sites_and_unknown_locations() {
     let text = run_with(&["top", "-", "--by", "line"], input.as_bytes());
     assert_eq!(text.status, 0);
     assert!(text.out.contains("Own source-line evidence:"));
+    assert!(!text.out.contains("No own cost has a source line."));
+    // folded text has no lines at all, and the answer says so.
+    let bare = run_with(&["top", "-", "--by", "line"], b"a;b 3\n");
+    assert!(
+        bare.out
+            .contains("0 observed, 0 symbol metadata, 3 unknown\nNo own cost has a source line."),
+        "{}",
+        bare.out
+    );
     assert!(text.out.contains("work.rs:?"));
     assert!(text.out.contains("(unknown)"));
 
