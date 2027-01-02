@@ -97,16 +97,24 @@ pub fn stacks<'a>(
         count,
         rows: leaves
             .into_iter()
-            .map(|path| StackRow {
-                own: costs.path(path).own,
-                frames: std::iter::successors(Some(path), |&path| Some(profile.parent(path)))
-                    .take_while(|&path| path != evp_model::PathId::ROOT)
-                    .take(depth)
-                    .map(|path| {
-                        Function::at_site(profile, profile.frame_site(path).expect("not root"))
-                    })
-                    .collect(),
-                omitted: usize::from(profile.depth(path)).saturating_sub(depth),
+            .map(|path| {
+                let frames = usize::from(profile.depth(path));
+                // a walk to the root does not say how long it is, and a
+                // vector that grows with it is copied several times.
+                let mut listed = Vec::with_capacity(frames.min(depth));
+                listed.extend(
+                    std::iter::successors(Some(path), |&path| Some(profile.parent(path)))
+                        .take_while(|&path| path != evp_model::PathId::ROOT)
+                        .take(depth)
+                        .map(|path| {
+                            Function::at_site(profile, profile.frame_site(path).expect("not root"))
+                        }),
+                );
+                StackRow {
+                    own: costs.path(path).own,
+                    frames: listed,
+                    omitted: frames.saturating_sub(depth),
+                }
             })
             .collect(),
     }
