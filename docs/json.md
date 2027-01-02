@@ -270,7 +270,7 @@ Each `tracks` object:
 | `explicit` | Boolean | `--range` was supplied |
 | `samples`, `marks`, `weight` | Integer | Selected sample count, marks and denominator. Stack filters affect samples and weight, not marks. |
 | `filter` | Object/null | `focus`, `ignore` strings/null and pre-filter `samples`, `weight` |
-| `skip` | Object, only with `--skip` | `frames`: one object per option in the order given, `{"module":TEXT}` or `{"function":TEXT}`; `functions`: matching functions of the recording; `weight`: the part of the selected weight whose innermost frame was left out. A stack without any frame left is a function named `[skipped]`, and in `groups` and a grouped `diff` a group of that name, without `line`. It is not part of `diff.unknown`, and `source_line_evidence` and `inline_evidence` hold its weight in `skipped`, a member that is absent when zero, and not in the unknown ones. Their `moved`, also absent when zero, is the own weight that went to a caller: it is part of the observed, symbol, unknown or leaf weights and not one more, and has the line or the inline evidence of the caller. A `diff` by `observed-line` has it as `diff.moved`, with `before` and `after`. |
+| `skip` | Object, only with `--skip` | `frames`: one object per option in the order given, `{"module":TEXT}` or `{"function":TEXT}`; `functions`: matching functions of the recording; `weight`: the part of the selected weight whose innermost frame was left out. A stack without any frame left is a function named `[skipped]`, and in `groups` and a grouped `diff` a group of that name, without `line`. Its rows and stack frames have `"skipped": true`, which is absent everywhere else, also for a recorded function, module or file of that name. It is not part of `diff.unknown`, and `source_line_evidence` and `inline_evidence` hold its weight in `skipped`, a member that is absent when zero, and not in the unknown ones. Their `moved`, also absent when zero, is the own weight that went to a caller: it is part of the observed, symbol, unknown or leaf weights and not one more, and has the line or the inline evidence of the caller. A `diff` by `observed-line` has it as `diff.moved`, with `before` and `after`. |
 | `during` | Object/null | Span selection metadata below |
 | `windows` | Object/null | Time coverage metadata below |
 
@@ -290,7 +290,7 @@ The `windows` object has:
 
 ## Result members
 
-A function row contains `name`, `module`, `file`, `line`, alongside its costs or depth. Address-derived functions also include `address`: `absolute` (e.g. an unknown memory address) or `build_offset` (file offset in a known build). A literal function named `0x42` does not have that field. Physical stack rows retain recorded source sites; logical query rows hold function definition identity.
+A function row contains `name`, `module`, `file`, `line`, alongside its costs or depth. Address-derived functions also include `address`: `absolute` (e.g. an unknown memory address) or `build_offset` (file offset in a known build). A literal function named `0x42` does not have that field. The made-up function of stacks that `--skip` left nothing of has `skipped`: `true`. Physical stack rows retain recorded source sites; logical query rows hold function definition identity.
 
 | Member | Fields and row layout |
 | --- | --- |
@@ -306,7 +306,7 @@ Tree and caller rows are depth-first, starting at depth zero; the nearest earlie
 
 ### Comparison
 
-`diff` has `sort` (`share`/`weight`), `cost` (`own`/`total`), `aliases` pairs `[OLD,NEW]`, `changed`, `unchanged`, and `rows`. Each row has `name`, `module`, `before` and `after` cost objects (`own`, `total`), `status` (`changed`/`new`/`gone`), and optional `address`. Both cost types are always included, regardless of the chosen ranking. Rows and counts follow the selected cost and sorting measure; the module is the aliased module key. Default function comparisons omit `by` and `unknown`.
+`diff` has `sort` (`share`/`weight`), `cost` (`own`/`total`), `aliases` pairs `[OLD,NEW]`, `changed`, `unchanged`, and `rows`. Each row has `name`, `module`, `before` and `after` cost objects (`own`, `total`), `status` (`changed`/`new`/`gone`), and optional `address` or `skipped`. Both cost types are always included, regardless of the chosen ranking. Rows and counts follow the selected cost and sorting measure; the module is the aliased module key. Default function comparisons omit `by` and `unknown`.
 
 ```
 $ ev-profiler diff mutex.pprof block.pprof --limit 1 --cost total --json

@@ -10,7 +10,7 @@
 use evp_analysis::{Cost, Sort};
 use evp_model::{Kind, SymbolOrigin, Unit};
 use serde::Serializer;
-use serde::ser::SerializeStruct;
+use serde::ser::{SerializeMap, SerializeStruct};
 
 pub(super) fn kind_name(kind: Kind) -> &'static str {
     match kind {
@@ -69,20 +69,21 @@ pub(super) fn cost<S: Serializer>(cost: &Cost, to: S) -> Result<S::Ok, S::Error>
     members.end()
 }
 
-/// The member `address` is left out for what is not one: serde hands a reference to the field to both callbacks.
+/// What a name is when it is not the name of a recorded function: the
+/// kind of `address` that stands in its place, or `skipped` for stacks
+/// that `--skip` left nothing of. A recorded name has no member, also
+/// where it reads like one of these.
+// serde hands a reference to the field.
 #[allow(clippy::trivially_copy_pass_by_ref)]
-pub(super) fn named(origin: &SymbolOrigin) -> bool {
-    matches!(origin, SymbolOrigin::Named | SymbolOrigin::Skipped)
-}
-
-/// What kind of address stands where a name would.
-#[allow(clippy::trivially_copy_pass_by_ref)]
-pub(super) fn address<S: Serializer>(origin: &SymbolOrigin, to: S) -> Result<S::Ok, S::Error> {
+pub(super) fn origin<S: Serializer>(origin: &SymbolOrigin, to: S) -> Result<S::Ok, S::Error> {
+    let mut members = to.serialize_map(None)?;
     match origin {
-        SymbolOrigin::Named | SymbolOrigin::Skipped => to.serialize_none(),
-        SymbolOrigin::Absolute => to.serialize_str("absolute"),
-        SymbolOrigin::BuildOffset => to.serialize_str("build_offset"),
+        SymbolOrigin::Named => {}
+        SymbolOrigin::Absolute => members.serialize_entry("address", "absolute")?,
+        SymbolOrigin::BuildOffset => members.serialize_entry("address", "build_offset")?,
+        SymbolOrigin::Skipped => members.serialize_entry("skipped", &true)?,
     }
+    members.end()
 }
 
 #[cfg(test)]
