@@ -274,7 +274,7 @@ Each `tracks` object:
 | `during` | Object/null | Span selection metadata below |
 | `windows` | Object/null | Time coverage metadata below |
 
-The `during` object has `name`, `file` (optional span-file path), `anchor_ns` (`[there,here]` or null), `tracks` (span-source track numbers), `occurrences` (available), `chosen` (selected), and choice options `numbers`, `longer_ns`, `label`, `slowest` (null when absent). `other_thread` is true when no track was named and the default track is of another thread than the spans, because no thread with these spans is known to have timed stacks; it is false when the ids leave open that they are one thread: one is missing or 0, and no other differs. Anchors are original-clock times, negative when a clock starts below zero, not offsets from normalized origin.
+The `during` object has `name`, `file` (optional span-file path), `anchor_ns` (`[there,here]` or null), `tracks` (span-source track numbers), `occurrences` (available), `chosen` (selected), and choice options `numbers`, `longer_ns`, `label`, `slowest` (null when absent). `other_thread` is true when no track was named and the default track is of another thread than the spans, because no thread with these spans is known to have timed stacks; it is false when the ids leave open that they are one thread: one is missing or 0, and no other differs. False does not confirm that they are one thread. Anchors are original-clock times, negative when a clock starts below zero, not offsets from normalized origin.
 
 The `windows` object has:
 
