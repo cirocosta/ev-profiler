@@ -6205,6 +6205,32 @@ fn samples_of_another_thread_than_the_spans_are_told() {
 }
 
 #[test]
+fn a_chrome_span_without_a_thread_id_can_be_of_any_thread() {
+    let node = r#"{"id":1,"callFrame":{"functionName":"main","scriptId":"1","url":"a.js",
+        "lineNumber":0,"columnNumber":0}}"#;
+    let trace = |ids: &str| {
+        format!(
+            r#"{{"traceEvents":[{{"ph":"P","name":"CpuProfile","pid":1,"tid":7,"ts":0,"args":
+               {{"data":{{"cpuProfile":{{"nodes":[{node}],"startTime":0,"endTime":50,
+               "samples":[1,1,1,1],"timeDeltas":[10,10,10,10]}}}}}}}},
+               {{"ph":"X","name":"pulse",{ids}"ts":10,"dur":20}}]}}"#
+        )
+    };
+    for (ids, tells) in [
+        (r#""pid":1,"tid":8,"#, true),
+        (r#""pid":1,"#, false),
+        (r#""tid":7,"#, false),
+        ("", false),
+    ] {
+        let args = ["top", "-", "--during", "pulse"];
+        let ran = run_with(&args, trace(ids).as_bytes());
+        assert_eq!(ran.status, 0, "{}", ran.err);
+        let told = ran.out.contains("is of another thread");
+        assert_eq!(told, tells, "{ids}: {}", ran.out);
+    }
+}
+
+#[test]
 fn the_markers_of_a_thread_ask_that_thread_whatever_its_id_is() {
     let busy = r#""samples":{"length":6,"stack":[1,1,1,1,1,1],"time":[0,1,2,3,4,5]}"#;
     let owner = r#""samples":{"length":3,"stack":[0,0,0],"time":[0,1,2]},

@@ -1578,6 +1578,10 @@ fn a_default_track_of_another_thread_is_told() {
         ((Some(7), None), ids(7, 71), false),
         (ids(7, 70), (None, None), false),
         ((None, None), (None, None), false),
+        // an id that a chrome event leaves out is read as 0.
+        (ids(7, 0), ids(7, 71), false),
+        (ids(7, 70), ids(7, 0), false),
+        (ids(0, 70), ids(7, 70), false),
     ] {
         let p = apart(spans, samples);
         assert_eq!(told(&p, &default), other, "{spans:?} {samples:?}");
