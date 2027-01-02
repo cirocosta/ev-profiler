@@ -107,6 +107,13 @@ mod xml {
         pub at: usize,
     }
 
+    /// An element that is `<NAME ref="ID"/>` and nothing else.
+    pub(super) struct Reference<'a> {
+        pub name: &'a str,
+        pub id: u32,
+        pub at: usize,
+    }
+
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum State {
         Content,
@@ -126,6 +133,40 @@ mod xml {
 
     pub(super) fn is_space(byte: u8) -> bool {
         matches!(byte, b' ' | b'\t' | b'\n' | b'\r')
+    }
+
+    /// The bytes that end a name, as a table: an export is mostly short
+    /// names, and a lookup is one test where the set is ten.
+    const ENDS_NAME: [bool; 256] = {
+        let mut ends = [false; 256];
+        let set = b" \t\n\r/><=\"'&";
+        let mut i = 0;
+        while i < set.len() {
+            ends[set[i] as usize] = true;
+            i += 1;
+        }
+        ends
+    };
+
+    /// Where the first `a` or `b` is. Eight bytes at a time: names and
+    /// paths are most of the bytes of an export.
+    pub(super) fn find_either(text: &[u8], a: u8, b: u8) -> Option<usize> {
+        const ONES: u64 = u64::from_le_bytes([1; 8]);
+        const HIGH: u64 = ONES << 7;
+        // the lowest high bit that is set is at the first zero byte. a
+        // borrow can set others, and only above it.
+        let zeros = |word: u64| word.wrapping_sub(ONES) & !word & HIGH;
+        let (a_word, b_word) = (ONES * u64::from(a), ONES * u64::from(b));
+        let (words, rest) = text.as_chunks::<8>();
+        for (i, word) in words.iter().enumerate() {
+            let word = u64::from_le_bytes(*word);
+            let found = zeros(word ^ a_word) | zeros(word ^ b_word);
+            if found != 0 {
+                return Some(i * 8 + found.trailing_zeros() as usize / 8);
+            }
+        }
+        let at = rest.iter().position(|&byte| byte == a || byte == b)?;
+        Some(words.len() * 8 + at)
     }
 
     impl<'a> Reader<'a> {
@@ -192,8 +233,7 @@ mod xml {
         /// a name is ASCII, so a name is cut at character boundaries.
         fn name_end(&self, mut at: usize) -> usize {
             while let Some(byte) = self.byte(at) {
-                if is_space(byte) || matches!(byte, b'/' | b'>' | b'<' | b'=' | b'"' | b'\'' | b'&')
-                {
+                if ENDS_NAME[usize::from(byte)] {
                     break;
                 }
                 at += 1;
@@ -209,6 +249,36 @@ mod xml {
                 .ok_or_else(|| self.truncated())
         }
 
+        /// Take the whole element that starts here when it is a plain
+        /// reference, as the export writes it. Nine of ten elements of
+        /// a recording are one, and this is one pass over its bytes.
+        /// Any other spelling, valid or not, is left for [`Self::next`]
+        /// to read and to judge.
+        pub fn reference(&mut self) -> Option<Reference<'a>> {
+            if self.state != State::Content || self.open.len() == MAX_DEPTH {
+                return None;
+            }
+            let at = self.at;
+            let bytes = self.doc.as_bytes();
+            let end = match bytes.get(at) {
+                Some(b'<') => self.name_end(at + 1),
+                _ => return None,
+            };
+            let digits = bytes[end..].strip_prefix(b" ref=\"")?;
+            let mut id = 0u32;
+            let mut len = 0;
+            while let Some(digit @ b'0'..=b'9') = digits.get(len) {
+                id = id.checked_mul(10)?.checked_add(u32::from(digit - b'0'))?;
+                len += 1;
+            }
+            if end == at + 1 || len == 0 || !digits[len..].starts_with(b"\"/>") {
+                return None;
+            }
+            self.at = end + b" ref=\"\"/>".len() + len;
+            let name = &self.doc[at + 1..end];
+            Some(Reference { name, id, at })
+        }
+
         pub fn next(&mut self) -> Result<Event<'a>, Flaw> {
             // the attributes that the caller did not ask for.
             while self.state == State::Tag {
@@ -221,7 +291,7 @@ mod xml {
             }
             loop {
                 let start = self.at;
-                let Some(len) = self.doc[start..].find('<') else {
+                let Some(len) = find_either(&self.doc.as_bytes()[start..], b'<', b'<') else {
                     return self.rest(start);
                 };
                 if len > 0 {
@@ -260,9 +330,9 @@ mod xml {
             Ok(Event::End)
         }
 
-        /// Read what starts with the `<` at `start`. Gives nothing for
-        /// markup that is passed over.
-        fn markup(&mut self, start: usize) -> Result<Option<Event<'a>>, Flaw> {
+        /// Read the markup at `start` that starts with `<!` or `<?`.
+        /// Gives nothing for what is passed over.
+        fn special(&mut self, start: usize) -> Result<Option<Event<'a>>, Flaw> {
             let rest = &self.doc[start..];
             // comments and processing instructions are passed over.
             if rest.starts_with("<!--") {
@@ -286,18 +356,26 @@ mod xml {
                 let at = from;
                 return Ok((!raw.is_empty()).then_some(Event::Text { raw, at, literal }));
             }
-            if rest.starts_with("<!") {
-                // the start of a comment or of CDATA that the end of
-                // the document cut is not a declaration.
-                if "<!--".starts_with(rest) || "<![CDATA[".starts_with(rest) {
-                    return Err(self.truncated());
-                }
-                // every other `<!` is taken for a document type
-                // declaration. refusing it is why no entity can be
-                // declared.
-                return Err(self.flaw("a document type declaration is not allowed", start));
+            // the start of a comment or of CDATA that the end of
+            // the document cut is not a declaration.
+            if "<!--".starts_with(rest) || "<![CDATA[".starts_with(rest) {
+                return Err(self.truncated());
             }
-            if rest.starts_with("</") {
+            // every other `<!` is taken for a document type
+            // declaration. refusing it is why no entity can be
+            // declared.
+            Err(self.flaw("a document type declaration is not allowed", start))
+        }
+
+        /// Read what starts with the `<` at `start`. Gives nothing for
+        /// markup that is passed over.
+        fn markup(&mut self, start: usize) -> Result<Option<Event<'a>>, Flaw> {
+            // most markup is a tag, and one byte says so.
+            let next = self.byte(start + 1);
+            if matches!(next, Some(b'!' | b'?')) {
+                return self.special(start);
+            }
+            if next == Some(b'/') {
                 let end = self.name_end(start + 2);
                 let close = self.skip_space(end);
                 if self.byte(close) != Some(b'>') {
@@ -427,7 +505,7 @@ mod xml {
             };
             let from = open + 1;
             let value = &self.doc.as_bytes()[from..];
-            let Some(len) = value.iter().position(|&b| b == quote || b == b'<') else {
+            let Some(len) = find_either(value, quote, b'<') else {
                 return Err(self.truncated());
             };
             if value[len] == b'<' {
@@ -1130,6 +1208,8 @@ struct Decoder<'a> {
     /// frames of the open backtraces, innermost frame first, as the
     /// export lists them.
     frames: Vec<FrameId>,
+    /// the last backtrace that was defined, for the next one.
+    chain: Vec<(FrameId, PathId)>,
     last_sampled_frame: Option<(SymbolId, SourceSite, bool, FrameId)>,
     /// the path of a sample without frames, once there is one.
     no_stack: Option<PathId>,
@@ -1154,11 +1234,26 @@ struct Decoder<'a> {
     max_text_bytes: usize,
 }
 
-/// frames come innermost first and a path runs the other way.
-fn stack(builder: &mut Builder, frames: &[FrameId]) -> Result<Stack, BuildError> {
-    let mut path = PathId::ROOT;
-    for &frame in frames.iter().rev() {
+/// frames come innermost first and a path runs the other way. `chain`
+/// is the stack before, outermost first, with the path down to each of
+/// its frames: one stack shares its callers with the next, and a shared
+/// caller needs no lookup.
+fn stack(
+    builder: &mut Builder,
+    chain: &mut Vec<(FrameId, PathId)>,
+    frames: &[FrameId],
+) -> Result<Stack, BuildError> {
+    let shared = frames
+        .iter()
+        .rev()
+        .zip(&*chain)
+        .take_while(|&(&frame, &(known, _))| frame == known)
+        .count();
+    chain.truncate(shared);
+    let mut path = chain.last().map_or(PathId::ROOT, |&(_, path)| path);
+    for &frame in frames.iter().rev().skip(shared) {
         path = builder.push_frame(path, frame)?;
+        chain.push((frame, path));
     }
     Ok((path != PathId::ROOT).then_some(path))
 }
@@ -1187,6 +1282,7 @@ impl<'a> Decoder<'a> {
             open: Vec::with_capacity(xml::MAX_DEPTH),
             scratch: String::new(),
             frames: Vec::new(),
+            chain: Vec::new(),
             last_sampled_frame: None,
             no_stack: None,
             stackless: 0,
@@ -1205,6 +1301,11 @@ impl<'a> Decoder<'a> {
 
     fn run(&mut self) -> Result<(), Flaw> {
         loop {
+            if self.in_row.is_some() {
+                while let Some(reference) = self.reader.reference() {
+                    self.reference(&reference)?;
+                }
+            }
             match self.reader.next()? {
                 Event::Open { name, at } => self.opened(name, at)?,
                 Event::Close => self.closed()?,
@@ -1345,14 +1446,11 @@ impl<'a> Decoder<'a> {
 
     /// an `id` or a `ref`.
     fn id_or_ref(&self, attribute: Attribute<'_>) -> Result<u32, Flaw> {
-        let number = if attribute.raw.contains('&') {
+        let number = count(attribute.raw).or_else(|| {
             let mut text = String::new();
-            xml::unescape(attribute.raw, &mut text)
-                .ok()
-                .and_then(|()| count(&text))
-        } else {
-            count(attribute.raw)
-        };
+            xml::unescape(attribute.raw, &mut text).ok()?;
+            count(&text)
+        });
         number.and_then(|n| u32::try_from(n).ok()).ok_or_else(|| {
             self.reader.flaw(
                 "an id or a ref that is not an unsigned 32-bit integer",
@@ -1361,14 +1459,42 @@ impl<'a> Decoder<'a> {
         })
     }
 
+    /// a reference holds nothing, so nothing opens inside one.
+    fn outside_reference(&self, at: usize) -> Result<(), Flaw> {
+        match self.open.last() {
+            Some(parent) if matches!(parent.role, Role::Reference(_)) => {
+                Err(self.reader.flaw(CONFLICT, at))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The value that the id of a reference stands for. Ids of another
+    /// kind of element do not resolve.
+    fn resolve(&self, kind: ElementKind, id: u32) -> Option<ElementValue> {
+        self.ids.get(id).filter(|value| value.kind() == kind)
+    }
+
+    /// A plain reference inside a row: what [`Self::open_element`] and
+    /// [`Self::close_element`] do for it, without an open element.
+    fn reference(&mut self, reference: &xml::Reference<'_>) -> Result<(), Flaw> {
+        let &xml::Reference { name, id, at } = reference;
+        let kind = ElementKind::of(name);
+        if kind == ElementKind::Other && matches!(name, "schema" | "row") {
+            return Err(self.reader.flaw(INVALID, at));
+        }
+        self.outside_reference(at)?;
+        if kind == ElementKind::Other {
+            return Ok(());
+        }
+        self.give(kind, self.resolve(kind, id), at)
+    }
+
     /// An element opened inside a row.
     fn open_element(&mut self, name: &str, at: usize) -> Result<(), Flaw> {
         const INLINE_SEEN: u8 = 32;
         const INLINE_TRUE: u8 = 64;
-        // a reference holds nothing.
-        if let Some(Role::Reference(_)) = self.open.last().map(|parent| parent.role) {
-            return Err(self.reader.flaw(CONFLICT, at));
-        }
+        self.outside_reference(at)?;
         let kind = ElementKind::of(name);
         let (mut id, mut reference) = (None, None);
         let (mut label, mut addr) = (None, None);
@@ -1433,9 +1559,7 @@ impl<'a> Decoder<'a> {
         let role = match reference {
             // `ref` is the only attribute.
             Some(_) if attributes.taken() != 1 => return Err(self.reader.flaw(CONFLICT, at)),
-            Some(target) => {
-                Role::Reference(self.ids.get(target).filter(|value| value.kind() == kind))
-            }
+            Some(target) => Role::Reference(self.resolve(kind, target)),
             None => {
                 if let Some(Attribute { raw, at, .. }) = label {
                     xml::unescape(raw, &mut self.scratch)
@@ -1543,9 +1667,9 @@ impl<'a> Decoder<'a> {
                 binary,
                 source,
             } => self.define_frame(open, origin, recorded_inlined, binary, source)?,
-            Element::Backtrace => {
-                ElementValue::Backtrace(stack(&mut self.builder, frames).map_err(refused)?)
-            }
+            Element::Backtrace => ElementValue::Backtrace(
+                stack(&mut self.builder, &mut self.chain, frames).map_err(refused)?,
+            ),
             Element::Tagged { nested } => ElementValue::Tagged(match nested {
                 // the frames are its own or those of the `backtrace`
                 // inside it, not both.
@@ -1553,7 +1677,7 @@ impl<'a> Decoder<'a> {
                     return Err(flaw("a tagged-backtrace with frames beside its backtrace"));
                 }
                 Some(stack) => stack,
-                None => stack(&mut self.builder, frames).map_err(refused)?,
+                None => stack(&mut self.builder, &mut self.chain, frames).map_err(refused)?,
             }),
         }))
     }
@@ -2513,6 +2637,119 @@ mod tests {
         assert!(ids.dense.len() > 3000 && ids.sparse.len() == 1);
         assert!(!ids.insert(3000, ElementValue::Sentinel));
         assert_eq!(ids.get(3000), Some(ElementValue::Sentinel));
+    }
+
+    #[test]
+    fn xml_a_plain_reference_is_read_as_any_other_spelling_of_it() {
+        // what a row says, or why it is refused, without the place: the
+        // two spellings differ in length.
+        let read = |row: &str| {
+            with(BOUNDS, row)
+                .map(|profile| format!("{profile:?}"))
+                .map_err(|error| {
+                    let end = error.find(", column").unwrap_or(error.len());
+                    error[..end].to_owned()
+                })
+        };
+        let first = "<row><sample-time id=\"1\">1</sample-time><thread id=\"2\" fmt=\"t\"/>\
+             <weight id=\"3\">1</weight><backtrace id=\"4\"><frame id=\"5\" name=\"f\"/>\
+             <frame id=\"6\" name=\"g\"><binary id=\"7\" name=\"b\"/></frame></backtrace></row>\n";
+        let row = |time: &str, stack: &str| {
+            format!("{first}<row>{time}<thread REF=\"2\"/><weight REF=\"3\"/>{stack}</row>")
+        };
+        let time = "<sample-time REF=\"1\"/>";
+        let whole = "<backtrace REF=\"4\"/>";
+        let mut accepted = 0;
+        for doc in [
+            row(time, whole),
+            row(
+                time,
+                "<backtrace><frame REF=\"5\"/>\n<frame REF=\"6\"/></backtrace>",
+            ),
+            row(
+                time,
+                "<backtrace><frame REF=\"6\"/><frame REF=\"6\"/></backtrace>",
+            ),
+            row(time, &format!("{whole}<core REF=\"99\"/>")),
+            row(time, "<backtrace REF=\"004\"/>"),
+            // another kind, no such id, and ids that are no number.
+            row(time, "<backtrace REF=\"5\"/>"),
+            row(time, "<backtrace REF=\"99\"/>"),
+            row(time, "<backtrace REF=\"4294967296\"/>"),
+            row(time, "<backtrace REF=\"\"/>"),
+            row(time, "<backtrace REF=\"4x\"/>"),
+            row(time, "<backtrace><frame REF=\"99\"/></backtrace>"),
+            row("<sample-time REF=\"2\"/>", whole),
+            row(&time.repeat(2), whole),
+            // what stands nowhere in a row, and nothing in a reference.
+            row(time, "<row REF=\"4\"/>"),
+            row(time, "<schema REF=\"4\"/>"),
+            row(time, "<backtrace ref='4'><frame REF=\"5\"/></backtrace>"),
+            row(time, "<backtrace REF=\"4\" id=\"8\"/>"),
+            row(time, "<backtrace REF=\"4\" />"),
+            row(time, "<backtrace REF=\"4\"></backtrace>"),
+            row(time, "<backtrace REF=\"4\"/"),
+        ] {
+            let plain = read(&doc.replace("REF", "ref"));
+            assert_eq!(plain, read(&doc.replace("REF", " ref")), "{doc}");
+            accepted += usize::from(plain.is_ok());
+        }
+        assert_eq!(accepted, 7);
+    }
+
+    #[test]
+    fn xml_stacks_that_share_callers_keep_their_own_paths() {
+        let row = |names: &str| {
+            let frames = names.chars().fold(String::new(), |mut frames, name| {
+                write!(frames, "<frame name=\"{name}\"/>").unwrap();
+                frames
+            });
+            format!("<row>{SAMPLE}<backtrace>{frames}</backtrace></row>")
+        };
+        // innermost first. longer, shorter, equal, unrelated and empty.
+        let stacks = ["cba", "dcba", "ba", "xba", "xba", "aba", "a", "", "ba", "z"];
+        let rows: String = stacks.into_iter().map(row).collect();
+        let profile = with(BOUNDS, &rows).unwrap();
+        let read: Vec<String> = profile
+            .tracks()
+            .iter()
+            .flat_map(evp_model::Track::samples)
+            .map(|sample| {
+                let mut names = String::new();
+                for &symbol in profile.frames(sample.path).iter().rev() {
+                    names.push_str(&profile.symbols()[symbol.index()].name);
+                }
+                names
+            })
+            .collect();
+        let expected = stacks.map(|names| {
+            if names.is_empty() {
+                "[no stack]"
+            } else {
+                names
+            }
+        });
+        assert_eq!(read, expected);
+    }
+
+    #[test]
+    fn xml_the_first_of_two_bytes_is_found_at_any_offset() {
+        // `=` and `!` differ from `<` and `"` in the lowest bit, where a
+        // borrow from the byte below would show.
+        for len in 0..40 {
+            let plain = "=!\u{e9}".repeat(20).into_bytes();
+            assert_eq!(xml::find_either(&plain[..len], b'"', b'<'), None);
+            for at in 0..len {
+                for (byte, next) in [(b'"', b'<'), (b'<', b'"'), (b'"', b'#')] {
+                    let mut text = plain[..len].to_vec();
+                    text[at] = byte;
+                    if at + 1 < len {
+                        text[at + 1] = next;
+                    }
+                    assert_eq!(xml::find_either(&text, b'"', b'<'), Some(at));
+                }
+            }
+        }
     }
 
     const SAMPLE: &str = "<sample-time>1</sample-time><thread fmt=\"t\"/><weight>1</weight>";
