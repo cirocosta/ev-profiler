@@ -159,8 +159,10 @@ go -C tools/go-trace build -o "$out/workload" ./metrics/testdata/dense
 EV_GO_METRIC_TRACE="$out/dense.trace" go -C tools/go-trace test ./metrics \
   -run '^$' -bench BenchmarkNativeMetricCatalog -benchmem -count 5
 EV_GO_METRIC_TRACE="$out/dense.trace" go -C tools/go-trace test ./metrics \
+  -run TestNativeDenseMetricLimits -v
+EV_GO_METRIC_TRACE="$out/dense.trace" go -C tools/go-trace test ./metrics \
   -run '^$' -bench 'BenchmarkNativeMetricCatalog/all$' \
-  -cpuprofile "$out/cpu.pprof" -memprofile "$out/mem.pprof"
+  -o "$out/metrics.test" -cpuprofile "$out/cpu.pprof" -memprofile "$out/mem.pprof"
 ev-profiler top "$out/cpu.pprof"
 ev-profiler top "$out/mem.pprof" --track prefix:alloc_space
 ```

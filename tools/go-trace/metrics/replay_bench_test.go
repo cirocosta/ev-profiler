@@ -8,9 +8,9 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"testing"
 
 	"golang.org/x/exp/trace"
-	"testing"
 )
 
 // BenchmarkNativeMetricCatalog replays a saved owned trace without including
