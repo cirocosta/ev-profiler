@@ -5776,7 +5776,7 @@ const REQUESTS: &str = r#"{"meta":{"preprocessedProfileVersion":49},"threads":[
    "samples":{"length":3,"stack":[0,1,0],"time":[0,10,30],"weight":[10,20,10],
               "weightType":"tracing-ms"},
    "markers":{"length":2,"name":[2,2],"phase":[1,1],"startTime":[0,20],"endTime":[15,40],
-              "data":[null,null]}}]}"#;
+              "data":[{"name":"GET /a"},{"type":"Text","name":"GET /b"}]}}]}"#;
 
 #[test]
 fn interval_markers_of_firefox_choose_the_stacks_of_their_thread() {
@@ -5790,7 +5790,12 @@ fn interval_markers_of_firefox_choose_the_stacks_of_their_thread() {
     assert_eq!(request["name"], "request", "{listed}");
     assert_eq!(request["occurrences"], 2);
     assert_eq!(request["longest_ns"], 20_000_000);
-    for choice in [["--nth", "2"], ["--longer", "16ms"], ["--slowest", "1"]] {
+    for choice in [
+        ["--nth", "2"],
+        ["--longer", "16ms"],
+        ["--slowest", "1"],
+        ["--labelled", "GET /b"],
+    ] {
         let args = [&["top", "-", "--during", "request", "--json"], &choice[..]].concat();
         let top = ask(&args);
         let selected = &top["selection"];
