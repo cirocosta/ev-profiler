@@ -17,7 +17,7 @@ use std::error::Error;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write as _};
-use std::os::fd::{AsRawFd as _, OwnedFd};
+use std::os::fd::IntoRawFd as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode};
@@ -161,22 +161,17 @@ fn cpus(list: &str) -> Option<Vec<u32>> {
     Some(cpus)
 }
 
-/// the probes, which end when this is dropped.
-struct Probes {
-    _links: Vec<Link>,
-    _clocks: Vec<OwnedFd>,
-}
-
-fn attach(object: &Object, options: &Options) -> Result<Probes> {
-    let (mut links, mut clocks) = (Vec::new(), Vec::new());
+/// Starts the probes. They end when the links are dropped.
+fn attach(object: &Object, options: &Options) -> Result<Vec<Link>> {
+    let mut links = Vec::new();
     let online = fs::read_to_string("/sys/devices/system/cpu/online")?;
     for program in object.progs_mut() {
         match program.name().to_str() {
             Some("on_sample") => {
                 for cpu in cpus(&online).ok_or("no list of the online CPUs")? {
                     let clock = sys::cpu_clock(cpu, options.frequency)?;
-                    links.push(program.attach_perf_event(clock.as_raw_fd())?);
-                    clocks.push(clock);
+                    // the link closes the clock when it is dropped.
+                    links.push(program.attach_perf_event(clock.into_raw_fd())?);
                 }
             }
             Some(name @ ("on_begin" | "on_end")) => {
@@ -197,10 +192,7 @@ fn attach(object: &Object, options: &Options) -> Result<Probes> {
             _ => links.push(program.attach()?),
         }
     }
-    Ok(Probes {
-        _links: links,
-        _clocks: clocks,
-    })
+    Ok(links)
 }
 
 /// the user who called sudo.
@@ -241,6 +233,9 @@ fn record(options: &Options, file: File) -> Result<()> {
         .load()
         .map_err(|error| format!("cannot load the eBPF program, which needs root: {error}"))?;
     let (root, value) = match options.pid {
+        Some(pid) if !Path::new(&format!("/proc/{pid}")).exists() => {
+            return Err(format!("there is no process {pid}").into());
+        }
         Some(pid) => (pid, RECORDED),
         None => (std::process::id(), PARENT),
     };

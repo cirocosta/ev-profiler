@@ -2,7 +2,7 @@
 #![allow(unsafe_code)]
 
 use std::io::{Error, Result};
-use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+use std::os::fd::{FromRawFd as _, OwnedFd};
 
 /// the start of `struct perf_event_attr`, as its first version had it.
 /// the kernel takes the size into account.
@@ -53,9 +53,7 @@ pub fn cpu_clock(cpu: u32, frequency: u64) -> Result<OwnedFd> {
         return Err(Error::last_os_error());
     }
     // SAFETY: the kernel just made this descriptor for us.
-    let fd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
-    debug_assert!(fd.as_raw_fd() >= 0);
-    Ok(fd)
+    Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
 }
 
 /// The clock of `bpf_ktime_get_ns`, in nanoseconds.
