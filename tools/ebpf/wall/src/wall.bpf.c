@@ -58,18 +58,25 @@ struct event {
 };
 #define HEAD_BYTES __builtin_offsetof(struct event, stack)
 
-enum process {
+enum role {
 	// the recorder. its children are recorded once they run a program.
 	PARENT = 1,
 	FORKED = 2,
 	RECORDED = 3,
 };
 
+struct process {
+	__u32 role;
+	__u32 unused;
+	// when it began to run its program, or 0 if that was not seen.
+	__u64 began;
+};
+
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 8192);
 	__type(key, __u32);
-	__type(value, __u32);
+	__type(value, struct process);
 } processes SEC(".maps");
 
 struct thread {
@@ -88,10 +95,22 @@ struct {
 	__type(value, struct thread);
 } threads SEC(".maps");
 
+#define EVENT_BYTES (32 * 1024 * 1024)
+
 struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
-	__uint(max_entries, 32 * 1024 * 1024);
+	__uint(max_entries, EVENT_BYTES);
 } events SEC(".maps");
+
+// tells the recorder to read now. without it the recorder reads at its own
+// pace: if every event woke it, it would take the CPU from the program,
+// which is another event.
+struct {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, 64 * 1024);
+} bells SEC(".maps");
+
+#define MILLISECOND 1000000ULL
 
 // an event is put together here. a sample can interrupt a switch where
 // the clock is a hardware counter, so each has its own.
@@ -103,18 +122,40 @@ struct {
 } scratch SEC(".maps");
 
 // events that found the ring buffer full.
-__u64 lost = 0;
+struct {
+	// the recorder reads this one, by its place.
+	__u64 lost;
+	__u64 last_bell;
+} state = {};
 
 static __always_inline int recorded(__u32 tgid)
 {
-	__u32 *process = bpf_map_lookup_elem(&processes, &tgid);
-	return process && *process == RECORDED;
+	struct process *process = bpf_map_lookup_elem(&processes, &tgid);
+	return process && process->role == RECORDED;
 }
 
-static __always_inline void send(void *event, __u64 bytes)
+static __always_inline void ring_bell(struct event *event)
 {
-	if (bpf_ringbuf_output(&events, event, bytes, 0))
-		__sync_fetch_and_add(&lost, 1);
+	struct process *process;
+	__u64 now = event->time;
+
+	if (now < state.last_bell + MILLISECOND)
+		return;
+	// the address space of a process is read while it lives, and a short
+	// life can be over before the recorder looks by itself.
+	process = bpf_map_lookup_elem(&processes, &event->tgid);
+	if ((process && now < process->began + 20 * MILLISECOND) ||
+	    bpf_ringbuf_query(&events, BPF_RB_AVAIL_DATA) > EVENT_BYTES / 4) {
+		state.last_bell = now;
+		bpf_ringbuf_output(&bells, &now, sizeof(now), 0);
+	}
+}
+
+static __always_inline void send(struct event *event, __u64 bytes)
+{
+	if (bpf_ringbuf_output(&events, event, bytes, BPF_RB_NO_WAKEUP))
+		__sync_fetch_and_add(&state.lost, 1);
+	ring_bell(event);
 }
 
 static __always_inline void send_with_stacks(void *ctx, struct event *event)
@@ -278,12 +319,13 @@ SEC("tp_btf/sched_process_fork")
 int BPF_PROG(on_fork, struct task_struct *parent, struct task_struct *child)
 {
 	__u32 from = parent->tgid, to = child->tgid;
-	__u32 *process = bpf_map_lookup_elem(&processes, &from);
-	__u32 value;
+	struct process *process = bpf_map_lookup_elem(&processes, &from);
+	struct process value = {};
 
 	if (!process || from == to)
 		return 0;
-	value = *process == RECORDED ? RECORDED : FORKED;
+	value.role = process->role == RECORDED ? RECORDED : FORKED;
+	value.began = bpf_ktime_get_ns();
 	bpf_map_update_elem(&processes, &to, &value, BPF_ANY);
 	return 0;
 }
@@ -291,28 +333,26 @@ int BPF_PROG(on_fork, struct task_struct *parent, struct task_struct *child)
 SEC("tp_btf/sched_process_exec")
 int BPF_PROG(on_exec, struct task_struct *task)
 {
-	__u32 tgid = task->tgid, value = RECORDED;
-	__u32 *process = bpf_map_lookup_elem(&processes, &tgid);
+	__u32 tgid = task->tgid, forked;
+	struct process *process = bpf_map_lookup_elem(&processes, &tgid);
+	__u64 now = bpf_ktime_get_ns();
 	struct event *event;
 	struct thread *it;
-	__u64 now;
 
-	if (!process || *process == PARENT)
+	if (!process || process->role == PARENT)
 		return 0;
+	forked = process->role == FORKED;
+	process->began = now;
+	process->role = RECORDED;
 	event = bpf_ringbuf_reserve(&events, HEAD_BYTES, 0);
 	if (!event) {
-		__sync_fetch_and_add(&lost, 1);
+		__sync_fetch_and_add(&state.lost, 1);
 	} else {
-		describe(event, EXEC, task, bpf_ktime_get_ns());
-		bpf_ringbuf_submit(event, 0);
+		describe(event, EXEC, task, now);
+		bpf_ringbuf_submit(event, BPF_RB_NO_WAKEUP);
 	}
-	if (*process == FORKED) {
-		bpf_map_update_elem(&processes, &tgid, &value, BPF_ANY);
-		now = bpf_ktime_get_ns();
-		it = thread(task->pid);
-		if (it)
-			it->entered = now;
-	}
+	if (forked && (it = thread(task->pid)))
+		it->entered = now;
 	return 0;
 }
 
@@ -352,12 +392,12 @@ static __always_inline int mark(void *ctx, __u32 kind)
 		return 0;
 	event = bpf_ringbuf_reserve(&events, HEAD_BYTES, 0);
 	if (!event) {
-		__sync_fetch_and_add(&lost, 1);
+		__sync_fetch_and_add(&state.lost, 1);
 		return 0;
 	}
 	describe(event, kind, task, bpf_ktime_get_ns());
 	event->state = bpf_get_attach_cookie(ctx);
-	bpf_ringbuf_submit(event, 0);
+	bpf_ringbuf_submit(event, BPF_RB_NO_WAKEUP);
 	return 0;
 }
 

@@ -140,8 +140,8 @@ given in full or by their end, such as `worker::run`.
   as its memory map is read after it starts.
 - The time of the recorder itself is in the recording. On an Apple M6
   virtual machine, a switch took 0.65 us with its two stacks, a wakeup 0.2
-  us and a CPU sample 0.2 to 0.7 us. A program that only passes a byte
-  between two processes took about twice as long.
+  us and a CPU sample 0.2 to 0.7 us. Two processes that only pass
+  a byte to each other on one CPU took about a third longer.
 - On x86-64 it compiles and was not run.
 
 When events come faster than they are read, some are lost. The recorder

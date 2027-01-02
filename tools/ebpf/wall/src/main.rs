@@ -29,9 +29,12 @@ use timeline::Timeline;
 
 static PROGRAM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wall.bpf.o"));
 
-/// values of the `processes` map, as in `wall.bpf.c`.
+/// roles in the `processes` map, as in `wall.bpf.c`.
 const PARENT: u32 = 1;
 const RECORDED: u32 = 3;
+
+/// how often events are read when nothing is urgent.
+const PACE: Duration = Duration::from_millis(20);
 
 /// what ev-profiler reads from one recording.
 const MAX_RECORDS: usize = 4_000_000;
@@ -239,7 +242,12 @@ fn record(options: &Options, file: File) -> Result<()> {
         Some(pid) => (pid, RECORDED),
         None => (std::process::id(), PARENT),
     };
-    map(&object, "processes")?.update(&root.to_ne_bytes(), &value.to_ne_bytes(), MapFlags::ANY)?;
+    map(&object, "processes")?.update(
+        &root.to_ne_bytes(),
+        // `struct process`: the role, and no time when it began.
+        &[value, 0, 0, 0].map(u32::to_ne_bytes).concat(),
+        MapFlags::ANY,
+    )?;
 
     let stop = Arc::new(AtomicBool::new(false));
     for signal in [libc::SIGINT, libc::SIGTERM] {
@@ -265,6 +273,10 @@ fn record(options: &Options, file: File) -> Result<()> {
         0
     })?;
     let ring = ring.build()?;
+    let bells = map(&object, "bells")?;
+    let mut bell = RingBufferBuilder::new();
+    bell.add(&bells, |_| 0)?;
+    let bell = bell.build()?;
     let probes = attach(&object, options)?;
     let mut child = match options.pid {
         Some(_) => None,
@@ -273,13 +285,14 @@ fn record(options: &Options, file: File) -> Result<()> {
     let started = Instant::now();
     let mut why = "";
     loop {
-        ring.poll(Duration::from_millis(50)).or_else(|error| {
+        bell.poll(PACE).or_else(|error| {
             // a signal ends the wait.
             match error.kind() {
                 libbpf_rs::ErrorKind::Interrupted => Ok(()),
                 _ => Err(error),
             }
         })?;
+        ring.consume()?;
         let ended = match &mut child {
             Some(child) => child.try_wait()?.is_some(),
             None => !Path::new(&format!("/proc/{root}")).exists(),

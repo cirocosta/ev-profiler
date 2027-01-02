@@ -258,3 +258,27 @@ fn nothing_is_left_when_it_cannot_record() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(fs::read_to_string(&out).unwrap(), "mine");
 }
+
+#[test]
+fn a_recording_does_not_add_switches_to_a_busy_machine() {
+    let directory = directory("busy");
+    let out = directory.join("wall.json");
+    let threads = 3 * std::thread::available_parallelism().unwrap().get();
+    let busy = format!(
+        "for i in $(seq {threads}); do timeout 0.5 sh -c 'while :; do :; done' & done; wait"
+    );
+    let output = wall(&["-o", out.to_str().unwrap(), "--", "sh", "-c", &busy]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+
+    // a recorder that wakes up for each switch takes the CPU, which is a
+    // switch again: that was tens of thousands each second on each CPU.
+    // the scheduler by itself does a few hundred.
+    let profile = read(&out);
+    let wall = |track: &&Track| track.name().contains(" wall [");
+    let tracks = profile.tracks().iter().filter(wall);
+    let stretches: usize = tracks.map(|track| track.samples().len()).sum();
+    assert!(
+        stretches < threads * 1_000,
+        "{stretches} stretches of {threads} busy processes in half a second"
+    );
+}
