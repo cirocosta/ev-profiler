@@ -1,6 +1,6 @@
 //! Compare selections by function, module or file.
 
-use super::{GroupBy, RowLimit};
+use super::{GroupBy, Picked, RowLimit};
 use evp_analysis::{Cost, Costs, Selection};
 use evp_model::{SKIPPED, SymbolOrigin, Unit};
 use serde::Serialize;
@@ -15,7 +15,8 @@ pub enum DiffSort {
     /// by the change in share of the selection.
     #[default]
     Share,
-    /// by the change in weight.
+    /// by the change in weight, or in the mean weight of one occurrence
+    /// when the sides have [`Occurrences`].
     Weight,
 }
 
@@ -77,6 +78,8 @@ pub enum DiffError {
     InlineGrouping,
     /// a selection that holds nothing has no shares to order by.
     Empty(EmptySide),
+    /// no occurrence of a side is counted, so there is no mean.
+    NoOccurrence(EmptySide),
 }
 
 /// Which of the two selections of a comparison holds nothing.
@@ -117,6 +120,18 @@ impl fmt::Display for DiffError {
                 })?;
                 f.write_str(": there is no share to compare. --sort weight compares the weights")
             }
+            Self::NoOccurrence(side) => {
+                let side = match side {
+                    EmptySide::Before => "BEFORE",
+                    EmptySide::After => "AFTER",
+                    EmptySide::Both => "BEFORE or AFTER",
+                };
+                write!(
+                    f,
+                    "no chosen occurrence of {side} lies inside its range and its recorded \
+                     samples: --each has nothing to divide by"
+                )
+            }
         }
     }
 }
@@ -139,6 +154,10 @@ pub struct Diff<'a> {
     /// or not.
     pub changed: usize,
     pub unchanged: usize,
+    /// what the weights of each side are divided by where they are
+    /// compared. The rows hold the sums.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub each: Option<Each>,
     /// absolute address groups across both selections, including
     /// unchanged groups and those beyond the row limit.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -167,6 +186,52 @@ pub struct Diff<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coalesced_named_groups: Option<CoalescedNamedGroups>,
     pub rows: Vec<DiffRow<'a>>,
+}
+
+/// The occurrences of both sides of a comparison per occurrence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Each {
+    pub before: Occurrences,
+    pub after: Occurrences,
+}
+
+/// The occurrences that share the weight of a selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Occurrences {
+    /// the chosen ones that reach into the range and into the time from
+    /// the first to the last sample of the selected tracks. One that is
+    /// cut by either counts as one, and so does one without a sample.
+    pub counted: u64,
+    /// the chosen ones that do not: nothing was recorded of them, which
+    /// is not a weight of zero.
+    pub left_out: u64,
+    /// of the counted, those that start while an earlier one is open.
+    /// What they share is in the weight once.
+    pub overlapping: u64,
+}
+
+impl Occurrences {
+    /// `None` when the selection was not narrowed to a span.
+    pub fn of(picked: &Picked<'_>) -> Option<Self> {
+        let during = picked.during.as_ref()?;
+        let (range, recorded) = (picked.selection.range(), picked.selection.recorded());
+        let (from, to) = (range.start.max(recorded.start), range.end.min(recorded.end));
+        let (mut counted, mut overlapping, mut open) = (0, 0, 0);
+        // in order of start.
+        for placed in &during.on_clock {
+            let (start, end) = (placed.range.start.max(from), placed.range.end.min(to));
+            if start < end {
+                counted += 1;
+                overlapping += u64::from(start < open);
+                open = open.max(end);
+            }
+        }
+        Some(Self {
+            counted,
+            left_out: during.chosen as u64 - counted,
+            overlapping,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -297,6 +362,22 @@ fn other_builds(names: &[(&str, &str, SymbolOrigin)], before: &[Cost], after: &[
 pub struct Side<'a> {
     pub selection: &'a Selection<'a>,
     pub costs: &'a Costs,
+    /// Divide the weights by the counted ones. It takes those of both
+    /// sides: with one of them the sums are compared.
+    pub occurrences: Option<Occurrences>,
+}
+
+/// How the cost of a group changed, in the measure of a comparison.
+struct Measure {
+    /// what the weights of the two sides are divided by.
+    wholes: (u64, u64),
+    each: Option<Each>,
+}
+
+impl Measure {
+    fn size(&self, before: u64, after: u64) -> u128 {
+        share_change(before, self.wholes.0, after, self.wholes.1).size
+    }
 }
 
 /// how a share of one whole differs from a share of another.
@@ -310,7 +391,8 @@ pub struct ShareChange {
 }
 
 /// how much the share of `a` in `whole_a` differs from that of
-/// `b` in `whole_b`.
+/// `b` in `whole_b`. The same is the change of a mean when the
+/// wholes are the numbers of what was added up.
 pub fn share_change(b: u64, whole_b: u64, a: u64, whole_a: u64) -> ShareChange {
     let left = u128::from(b) * u128::from(whole_a);
     let right = u128::from(a) * u128::from(whole_b);
@@ -321,9 +403,9 @@ pub fn share_change(b: u64, whole_b: u64, a: u64, whole_a: u64) -> ShareChange {
 }
 
 /// two selections compare when they measure the same,
-/// and by share only when both hold something. Gives the totals of the
-/// two, before and after.
-fn comparable(before: Side<'_>, after: Side<'_>, sort: DiffSort) -> Result<(u64, u64), DiffError> {
+/// by share only when both hold something, and per occurrence only when
+/// both have one.
+fn comparable(before: Side<'_>, after: Side<'_>, sort: DiffSort) -> Result<Measure, DiffError> {
     let (unit_b, unit_a) = (before.selection.unit(), after.selection.unit());
     if unit_b != unit_a {
         return Err(DiffError::Units {
@@ -339,15 +421,27 @@ fn comparable(before: Side<'_>, after: Side<'_>, sort: DiffSort) -> Result<(u64,
             after: a.to_owned(),
         });
     }
-    let (whole_b, whole_a) = (before.costs.total(), after.costs.total());
-    if sort == DiffSort::Share && (whole_b == 0 || whole_a == 0) {
-        return Err(DiffError::Empty(match (whole_b, whole_a) {
-            (0, 0) => EmptySide::Both,
-            (0, _) => EmptySide::Before,
-            _ => EmptySide::After,
-        }));
+    let empty = |wholes| match wholes {
+        (0, 0) => Some(EmptySide::Both),
+        (0, _) => Some(EmptySide::Before),
+        (_, 0) => Some(EmptySide::After),
+        _ => None,
+    };
+    let each = before.occurrences.zip(after.occurrences);
+    let each = each.map(|(before, after)| Each { before, after });
+    let counted = each.map_or((1, 1), |each| (each.before.counted, each.after.counted));
+    if let Some(side) = empty(counted) {
+        return Err(DiffError::NoOccurrence(side));
     }
-    Ok((whole_b, whole_a))
+    let wholes = match sort {
+        DiffSort::Share => (before.costs.total(), after.costs.total()),
+        // without occurrences the sums are compared.
+        DiffSort::Weight => counted,
+    };
+    if let Some(side) = empty(wholes) {
+        return Err(DiffError::Empty(side));
+    }
+    Ok(Measure { wholes, each })
 }
 
 /// Compare two selections function by function. A function is a name
@@ -503,7 +597,7 @@ pub fn diff_by<'a>(
             _ => {}
         }
     }
-    let (whole_b, whole_a) = comparable(before, after, sort)?;
+    let measure = comparable(before, after, sort)?;
     // A function is a name and a module. Address-derived names never
     // match ordinary named functions.
     let mut keys = DiffKeys::new(by);
@@ -549,11 +643,7 @@ pub fn diff_by<'a>(
                 after: a,
             });
         }
-        let (compared_b, compared_a) = (cost.of(b), cost.of(a));
-        let size = match sort {
-            DiffSort::Share => share_change(compared_b, whole_b, compared_a, whole_a).size,
-            DiffSort::Weight => u128::from(compared_b.abs_diff(compared_a)),
-        };
+        let size = measure.size(cost.of(b), cost.of(a));
         if size == 0 {
             continue;
         }
@@ -568,6 +658,7 @@ pub fn diff_by<'a>(
         aliases,
         changed,
         unchanged: names.len() - changed,
+        each: measure.each,
         unknown,
         moved: None,
         raw_addresses: std::num::NonZeroUsize::new(raw_addresses),
@@ -614,7 +705,7 @@ fn diff_observed_lines<'a>(
     if cost != DiffCost::Own {
         return Err(DiffError::ObservedLineCost);
     }
-    let (whole_b, whole_a) = comparable(before, after, sort)?;
+    let measure = comparable(before, after, sort)?;
     let mut index = HashMap::new();
     let mut names = Vec::new();
     let mut group = |side: Side<'a>| {
@@ -648,10 +739,7 @@ fn diff_observed_lines<'a>(
     });
     let mut rows = Vec::new();
     for (i, (&b, &a)) in costs_b.iter().zip(&costs_a).enumerate() {
-        let size = match sort {
-            DiffSort::Share => share_change(b.own, whole_b, a.own, whole_a).size,
-            DiffSort::Weight => u128::from(b.own.abs_diff(a.own)),
-        };
+        let size = measure.size(b.own, a.own);
         if size != 0 {
             rows.push((size, i));
         }
@@ -670,6 +758,7 @@ fn diff_observed_lines<'a>(
         aliases: &[],
         changed,
         unchanged: names.len() - changed,
+        each: measure.each,
         unknown,
         moved: (moved.before != 0 || moved.after != 0).then_some(moved),
         raw_addresses: None,

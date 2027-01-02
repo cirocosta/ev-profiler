@@ -122,6 +122,7 @@ enum Opt {
     BeforeSlowest,
     BeforeNth,
     BeforeLabelled,
+    Each,
     Spans,
     Anchor,
     Focus,
@@ -140,7 +141,7 @@ enum Opt {
 }
 
 impl Opt {
-    const ALL: [Self; 38] = [
+    const ALL: [Self; 39] = [
         Self::Format,
         Self::PprofKeepLabel,
         Self::BeforePprofKeepLabel,
@@ -164,6 +165,7 @@ impl Opt {
         Self::BeforeSlowest,
         Self::BeforeNth,
         Self::BeforeLabelled,
+        Self::Each,
         Self::Spans,
         Self::Anchor,
         Self::Focus,
@@ -207,6 +209,7 @@ impl Opt {
             Self::BeforeSlowest => "before-slowest",
             Self::BeforeNth => "before-nth",
             Self::BeforeLabelled => "before-labelled",
+            Self::Each => "each",
             Self::Spans => "spans",
             Self::Anchor => "anchor",
             Self::Focus => "focus",
@@ -288,6 +291,7 @@ impl Opt {
             | Self::BeforeSlowest
             | Self::BeforeNth
             | Self::BeforeLabelled
+            | Self::Each
             | Self::Alias => {
                 matches!(command, Diff | Report)
             }
@@ -308,6 +312,7 @@ impl Opt {
             | Self::BeforeSlowest
             | Self::BeforeNth
             | Self::BeforeLabelled
+            | Self::Each
             | Self::Alias
             | Self::Sort
             | Self::By
@@ -357,6 +362,8 @@ pub struct Args {
     /// `--by`: none is by function.
     pub by: Option<GroupBy>,
     pub diff_sort: DiffSort,
+    /// compare the weights per occurrence.
+    pub each: bool,
     /// the cost that a comparison is about.
     pub diff_cost: DiffCost,
     /// `--min`, in millionths of the selection.
@@ -422,6 +429,7 @@ impl Args {
             sort: Sort::Own,
             by: None,
             diff_sort: DiffSort::Share,
+            each: false,
             diff_cost: DiffCost::Own,
             min: None,
             depth: None,
@@ -543,7 +551,8 @@ Output:
   --limit N              at most N rows; 0 is no limit (20; tree, callers 60;
                          spans 40; stacks, report 10)
   --sort KEY             top: own, total, name (own).
-                         diff, report of two files: share, weight (share)
+                         diff, report of two files: share, weight (share;
+                         weight with --each)
   --cost KEY             callers, diff, report of two files: own cost or
                          total with what the function calls (own)
   --by KEY               top, diff, report of two files: group by function,
@@ -566,6 +575,8 @@ Comparing:
   --before-slowest N     occurrences of --during on BEFORE. With one of these
                          BEFORE takes none of --longer, --nth, --labelled and
                          --slowest; --before-longer 0 is every occurrence
+  --each                 divide the weights of each side by its occurrences of
+                         --during, to compare one with one
   --alias OLD=NEW        read module OLD of BEFORE as NEW; may be repeated;
                          not with --by file, origin or observed-line
 
@@ -910,12 +921,13 @@ impl Args {
         Ok(())
     }
 
-    /// Take the value of one option. `Opt::Json` has none and is not
-    /// set here.
+    /// Take the value of one option. `Opt::Json` and `Opt::Each` have
+    /// none.
     fn set(&mut self, opt: Opt, value: String) -> Result<(), UsageError> {
         let name = opt.name();
         match opt {
             Opt::Json => self.json = true,
+            Opt::Each => self.each = true,
             Opt::Format => {
                 self.format = Some(Format::from_name(&value).ok_or_else(|| {
                     UsageError(format!(
@@ -1146,7 +1158,11 @@ impl Args {
         let of_spans = |opt: &&Opt| {
             matches!(
                 opt,
-                Opt::BeforeLonger | Opt::BeforeSlowest | Opt::BeforeNth | Opt::BeforeLabelled
+                Opt::BeforeLonger
+                    | Opt::BeforeSlowest
+                    | Opt::BeforeNth
+                    | Opt::BeforeLabelled
+                    | Opt::Each
             )
         };
         if self.during.is_none()
@@ -1358,8 +1374,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, UsageEr
         }
         given.push(opt);
         let value = match (opt, inline) {
-            (Opt::Json, Some(_)) => return usage("--json takes no value"),
-            (Opt::Json, None) => String::new(),
+            (Opt::Json | Opt::Each, Some(_)) => return usage(format!("--{name} takes no value")),
+            (Opt::Json | Opt::Each, None) => String::new(),
             (_, Some(value)) => value,
             (_, None) => rest
                 .next()
@@ -1389,6 +1405,10 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, UsageEr
         });
     }
     out.validate(&given)?;
+    // a mean is a weight, and its change is what was asked for.
+    if out.each && !given.contains(&Opt::Sort) {
+        out.diff_sort = DiffSort::Weight;
+    }
     if command == Command::Help {
         // `help top` is the help. `help tpo` is a slip.
         let known = |file: &PathBuf| {
@@ -1686,6 +1706,13 @@ mod tests {
     #[test]
     fn a_choice_for_before_goes_with_a_comparison_of_a_span() {
         for (line, message) in [
+            ("diff a b --each", "--each needs --during NAME"),
+            ("top x --during p --each", "top does not take --each"),
+            (
+                "report x --during p --each",
+                "report with one file does not take --each",
+            ),
+            ("diff a b --during p --each=2", "--each takes no value"),
             (
                 "diff a b --before-slowest 3",
                 "--before-slowest needs --during NAME",

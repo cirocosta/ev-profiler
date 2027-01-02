@@ -71,7 +71,8 @@ Output:
   --limit N              at most N rows; 0 is no limit (20; tree, callers 60;
                          spans 40; stacks, report 10)
   --sort KEY             top: own, total, name (own).
-                         diff, report of two files: share, weight (share)
+                         diff, report of two files: share, weight (share;
+                         weight with --each)
   --cost KEY             callers, diff, report of two files: own cost or
                          total with what the function calls (own)
   --by KEY               top, diff, report of two files: group by function,
@@ -94,6 +95,8 @@ Comparing:
   --before-slowest N     occurrences of --during on BEFORE. With one of these
                          BEFORE takes none of --longer, --nth, --labelled and
                          --slowest; --before-longer 0 is every occurrence
+  --each                 divide the weights of each side by its occurrences of
+                         --during, to compare one with one
   --alias OLD=NEW        read module OLD of BEFORE as NEW; may be repeated;
                          not with --by file, origin or observed-line
 

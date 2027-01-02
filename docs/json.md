@@ -308,6 +308,8 @@ Tree and caller rows are depth-first, starting at depth zero; the nearest earlie
 
 `diff` has `sort` (`share`/`weight`), `cost` (`own`/`total`), `aliases` pairs `[OLD,NEW]`, `changed`, `unchanged`, and `rows`. Each row has `name`, `module`, `before` and `after` cost objects (`own`, `total`), `status` (`changed`/`new`/`gone`), and optional `address` or `skipped`. Both cost types are always included, regardless of the chosen ranking. Rows and counts follow the selected cost and sorting measure; the module is the aliased module key. Default function comparisons omit `by` and `unknown`.
 
+With `--each`, `diff.each` has `before` and `after`, each with `counted` (the occurrences that the weights of this side are divided by), `left_out` (chosen ones outside the range or the recorded samples) and `overlapping` (counted ones that start while an earlier one is open). It is absent without the option. Weights, rows and totals stay exact sums: the mean of a cost is `cost / counted`. With `sort` `weight`, rows are then ranked by the change of the mean, and `changed` and `unchanged` count by it.
+
 ```
 $ ev-profiler diff mutex.pprof block.pprof --limit 1 --cost total --json
 ...

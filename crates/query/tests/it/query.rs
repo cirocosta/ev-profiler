@@ -453,10 +453,12 @@ fn a_comparison_does_not_call_skipped_stacks_unknown() {
                 Side {
                     selection: &before.selection,
                     costs: &costs_b,
+                    occurrences: None,
                 },
                 Side {
                     selection: &after.selection,
                     costs: &costs_a,
+                    occurrences: None,
                 },
                 &[],
                 DiffSort::Weight,
@@ -1067,6 +1069,7 @@ fn side<'a>(picked: &'a Picked<'a>, costs: &'a Costs) -> Side<'a> {
     Side {
         selection: &picked.selection,
         costs,
+        occurrences: None,
     }
 }
 

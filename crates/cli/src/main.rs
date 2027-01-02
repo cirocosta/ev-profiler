@@ -222,10 +222,12 @@ impl<'a> Question<'a> {
         SelectionSummary::of(&self.picked, &self.pick, &self.costs)
     }
 
-    fn side(&'a self) -> Side<'a> {
+    fn side(&'a self, each: bool) -> Side<'a> {
+        let occurrences = || query::Occurrences::of(&self.picked);
         Side {
             selection: &self.picked.selection,
             costs: &self.costs,
+            occurrences: each.then(occurrences).flatten(),
         }
     }
 
@@ -728,8 +730,8 @@ fn compare(args: &Args, before: &Loaded, after: &Loaded) -> Result<String, Failu
     )?;
     let after = Question::new(after, args, &args.track, args.range, &args.choice, None)?;
     let diff = query::diff_by(
-        before.side(),
-        after.side(),
+        before.side(args.each),
+        after.side(args.each),
         &args.aliases,
         args.diff_sort,
         args.diff_cost,

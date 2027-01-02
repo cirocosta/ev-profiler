@@ -6578,6 +6578,124 @@ fn a_comparison_can_choose_other_occurrences_before() {
     assert!(ran.out.contains("1 of 4 occurrences"), "{}", ran.out);
 }
 
+/// What `command` says of `file` against itself, per occurrence of `query`.
+fn each(command: &str, file: &Scratch, more: &[&str]) -> Ran {
+    let args = [
+        command,
+        file.path(),
+        file.path(),
+        "--during",
+        "query",
+        "--each",
+    ];
+    run(&[&args, more].concat())
+}
+
+/// Whether the lines stand in the text in this order.
+fn assert_lines(text: &str, lines: &[&str]) {
+    let mut rest = text.lines();
+    for line in lines {
+        assert!(rest.any(|l| l.trim_end() == *line), "{line}\n\n{text}");
+    }
+}
+
+#[test]
+fn a_comparison_per_occurrence_leads_with_what_the_slow_one_waits_for() {
+    let file = Scratch::new("each", &one_slow_query());
+    let choice = ["--slowest", "1", "--before-nth", "1,2,3"];
+    // 1 ms of lock in three queries is 333.33 us in each.
+    let ran = each("diff", &file, &choice);
+    assert_eq!(ran.status, 0, "{}", ran.err);
+    assert_lines(
+        &ran.out,
+        &[
+            "Mean weight of one occurrence: 2.33 ms before (of 3), 6.00 ms after (of 1), +3.67 ms.",
+            "Change in own cost for one occurrence, by weight (1 of 1 changed; 2 unchanged)",
+            "     before    after    change     share  function",
+            "  333.33 us  4.00 ms  +3.67 ms  +52.38pp  lock",
+        ],
+    );
+    let ran = each("report", &file, &choice);
+    assert_eq!(ran.status, 0, "{}", ran.err);
+    assert_lines(
+        &ran.out,
+        &[
+            "The largest change in own cost for one occurrence, by weight, is `lock`: \
+             +3.67 ms (+52.38pp).",
+            "## Change in own cost for one occurrence, by weight",
+            "Mean weight of one occurrence: 2.33 ms before (of 3), 6.00 ms after (of 1), +3.67 ms.",
+            "| 1 | `lock` |  | 333.33 us | 4.00 ms | +3.67 ms | +52.38pp |  |",
+        ],
+    );
+    // json keeps the sums, and says what to divide them by.
+    let ran = each("diff", &file, &[&choice[..], &["--json"]].concat());
+    let json: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+    let diff = &json["diff"];
+    assert_eq!(diff["sort"], "weight");
+    let side = |counted| serde_json::json!({"counted": counted, "left_out": 0, "overlapping": 0});
+    assert_eq!(
+        diff["each"],
+        serde_json::json!({"before": side(3), "after": side(1)})
+    );
+    let costs = |ms: u64| serde_json::json!({"own": ms * 1_000_000, "total": ms * 1_000_000});
+    let row = &diff["rows"][0];
+    assert_eq!(
+        (&row["name"], &row["before"], &row["after"]),
+        (&"lock".into(), &costs(1), &costs(4))
+    );
+    // without the option nothing is said of it.
+    let args = ["diff", file.path(), file.path(), "--json"];
+    assert!(!run(&args).out.contains("\"each\""));
+    // an order that is asked for is kept.
+    let ran = each("diff", &file, &[&choice[..], &["--sort", "share"]].concat());
+    assert!(
+        ran.out.contains("for one occurrence, by share (3 of 3"),
+        "{}",
+        ran.out
+    );
+}
+
+#[test]
+fn an_occurrence_without_samples_counts_and_one_outside_them_does_not() {
+    // the second lies between two samples. the last is after all of them.
+    let spans = [
+        (0.0, 2.0),
+        (2.2, 2.8),
+        (3.0, 6.0),
+        (7.0, 9.0),
+        (10.0, 16.0),
+        (40.0, 41.0),
+    ];
+    let file = Scratch::new("each-empty", &queries("priprlipriprlllli", &spans));
+    let ran = each("diff", &file, &["--nth", "5,6", "--before-nth", "1,2,3,4"]);
+    assert_eq!(ran.status, 0, "{}", ran.err);
+    assert_lines(
+        &ran.out,
+        &[
+            "Mean weight of one occurrence: 1.75 ms before (of 4), 6.00 ms after (of 1), +4.25 ms.",
+            "Not counted, as they lie outside the range or the recorded samples: 0 before, 1 after.",
+            "  250.00 us  4.00 ms    +3.75 ms  +52.38pp  lock",
+            "  750.00 us  1.00 ms  +250.00 us  -26.19pp  parse",
+        ],
+    );
+    // so does the range, and one that it cuts counts as one.
+    let ran = each("diff", &file, &["--range", "4..8", "--json"]);
+    let json: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+    let side = &json["diff"]["each"]["after"];
+    assert_eq!(
+        (&side["counted"], &side["left_out"]),
+        (&2.into(), &4.into())
+    );
+    // with none left there is nothing to divide by.
+    let ran = each("diff", &file, &["--before-nth", "6"]);
+    assert_eq!(ran.status, 1, "{}", ran.out);
+    assert!(
+        ran.err.contains("no chosen occurrence of BEFORE"),
+        "{}",
+        ran.err
+    );
+}
+
 #[test]
 fn an_anchor_can_lie_below_zero() {
     let file = |body: &str| {

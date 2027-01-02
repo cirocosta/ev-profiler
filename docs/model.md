@@ -141,6 +141,16 @@ Coverage: 12 of 12 windows hold samples; the samples weigh 99.99% of the windows
 
 `During` shows selected versus available occurrences. `Coverage` reports how much observation exists: number of windows with one or more samples, empty windows inside the span from first to last sample, empty windows outside that span, and chosen occurrences entirely outside the selected range. For time-weighted points it also divides sample weight by window duration. This ratio can exceed 100% because whole samples are counted at their timestamps. It is not CPU utilization. Low coverage means conclusions rest on less observation. `spans FILE --during NAME` reports individual occurrences; overlapping occurrences can each count the same sample in their individual rows, while the merged selection counts it once.
 
+### Comparing per occurrence
+
+`diff --each` divides the weight of a selection, and every cost in it, by its counted occurrences. An occurrence counts when it reaches into the range and into the time from the first to the last sample of the selected tracks. One that the range cuts counts as one. One inside that time without a sample counts as well: its weight is zero, as observed. One outside of it is left out, because nothing was recorded there and missing data is not zero.
+
+The weight is that of the merged windows. Where occurrences overlap, which needs spans on several tracks, a sample that they share is in the weight once, and the mean can be less than the average of the rows of `spans`. With several selected tracks the weight is that of all of them during the occurrences. The answer says how many start while an earlier one is open. Stack filters change the weight and not the number.
+
+The mean of time-weighted samples is not a measured duration: compare it with the lengths that `spans` lists. Few occurrences hold few samples, so a mean of them is a rough one.
+
+The order is exact: with costs `b` of `m` and `a` of `n` occurrences, rows are ranked by `|a*m - b*n|`, which is the change of the mean times `m*n`. Only text rounds, each mean and each change once, so a change can differ from the difference of the two printed means in the last digit.
+
 ## Flame layout and limits
 
 A flame graph's horizontal axis is weight, not a recording clock. The root is the selection weight. A bar represents one call path and is as wide as its total weight. Children are placed on the next level from left to right in total-descending order then stored order, leaving the parent's own cost on the right. The same logical function can appear in several call paths; changing selection can rearrange the graph.

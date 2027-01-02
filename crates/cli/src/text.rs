@@ -6,8 +6,8 @@ use crate::Answer;
 use evp_analysis::Sort;
 use evp_model::{Kind, SymbolOrigin, Unit};
 use evp_query::{
-    CallerRows, Diff, DiffCost, DiffSort, Function, Functions, GroupBy, Groups, MarkRows, Omitted,
-    REPLACEMENT, RecordedIdentitySource, Recording, SelectionSummary, ShareChange, Skip,
+    CallerRows, Diff, DiffCost, DiffSort, Each, Function, Functions, GroupBy, Groups, MarkRows,
+    Omitted, REPLACEMENT, RecordedIdentitySource, Recording, SelectionSummary, ShareChange, Skip,
     SourceLineOrigin, SpanNames, SpanRows, Stacks, Status, Tree, share_change, unsafe_to_print,
 };
 use std::cmp::Reverse;
@@ -26,36 +26,52 @@ pub fn sanitize(name: &str) -> String {
 }
 
 /// `value / unit` with two decimals, rounded half up, as hundredths.
-fn hundredths(value: u64, unit: u64) -> u128 {
-    (u128::from(value) * 100 + u128::from(unit) / 2) / u128::from(unit)
+fn hundredths(value: u128, unit: u128) -> u128 {
+    (value * 100 + unit / 2) / unit
 }
 
-/// the largest unit that leaves a whole part below `step`.
-fn scaled(value: u64, step: u64, units: [&str; 4]) -> String {
-    if value < step {
-        return format!("{value} {}", units[0]);
+/// `value / parts` in the largest unit that leaves a whole part below
+/// `step`, rounded once. What is not zero never prints as none.
+fn scaled(value: u128, parts: u128, step: u128, units: [&str; 4]) -> String {
+    let whole = (value + parts / 2) / parts;
+    if whole < step {
+        return match whole {
+            0 if value != 0 => format!("<1 {}", units[0]),
+            _ => format!("{whole} {}", units[0]),
+        };
     }
     let mut unit = step;
     let mut name = 1;
     // rounding can reach the next unit: 999.999 ms is 1.00 s.
-    while name < 3 && hundredths(value, unit) >= u128::from(step) * 100 {
+    while name < 3 && hundredths(value, unit * parts) >= step * 100 {
         unit *= step;
         name += 1;
     }
-    let h = hundredths(value, unit);
+    let h = hundredths(value, unit * parts);
     format!("{}.{:02} {}", h / 100, h % 100, units[name])
 }
 
 pub fn time(ns: u64) -> String {
-    scaled(ns, 1000, ["ns", "us", "ms", "s"])
+    weight(Unit::Time, ns)
 }
 
 /// a weight in its unit.
 pub fn weight(unit: Unit, value: u64) -> String {
+    mean(unit, value.into(), 1)
+}
+
+/// One of `parts` equal parts of a weight, in its unit. The product of two
+/// numbers of occurrences fits here with a wide margin: each of them is a
+/// record in memory.
+fn mean(unit: Unit, value: u128, parts: u128) -> String {
     match unit {
-        Unit::Time => time(value),
-        Unit::Bytes => scaled(value, 1024, ["B", "KiB", "MiB", "GiB"]),
-        Unit::Samples | Unit::Count => value.to_string(),
+        Unit::Time => scaled(value, parts, 1000, ["ns", "us", "ms", "s"]),
+        Unit::Bytes => scaled(value, parts, 1024, ["B", "KiB", "MiB", "GiB"]),
+        Unit::Samples | Unit::Count if parts == 1 => value.to_string(),
+        Unit::Samples | Unit::Count => match hundredths(value, parts) {
+            0 if value != 0 => "<0.01".to_owned(),
+            h => format!("{}.{:02}", h / 100, h % 100),
+        },
     }
 }
 
@@ -1100,6 +1116,142 @@ pub fn points(grew: bool, size: u128, whole: u128) -> String {
     }
 }
 
+/// How the costs of two selections are written beside each other: as they
+/// are, or as the mean of the occurrences of each.
+pub struct Change {
+    unit: Unit,
+    before: u64,
+    after: u64,
+    each: Option<Each>,
+}
+
+impl Change {
+    pub fn of(
+        diff: &Diff<'_>,
+        before: &SelectionSummary<'_>,
+        after: &SelectionSummary<'_>,
+    ) -> Self {
+        Self {
+            unit: after.unit,
+            before: before.weight,
+            after: after.weight,
+            each: diff.each,
+        }
+    }
+
+    /// what the weights before and after are divided by.
+    fn parts(&self) -> (u64, u64) {
+        let counted = |each: Each| (each.before.counted, each.after.counted);
+        self.each.map_or((1, 1), counted)
+    }
+
+    fn mean_before(&self, value: u64) -> String {
+        mean(self.unit, value.into(), self.parts().0.into())
+    }
+
+    fn mean_after(&self, value: u64) -> String {
+        mean(self.unit, value.into(), self.parts().1.into())
+    }
+
+    fn before_with_share(&self, value: u64) -> String {
+        format!(
+            "{} ({})",
+            self.mean_before(value),
+            share(value, self.before)
+        )
+    }
+
+    fn after_with_share(&self, value: u64) -> String {
+        format!("{} ({})", self.mean_after(value), share(value, self.after))
+    }
+
+    /// The two cells of a row, where no cost is a dash.
+    pub fn cells(&self, before: u64, after: u64) -> [String; 2] {
+        let or_dash = |value, text| if value == 0 { "-".to_owned() } else { text };
+        [
+            or_dash(before, self.mean_before(before)),
+            or_dash(after, self.mean_after(after)),
+        ]
+    }
+
+    /// The change of the weight, with its sign.
+    pub fn weight(&self, before: u64, after: u64) -> String {
+        let (parts_b, parts_a) = self.parts();
+        let ShareChange { grew, size } = share_change(before, parts_b, after, parts_a);
+        if size == 0 {
+            return "0".to_owned();
+        }
+        let parts = u128::from(parts_b) * u128::from(parts_a);
+        format!(
+            "{}{}",
+            if grew { '+' } else { '-' },
+            mean(self.unit, size, parts)
+        )
+    }
+
+    /// The change of the share. A selection that holds nothing has no
+    /// shares: `-`.
+    pub fn share(&self, before: u64, after: u64) -> String {
+        if self.before == 0 || self.after == 0 {
+            return "-".to_owned();
+        }
+        let ShareChange { grew, size } = share_change(before, self.before, after, self.after);
+        points(grew, size, u128::from(self.before) * u128::from(self.after))
+    }
+
+    /// What the two selections weigh, where that is not the same.
+    pub fn wholes(&self) -> Vec<String> {
+        let (before, after) = (self.before, self.after);
+        let Some(each) = self.each else {
+            let differ = differ_in_weight(before, after).then(|| {
+                format!(
+                    "The selections differ in weight ({}, {}): share shows the mix, change \
+                     shows the cost.",
+                    weight(self.unit, before),
+                    weight(self.unit, after)
+                )
+            });
+            return differ.into_iter().collect();
+        };
+        let (b, a) = (each.before, each.after);
+        let mut lines = vec![format!(
+            "Mean weight of one occurrence: {} before (of {}), {} after (of {}), {}.",
+            self.mean_before(before),
+            b.counted,
+            self.mean_after(after),
+            a.counted,
+            match self.weight(before, after).as_str() {
+                "0" => "no change",
+                change => change,
+            }
+        )];
+        if (b.left_out, a.left_out) != (0, 0) {
+            lines.push(format!(
+                "Not counted, as they lie outside the range or the recorded samples: {} before, \
+                 {} after.",
+                b.left_out, a.left_out
+            ));
+        }
+        if (b.overlapping, a.overlapping) != (0, 0) {
+            lines.push(format!(
+                "Start while an earlier occurrence is open: {} before, {} after. What they share \
+                 is counted once.",
+                b.overlapping, a.overlapping
+            ));
+        }
+        lines
+    }
+}
+
+/// what a comparison is of, after the cost and the grouping.
+pub fn per_occurrence(diff: &Diff<'_>) -> &'static str {
+    if diff.each.is_some() {
+        " for one occurrence"
+    } else {
+        ""
+    }
+}
+
 /// what a reader of a table of totals has to know.
 pub fn totals_overlap(by: Option<GroupBy>) -> &'static str {
     match by {
@@ -1153,7 +1305,7 @@ fn group_label(name: &str) -> String {
 /// different things: the two selections differ in weight by more than
 /// a tenth of the larger. A selection that holds nothing has no shares
 /// to warn about.
-pub fn differ_in_weight(before: u64, after: u64) -> bool {
+fn differ_in_weight(before: u64, after: u64) -> bool {
     before != 0 && after != 0 && before.abs_diff(after) > before.max(after) / 10
 }
 
@@ -1168,34 +1320,36 @@ pub fn group_noun(by: GroupBy) -> &'static str {
     }
 }
 
-pub fn unknown_note(diff: &Diff<'_>, unit: Unit, before: u64, after: u64) -> Option<String> {
+pub fn unknown_note(diff: &Diff<'_>, change: &Change) -> Option<String> {
     let group = group_noun(diff.by?);
     let unknown = diff.unknown?;
-    let describe = |value, whole| format!("{} ({})", weight(unit, value), share(value, whole));
+    let (before, after) = (
+        |value| change.before_with_share(value),
+        |value| change.after_with_share(value),
+    );
     let mut note = format!(
         "Unknown {group} at the leaf: {} before, {} after.",
-        describe(unknown.before.own, before),
-        describe(unknown.after.own, after)
+        before(unknown.before.own),
+        after(unknown.after.own)
     );
     if diff.cost == DiffCost::Total {
         let _ = write!(
             note,
             " Anywhere on the stack: {} before, {} after.",
-            describe(unknown.before.total, before),
-            describe(unknown.after.total, after)
+            before(unknown.before.total),
+            after(unknown.after.total)
         );
     }
     Some(note)
 }
 
 /// The own cost of both sides that `--skip` moved to a caller.
-pub fn moved_note(diff: &Diff<'_>, unit: Unit, before: u64, after: u64) -> Option<String> {
+pub fn moved_note(diff: &Diff<'_>, change: &Change) -> Option<String> {
     let moved = diff.moved?;
-    let describe = |value, whole| format!("{} ({})", weight(unit, value), share(value, whole));
     Some(format!(
         "Moved by --skip: {} before, {} after. {}",
-        describe(moved.before, before),
-        describe(moved.after, after),
+        change.before_with_share(moved.before),
+        change.after_with_share(moved.after),
         moved_to(diff.by?)
     ))
 }
@@ -1326,24 +1480,18 @@ pub fn diff(
     before: &SelectionSummary<'_>,
     after: &SelectionSummary<'_>,
 ) {
-    let unit = after.unit;
-    let (whole_b, whole_a) = (before.weight, after.weight);
-    if differ_in_weight(whole_b, whole_a) {
-        let _ = writeln!(
-            out,
-            "\nThe selections differ in weight ({}, {}): share shows the mix, change shows the cost.",
-            weight(unit, whole_b),
-            weight(unit, whole_a)
-        );
+    let change = Change::of(diff, before, after);
+    for line in change.wholes() {
+        let _ = writeln!(out, "\n{line}");
     }
     let measure = match diff.sort {
         DiffSort::Share => "share",
         DiffSort::Weight => "weight",
     };
-    if let Some(note) = unknown_note(diff, unit, whole_b, whole_a) {
+    if let Some(note) = unknown_note(diff, &change) {
         let _ = writeln!(out, "\n{note}");
     }
-    if let Some(note) = moved_note(diff, unit, whole_b, whole_a) {
+    if let Some(note) = moved_note(diff, &change) {
         let _ = writeln!(out, "\n{note}");
     }
     for note in address_notes(diff) {
@@ -1366,9 +1514,10 @@ pub fn diff(
     }
     let _ = writeln!(
         out,
-        "\nChange in {} cost{}, by {measure} ({} of {} changed; {} unchanged)",
+        "\nChange in {} cost{}{}, by {measure} ({} of {} changed; {} unchanged)",
         diff.cost.name(),
         grouping(diff.by),
+        per_occurrence(diff),
         diff.rows.len(),
         diff.changed,
         diff.unchanged
@@ -1388,17 +1537,6 @@ pub fn diff(
     );
     for row in &diff.rows {
         let (b, a) = (diff.cost.of(row.before), diff.cost.of(row.after));
-        let change = match a.cmp(&b) {
-            std::cmp::Ordering::Equal => "0".to_owned(),
-            std::cmp::Ordering::Greater => format!("+{}", weight(unit, a - b)),
-            std::cmp::Ordering::Less => format!("-{}", weight(unit, b - a)),
-        };
-        let share = if whole_b == 0 || whole_a == 0 {
-            "-".to_owned()
-        } else {
-            let ShareChange { grew, size } = share_change(b, whole_b, a, whole_a);
-            points(grew, size, u128::from(whole_b) * u128::from(whole_a))
-        };
         let mut name = if diff.by.is_some() {
             diff_group_label(row)
         } else if row.module.is_empty() {
@@ -1415,11 +1553,12 @@ pub fn diff(
             Status::Gone => name.push_str("  (gone)"),
             Status::Changed => {}
         }
+        let [before, after] = change.cells(b, a);
         table.row(vec![
-            or_dash(unit, b),
-            or_dash(unit, a),
-            change,
-            share,
+            before,
+            after,
+            change.weight(b, a),
+            change.share(b, a),
             name,
         ]);
     }
@@ -1572,6 +1711,35 @@ mod tests {
         }
         assert_eq!(weight(Unit::Samples, 1_234_567), "1234567");
         assert_eq!(weight(Unit::Count, 0), "0");
+    }
+
+    #[test]
+    fn a_mean_is_rounded_once_and_never_to_none() {
+        for (unit, value, parts, text) in [
+            (Unit::Time, 1_000_000, 3, "333.33 us"),
+            (Unit::Time, 1_000, 3, "333 ns"),
+            (Unit::Time, 1, 2, "1 ns"),
+            (Unit::Time, 1, 3, "<1 ns"),
+            (Unit::Time, 0, 3, "0 ns"),
+            // 999.5 ns is 1000 ns, the next unit.
+            (Unit::Time, 1_999, 2, "1.00 us"),
+            // 1004.67 ns, which as 1005 ns would be 1.01 us.
+            (Unit::Time, 3_014, 3, "1.00 us"),
+            (
+                Unit::Time,
+                u128::from(u64::MAX) << 32,
+                1 << 32,
+                "18446744073.71 s",
+            ),
+            (Unit::Bytes, 4_097, 2, "2.00 KiB"),
+            (Unit::Bytes, 1, 3, "<1 B"),
+            (Unit::Samples, 7, 1, "7"),
+            (Unit::Samples, 7, 3, "2.33"),
+            (Unit::Count, 1, 201, "<0.01"),
+            (Unit::Count, 0, 201, "0.00"),
+        ] {
+            assert_eq!(mean(unit, value, parts), text, "{value}/{parts}");
+        }
     }
 
     #[test]

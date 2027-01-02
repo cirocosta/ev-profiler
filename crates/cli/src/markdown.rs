@@ -3,15 +3,15 @@
 //! computes nothing itself.
 
 use crate::text::{
-    address_notes, caveats, coalesced_names_note, coalesced_symbols_suffix, count,
-    differ_in_weight, group_noun, grouping, listed, moved_note, narrowed, places, points,
-    record_noun, recorded_identity_note, sample_period_note, share, skipped, time, totals_overlap,
-    unknown_note, weight,
+    Change, address_notes, caveats, coalesced_names_note, coalesced_symbols_suffix, count,
+    group_noun, grouping, listed, moved_note, narrowed, per_occurrence, places, record_noun,
+    recorded_identity_note, sample_period_note, share, skipped, time, totals_overlap, unknown_note,
+    weight,
 };
 use evp_model::{SymbolOrigin, Unit};
 use evp_query::{
-    Diff, DiffCost, DiffSort, Functions, GroupBy, Recording, SelectionSummary, ShareChange,
-    SourceLineOrigin, Stacks, Status, share_change, unsafe_to_print,
+    Diff, DiffCost, DiffSort, Functions, GroupBy, Recording, SelectionSummary, SourceLineOrigin,
+    Stacks, Status, unsafe_to_print,
 };
 use std::fmt::Write as _;
 
@@ -296,41 +296,6 @@ pub fn report(part: &Part<'_>) -> String {
     out
 }
 
-/// The change of a cost between two selections, as a weight and as
-/// a share. A selection that holds nothing has no shares: `-`.
-struct Change {
-    unit: Unit,
-    whole_before: u64,
-    whole_after: u64,
-}
-
-impl Change {
-    fn weight(&self, before: u64, after: u64) -> String {
-        match after.cmp(&before) {
-            std::cmp::Ordering::Equal => "0".to_owned(),
-            std::cmp::Ordering::Greater => format!("+{}", weight(self.unit, after - before)),
-            std::cmp::Ordering::Less => format!("-{}", weight(self.unit, before - after)),
-        }
-    }
-
-    fn share(&self, before: u64, after: u64) -> String {
-        let (whole_b, whole_a) = (self.whole_before, self.whole_after);
-        if whole_b == 0 || whole_a == 0 {
-            return "-".to_owned();
-        }
-        let ShareChange { grew, size } = share_change(before, whole_b, after, whole_a);
-        points(grew, size, u128::from(whole_b) * u128::from(whole_a))
-    }
-
-    fn or_dash(&self, value: u64) -> String {
-        if value == 0 {
-            "-".to_owned()
-        } else {
-            weight(self.unit, value)
-        }
-    }
-}
-
 fn diff_group_name(row: &evp_query::DiffRow<'_>) -> String {
     match row.line {
         Some(line) => code(&format!("{}:{line}", row.name)),
@@ -355,24 +320,19 @@ fn changes(out: &mut String, diff: &Diff<'_>, change: &Change) {
     };
     let _ = write!(
         out,
-        "\n## Change in {} cost{}, by {measure}\n\n",
+        "\n## Change in {} cost{}{}, by {measure}\n\n",
         cost.name(),
-        grouping(diff.by)
+        grouping(diff.by),
+        per_occurrence(diff)
     );
     // the notes come in the order of the text form.
-    let (whole_b, whole_a) = (change.whole_before, change.whole_after);
-    if differ_in_weight(whole_b, whole_a) {
-        let _ = write!(
-            out,
-            "The selections differ in weight ({}, {}): share shows the mix, change shows the cost.\n\n",
-            weight(change.unit, whole_b),
-            weight(change.unit, whole_a)
-        );
+    for line in change.wholes() {
+        let _ = write!(out, "{line}\n\n");
     }
-    if let Some(note) = unknown_note(diff, change.unit, whole_b, whole_a) {
+    if let Some(note) = unknown_note(diff, change) {
         let _ = write!(out, "{note}\n\n");
     }
-    if let Some(note) = moved_note(diff, change.unit, whole_b, whole_a) {
+    if let Some(note) = moved_note(diff, change) {
         let _ = write!(out, "{note}\n\n");
     }
     for note in address_notes(diff) {
@@ -425,11 +385,10 @@ fn changes(out: &mut String, diff: &Diff<'_>, change: &Change) {
                 out.push_str(&code(row.module));
             }
         }
+        let [before, after] = change.cells(b, a);
         let _ = writeln!(
             out,
-            " | {} | {} | {} | {} | {} |",
-            change.or_dash(b),
-            change.or_dash(a),
+            " | {before} | {after} | {} | {} | {} |",
             change.weight(b, a),
             change.share(b, a),
             match row.status {
@@ -456,11 +415,8 @@ pub fn comparison(before: &Part<'_>, after: &Part<'_>, diff: &Diff<'_>) -> Strin
         path(&after.recording),
         path(&before.recording)
     );
-    let change = Change {
-        unit: after.selected.unit,
-        whole_before: before.selected.weight,
-        whole_after: after.selected.weight,
-    };
+    let change = Change::of(diff, &before.selected, &after.selected);
+    let each = per_occurrence(diff);
     let cost = diff.cost;
     if let Some(row) = diff.rows.first() {
         let (b, a) = (cost.of(row.before), cost.of(row.after));
@@ -479,7 +435,7 @@ pub fn comparison(before: &Part<'_>, after: &Part<'_>, diff: &Diff<'_>) -> Strin
         if diff.by.is_some() {
             let _ = writeln!(
                 out,
-                "The largest change in {} cost{} by {measure} is {} with {first}{second}.",
+                "The largest change in {} cost{}{each} by {measure} is {} with {first}{second}.",
                 cost.name(),
                 grouping(diff.by),
                 diff_group_name(row)
@@ -487,14 +443,14 @@ pub fn comparison(before: &Part<'_>, after: &Part<'_>, diff: &Diff<'_>) -> Strin
         } else if row.origin == SymbolOrigin::Absolute {
             let _ = writeln!(
                 out,
-                "The largest change in {} cost by {measure} is at absolute address {} with {first}{second}. The code at that address may differ between runs.",
+                "The largest change in {} cost{each} by {measure} is at absolute address {} with {first}{second}. The code at that address may differ between runs.",
                 cost.name(),
                 code(row.name),
             );
         } else {
             let _ = writeln!(
                 out,
-                "The largest change in {} cost, by {measure}, is {}{}: {first}{second}.",
+                "The largest change in {} cost{each}, by {measure}, is {}{}: {first}{second}.",
                 cost.name(),
                 code(row.name),
                 coalesced_symbols_suffix(row),
@@ -511,7 +467,7 @@ pub fn comparison(before: &Part<'_>, after: &Part<'_>, diff: &Diff<'_>) -> Strin
             };
             let _ = writeln!(
                 out,
-                "No {group} group changed in {measure} of {} cost.",
+                "No {group} group changed in {measure} of {} cost{each}.",
                 cost.name()
             );
         }
@@ -527,7 +483,7 @@ pub fn comparison(before: &Part<'_>, after: &Part<'_>, diff: &Diff<'_>) -> Strin
         };
         let _ = writeln!(
             out,
-            "No {subject} changed in {measure} of {} cost.",
+            "No {subject} changed in {measure} of {} cost{each}.",
             cost.name()
         );
     }
