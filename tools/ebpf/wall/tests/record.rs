@@ -6,6 +6,7 @@ use evp_model::{Kind, PathId, Profile, Track};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::{Mutex, PoisonError};
 
 const WALL: &str = env!("CARGO_BIN_EXE_evp-wall");
 
@@ -17,9 +18,10 @@ fn directory(test: &str) -> PathBuf {
     directory
 }
 
-fn known(directory: &Path) -> PathBuf {
-    let program = directory.join("known");
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/known.c");
+/// builds `tests/NAME.c`.
+fn built(directory: &Path, name: &str) -> PathBuf {
+    let program = directory.join(name);
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/{name}.c"));
     let status = Command::new("cc")
         .args(["-O1", "-g", "-fno-omit-frame-pointer", "-pthread", "-o"])
         .args([&program, &source])
@@ -30,6 +32,10 @@ fn known(directory: &Path) -> PathBuf {
 }
 
 fn wall(arguments: &[&str]) -> Output {
+    // one at a time. some of the programs take every CPU, and others
+    // measure how long they wait.
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     Command::new("sudo")
         .args(["-n", WALL])
         .args(arguments)
@@ -88,7 +94,7 @@ fn near(what: &str, seen: u64, known: u64) {
 #[test]
 fn the_time_of_a_program_is_what_it_says() {
     let directory = directory("known");
-    let program = known(&directory);
+    let program = built(&directory, "known");
     let out = directory.join("wall.json");
     let (program, file) = (program.to_str().unwrap(), out.to_str().unwrap());
     let span = format!("call={program}:request");
@@ -164,6 +170,7 @@ fn children_are_recorded_and_named() {
     let script = "sleep 0.05 & sleep 0.02; wait; exit 3";
     let output = wall(&["-o", out.to_str().unwrap(), "--", "sh", "-c", script]);
     assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(text(&output.stderr).contains("the program failed (exit status: 3)"));
     let profile = read(&out);
     let sleeps: Vec<u64> = profile
         .tracks()
@@ -212,8 +219,9 @@ fn a_process_that_runs_is_recorded_and_left_alone() {
 fn a_program_runs_as_the_caller_and_has_the_file() {
     let directory = directory("caller");
     let out = directory.join("wall.json");
-    let output = wall(&["-o", out.to_str().unwrap(), "--", "id", "-u"]);
-    let user = Command::new("id").arg("-u").output().unwrap();
+    let who = ["sh", "-c", "id; echo $USER $LOGNAME $HOME"];
+    let output = wall(&[&["-o", out.to_str().unwrap(), "--"], &who[..]].concat());
+    let user = Command::new(who[0]).args(&who[1..]).output().unwrap();
     assert_eq!(text(&output.stdout), text(&user.stdout));
     // it can be written and removed without root.
     fs::OpenOptions::new().append(true).open(&out).unwrap();
@@ -222,7 +230,7 @@ fn a_program_runs_as_the_caller_and_has_the_file() {
 #[test]
 fn nothing_is_left_when_it_cannot_record() {
     let directory = directory("refused");
-    let program = known(&directory);
+    let program = built(&directory, "known");
     let program = program.to_str().unwrap();
     let out = directory.join("wall.json");
     let file = out.to_str().unwrap();
@@ -281,4 +289,123 @@ fn a_recording_does_not_add_switches_to_a_busy_machine() {
         stretches < threads * 1_000,
         "{stretches} stretches of {threads} busy processes in half a second"
     );
+}
+
+#[test]
+fn a_program_that_replaces_the_file_gets_no_other() {
+    let directory = directory("replaced");
+    let out = directory.join("wall.json");
+    let secret = directory.join("secret");
+    let sudo = |arguments: &[&str]| {
+        let output = Command::new("sudo").arg("-n").args(arguments).output();
+        text(&output.unwrap().stdout)
+    };
+    sudo(&[
+        "install",
+        "-m",
+        "600",
+        "/dev/null",
+        secret.to_str().unwrap(),
+    ]);
+    let replace = format!("rm {0}; ln -s {1} {0}", out.display(), secret.display());
+    let output = wall(&["-o", out.to_str().unwrap(), "--", "sh", "-c", &replace]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let owner = sudo(&["stat", "-c", "%u %s", secret.to_str().unwrap()]);
+    sudo(&["rm", "-f", secret.to_str().unwrap()]);
+    assert_eq!(owner, "0 0\n", "the program was given a file of root");
+}
+
+#[test]
+fn a_time_limit_holds_for_a_program_that_never_rests() {
+    let directory = directory("limit");
+    let out = directory.join("wall.json");
+    let pairs = "for i in 1 2 3 4; do timeout 5 yes | tr y n & done > /dev/null 2>&1; wait";
+    let arguments = ["--time-limit", "300ms", "--", "sh", "-c", pairs];
+    let started = std::time::Instant::now();
+    let output = wall(&[&["-o", out.to_str().unwrap()], &arguments[..]].concat());
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(started.elapsed().as_secs() < 20);
+    let profile = read(&out);
+    let recorded = profile.duration();
+    assert!(
+        (250_000_000..=301_000_000).contains(&recorded),
+        "{recorded} ns"
+    );
+}
+
+#[test]
+fn a_program_that_a_second_thread_runs_has_its_own_time() {
+    let directory = directory("replace");
+    let out = directory.join("wall.json");
+    let program = built(&directory, "cases");
+    let program = program.to_str().unwrap();
+    let output = wall(&["-o", out.to_str().unwrap(), "--", program, "replace"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let profile = read(&out);
+    let walls = || {
+        let tracks = profile.tracks().iter();
+        tracks.filter(|track| track.name().contains(" wall ["))
+    };
+    let of = |wanted: &[&str]| walls().map(|track| weight(&profile, track, wanted)).sum();
+    near("asleep", of(&["usleep"]), 200_000_000);
+    let running: u64 = of(&["[on cpu]"]);
+    assert!(running < 60_000_000, "{running} ns on a CPU");
+}
+
+#[test]
+fn nested_calls_are_each_their_own() {
+    let directory = directory("nested");
+    let out = directory.join("wall.json");
+    let program = built(&directory, "cases");
+    let program = program.to_str().unwrap();
+    let span = format!("{program}:nested");
+    let arguments = ["--span", &span, "--", program, "nested"];
+    let output = wall(&[&["-o", out.to_str().unwrap()], &arguments[..]].concat());
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let profile = read(&out);
+    let spans: Vec<_> = profile.tracks().iter().flat_map(Track::spans).collect();
+    // the kernel follows the return of 64 nested calls, the outer ones.
+    // the inner ones are left out, and then there is the single call.
+    assert_eq!(spans.len(), 65);
+    let outside = spans.iter().filter(|span| span.depth == 0);
+    assert_eq!(outside.count(), 2);
+    assert!(text(&output.stderr).contains("36 calls of a span function"));
+}
+
+#[test]
+fn a_sleep_is_not_for_the_thread_that_ends_the_last_one() {
+    let directory = directory("signal");
+    let out = directory.join("wall.json");
+    let program = built(&directory, "cases");
+    let program = program.to_str().unwrap();
+    let output = wall(&["-o", out.to_str().unwrap(), "--", program, "signal"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let profile = read(&out);
+    let causes = profile
+        .tracks()
+        .iter()
+        .find(|track| track.name().contains("sleeper causes ["));
+    let blamed = causes.map_or(0, |track| {
+        weight(&profile, track, &["[later woken by cases]"])
+    });
+    assert_eq!(blamed, 0);
+}
+
+#[test]
+fn a_file_that_is_replaced_while_it_runs_gives_the_old_names() {
+    let directory = directory("rebuilt");
+    let out = directory.join("wall.json");
+    let program = built(&directory, "cases");
+    let other = built(&directory, "known");
+    let script = format!(
+        "{0} spin & sleep 0.1; mv {1} {0}; wait",
+        program.display(),
+        other.display()
+    );
+    let output = wall(&["-o", out.to_str().unwrap(), "--", "sh", "-c", &script]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let profile = read(&out);
+    let samples = track(&profile, "cases cpu samples");
+    let spinning = weight(&profile, samples, &["spin", "main"]);
+    assert!(spinning > 250, "{spinning} samples in spin");
 }

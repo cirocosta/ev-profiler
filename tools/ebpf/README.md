@@ -32,10 +32,10 @@ processes, threads and functions, the paths of binaries, and ids and
 addresses, so look at it before you share it. No setting of the system has
 to be changed for it.
 
-With sudo, the program runs as the user who called it. Use `--pid PID` for
-a program that runs already, `--time-limit 5s` to stop early, and `-F` for
-another rate of CPU samples than 999 each second. Child processes are
-recorded too.
+With sudo, the program runs as the user who called it, with the `PATH` that
+sudo sets. Use `--pid PID` for a program that runs already, `--time-limit
+5s` to stop early, and `-F` for another rate of CPU samples than 999 each
+second. Processes that it starts while it is recorded are recorded too.
 
 A thread has up to four tracks:
 
@@ -89,9 +89,10 @@ $ ev-profiler tree wall.json --track 3 --focus take
 ```
 
 Frames such as `[woken by NAME]` are between the stack of a wait and what
-the other thread did. `[later woken by NAME]` follows a wait that ended by
-a timeout and was taken up again with the same stack: what ended the last
-one is taken as the cause of all. That is a conclusion, not an observation.
+the other thread did. `[later woken by NAME]` follows a wait at a futex
+that ended by a timeout and was taken up again with the same stack: what
+ended the last one is taken as the cause of all. That is a conclusion, not
+an observation.
 
 A wait stays as it is where an interrupt ended it, as a timer or a disk
 does, or a thread that is not recorded. It is followed through eight
@@ -120,7 +121,8 @@ During: 1 of 100 occurrences of "request" on track 9: the 1 longest
 Add `--track` with the number of the `causes` track to ask the same of it.
 
 The function needs a symbol, so it must not be inlined. Rust names can be
-given in full or by their end, such as `worker::run`.
+given in full or by their end, such as `worker::run`. The kernel sees the
+return of 64 nested calls in a thread, and deeper ones are left out.
 
 ### What it does not say
 
@@ -130,10 +132,13 @@ given in full or by their end, such as `worker::run`.
   libraries with them.
 - Functions that were inlined are shown from the debug information, if
   there is any.
+- A stack has up to 127 frames of the kernel and 127 of the program. A
+  deeper one is without its outer end.
 - The scheduler's own frames are left out, and so are those that every
   system call enters the kernel through.
 - With `--pid`, a thread is known from its first switch on. One that never
-  ran during the recording is not in it.
+  ran during the recording is not in it, nor is a child process that it
+  had before.
 - A wakeup that is done in an interrupt is not followed, and that includes
   data over a loopback connection.
 - A process that ends within a millisecond or so can keep bare addresses,
@@ -146,7 +151,10 @@ given in full or by their end, such as `worker::run`.
 
 When events come faster than they are read, some are lost. The recorder
 says how many, and the time of a thread that they leave unknown is a hole
-in its tracks, not a guess.
+in its tracks, not a guess. Something over half a million switches a second
+was too much for it. It stops at the 4 million records that `ev-profiler`
+reads from a file, and leaves out the threads that did the least where
+there are more tracks than it reads.
 
 ## A Linux machine
 

@@ -6,9 +6,11 @@ use crate::timeline::StackId;
 use blazesym::symbolize::source::{Elf, Kernel, Source};
 use blazesym::symbolize::{CodeInfo, Input, Symbolized, Symbolizer};
 use blazesym::{MaybeDefault, inspect};
-use std::collections::HashMap;
-use std::fs;
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
 use std::ops::ControlFlow;
+use std::os::fd::AsRawFd as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -24,7 +26,34 @@ struct Mapping {
     from: u64,
     to: u64,
     offset: u64,
-    file: u32,
+    /// none where code was made in memory.
+    file: Option<u32>,
+}
+
+/// The file that was mapped. What has its path can be another file: the
+/// program was built again, or sees other file systems.
+struct Mapped {
+    path: String,
+    inode: u64,
+    /// is none if it was gone too soon, or if too many files are open.
+    file: Option<File>,
+}
+
+impl Mapped {
+    /// A path that leads to the file, if there is one.
+    fn readable(&self) -> Option<String> {
+        let held = self.file.as_ref().and_then(|file| file.metadata().ok());
+        let same = fs::metadata(&self.path).is_ok_and(|found| match held {
+            Some(held) => (found.dev(), found.ino()) == (held.dev(), held.ino()),
+            None => found.ino() == self.inode,
+        });
+        // debug information of its own is looked for beside the path.
+        if same {
+            return Some(self.path.clone());
+        }
+        let held = self.file.as_ref()?;
+        Some(format!("/proc/self/fd/{}", held.as_raw_fd()))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -46,35 +75,41 @@ impl Frame {
 
 #[derive(Default)]
 pub struct Symbols {
-    files: Vec<String>,
-    file_numbers: HashMap<String, u32>,
+    files: Vec<Mapped>,
+    /// by path and inode.
+    file_numbers: HashMap<(String, u64), u32>,
     processes: HashMap<u32, Vec<Mapping>>,
+    /// those that mapped something since it was read.
+    changed: HashSet<u32>,
+    /// whether every change is told.
+    pub told: bool,
     places: Vec<Place>,
     place_numbers: HashMap<Place, u32>,
     stacks: Vec<Vec<u32>>,
     stack_numbers: HashMap<Vec<u32>, StackId>,
 }
 
-/// The executable mappings in `/proc/PID/maps`.
-fn mappings(text: &str, mut file: impl FnMut(&str) -> u32) -> Vec<Mapping> {
+/// The executable mappings in `/proc/PID/maps`. `file` gives a number to
+/// the file with a path and an inode that is mapped in a range.
+fn mappings(text: &str, mut file: impl FnMut(&str, u64, &str) -> u32) -> Vec<Mapping> {
     text.lines()
         .filter_map(|line| {
             let mut words = line.splitn(6, ' ');
-            let (from, to) = words.next()?.split_once('-')?;
+            let range = words.next()?;
+            let (from, to) = range.split_once('-')?;
             if !words.next()?.contains('x') {
                 return None;
             }
             let hex = |text| u64::from_str_radix(text, 16).ok();
             let offset = hex(words.next()?)?;
-            let path = words.nth(2)?.trim();
-            if path.is_empty() {
-                return None;
-            }
+            let inode = words.nth(1)?.parse().ok()?;
+            let path = words.next().unwrap_or("").trim();
+            let path = path.strip_suffix(" (deleted)").unwrap_or(path);
             Some(Mapping {
                 from: hex(from)?,
                 to: hex(to)?,
                 offset,
-                file: file(path.trim_end_matches(" (deleted)")),
+                file: (!path.is_empty()).then(|| file(path, inode, range)),
             })
         })
         .collect()
@@ -86,15 +121,24 @@ impl Symbols {
         self.processes.remove(&tgid);
     }
 
+    /// The process mapped something.
+    pub fn change(&mut self, tgid: u32) {
+        self.changed.insert(tgid);
+    }
+
     fn read_mappings(&mut self, tgid: u32) {
         // gone already. what is known of it stays.
         let Ok(text) = fs::read_to_string(format!("/proc/{tgid}/maps")) else {
             return;
         };
         let (files, numbers) = (&mut self.files, &mut self.file_numbers);
-        let maps = mappings(&text, |path| {
-            *numbers.entry(path.to_owned()).or_insert_with(|| {
-                files.push(path.to_owned());
+        let maps = mappings(&text, |path, inode, range| {
+            *numbers.entry((path.to_owned(), inode)).or_insert_with(|| {
+                files.push(Mapped {
+                    path: path.to_owned(),
+                    inode,
+                    file: File::open(format!("/proc/{tgid}/map_files/{range}")).ok(),
+                });
                 files.len() as u32 - 1
             })
         });
@@ -104,16 +148,24 @@ impl Symbols {
     }
 
     fn user_place(&mut self, tgid: u32, address: u64, reread: &mut bool) -> Place {
+        if self.changed.remove(&tgid) {
+            self.read_mappings(tgid);
+            *reread = true;
+        }
         loop {
             let maps = self.processes.get(&tgid).map_or(&[][..], |maps| maps);
             if let Some(map) = maps
                 .iter()
                 .find(|map| (map.from..map.to).contains(&address))
             {
-                return Place::File(map.file, address - map.from + map.offset);
+                return match map.file {
+                    Some(file) => Place::File(file, address - map.from + map.offset),
+                    None => Place::Nowhere(address),
+                };
             }
-            // one look for each stack: an address can be in no file.
-            if *reread {
+            // one look for each stack, as an address can be in no file,
+            // and none where a change would have been told.
+            if *reread || (self.told && self.processes.contains_key(&tgid)) {
                 return Place::Nowhere(address);
             }
             *reread = true;
@@ -192,10 +244,11 @@ impl Symbols {
                     )
                 }
                 Some(file) => {
-                    let path = &self.files[file as usize];
-                    let name = path.rsplit('/').next().unwrap_or(path);
+                    let mapped = &self.files[file as usize];
+                    let name = mapped.path.rsplit('/').next().unwrap_or(&mapped.path);
                     (
-                        Source::Elf(Elf::new(path)),
+                        // without the file, the addresses stay as they are.
+                        Source::Elf(Elf::new(mapped.readable().unwrap_or_default())),
                         Input::FileOffset(&addresses[..]),
                         name,
                     )
@@ -276,6 +329,19 @@ const ENTRY: [&str; 9] = [
 ];
 
 impl Resolved {
+    /// Whether a thread in this stack waits at a futex, which is for
+    /// another thread, and which no device ends.
+    pub fn at_futex(&self, id: StackId) -> bool {
+        let places = match id {
+            0 => &[][..],
+            id => &self.stacks[id as usize - 1],
+        };
+        places.iter().any(|&place| {
+            let frame = &self.frames[place as usize][0];
+            frame.module == "[kernel]" && frame.name.contains("futex_wait")
+        })
+    }
+
     /// The frames of a stack, the outermost first, without the scheduler
     /// and the probe in it at the inner end, and without the entry to the
     /// kernel.
@@ -412,17 +478,28 @@ ffff0000-ffff1000 r-xp 00000000 00:00 0                  [vdso]
 ffff2000-ffff3000 r-xp 00000000 00:00 0
 ";
         let mut files = Vec::new();
-        let found = mappings(maps, |path| {
-            files.push(path.to_owned());
+        let found = mappings(maps, |path, inode, range| {
+            files.push(format!("{range} {inode} {path}"));
             files.len() as u32 - 1
         });
-        assert_eq!(files, ["/usr/bin/with space", "[vdso]"]);
-        let found: Vec<_> = found.iter().map(|m| (m.from, m.to, m.offset)).collect();
+        assert_eq!(
+            files,
+            [
+                "aaaa0000-aaaa2000 42 /usr/bin/with space",
+                "ffff0000-ffff1000 0 [vdso]"
+            ]
+        );
+        let found: Vec<_> = found
+            .iter()
+            .map(|m| (m.from, m.to, m.offset, m.file))
+            .collect();
         assert_eq!(
             found,
             [
-                (0xaaaa_0000, 0xaaaa_2000, 0x1000),
-                (0xffff_0000, 0xffff_1000, 0)
+                (0xaaaa_0000, 0xaaaa_2000, 0x1000, Some(0)),
+                (0xffff_0000, 0xffff_1000, 0, Some(1)),
+                // code that was made in memory.
+                (0xffff_2000, 0xffff_3000, 0, None),
             ]
         );
     }

@@ -15,10 +15,15 @@ pub enum Kind {
     /// is the thread that made it so, or 0.
     In(u32),
     Sample,
-    Exec,
-    /// entered the function of a span, and returned from it.
+    /// runs another program. the thread had this id before, or 0 where
+    /// it is the same.
+    Exec(u32),
+    /// entered the function of a span, and returned from it. `since` is
+    /// where the stack of the caller ends, and `seq` counts both.
     Begin(u32),
     End(u32),
+    /// the address space of the process has another file in it.
+    Map,
 }
 
 #[derive(Debug)]
@@ -66,9 +71,10 @@ impl Event {
             (1, 2) => Kind::Out(State::Dead),
             (2, _) => Kind::In(waker),
             (3, _) => Kind::Sample,
-            (4, _) => Kind::Exec,
+            (4, _) => Kind::Exec(waker),
             (5, span) => Kind::Begin(span),
             (6, span) => Kind::End(span),
+            (7, _) => Kind::Map,
             _ => return None,
         };
         let mut addresses = |bytes_long: u32| -> Option<Vec<u64>> {

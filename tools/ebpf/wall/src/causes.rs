@@ -66,13 +66,35 @@ struct Walk<'a> {
     causes: Causes,
     /// the threads from the first wait to the one that is looked at.
     waiting: Vec<usize>,
-    /// how many more pieces there may be.
-    room: usize,
+    room: &'a mut Room,
+}
+
+/// What following the waits of all threads may take.
+pub struct Room {
+    /// pieces and samples that there may be yet.
+    pub records: usize,
+    /// those that may be looked at yet, which counts the ones of threads
+    /// that had too many. many threads can wait for one busy thread.
+    pub steps: usize,
+}
+
+impl Room {
+    fn take(&mut self) -> Option<()> {
+        self.steps = self.steps.checked_sub(1)?;
+        self.records = self.records.checked_sub(1)?;
+        Some(())
+    }
 }
 
 /// What the time of a thread went to, or `None` where no wait of it was
 /// ended by a thread that was recorded, or where it takes more than `room`.
-pub fn follow(threads: &[Thread], at: usize, chains: &mut Chains, room: usize) -> Option<Causes> {
+pub fn follow(
+    threads: &[Thread],
+    at: usize,
+    chains: &mut Chains,
+    room: &mut Room,
+) -> Option<Causes> {
+    let records = room.records;
     let stretches = &threads[at].stretches;
     if !stretches
         .iter()
@@ -88,7 +110,11 @@ pub fn follow(threads: &[Thread], at: usize, chains: &mut Chains, room: usize) -
         room,
     };
     let (from, to) = (stretches.first()?.from, stretches.last()?.to);
-    walk.thread(at, from..to, 0, None)?;
+    if walk.thread(at, from..to, 0, None).is_none() {
+        // what it took is free for a thread that needs less.
+        walk.room.records = records;
+        return None;
+    }
     Some(walk.causes)
 }
 
@@ -173,7 +199,7 @@ impl Walk<'_> {
             let next = self.chains.number(link);
             return self.thread(starter, time, next, Some(wait));
         }
-        self.room = self.room.checked_sub(1)?;
+        self.room.take()?;
         self.causes.pieces.push(Piece {
             from: time.start,
             to: time.end,
@@ -183,7 +209,7 @@ impl Walk<'_> {
     }
 
     fn piece(&mut self, at: usize, piece: Piece) -> Option<()> {
-        self.room = self.room.checked_sub(1)?;
+        self.room.take()?;
         self.causes.pieces.push(piece);
         if piece.doing == Doing::Running {
             let samples = &self.threads[at].samples;
@@ -192,7 +218,7 @@ impl Walk<'_> {
                 if time >= piece.to {
                     break;
                 }
-                self.room = self.room.checked_sub(1)?;
+                self.room.take()?;
                 self.causes.samples.push((time, stack, piece.chain));
             }
         }
@@ -209,15 +235,23 @@ mod tests {
 
     const BLOCKED: Kind = Kind::Out(State::Blocked);
 
+    fn room(records: usize) -> Room {
+        Room {
+            records,
+            steps: 1000,
+        }
+    }
+
     /// from, to, and the stacks of the waits that lead to it.
     type Row = (u64, u64, Doing, Vec<u32>);
 
     /// the pieces of the first thread, with the stacks of the waits that
     /// lead to each, the first wait first.
     fn causes(timeline: &mut Timeline, now: u64) -> Option<Vec<Row>> {
-        timeline.finish(now);
+        timeline.finish(now, |_, _| true);
+        timeline.join_retries(|_| true);
         let mut chains = Chains::default();
-        let causes = follow(&timeline.threads, 0, &mut chains, 1000)?;
+        let causes = follow(&timeline.threads, 0, &mut chains, &mut room(1000))?;
         let mut at = causes.pieces[0].from;
         let mut rows = Vec::new();
         for piece in &causes.pieces {
@@ -262,10 +296,12 @@ mod tests {
             ]
         );
         let mut chains = Chains::default();
-        let causes = follow(&timeline.threads, 0, &mut chains, 1000).unwrap();
+        let causes = follow(&timeline.threads, 0, &mut chains, &mut room(1000)).unwrap();
         assert_eq!(causes.samples.len(), 1);
         assert_eq!(causes.samples[0].1, 91);
-        assert!(follow(&timeline.threads, 0, &mut chains, 8).is_none());
+        let mut room = room(8);
+        assert!(follow(&timeline.threads, 0, &mut chains, &mut room).is_none());
+        assert_eq!((room.records, room.steps), (8, 991));
     }
 
     #[test]
