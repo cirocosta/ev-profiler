@@ -21,6 +21,8 @@ pub struct Link {
     pub before: ChainId,
     pub stack: StackId,
     pub thread: usize,
+    /// the thread ended a later wait in the same place, after timeouts.
+    pub retried: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +64,8 @@ struct Walk<'a> {
     threads: &'a [Thread],
     chains: &'a mut Chains,
     causes: Causes,
+    /// the threads from the first wait to the one that is looked at.
+    waiting: Vec<usize>,
     /// how many more pieces there may be.
     room: usize,
 }
@@ -80,10 +84,11 @@ pub fn follow(threads: &[Thread], at: usize, chains: &mut Chains, room: usize) -
         threads,
         chains,
         causes: Causes::default(),
+        waiting: Vec::new(),
         room,
     };
     let (from, to) = (stretches.first()?.from, stretches.last()?.to);
-    walk.thread(at, from..to, 0, 0, None)?;
+    walk.thread(at, from..to, 0, None)?;
     Some(walk.causes)
 }
 
@@ -96,9 +101,9 @@ impl Walk<'_> {
         at: usize,
         time: std::ops::Range<u64>,
         chain: ChainId,
-        links: usize,
         wait: Option<Piece>,
     ) -> Option<()> {
+        self.waiting.push(at);
         let stretches = &self.threads[at].stretches;
         let first = stretches.partition_point(|stretch| stretch.to <= time.start);
         let mut done = time.start;
@@ -111,12 +116,11 @@ impl Walk<'_> {
             let starter = stretch
                 .by
                 .filter(|_| i == 0 && stretch.doing != Doing::Blocked);
-            self.unknown(done..from, starter, chain, links, wait)?;
+            self.unknown(done..from, starter, chain, wait)?;
             done = to;
-            let by = stretch.by.filter(|&by| {
-                let awaited = stretch.doing == Doing::Blocked && stretch.to <= time.end;
-                awaited && by != at && links < MAX_LINKS
-            });
+            let by = stretch
+                .by
+                .filter(|&by| stretch.doing == Doing::Blocked && self.may_follow(by));
             let piece = Piece {
                 from,
                 to,
@@ -130,14 +134,22 @@ impl Walk<'_> {
                         before: chain,
                         stack: stretch.stack,
                         thread: by,
+                        retried: stretch.retried,
                     };
                     let next = self.chains.number(link);
-                    self.thread(by, from..to, next, links + 1, Some(piece))?;
+                    self.thread(by, from..to, next, Some(piece))?;
                 }
                 None => self.piece(at, piece)?,
             }
         }
-        self.unknown(done..time.end, None, chain, links, wait)
+        self.unknown(done..time.end, None, chain, wait)?;
+        self.waiting.pop();
+        Some(())
+    }
+
+    /// Two threads that wait with a timeout can each wait for the other.
+    fn may_follow(&self, by: usize) -> bool {
+        self.waiting.len() <= MAX_LINKS && !self.waiting.contains(&by)
     }
 
     /// Covers time of which the thread that is waited for has no record.
@@ -146,20 +158,20 @@ impl Walk<'_> {
         time: std::ops::Range<u64>,
         starter: Option<usize>,
         chain: ChainId,
-        links: usize,
         wait: Option<Piece>,
     ) -> Option<()> {
         let Some(wait) = wait.filter(|_| time.start < time.end) else {
             return Some(());
         };
-        if let Some(starter) = starter.filter(|_| links < MAX_LINKS) {
+        if let Some(starter) = starter.filter(|&starter| self.may_follow(starter)) {
             let link = Link {
                 before: chain,
                 stack: 0,
                 thread: starter,
+                retried: false,
             };
             let next = self.chains.number(link);
-            return self.thread(starter, time, next, links + 1, Some(wait));
+            return self.thread(starter, time, next, Some(wait));
         }
         self.room = self.room.checked_sub(1)?;
         self.causes.pieces.push(Piece {
@@ -185,5 +197,141 @@ impl Walk<'_> {
             }
         }
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::{Kind, State};
+    use crate::timeline::Timeline;
+    use crate::timeline::tests::event;
+
+    const BLOCKED: Kind = Kind::Out(State::Blocked);
+
+    /// from, to, and the stacks of the waits that lead to it.
+    type Row = (u64, u64, Doing, Vec<u32>);
+
+    /// the pieces of the first thread, with the stacks of the waits that
+    /// lead to each, the first wait first.
+    fn causes(timeline: &mut Timeline, now: u64) -> Option<Vec<Row>> {
+        timeline.finish(now);
+        let mut chains = Chains::default();
+        let causes = follow(&timeline.threads, 0, &mut chains, 1000)?;
+        let mut at = causes.pieces[0].from;
+        let mut rows = Vec::new();
+        for piece in &causes.pieces {
+            assert_eq!(piece.from, at, "the pieces cover the time without a hole");
+            at = piece.to;
+            let mut stacks = vec![piece.stack];
+            let mut chain = piece.chain;
+            while let Some(link) = chains.get(chain) {
+                stacks.insert(0, link.stack);
+                chain = link.before;
+            }
+            rows.push((piece.from, piece.to, piece.doing, stacks));
+        }
+        Some(rows)
+    }
+
+    #[test]
+    fn a_wait_is_what_the_waker_did() {
+        let mut timeline = Timeline::default();
+        // 7 waits from 10 to 90 for 8, which waits from 20 to 60 for 9.
+        timeline.add(&event(Kind::In(0), 7, 1, 1, 0), 0);
+        timeline.add(&event(Kind::In(0), 8, 1, 5, 0), 0);
+        timeline.add(&event(BLOCKED, 7, 2, 10, 1), 71);
+        timeline.add(&event(BLOCKED, 8, 2, 20, 5), 81);
+        timeline.add(&event(Kind::In(0), 9, 1, 30, 0), 0);
+        timeline.add(&event(Kind::Sample, 9, 0, 40, 0), 91);
+        timeline.add(&event(Kind::In(9), 8, 3, 65, 60), 0);
+        timeline.add(&event(Kind::In(8), 7, 3, 92, 90), 0);
+        let rows = causes(&mut timeline, 100).unwrap();
+        assert_eq!(
+            rows,
+            [
+                (1, 10, Doing::Running, vec![0]),
+                (10, 20, Doing::Running, vec![71, 0]),
+                // nothing is known of 9 before it ran.
+                (20, 30, Doing::Blocked, vec![71, 81]),
+                (30, 60, Doing::Running, vec![71, 81, 0]),
+                (60, 65, Doing::Waiting, vec![71, 81]),
+                (65, 90, Doing::Running, vec![71, 0]),
+                (90, 92, Doing::Waiting, vec![71]),
+                (92, 100, Doing::Running, vec![0]),
+            ]
+        );
+        let mut chains = Chains::default();
+        let causes = follow(&timeline.threads, 0, &mut chains, 1000).unwrap();
+        assert_eq!(causes.samples.len(), 1);
+        assert_eq!(causes.samples[0].1, 91);
+        assert!(follow(&timeline.threads, 0, &mut chains, 8).is_none());
+    }
+
+    #[test]
+    fn a_waker_can_have_ended_before_the_thread_runs() {
+        let mut timeline = Timeline::default();
+        timeline.add(&event(BLOCKED, 7, 2, 10, 2), 71);
+        timeline.add(&event(Kind::In(0), 8, 1, 5, 0), 0);
+        timeline.add(&event(Kind::Out(State::Dead), 8, 2, 21, 5), 0);
+        timeline.add(&event(Kind::In(8), 7, 3, 25, 20), 0);
+        let rows = causes(&mut timeline, 25).unwrap();
+        assert_eq!(
+            rows,
+            [
+                (2, 10, Doing::Running, vec![0]),
+                (10, 20, Doing::Running, vec![71, 0]),
+                (20, 25, Doing::Waiting, vec![71]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_wait_that_is_retried_has_one_cause() {
+        let mut timeline = Timeline::default();
+        timeline.add(&event(BLOCKED, 7, 2, 10, 2), 71);
+        timeline.add(&event(Kind::In(0), 8, 1, 5, 0), 0);
+        // a timeout at 50, and at 90 another thing than before.
+        timeline.add(&event(Kind::In(0), 7, 3, 50, 50), 0);
+        timeline.add(&event(BLOCKED, 7, 4, 51, 50), 71);
+        timeline.add(&event(Kind::In(8), 7, 5, 80, 80), 0);
+        timeline.add(&event(BLOCKED, 7, 6, 90, 80), 72);
+        timeline.add(&event(Kind::In(0), 7, 7, 95, 95), 0);
+        let rows = causes(&mut timeline, 95).unwrap();
+        assert_eq!(
+            rows,
+            [
+                (2, 10, Doing::Running, vec![0]),
+                (10, 50, Doing::Running, vec![71, 0]),
+                (50, 51, Doing::Running, vec![0]),
+                (51, 80, Doing::Running, vec![71, 0]),
+                (80, 90, Doing::Running, vec![0]),
+                (90, 95, Doing::Blocked, vec![72]),
+            ]
+        );
+    }
+
+    #[test]
+    fn threads_that_wait_for_each_other_end() {
+        let mut timeline = Timeline::default();
+        timeline.add(&event(BLOCKED, 7, 2, 10, 2), 71);
+        timeline.add(&event(Kind::In(0), 8, 1, 1, 0), 0);
+        timeline.add(&event(BLOCKED, 8, 2, 11, 1), 81);
+        // each wakes the other, after a timeout of its own.
+        timeline.add(&event(Kind::In(0), 7, 3, 20, 20), 0);
+        timeline.add(&event(Kind::In(7), 8, 3, 22, 22), 0);
+        timeline.add(&event(BLOCKED, 7, 4, 25, 20), 71);
+        timeline.add(&event(Kind::In(8), 7, 5, 30, 30), 0);
+        let rows = causes(&mut timeline, 31).unwrap();
+        assert_eq!(rows.first().unwrap().0, 2);
+        assert_eq!(rows.last().unwrap().1, 31);
+    }
+
+    #[test]
+    fn a_thread_that_no_other_woke_has_no_causes() {
+        let mut timeline = Timeline::default();
+        timeline.add(&event(BLOCKED, 7, 2, 10, 2), 71);
+        timeline.add(&event(Kind::In(0), 7, 3, 20, 20), 0);
+        assert!(causes(&mut timeline, 30).is_none());
     }
 }

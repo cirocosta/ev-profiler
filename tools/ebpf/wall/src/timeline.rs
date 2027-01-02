@@ -23,6 +23,9 @@ pub struct Stretch {
     pub stack: StackId,
     /// the place of the thread that ended this, or that started a thread.
     pub by: Option<usize>,
+    /// a timeout ended this, and the thread waited again in the same
+    /// place. `by` ended the last of these waits.
+    pub retried: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,8 +59,9 @@ enum Open {
 #[derive(Default)]
 pub struct Timeline {
     pub threads: Vec<Thread>,
-    /// the living thread that has an id.
-    living: HashMap<u32, usize>,
+    /// the last thread that had an id. it can have ended: a thread that
+    /// it woke may not run until later.
+    latest: HashMap<u32, usize>,
     /// how many stretches have an unknown length, for events that were lost.
     pub gaps: u64,
     /// calls of a span function that were not seen from begin to end.
@@ -67,25 +71,30 @@ pub struct Timeline {
 
 impl Timeline {
     fn thread(&mut self, event: &Event) -> usize {
-        *self.living.entry(event.tid).or_insert_with(|| {
-            self.threads.push(Thread {
-                tgid: event.tgid,
-                tid: event.tid,
-                comm: event.comm,
-                stretches: Vec::new(),
-                samples: Vec::new(),
-                spans: Vec::new(),
-                open: Open::Unknown,
-                begun: Vec::new(),
-                seq: None,
-            });
-            self.threads.len() - 1
-        })
+        if let Some(&at) = self.latest.get(&event.tid)
+            && !matches!(self.threads[at].open, Open::Out(_, State::Dead, _))
+        {
+            return at;
+        }
+        self.threads.push(Thread {
+            tgid: event.tgid,
+            tid: event.tid,
+            comm: event.comm,
+            stretches: Vec::new(),
+            samples: Vec::new(),
+            spans: Vec::new(),
+            open: Open::Unknown,
+            begun: Vec::new(),
+            seq: None,
+        });
+        let at = self.threads.len() - 1;
+        self.latest.insert(event.tid, at);
+        at
     }
 
     pub fn add(&mut self, event: &Event, stack: StackId) {
         let by = match event.kind {
-            Kind::In(waker) => self.living.get(&waker).copied(),
+            Kind::In(waker) => self.latest.get(&waker).copied(),
             _ => None,
         };
         let at = self.thread(event);
@@ -111,10 +120,6 @@ impl Timeline {
                     thread.stretch(event.since, event.time, Doing::Running, 0, None);
                 }
                 thread.open = Open::Out(event.time, state, stack);
-                if state == State::Dead {
-                    self.halves += thread.begun.len() as u64;
-                    self.living.remove(&event.tid);
-                }
             }
             Kind::In(_) => {
                 match thread.open {
@@ -172,8 +177,7 @@ impl Timeline {
 
     /// Ends what is still open at the end of the recording.
     pub fn finish(&mut self, now: u64) {
-        for &at in self.living.values() {
-            let thread = &mut self.threads[at];
+        for thread in &mut self.threads {
             match thread.open {
                 Open::Running(from) => thread.stretch(from, now, Doing::Running, 0, None),
                 Open::Out(from, State::Blocked, stack) => {
@@ -191,11 +195,30 @@ impl Timeline {
             thread
                 .spans
                 .sort_by_key(|span| (span.from, u64::MAX - span.to));
+            thread.join_retries();
         }
     }
 }
 
 impl Thread {
+    /// A wait with a timeout is often repeated until what it is for
+    /// happens. All of the waits are for what the last of them got.
+    fn join_retries(&mut self) {
+        let mut next: Option<(StackId, Option<usize>)> = None;
+        for stretch in self.stretches.iter_mut().rev() {
+            if stretch.doing != Doing::Blocked {
+                continue;
+            }
+            if let (None, Some((stack, Some(by)))) = (stretch.by, next)
+                && stack == stretch.stack
+            {
+                stretch.by = Some(by);
+                stretch.retried = true;
+            }
+            next = Some((stretch.stack, stretch.by));
+        }
+    }
+
     fn stretch(&mut self, from: u64, to: u64, doing: Doing, stack: StackId, by: Option<usize>) {
         if from < to {
             self.stretches.push(Stretch {
@@ -204,7 +227,110 @@ impl Thread {
                 doing,
                 stack,
                 by,
+                retried: false,
             });
         }
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    /// what one thread of a made up recording did.
+    pub fn event(kind: Kind, tid: u32, seq: u32, time: u64, since: u64) -> Event {
+        Event {
+            kind,
+            tgid: 1,
+            tid,
+            seq,
+            time,
+            since,
+            comm: *b"thread\0\0\0\0\0\0\0\0\0\0",
+            kernel: Vec::new(),
+            user: Vec::new(),
+        }
+    }
+
+    fn seen(timeline: &Timeline, at: usize) -> Vec<(u64, u64, Doing, StackId)> {
+        let stretches = &timeline.threads[at].stretches;
+        stretches
+            .iter()
+            .map(|s| (s.from, s.to, s.doing, s.stack))
+            .collect()
+    }
+
+    #[test]
+    fn a_wait_has_a_blocked_and_a_waiting_part() {
+        let mut timeline = Timeline::default();
+        timeline.add(&event(Kind::In(0), 7, 1, 10, 4), 0);
+        timeline.add(&event(Kind::Out(State::Blocked), 7, 2, 30, 10), 5);
+        timeline.add(&event(Kind::In(0), 7, 3, 70, 60), 0);
+        timeline.add(&event(Kind::Out(State::Runnable), 7, 4, 80, 70), 6);
+        timeline.add(&event(Kind::In(0), 7, 5, 85, 80), 0);
+        timeline.finish(100);
+        assert_eq!(
+            seen(&timeline, 0),
+            [
+                (4, 10, Doing::Waiting, 0),
+                (10, 30, Doing::Running, 0),
+                (30, 60, Doing::Blocked, 5),
+                (60, 70, Doing::Waiting, 5),
+                (70, 80, Doing::Running, 0),
+                (80, 85, Doing::Waiting, 6),
+                (85, 100, Doing::Running, 0),
+            ]
+        );
+        assert_eq!(timeline.gaps, 0);
+    }
+
+    #[test]
+    fn a_lost_event_leaves_a_gap_and_no_guess() {
+        let mut timeline = Timeline::default();
+        timeline.add(&event(Kind::Out(State::Blocked), 7, 2, 30, 10), 5);
+        // the event that it entered, 3, was lost. it says so itself.
+        timeline.add(&event(Kind::Out(State::Blocked), 7, 4, 90, 80), 5);
+        // now the one that it left.
+        timeline.add(&event(Kind::In(0), 7, 7, 200, 190), 0);
+        timeline.finish(210);
+        assert_eq!(
+            seen(&timeline, 0),
+            [
+                (10, 30, Doing::Running, 0),
+                (80, 90, Doing::Running, 0),
+                (200, 210, Doing::Running, 0),
+            ]
+        );
+        assert_eq!(timeline.gaps, 2);
+    }
+
+    #[test]
+    fn an_id_that_is_used_again_is_another_thread() {
+        let mut timeline = Timeline::default();
+        timeline.add(&event(Kind::Out(State::Dead), 7, 2, 30, 10), 0);
+        timeline.add(&event(Kind::In(0), 7, 1, 50, 40), 0);
+        timeline.finish(60);
+        assert_eq!(timeline.threads.len(), 2);
+        assert_eq!(seen(&timeline, 0), [(10, 30, Doing::Running, 0)]);
+        assert_eq!(timeline.gaps, 0);
+    }
+
+    #[test]
+    fn a_call_that_does_not_return_is_left_out() {
+        let mut timeline = Timeline::default();
+        timeline.add(&event(Kind::Begin(0), 7, 0, 10, 0), 0);
+        timeline.add(&event(Kind::Begin(1), 7, 0, 20, 0), 0);
+        timeline.add(&event(Kind::Begin(0), 7, 0, 30, 0), 0);
+        timeline.add(&event(Kind::End(0), 7, 0, 40, 0), 0);
+        timeline.add(&event(Kind::End(0), 7, 0, 50, 0), 0);
+        timeline.add(&event(Kind::End(0), 7, 0, 60, 0), 0);
+        timeline.finish(70);
+        let spans: Vec<_> = timeline.threads[0]
+            .spans
+            .iter()
+            .map(|s| (s.from, s.to, s.name))
+            .collect();
+        assert_eq!(spans, [(10, 50, 0), (30, 40, 0)]);
+        assert_eq!(timeline.halves, 2);
     }
 }
