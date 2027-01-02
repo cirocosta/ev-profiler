@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
+	"os"
 	"strings"
 	"testing"
 
@@ -30,6 +33,7 @@ func TestBlockedIntervalThenWakeOnSameTarget(t *testing.T) {
 		transition(t, 8, trace.NoGoroutine, 6, ready, running),
 		region(t, trace.EventRegionBegin, 7, 2, 10, 0, "owned"),
 		block(t, 20, 7, "chan receive", trace.StackFrame{PC: 1, Func: "main.wait", File: "owned.go", Line: 9}),
+		transition(t, 25, trace.NoGoroutine, 7, waiting, waiting),
 		transition(t, 30, 1, 7, waiting, ready, "main.signal"),
 		transition(t, 35, trace.NoGoroutine, 7, ready, running),
 		region(t, trace.EventRegionEnd, 7, 2, 60, 0, "owned"),
@@ -116,6 +120,36 @@ func TestBlocksAloneDoNotRecordWakesOrCreateBlocked(t *testing.T) {
 	for _, e := range output.Events {
 		if e.Cat == "go.wake" || e.Name == "main.createdBlocked" {
 			t.Fatalf("unexpected event %+v", e)
+		}
+	}
+}
+
+func BenchmarkSavedBlocks(b *testing.B) {
+	paths := []struct{ name, path string }{{"short", "testdata/blocks/blocks.trace"}}
+	if p := os.Getenv("EV_GO_BLOCK_TRACE"); p != "" {
+		paths = append(paths, struct{ name, path string }{"dense", p})
+	}
+	for _, fixture := range paths {
+		raw, err := os.ReadFile(fixture.path)
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.Run(fixture.name, func(b *testing.B) {
+			b.ReportAllocs()
+			b.SetBytes(int64(len(raw)))
+			for b.Loop() {
+				if err := convert(bytes.NewReader(raw), io.Discard, io.Discard, options{blocks: true}); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestBlockNamePreservesReason(t *testing.T) {
+	for _, reason := range []string{"chan receive", "chan send", "sync", "select", "sleep", "network", "sync.(*Cond).Wait", "unknown\" reason"} {
+		if got, want := blockName(reason), "Go block: "+reason; got != want {
+			t.Fatalf("reason %q: got %q want %q", reason, got, want)
 		}
 	}
 }

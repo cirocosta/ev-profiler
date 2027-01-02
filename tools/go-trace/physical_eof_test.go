@@ -18,7 +18,7 @@ func TestRegionConverterRejectsPrematureEOF(t *testing.T) {
 		t.Fatal("unexpected fixture")
 	}
 	in[10813] |= 0x80
-	for _, opts := range []options{{}, {stw: true}, {gcAssists: true}, {syscalls: true, wakes: true, sourceLines: true}} {
+	for _, opts := range []options{{}, {stw: true}, {gcAssists: true}, {syscalls: true, wakes: true, sourceLines: true}, {blocks: true, wakes: true, sourceLines: true}} {
 		for _, data := range [][]byte{in, in[:10818]} {
 			var out, diag bytes.Buffer
 			err := convert(bytes.NewReader(data), &out, &diag, opts)

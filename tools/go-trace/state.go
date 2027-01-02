@@ -72,7 +72,7 @@ func (c *converter) transition(e trace.Event) error {
 			if len(st.Reason) > 16<<10 {
 				return errors.New("recorded Go block reason exceeds 16 KiB")
 			}
-			begin.Name = "Go block: " + st.Reason
+			begin.Name = blockName(st.Reason)
 		}
 	case c.opts.syscalls && to == trace.GoSyscall:
 		begin.Name, begin.Category = "Go syscall", "go.syscall"
@@ -97,6 +97,31 @@ func (c *converter) transition(e trace.Event) error {
 		stack = st.Stack
 	}
 	return c.beginStack(begin, stack, to)
+}
+
+// Repeated runtime reasons use constant labels rather than allocating the
+// same string on each state entry. New/legacy recorded reasons retain
+// their spelling through the fallback; the list is not a whitelist.
+func blockName(reason string) string {
+	const prefix = "Go block: "
+	switch reason {
+	case "chan receive":
+		return prefix + "chan receive"
+	case "chan send":
+		return prefix + "chan send"
+	case "sync":
+		return prefix + "sync"
+	case "select":
+		return prefix + "select"
+	case "sleep":
+		return prefix + "sleep"
+	case "network":
+		return prefix + "network"
+	case "sync.(*Cond).Wait":
+		return prefix + "sync.(*Cond).Wait"
+	default:
+		return prefix + reason
+	}
 }
 
 func (c *converter) beginStack(begin event, stack trace.Stack, state trace.GoState) error {

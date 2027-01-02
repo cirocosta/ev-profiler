@@ -13,7 +13,7 @@ TRANSITION = re.compile(
 )
 
 
-def native_rows(go, trace):
+def native_rows(go, trace, source_lines):
     pending = {}
     complete = []
     unmatched = 0
@@ -41,23 +41,31 @@ def native_rows(go, trace):
     ) as proc:
         row = None
         target_stack = False
+        frame_index = None
         for line in proc.stdout:
             if line.startswith("M="):
                 accept(row)
-                row, target_stack = None, False
+                row, target_stack, frame_index = None, False, None
                 match = TRANSITION.match(line)
                 if match:
                     at, g, before, after, reason = match.groups()
                     row = (int(at), int(g), before, after, json.loads(reason), [])
             elif row is not None:
                 if line == "TransitionStack=\n":
-                    target_stack = True
+                    target_stack, frame_index = True, None
                 elif line == "Stack=\n":
-                    target_stack = False
+                    target_stack, frame_index = False, None
                 elif target_stack and line.startswith("\t") and not line.startswith("\t\t") and " @ " in line:
                     name, pc = line.strip().rsplit(" @ ", 1)
+                    frame_index = None
                     if name or int(pc, 16):
-                        row[-1].append(name or "PC " + pc)
+                        frame_index = len(row[-1])
+                        row[-1].append((name or "PC " + pc, None))
+                elif target_stack and line.startswith("\t\t") and frame_index is not None and source_lines:
+                    file, lineno = line.strip().rsplit(":", 1)
+                    if file and len(file.encode()) <= 16 << 10 and 0 < int(lineno) <= 2**32-1:
+                        row[-1][frame_index] = (row[-1][frame_index][0], (file, int(lineno)))
+                    frame_index = None
         accept(row)
         if proc.wait() != 0:
             raise RuntimeError("native trace reader failed")
@@ -81,7 +89,10 @@ def converted_rows(path):
                 active[g] = (at, e["name"], [])
             elif g in active:
                 assert e.get("cat") == "go.block"
-                active[g][2].append(e["name"])
+                args = e.get("args", {})
+                site = ((args["ev_profiler_source_file"], args["ev_profiler_source_line"])
+                        if "ev_profiler_source_file" in args else None)
+                active[g][2].append((e["name"], site))
             stacks[g].append(outer)
         else:
             assert stacks[g]
@@ -114,14 +125,20 @@ def main():
     parser.add_argument("converted", type=Path)
     parser.add_argument("--go", default="go")
     parser.add_argument("--ev-profiler", default="ev-profiler")
+    parser.add_argument("--source-lines", action="store_true")
+    parser.add_argument("--diagnostics", type=Path)
     parser.add_argument("--raw-only", action="store_true",
                         help="skip EV occurrence queries for large replay fixtures")
     args = parser.parse_args()
-    native, incomplete, unmatched = native_rows(args.go, args.trace)
+    native, incomplete, unmatched = native_rows(args.go, args.trace, args.source_lines)
     actual = converted_rows(args.converted)
     assert len(native) == len(actual), (len(native), len(actual))
     for i, (a, b) in enumerate(zip(native, actual)):
         assert a == b, (i, a, b)
+    if args.diagnostics:
+        match = re.search(r"blocks \(unmatched entries=(\d+), unmatched exits=(\d+), complete without stack=(\d+)\)", args.diagnostics.read_text())
+        got = tuple(map(int, match.groups())) if match else (0, 0, 0)
+        assert got == (incomplete, unmatched, sum(not row[4] for row in native)), got
     if not args.raw_only:
         verify_occurrences(args.ev_profiler, args.converted, native)
     print(f"{args.trace.name}: {len(native)} exact completed blocks; "

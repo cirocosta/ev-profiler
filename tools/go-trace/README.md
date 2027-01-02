@@ -184,7 +184,7 @@ recorded waiting state, not necessarily a mutex or I/O call.
 
 ```sh
 go -C tools/go-trace run . -blocks -wakes -source-lines \
-  < tools/go-trace/testdata/blocks/blocks.trace > blocks.json
+  < tools/go-trace/testdata/blocks/blocks.trace > blocks.json 2> blocks.diag
 ev-profiler spans blocks.json --limit 0
 ev-profiler spans blocks.json --track all --during 'Go block: chan receive' --limit 0 --json
 ```
@@ -193,9 +193,11 @@ The adjacent `-wakes` interval starts when the same target becomes runnable
 and ends when it starts running. Its stack comes from the waking context,
 not the blocked target; enabling both options retains these different
 non-overlapping intervals on that target instead of skipping the wake
-that closes the block. Incomplete waiting intervals and waits that were
-already active at the start (or created blocked) are reported separately,
-without fabricating entry timestamps. A complete interval with no usable
+that closes the block. Unmatched entries and observed exits without an observed entry (for
+example, a wait already active at the start or a goroutine created
+blocked) are reported separately, without fabricating timestamps. A wait
+active across the entire capture without either endpoint cannot be
+counted as a block interval. A complete interval with no usable
 stack retains only the synthetic block frame.
 
 In the saved owned [fixture](testdata/blocks/main.go) native trace parsing
@@ -230,7 +232,15 @@ selects waiting reasons containing channel, synchronization or select
 labels. That projection is aggregate; this converter retains the trace
 clock of actual observed entry/exit pairs. The [verifier](testdata/blocks/verify.py)
 compares every complete target interval and blocking stack with native
-parsed events, then queries the EV Profiler occurrences.
+parsed events, then queries the EV Profiler occurrences. The optional
+source-line mode also compares each recorded file/line, and the diagnostics
+check accounts for incomplete starts/exits and missing entry stacks.
+
+```sh
+python3 tools/go-trace/testdata/blocks/verify.py \
+  tools/go-trace/testdata/blocks/blocks.trace blocks.json \
+  --source-lines --diagnostics blocks.diag
+```
 
 ## Find the region that paid for a syscall
 
