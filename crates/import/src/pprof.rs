@@ -24,7 +24,7 @@ pub use num_labels::{NumericLabelInventory, NumericLabelRow, NumericLabelsQuery,
 #[cfg(feature = "pprof-weights")]
 pub(crate) use weights::weights;
 #[cfg(feature = "pprof-weights")]
-pub use weights::{WeightInventory, WeightRow, WeightTotals};
+pub use weights::{WeightInventory, WeightPeriod, WeightRow, WeightTotals};
 
 pub(crate) const FORMAT: &str = "pprof";
 

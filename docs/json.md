@@ -211,7 +211,13 @@ Missing, zero, duplicate, or structurally valid non-varint fields are
 omitted; negative durations are unknown. These fields belong to the whole
 recording, including empty files. They do not identify the capture mode,
 establish an elapsed time axis or guarantee chronological ordering of
-merged profiles.
+merged profiles. Optional `recorded_period` contains a positive declared
+`value` (exact decimal string), `raw_type` and `raw_unit`. All three are
+omitted as a tuple if a type/value is missing, ambiguous, malformed,
+nonpositive, or outside the label/retained-text limits. The tuple is
+reported as declared, without unit conversion or any scaling of weights.
+It is not evidence of capture mode, actual cadence, coverage or a
+particular producer.
 
 The separate `pprof-num-labels` command returns a top-level object with
 `schema`, `command`, `label_key`, `sample_type` (selected raw name),

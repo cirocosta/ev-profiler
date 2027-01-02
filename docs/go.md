@@ -507,6 +507,17 @@ records `1798829177316477559` ns. A separate CPU profile records duration
 merged or delta profiles into a chronology from these values alone; keep
 actual capture mode, schedule and run identity alongside saved files.
 
+The raw inventory also reports the advisory period tuple without
+rescaling the weights. For example, checked-in native CPU, allocation,
+sample-free block and signed heap delta profiles report respectively
+10,000,000 nanoseconds of CPU, 4,096 bytes of space, one contentions/count
+and one space/bytes. The [pprof format](https://github.com/google/pprof/blob/main/proto/README.md)
+treats this as informational; Go's [heap writer](https://go.dev/src/runtime/pprof/protomem.go)
+already estimates allocation values. Go's block and mutex writers both
+report period one even when their runtime sampling controls differ.
+Do not infer sampling settings or absence of activity from these
+declarations.
+
 To inspect both directions by function reliably, query the full snapshots:
 
 ```sh
