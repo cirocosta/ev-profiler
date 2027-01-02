@@ -778,6 +778,7 @@ pub fn groups(out: &mut String, list: &Groups<'_>, selected: &SelectionSummary<'
             },
         );
         out.push_str("Unknown means no positive inline evidence, not a confirmed non-inlined call. Inclusive totals can overlap; these are weights, not call counts.\n");
+        moved(out, evidence.moved, list.by, selected);
     }
     if let Some(evidence) = list.source_line_evidence {
         let _ = writeln!(
@@ -791,6 +792,7 @@ pub fn groups(out: &mut String, list: &Groups<'_>, selected: &SelectionSummary<'
                 skipped => format!(", {} skipped", weight(selected.unit, skipped)),
             },
         );
+        moved(out, evidence.moved, list.by, selected);
         if list.by == GroupBy::ObservedLine {
             out.push_str(
                 "The unknown group combines symbol metadata and missing source-line evidence.\n",
@@ -802,6 +804,29 @@ pub fn groups(out: &mut String, list: &Groups<'_>, selected: &SelectionSummary<'
                  recorded; on macOS, run dsymutil on it first.\n",
             );
         }
+    }
+}
+
+/// What the evidence of a grouping is about where `--skip` moved own
+/// cost to a caller.
+fn moved_to(by: GroupBy) -> &'static str {
+    match by {
+        GroupBy::Inline => {
+            "It counts with the inline evidence of the caller, not of the innermost frame recorded."
+        }
+        _ => "It counts at the line of the caller, not of the innermost frame recorded.",
+    }
+}
+
+fn moved(out: &mut String, own: u64, by: GroupBy, selected: &SelectionSummary<'_>) {
+    if own != 0 {
+        let _ = writeln!(
+            out,
+            "Moved by --skip: {} ({}) of this own cost. {}",
+            weight(selected.unit, own),
+            share(own, selected.weight),
+            moved_to(by)
+        );
     }
 }
 
@@ -1161,6 +1186,18 @@ pub fn unknown_note(diff: &Diff<'_>, unit: Unit, before: u64, after: u64) -> Opt
     Some(note)
 }
 
+/// The own cost of both sides that `--skip` moved to a caller.
+pub fn moved_note(diff: &Diff<'_>, unit: Unit, before: u64, after: u64) -> Option<String> {
+    let moved = diff.moved?;
+    let describe = |value, whole| format!("{} ({})", weight(unit, value), share(value, whole));
+    Some(format!(
+        "Moved by --skip: {} before, {} after. {}",
+        describe(moved.before, before),
+        describe(moved.after, after),
+        moved_to(diff.by?)
+    ))
+}
+
 /// What a comparison cannot know about locations without a function
 /// name, one note for each kind, in the order they are printed.
 pub fn address_notes(diff: &Diff<'_>) -> Vec<String> {
@@ -1302,6 +1339,9 @@ pub fn diff(
         DiffSort::Weight => "weight",
     };
     if let Some(note) = unknown_note(diff, unit, whole_b, whole_a) {
+        let _ = writeln!(out, "\n{note}");
+    }
+    if let Some(note) = moved_note(diff, unit, whole_b, whole_a) {
         let _ = writeln!(out, "\n{note}");
     }
     for note in address_notes(diff) {

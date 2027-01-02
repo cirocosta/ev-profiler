@@ -152,6 +152,10 @@ pub struct Diff<'a> {
     /// Cost without the requested grouping evidence, even if unchanged or outside the limit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unknown: Option<UnknownCosts>,
+    /// Own weight that `--skip` moved to a caller, for observed lines:
+    /// the line is the caller's, and not of the innermost frame recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moved: Option<Moved>,
     /// Whole-recording advisory identity comparison, independent of selections.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recorded_identity_context: Option<super::RecordedIdentityContext<'a>>,
@@ -199,6 +203,13 @@ impl SamplePeriodMismatch {
             after_ns,
         })
     }
+}
+
+/// Own weight of each side that has another frame than was recorded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Moved {
+    pub before: u64,
+    pub after: u64,
 }
 
 /// own counts leaves without a name for the grouping key. total counts
@@ -561,6 +572,7 @@ pub fn diff_by<'a>(
         changed,
         unchanged: names.len() - changed,
         unknown,
+        moved: None,
         raw_addresses: std::num::NonZeroUsize::new(raw_addresses),
         other_builds: std::num::NonZeroUsize::new(other_builds),
         recorded_identity_context: super::recorded_identity::context(
@@ -628,6 +640,11 @@ fn diff_observed_lines<'a>(
     let groups_a = group(after);
     let costs_b = groups_b.cost(before.selection.table(), before.costs, names.len());
     let costs_a = groups_a.cost(after.selection.table(), after.costs, names.len());
+    let moved = |side: Side<'_>| super::functions::moved_weight(side.selection.table(), side.costs);
+    let moved = Moved {
+        before: moved(before),
+        after: moved(after),
+    };
     let unknown = index.get(&("", 0)).map(|&id| UnknownCosts {
         before: costs_b[id as usize],
         after: costs_a[id as usize],
@@ -657,6 +674,7 @@ fn diff_observed_lines<'a>(
         changed,
         unchanged: names.len() - changed,
         unknown,
+        moved: (moved.before != 0 || moved.after != 0).then_some(moved),
         raw_addresses: None,
         other_builds: None,
         recorded_identity_context: super::recorded_identity::context(

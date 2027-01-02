@@ -4,9 +4,9 @@
 
 use crate::text::{
     address_notes, caveats, coalesced_names_note, coalesced_symbols_suffix, count,
-    differ_in_weight, group_noun, grouping, listed, narrowed, places, points, record_noun,
-    recorded_identity_note, sample_period_note, share, skipped, time, totals_overlap, unknown_note,
-    weight,
+    differ_in_weight, group_noun, grouping, listed, moved_note, narrowed, places, points,
+    record_noun, recorded_identity_note, sample_period_note, share, skipped, time, totals_overlap,
+    unknown_note, weight,
 };
 use evp_model::{SymbolOrigin, Unit};
 use evp_query::{
@@ -370,6 +370,9 @@ fn changes(out: &mut String, diff: &Diff<'_>, change: &Change) {
         );
     }
     if let Some(note) = unknown_note(diff, change.unit, whole_b, whole_a) {
+        let _ = write!(out, "{note}\n\n");
+    }
+    if let Some(note) = moved_note(diff, change.unit, whole_b, whole_a) {
         let _ = write!(out, "{note}\n\n");
     }
     for note in address_notes(diff) {

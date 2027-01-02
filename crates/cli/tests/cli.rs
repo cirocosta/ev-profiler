@@ -3348,6 +3348,86 @@ fn groups_name_the_stacks_that_were_skipped_as_a_whole() {
     assert!(!by_module.contains("(unknown)"), "{by_module}");
 }
 
+/// A call on line 7 and what was called on line 17.
+const CALL: &str = "\
+Call graph:
+  12 Thread_1
+    12 caller (in app) + 1 app.rs:7
+      8 work (in app) + 1 app.rs:17
+";
+
+#[test]
+fn evidence_says_what_was_moved_to_the_line_of_a_call() {
+    let ask = |args: &[&str]| {
+        let ran = run_with(args, CALL.as_bytes());
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""), "{args:?}");
+        ran.out
+    };
+    for (by, evidence, note) in [
+        (
+            "line",
+            "source_line_evidence",
+            "Moved by --skip: 8 (66.67%) of this own cost. It counts at the line of the \
+             caller, not of the innermost frame recorded.\n",
+        ),
+        (
+            "observed-line",
+            "source_line_evidence",
+            "Moved by --skip: 8 (66.67%) of this own cost. It counts at the line of the \
+             caller, not of the innermost frame recorded.\n",
+        ),
+        (
+            "inline",
+            "inline_evidence",
+            "Moved by --skip: 8 (66.67%) of this own cost. It counts with the inline evidence \
+             of the caller, not of the innermost frame recorded.\n",
+        ),
+    ] {
+        let skip = ["top", "-", "--by", by, "--skip", "function:work"];
+        let out = ask(&skip);
+        assert!(out.contains(note), "{out}");
+        let json = |args: &[&str]| -> serde_json::Value {
+            serde_json::from_str(&ask(&[args, &["--json"]].concat())).unwrap()
+        };
+        assert_eq!(json(&skip)["groups"][evidence]["moved"], 8, "{by}");
+        // nothing was moved: nothing is said.
+        assert!(!ask(&skip[..4]).contains("Moved"), "{by}");
+        assert!(json(&skip[..4])["groups"][evidence].get("moved").is_none());
+        // what has nowhere to go is not moved to a line.
+        let all = ["top", "-", "--by", by, "--skip", "app"];
+        assert!(!ask(&all).contains("Moved"), "{by}");
+        assert_eq!(json(&all)["groups"][evidence]["skipped"], 12);
+    }
+}
+
+#[test]
+fn a_comparison_of_observed_lines_says_what_was_moved() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let (before, after) = (dir.join("call-a.txt"), dir.join("call-b.txt"));
+    std::fs::write(&before, CALL).unwrap();
+    std::fs::write(&after, CALL.replace("8 work", "3 work")).unwrap();
+    let (before, after) = (before.to_str().unwrap(), after.to_str().unwrap());
+    let files = [before, after, "--by", "observed-line"];
+    let skip = ["--skip", "function:work"];
+    let note = "Moved by --skip: 8 (66.67%) before, 3 (25.00%) after. It counts at the line of \
+                the caller, not of the innermost frame recorded.\n";
+    for command in ["diff", "report"] {
+        let ran = run(&[&[command][..], &files, &skip].concat());
+        assert!(ran.out.contains(note), "{} {}", ran.out, ran.err);
+        let ran = run(&[&[command][..], &files].concat());
+        assert!(!ran.out.contains("Moved"), "{}", ran.out);
+    }
+    let json = |more: &[&str]| -> serde_json::Value {
+        let ran = run(&[&["diff", "--json"][..], &files, more].concat());
+        serde_json::from_str(&ran.out).unwrap()
+    };
+    assert_eq!(
+        json(&skip)["diff"]["moved"],
+        serde_json::json!({"before": 8, "after": 3})
+    );
+    assert!(json(&[])["diff"].get("moved").is_none());
+}
+
 #[test]
 fn a_function_is_not_looked_for_in_the_name_of_skipped_stacks() {
     let top = waits(&["top", "-", "--function", "k"], &SKIP).out;

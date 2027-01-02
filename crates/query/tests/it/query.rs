@@ -409,7 +409,7 @@ fn stacks_that_were_skipped_as_a_whole_are_a_group_of_their_own() {
                 assert_eq!(
                     json["source_line_evidence"],
                     serde_json::json!({
-                        "observed": seen, "symbol": 0, "unknown": 7 - seen, "skipped": 8,
+                        "observed": seen, "symbol": 0, "unknown": 7 - seen, "skipped": 8, "moved": 2,
                     })
                 );
             }
@@ -419,7 +419,7 @@ fn stacks_that_were_skipped_as_a_whole_are_a_group_of_their_own() {
                     serde_json::json!({
                         "leaf_recorded_inline": 0, "leaf_unknown": 7,
                         "stack_with_recorded_inline": 0, "stack_with_unknown": 7,
-                        "skipped": 8,
+                        "skipped": 8, "moved": 2,
                     })
                 );
             }
@@ -2355,7 +2355,8 @@ fn observed_and_definition_files_share_one_cumulative_group() {
                 observed: 6,
                 symbol: 1,
                 unknown: 0,
-                skipped: 0
+                skipped: 0,
+                moved: 0
             }),
         );
     }
@@ -2452,6 +2453,7 @@ fn line_evidence_partitions_own_weight_with_same_line_and_unknown_sites() {
                     symbol,
                     unknown,
                     skipped: 0,
+                    moved: 0,
                 }
             } else {
                 SourceLineEvidence {
@@ -2459,6 +2461,7 @@ fn line_evidence_partitions_own_weight_with_same_line_and_unknown_sites() {
                     symbol: observed + symbol,
                     unknown,
                     skipped: 0,
+                    moved: 0,
                 }
             }
         };
@@ -3030,6 +3033,7 @@ fn recorded_inline_groups_partition_own_and_deduplicate_inclusive_stacks() {
         stack_with_recorded_inline: 25,
         stack_with_unknown: 23,
         skipped: 0,
+        moved: 0,
     };
     let selected = InlineEvidence {
         leaf_recorded_inline: 5,
@@ -3037,6 +3041,7 @@ fn recorded_inline_groups_partition_own_and_deduplicate_inclusive_stacks() {
         stack_with_recorded_inline: 12,
         stack_with_unknown: 23,
         skipped: 0,
+        moved: 0,
     };
     for (focus, evidence) in [
         (None, full),
@@ -3111,7 +3116,8 @@ fn inline_groups_without_physical_sites_are_unknown() {
             leaf_unknown: 5,
             stack_with_recorded_inline: 0,
             stack_with_unknown: 5,
-            skipped: 0
+            skipped: 0,
+            moved: 0
         })
     );
     assert_eq!(out.count, 1);
@@ -3149,7 +3155,8 @@ fn sparse_inline_groups_count_each_symbol_once_in_each_physical_class() {
             leaf_unknown: 3,
             stack_with_recorded_inline: 8,
             stack_with_unknown: 3,
-            skipped: 0
+            skipped: 0,
+            moved: 0
         })
     );
     assert_eq!(out.rows.len(), 2);
@@ -3290,7 +3297,8 @@ fn observed_line_comparison_keeps_unobserved_cost_and_real_inclusive_weight() {
             observed: 8,
             symbol: 3,
             unknown: 1,
-            skipped: 0
+            skipped: 0,
+            moved: 0
         })
     );
 
