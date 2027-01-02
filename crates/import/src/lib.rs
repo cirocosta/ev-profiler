@@ -15,6 +15,7 @@ mod folded;
 mod index;
 mod instruments;
 mod json;
+mod lanes;
 mod perf;
 mod position;
 mod pprof;

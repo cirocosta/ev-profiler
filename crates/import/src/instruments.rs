@@ -10,6 +10,7 @@
 use crate::budget::Budget;
 use crate::demangle::demangle;
 use crate::error::Flaw;
+use crate::lanes::{Lanes, MAX_LANES};
 use crate::text::{count, file_name};
 use evp_model::{
     BuildError, Builder, FrameId, Limit, Limits, PathId, Profile, SymbolId, SymbolOrigin,
@@ -38,8 +39,6 @@ const MAX_VALUE: usize = 65_536;
 const MAX_LABEL: usize = 4096;
 /// signposts in one file.
 const MAX_SIGNPOSTS: usize = 4_000_000;
-/// tracks of signposts for one thread.
-const MAX_LANES: usize = 8;
 
 /// how much the decoder may keep besides the profile.
 #[derive(Clone, Copy)]
@@ -2315,13 +2314,10 @@ impl<'a> Decoder<'a> {
         intervals: &[Interval],
         events: &[(u64, SymbolId)],
     ) -> Result<(u64, u64), BuildError> {
-        struct Lane {
-            track: TrackId,
-            /// where the open intervals end, outermost first.
-            open_ends: Vec<u64>,
-        }
         let key = self.threads[thread].clone();
-        let mut lanes: Vec<Lane> = Vec::new();
+        // the model refuses spans that nest too deep.
+        let mut lanes = Lanes::new(MAX_LANES, usize::MAX);
+        let mut tracks: Vec<TrackId> = Vec::new();
         let (mut crossing, mut dropped) = (0, 0);
         let track = |builder: &mut Builder, number: usize| {
             let name = if number == 0 {
@@ -2335,49 +2331,26 @@ impl<'a> Decoder<'a> {
             builder.track(spec)
         };
         for interval in intervals {
-            // the first lane where nothing is open, or where the
-            // innermost open interval ends no earlier than this one.
-            let fits = lanes.iter_mut().position(|lane| {
-                while lane
-                    .open_ends
-                    .last()
-                    .is_some_and(|&end| end <= interval.start)
-                {
-                    lane.open_ends.pop();
-                }
-                lane.open_ends.last().is_none_or(|&end| end >= interval.end)
-            });
-            let i = match fits {
-                Some(i) => i,
-                // no lane takes it and the thread has all it may have.
-                None if lanes.len() == MAX_LANES => {
-                    dropped += 1;
-                    continue;
-                }
-                None => {
-                    let track = track(&mut self.builder, lanes.len())?;
-                    lanes.push(Lane {
-                        track,
-                        open_ends: Vec::new(),
-                    });
-                    lanes.len() - 1
-                }
+            let Some(lane) = lanes.place(&(interval.start..interval.end)) else {
+                dropped += 1;
+                continue;
             };
-            crossing += u64::from(i != 0);
-            let lane = &mut lanes[i];
-            lane.open_ends.push(interval.end);
+            if lane == tracks.len() {
+                tracks.push(track(&mut self.builder, lane)?);
+            }
+            crossing += u64::from(lane != 0);
             // what a begin says is the label of its span.
             let label = interval.message.map(|message| self.texts.get(message));
             self.builder.span(
-                lane.track,
+                tracks[lane],
                 interval.start..interval.end,
                 interval.name,
                 label,
             )?;
         }
         if !events.is_empty() {
-            let first = match lanes.first() {
-                Some(lane) => lane.track,
+            let first = match tracks.first() {
+                Some(&track) => track,
                 None => track(&mut self.builder, 0)?,
             };
             for &(time, label) in events {
