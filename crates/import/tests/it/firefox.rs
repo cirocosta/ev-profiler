@@ -2546,43 +2546,63 @@ fn frames_say_which_of_them_are_inlined() {
 }
 
 #[test]
-fn a_line_or_inline_column_that_does_not_fit_is_not_read() {
-    let note = "Source lines or inline evidence of frames are not read where their column does \
-                not fit the table (1).";
+fn a_line_or_inline_column_that_does_not_fit_says_so() {
+    let note = "Source lines or inline evidence of frames are unknown where a column does not \
+                fit its table or a value is no 32-bit integer (frame tables: 1).";
     let plain = read(&lines(58, "")).unwrap();
-    for bad in [
-        r#"[1,2,3,4,5,"6"]"#,
-        "[1,2,3,4,5,2147483648]",
-        "[1,2,3,4,5,0.5]",
-        "[1,2,3,4,5,[6]]",
-        "[1]",
-        "[]",
-        "[1,2,3,4,5,6,7]",
-        "{}",
-        "7",
-    ] {
-        for (frames, lined, inlined) in [
-            (format!(r#","line":{bad}"#), false, false),
-            (format!(r#","inlineDepth":{bad}"#), false, false),
+    let work = |frames: &str| {
+        let p = read(&lines(58, frames)).unwrap();
+        let t = &p.tracks()[0];
+        assert_eq!(p.notes(), [note], "{frames}");
+        assert_eq!(rows(&p, t), rows(&plain, &plain.tracks()[0]));
+        let [_, outer, inner] = sites(&p, t.samples()[1].path)[..] else {
+            panic!()
+        };
+        [(outer.2, outer.4), (inner.2, inner.4)]
+    };
+    // the rows of a column of another length are not known.
+    for bad in ["[0,1]", "[]", "[0,1,1,4,5,6,7]", "{}", "7"] {
+        for (frames, expected) in [
+            (format!(r#","line":{bad}"#), [(0, false); 2]),
+            (format!(r#","inlineDepth":{bad}"#), [(0, false); 2]),
             // the other column is still read.
             (
                 format!(r#","line":{bad},"inlineDepth":[0,1,0,0,0,0]"#),
-                false,
-                true,
+                [(0, true), (0, false)],
             ),
             (
-                format!(r#","line":[0,9,0,0,0,0],"inlineDepth":{bad}"#),
-                true,
-                false,
+                format!(r#","line":[0,9,8,0,0,0],"inlineDepth":{bad}"#),
+                [(9, false), (8, false)],
             ),
         ] {
-            let p = read(&lines(58, &frames)).unwrap();
-            let t = &p.tracks()[0];
-            assert_eq!(p.notes(), [note], "{frames}");
-            assert_eq!(rows(&p, t), rows(&plain, &plain.tracks()[0]));
-            let work = sites(&p, t.samples()[0].path)[1];
-            let line = if lined { 9 } else { 0 };
-            assert_eq!(work, ("work", "work.rs", line, lined, inlined), "{frames}");
+            assert_eq!(work(&frames), expected, "{frames}");
+        }
+    }
+    // a value that is no line is that of one frame.
+    for bad in [
+        "3000000000",
+        "-2147483649",
+        "2.0",
+        "1e1",
+        r#""6""#,
+        "[6,7]",
+        "true",
+    ] {
+        for (frames, expected) in [
+            (
+                format!(r#","line":[1,{bad},3,4,5,6]"#),
+                [(0, false), (3, false)],
+            ),
+            (
+                format!(r#","line":[1,2,{bad},4,5,6]"#),
+                [(2, false), (0, false)],
+            ),
+            (
+                format!(r#","inlineDepth":[0,{bad},2,0,0,0]"#),
+                [(0, false), (0, true)],
+            ),
+        ] {
+            assert_eq!(work(&frames), expected, "{frames}");
         }
     }
     // nothing is said of a column that is not there.
@@ -2607,7 +2627,7 @@ fn many_columns_that_do_not_fit_are_passed_over_in_linear_time() {
     let start = Instant::now();
     let p = read(&doc).unwrap();
     let elapsed = start.elapsed();
-    assert!(p.notes()[0].ends_with("(5000)."), "{:?}", p.notes());
+    assert!(p.notes()[0].ends_with(": 5000)."), "{:?}", p.notes());
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
