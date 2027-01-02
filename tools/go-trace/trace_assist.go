@@ -38,6 +38,9 @@ func (c *runtimeRangeConverter) acceptAssist(e trace.Event, r trace.Range) error
 	if err != nil {
 		return err
 	}
+	if c.opts.gcMark && track == gcMarkTrack {
+		return errors.New("GC mark assist actor collides with reserved global mark lane")
+	}
 	s := &c.assists
 	pending, active := s.pending[actor]
 	switch e.Kind() {

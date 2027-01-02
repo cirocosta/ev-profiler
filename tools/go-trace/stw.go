@@ -28,6 +28,7 @@ type runtimeRangeConverter struct {
 	*converter
 	stw     stwRanges
 	assists assistRanges
+	gcMark  gcMarkRanges
 }
 
 func (c *runtimeRangeConverter) accept(e trace.Event) error {
@@ -36,6 +37,9 @@ func (c *runtimeRangeConverter) accept(e trace.Event) error {
 		return c.converter.accept(e)
 	}
 	r := e.Range()
+	if c.opts.gcMark && r.Name == gcMarkName {
+		return c.acceptGCMark(e, r)
+	}
 	if c.opts.gcAssists && r.Name == "GC mark assist" {
 		return c.acceptAssist(e, r)
 	}
@@ -116,6 +120,7 @@ func (c *runtimeRangeConverter) finish(out, diag io.Writer) error {
 		fmt.Fprintf(diag, "go-trace: skipped incomplete stop-the-world ranges (unmatched begins=%d, unmatched ends=%d)\n", unmatched, s.unmatchedEnds)
 	}
 	c.finishAssists(diag)
+	c.finishGCMark(diag)
 	return c.converter.finish(out, diag)
 }
 
