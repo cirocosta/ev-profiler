@@ -228,9 +228,7 @@ pub(crate) fn weights(bytes: &[u8], limits: Limits) -> Result<WeightInventory, F
                 .into(),
         );
     }
-    if samples.taken() == 0 {
-        totals.resize_with(types.len(), WeightTotals::default);
-    } else if totals.len() != types.len() {
+    if samples.taken() != 0 && totals.len() != types.len() {
         return Err(format!(
             "a sample has {} values for {} sample types",
             totals.len(),
@@ -240,7 +238,8 @@ pub(crate) fn weights(bytes: &[u8], limits: Limits) -> Result<WeightInventory, F
     }
     let mut rows = Vec::with_capacity(types.len());
     let mut text = Budget::new(limits.text_bytes, "pprof measurement text bytes");
-    for ((kind, unit), totals) in types.into_iter().zip(totals) {
+    let mut totals = totals.into_iter();
+    for (kind, unit) in types {
         let name = string(&strings, kind, limits.label_bytes)?;
         let unit = string(&strings, unit, limits.label_bytes)?;
         // A compact string table can be referenced by many declarations.
@@ -250,7 +249,8 @@ pub(crate) fn weights(bytes: &[u8], limits: Limits) -> Result<WeightInventory, F
         rows.push(WeightRow {
             sample_type: name.into(),
             raw_unit: unit.into(),
-            totals,
+            // A sample-free capture needs no temporary totals allocation.
+            totals: totals.next().unwrap_or_default(),
         });
     }
     let recorded_period =
@@ -401,6 +401,29 @@ mod tests {
             sample(&mut mismatch, values, true);
             assert!(weights(&mismatch, Limits::default()).is_err());
         }
+        // Even if the eventual declarations match its prefix, a first
+        // sample wider than the track limit is not accepted.
+        let mut too_wide = Vec::new();
+        sample(&mut too_wide, &[1, 2], true);
+        declaration(&mut too_wide, 1, 2);
+        strings(&mut too_wide, b"");
+        assert!(weights(&too_wide, narrow).is_err());
+
+        // A repeated measurement field may mix scalar, empty packed and
+        // nonempty packed segments within the same sample.
+        let mut mixed = Vec::new();
+        declaration(&mut mixed, 1, 2);
+        declaration(&mut mixed, 1, 2);
+        let mut row = Vec::new();
+        number(&mut row, 2, 3);
+        bytes_field(&mut row, 2, &[]);
+        bytes_field(&mut row, 2, &[7]);
+        bytes_field(&mut mixed, 2, &row);
+        strings(&mut mixed, b"");
+        let mixed = weights(&mixed, Limits::default()).unwrap();
+        assert_eq!(mixed.rows[0].totals.net_decimal(), "3");
+        assert_eq!(mixed.rows[1].totals.net_decimal(), "7");
+
         // A zero-width first sample cannot hide a later valid sample.
         let mut zero_first = Vec::new();
         sample(&mut zero_first, &[], true);
