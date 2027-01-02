@@ -489,6 +489,7 @@ impl Xctrace {
             return Err(RecordError::NoCapture {
                 tool: "xctrace record",
                 status,
+                paranoid: None,
             });
         }
         let exported = export_run(&raw, None, self).map_err(RecordError::Bundle)?;
