@@ -328,7 +328,7 @@ func (w *largeShortWriter) Write(p []byte) (int, error) {
 func TestLargeEscapedRowShortWrite(t *testing.T) {
 	var c catalog
 	e := edge{kind: created, target: 42, actor: 1, from: trace.GoNotExist,
-		to: trace.GoRunnable, targetTop: strings.Repeat("", maxNameLength)}
+		to: trace.GoRunnable, targetTop: strings.Repeat("\x01", maxNameLength)}
 	if err := c.add(e, 1, maxNameBytes); err != nil {
 		t.Fatal(err)
 	}

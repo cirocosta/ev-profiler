@@ -130,8 +130,8 @@ name bytes. All integers, state labels, and fixed JSON punctuation have
 bounded size; escaped names expand by at most six times their source
 bytes. The typed record blocks grow to at most 4,096 rows each; earlier
 blocks are never copied. The name columns are allocated lazily only for
-blocks with at least one retained name, so unnamed rows do not need
-space for two string headers. This is a representation limit, not a hard
+blocks with at least one retained name, so wholly unnamed blocks do
+not need space for two string headers per row. This is a representation limit, not a hard
 process heap cap. The complete native reader stream and physical EOF
 must validate before any output. Writer errors can leave partial output;
 a valid trace still does not imply complete process history.
