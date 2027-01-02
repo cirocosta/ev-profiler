@@ -5736,3 +5736,30 @@ fn top_function_chooses_rows_and_keeps_the_denominator() {
     assert_eq!(json(&[])["functions"].get("matching"), None);
     assert!(query(&["--function", "nope"]).ends_with("No function in the selection matches.\n"));
 }
+
+#[test]
+fn a_rust_method_is_found_without_the_bracket_of_its_type() {
+    let input =
+        b"main;<app::Reader>::next 3\nmain;<app::Reader as Iterator>::next 4\nmain;next 5\n";
+    for (text, names) in [
+        ("Reader::next", &["<app::Reader>::next"][..]),
+        ("<app::Reader>::next", &["<app::Reader>::next"]),
+        ("Iterator::next", &["<app::Reader as Iterator>::next"]),
+        ("Reader::other", &[]),
+    ] {
+        let top = run_with(&["top", "-", "--function", text, "--json"], input);
+        let top: serde_json::Value = serde_json::from_str(&top.out).unwrap();
+        let rows = top["functions"]["rows"].as_array().unwrap();
+        let found: Vec<_> = rows
+            .iter()
+            .map(|row| row["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(found, names, "{text}");
+        // callers starts at the same functions.
+        let callers = run_with(&["callers", "-", "--function", text], input);
+        for name in names {
+            assert!(callers.out.contains(name), "{}", callers.out);
+        }
+        assert_eq!(callers.out.contains("No function"), names.is_empty());
+    }
+}

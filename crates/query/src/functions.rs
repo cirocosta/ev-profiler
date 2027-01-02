@@ -123,6 +123,13 @@ pub fn functions<'a>(
     listing(profile, costs, sort, ids, None, limit)
 }
 
+/// Whether `name` contains `text`. Rust writes a method as
+/// `<app::Reader>::next`, and a reader asks for `Reader::next`: the
+/// bracket before the `::` may be left out.
+pub fn named(name: &str, text: &str) -> bool {
+    name.contains(text) || (text.contains("::") && name.replace(">::", "::").contains(text))
+}
+
 /// The functions whose name contains `text`, with the costs they have in
 /// the whole selection: this chooses rows, not samples.
 pub fn functions_named<'a>(
@@ -132,8 +139,8 @@ pub fn functions_named<'a>(
     text: &'a str,
     limit: RowLimit,
 ) -> Functions<'a> {
-    let named = |id: &&SymbolId| profile.symbol(**id).name.contains(text);
-    let ids: Vec<_> = costs.functions().iter().filter(named).copied().collect();
+    let wanted = |id: &&SymbolId| named(&profile.symbol(**id).name, text);
+    let ids: Vec<_> = costs.functions().iter().filter(wanted).copied().collect();
     let matching = Matching {
         name_contains: text,
         own: ids.iter().map(|&id| costs.function(id).own).sum(),

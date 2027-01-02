@@ -283,7 +283,7 @@ impl<'a> Question<'a> {
             View::Tree => Answer::Tree(query::tree(profile, costs, self.cut(args))),
             View::Callers => {
                 let wanted = args.function.as_deref().unwrap_or("");
-                let starts = |symbol: &evp_model::Symbol| symbol.name.contains(wanted);
+                let starts = |symbol: &evp_model::Symbol| query::named(&symbol.name, wanted);
                 Answer::Callers(query::callers_with_cost(
                     profile,
                     costs,
