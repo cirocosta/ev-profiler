@@ -3349,6 +3349,23 @@ fn groups_name_the_stacks_that_were_skipped_as_a_whole() {
 }
 
 #[test]
+fn a_function_is_not_looked_for_in_the_name_of_skipped_stacks() {
+    let top = waits(&["top", "-", "--function", "k"], &SKIP).out;
+    assert!(
+        top.contains("\nFunctions named \"k\" by own cost (1 of 1; own cost of all 3, 60.00%)\n"),
+        "{top}"
+    );
+    for cost in ["own", "total"] {
+        let callers = waits(&["callers", "-", "--function", "k", "--cost", cost], &SKIP);
+        assert!(callers.out.contains("take"), "{}", callers.out);
+        assert!(!callers.out.contains("[skipped]"), "{}", callers.out);
+    }
+    // without a name to look for every function starts a chain.
+    let all = waits(&["callers", "-"], &SKIP).out;
+    assert!(all.contains("[skipped]"), "{all}");
+}
+
+#[test]
 fn a_skip_is_a_module_or_with_a_prefix_a_function() {
     // `take` is a function and no module.
     let folded = |skip: &[&str]| waits(&["folded", "-"], skip).out;
