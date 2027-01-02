@@ -25,6 +25,13 @@ sudo tools/ebpf/wall/target/release/evp-wall -o wall.json -- ./program
 ev-profiler summary wall.json
 ```
 
+It runs as root, and a recording is about more than the program's speed.
+Record programs that are yours to look into, on a machine where you may do
+that: a virtual machine is a good place. The file has the names of
+processes, threads and functions, the paths of binaries, and ids and
+addresses, so look at it before you share it. No setting of the system has
+to be changed for it.
+
 With sudo, the program runs as the user who called it. Use `--pid PID` for
 a program that runs already, `--time-limit 5s` to stop early, and `-F` for
 another rate of CPU samples than 999 each second. Child processes are
