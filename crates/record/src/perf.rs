@@ -91,6 +91,14 @@ impl Perf {
             return Err(RecordError::NoCapture {
                 tool: "perf record",
                 status,
+                // one that was stopped did not fail for want of permission.
+                paranoid: status.code().and_then(|_| {
+                    let read = |path| std::fs::read_to_string(path).unwrap_or_default();
+                    paranoid(
+                        &read("/proc/sys/kernel/perf_event_paranoid"),
+                        &read("/proc/self/status"),
+                    )
+                }),
             });
         }
         // demangling is the reader's, and looking up the source of
@@ -135,6 +143,21 @@ impl Perf {
     }
 }
 
+/// The level in `setting`, the text of `perf_event_paranoid`, when it
+/// keeps a process with the capabilities in `status` from sampling even
+/// its own user time. The kernel itself stops at 2, which allows that;
+/// Debian and Ubuntu add higher levels, and ship with one.
+fn paranoid(setting: &str, status: &str) -> Option<i32> {
+    const CAP_SYS_ADMIN: u64 = 1 << 21;
+    const CAP_PERFMON: u64 = 1 << 38;
+    let level = setting.trim().parse().ok().filter(|&level| level > 2)?;
+    let held = status
+        .lines()
+        .find_map(|line| line.strip_prefix("CapEff:"))
+        .and_then(|set| u64::from_str_radix(set.trim(), 16).ok())?;
+    (held & (CAP_SYS_ADMIN | CAP_PERFMON) == 0).then_some(level)
+}
+
 /// Whether a line is neither blank nor a comment. No line is held, since
 /// one can be as long as the export.
 fn holds_a_line(mut text: impl BufRead) -> io::Result<bool> {
@@ -160,6 +183,22 @@ fn holds_a_line(mut text: impl BufRead) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sampling_is_forbidden_above_level_two_without_the_capability() {
+        let status = |held: &str| format!("Name:\tev\nCapPrm:\t{held}\nCapEff:\t{held}\n");
+        let none = status("0000000000000000");
+        assert_eq!(paranoid("4\n", &none), Some(4));
+        assert_eq!(paranoid("3\n", &none), Some(3));
+        for allowed in ["2\n", "-1\n", "", "x"] {
+            assert_eq!(paranoid(allowed, &none), None, "{allowed}");
+        }
+        for held in ["000001ffffffffff", "0000004000000000", "0000000000200000"] {
+            assert_eq!(paranoid("4\n", &status(held)), None, "{held}");
+        }
+        // what is held is not known, so nothing is claimed.
+        assert_eq!(paranoid("4\n", ""), None);
+    }
 
     #[test]
     fn an_export_holds_a_line_that_is_no_comment() {

@@ -285,9 +285,12 @@ fn a_start_that_fails_leaves_no_directory_behind() {
             matches!(error, RecordError::NoCapture { status, .. } if status.code() == Some(255)),
             "{error}"
         );
-        assert_eq!(
-            error.to_string(),
-            "perf record left no capture (exit status: 255)"
+        // where the system forbids sampling, that follows.
+        assert!(
+            error
+                .to_string()
+                .starts_with("perf record left no capture (exit status: 255)"),
+            "{error}"
         );
         assert!(!out.exists(), "{script}");
     }

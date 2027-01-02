@@ -125,6 +125,9 @@ pub enum RecordError {
     NoCapture {
         tool: &'static str,
         status: ExitStatus,
+        /// the value of `kernel.perf_event_paranoid`, where it keeps
+        /// this user from sampling.
+        paranoid: Option<i32>,
     },
     /// the recorder did not end when it was interrupted, at a time limit
     /// or for its caller.
@@ -157,8 +160,21 @@ impl fmt::Display for RecordError {
             Self::Stopped => f.write_str("the recording was stopped before it began"),
             Self::Start { tool, error } => write!(f, "cannot start {tool} ({error})"),
             Self::Wait { tool, error } => write!(f, "cannot wait for {tool} ({error})"),
-            Self::NoCapture { tool, status } => {
-                write!(f, "{tool} left no capture ({status})")
+            Self::NoCapture {
+                tool,
+                status,
+                paranoid,
+            } => {
+                write!(f, "{tool} left no capture ({status})")?;
+                match paranoid {
+                    Some(level) => write!(
+                        f,
+                        ". kernel.perf_event_paranoid is {level} here, and above 2 only \
+                         root or a process with CAP_PERFMON may sample. Record as root, \
+                         or have it set to 2"
+                    ),
+                    None => Ok(()),
+                }
             }
             Self::Stuck { tool } => write!(
                 f,

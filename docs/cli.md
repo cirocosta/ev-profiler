@@ -37,6 +37,8 @@ A capture directory must not exist. `record` invokes the operating system record
 | Export | `samples.xml` | `samples.perf` |
 | Prerequisite | Xcode | `perf` and permission to sample the workload |
 
+On Debian and Ubuntu `kernel.perf_event_paranoid` can be above 2, which lets only root, or a process with `CAP_PERFMON`, sample. `record` then says so and leaves no directory.
+
 `-- PROGRAM ARG...` passes arguments without a shell. A program is resolved by path or PATH; use `./app` for an executable in the working directory. It inherits the caller's environment and working directory. `--attach PID` captures an existing process without stopping it when recording ends. On stdout you see the target program's output (on macOS `xctrace` combines its two output streams); diagnostic messages are on stderr. On macOS the recorder does not forward end-of-stdin, so prefer a file operand or time limit for workloads waiting for EOF.
 
 On macOS, `--template NAME` selects one explicit xctrace template name or
