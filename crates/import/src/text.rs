@@ -2,10 +2,18 @@
 
 /// ASCII digits and nothing else, within 64 bits.
 pub(crate) fn count(text: &str) -> Option<u64> {
-    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+    if text.is_empty() {
         return None;
     }
-    text.parse().ok()
+    // one pass that both checks and adds up: these are most of the
+    // numbers of a recording.
+    text.bytes().try_fold(0u64, |number, byte| {
+        let digit = byte.wrapping_sub(b'0');
+        if digit > 9 {
+            return None;
+        }
+        number.checked_mul(10)?.checked_add(digit.into())
+    })
 }
 
 /// lines with their 1-based numbers.
