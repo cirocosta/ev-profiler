@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 
 	"golang.org/x/exp/trace"
@@ -249,5 +250,127 @@ func TestExactWireAndBounds(t *testing.T) {
 	// No false top name when only the first frame is unresolved.
 	if got := topName(trace.MakeStack([]trace.StackFrame{{PC: 1}, {PC: 2, Func: "caller"}})); got != "" {
 		t.Fatalf("inferred top name %q", got)
+	}
+}
+
+func TestFlightRecorderOverlap(t *testing.T) {
+	get := func(path string) []row {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all := decode(t, data, true)
+		var id string
+		for _, e := range all.Edges {
+			if e.Kind == "create" && e.TargetTop == "main.worker" {
+				id = e.Target
+				break
+			}
+		}
+		if id == "" {
+			t.Fatal("worker creation absent")
+		}
+		var edges []row
+		for _, e := range all.Edges {
+			if e.Target == id {
+				edges = append(edges, e)
+			}
+		}
+		return edges
+	}
+	first := get("testdata/flight/first.trace")
+	second := get("testdata/flight/second.trace")
+	if len(first) != 1 || len(second) != 2 || first[0] != second[0] ||
+		second[1].Kind != "destroy" || second[1].Target != second[1].Context {
+		t.Fatalf("overlapping edges first=%+v second=%+v", first, second)
+	}
+}
+
+func BenchmarkConvertNativeTrace(b *testing.B) {
+	paths := []struct{ name, path string }{{"short", "testdata/lifecycle.trace"}}
+	if path := os.Getenv("EV_GO_GOROUTINE_TRACE"); path != "" {
+		paths = append(paths, struct{ name, path string }{"dense", path})
+	}
+	for _, fixture := range paths {
+		data, err := os.ReadFile(fixture.path)
+		if err != nil {
+			b.Fatal(err)
+		}
+		for _, functions := range []bool{false, true} {
+			name := "plain"
+			if functions {
+				name = "functions"
+			}
+			b.Run(fixture.name+"/"+name, func(b *testing.B) {
+				b.ReportAllocs()
+				b.SetBytes(int64(len(data)))
+				for range b.N {
+					if err := convert(bytes.NewReader(data), io.Discard, functions, maxInput, maxEdges, maxNameBytes); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
+	}
+}
+
+type largeShortWriter struct{ direct bool }
+
+func (w *largeShortWriter) Write(p []byte) (int, error) {
+	if len(p) > 4096 {
+		w.direct = true
+		return 0, nil
+	}
+	return len(p), nil
+}
+
+func TestLargeEscapedRowShortWrite(t *testing.T) {
+	var c catalog
+	e := edge{kind: created, target: 42, actor: 1, from: trace.GoNotExist,
+		to: trace.GoRunnable, targetTop: strings.Repeat("", maxNameLength)}
+	if err := c.add(e, 1, maxNameBytes); err != nil {
+		t.Fatal(err)
+	}
+	w := &largeShortWriter{}
+	if err := writeCatalog(w, &c); err != io.ErrShortWrite || !w.direct {
+		t.Fatalf("direct large write err=%v, direct=%v", err, w.direct)
+	}
+}
+
+func TestCompactNameColumns(t *testing.T) {
+	var c catalog
+	for i := range 30 {
+		e := edge{kind: created, target: trace.GoID(i + 1), actor: 1,
+			from: trace.GoNotExist, to: trace.GoRunnable}
+		if i == 4 || i == 23 {
+			e.targetTop = "worker"
+		}
+		if err := c.add(e, 30, maxNameBytes); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// First block has a late first name. Second has no names at all
+	// until the final row. Last block has no names.
+	if len(c.blocks) != 3 || len(c.blocks[0].names) != 8 ||
+		len(c.blocks[1].names) != 16 || c.blocks[2].names != nil {
+		t.Fatal("name column presence/length differs")
+	}
+	var buf bytes.Buffer
+	if err := writeCatalog(&buf, &c); err != nil {
+		t.Fatal(err)
+	}
+	var got output
+	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	for i, e := range got.Edges {
+		want := ""
+		if i == 4 || i == 23 {
+			want = "worker"
+		}
+		if e.Target != strconv.Itoa(i+1) || e.TargetTop != want {
+			t.Fatalf("misaligned row %d: %+v", i, e)
+		}
 	}
 }

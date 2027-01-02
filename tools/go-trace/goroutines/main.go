@@ -76,8 +76,24 @@ func topName(stack trace.Stack) string {
 	return ""
 }
 
+// Most users request only lifecycle edges, not names. Keep the fixed
+// record compact and allocate parallel name columns only when needed.
+type edgeRecord struct {
+	at            trace.Time
+	target, actor trace.GoID
+	kind          edgeKind
+	from, to      trace.GoState
+}
+
+type edgeNames struct{ target, context string }
+
+type edgeBlock struct {
+	rows  []edgeRecord
+	names []edgeNames
+}
+
 type catalog struct {
-	blocks           [][]edge
+	blocks           []edgeBlock
 	count, nameBytes int
 }
 
@@ -102,15 +118,23 @@ func (c *catalog) add(e edge, edgeLimit, nameLimit int) error {
 		c.nameBytes += len(name)
 	}
 	last := len(c.blocks) - 1
-	if last < 0 || len(c.blocks[last]) == cap(c.blocks[last]) {
+	if last < 0 || len(c.blocks[last].rows) == cap(c.blocks[last].rows) {
 		size := 8
 		if last >= 0 {
-			size = min(cap(c.blocks[last])*2, maxBlock)
+			size = min(cap(c.blocks[last].rows)*2, maxBlock)
 		}
-		c.blocks = append(c.blocks, make([]edge, 0, min(size, edgeLimit-c.count)))
+		c.blocks = append(c.blocks, edgeBlock{rows: make([]edgeRecord, 0, min(size, edgeLimit-c.count))})
 		last++
 	}
-	c.blocks[last] = append(c.blocks[last], e)
+	b := &c.blocks[last]
+	if b.names == nil && (e.targetTop != "" || e.contextTop != "") {
+		// Earlier rows in the block had no known names.
+		b.names = make([]edgeNames, len(b.rows), cap(b.rows))
+	}
+	if b.names != nil {
+		b.names = append(b.names, edgeNames{target: e.targetTop, context: e.contextTop})
+	}
+	b.rows = append(b.rows, edgeRecord{at: e.at, target: e.target, actor: e.actor, kind: e.kind, from: e.from, to: e.to})
 	c.count++
 	return nil
 }
@@ -213,17 +237,38 @@ func convert(in io.Reader, out io.Writer, functions bool, inputLimit int64, edge
 	// Only publish after physical EOF and all catalog bounds are checked.
 	// At most 200k fixed-size rows and 8 MiB name bytes (sixfold JSON
 	// escaping expansion) also bound output size.
-	w := bufio.NewWriter(out)
+	return writeCatalog(out, &c)
+}
+
+// bufio may write a large escaped row directly to its underlying writer.
+// A short write without an error must not be retried indefinitely.
+type completeWriter struct{ io.Writer }
+
+func (w completeWriter) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
+	}
+	return n, err
+}
+
+func writeCatalog(out io.Writer, c *catalog) error {
+	w := bufio.NewWriter(completeWriter{out})
 	if _, err := w.WriteString(`{"schema":1,"edges":[`); err != nil {
 		return err
 	}
 	buf := make([]byte, 0, 256)
 	for j, block := range c.blocks {
-		for i, e := range block {
+		for i, r := range block.rows {
+			e := edge{at: r.at, target: r.target, actor: r.actor, kind: r.kind, from: r.from, to: r.to}
+			if block.names != nil {
+				e.targetTop, e.contextTop = block.names[i].target, block.names[i].context
+			}
 			buf = buf[:0]
 			if j != 0 || i != 0 {
 				buf = append(buf, ',')
 			}
+			var err error
 			buf, err = appendEdge(buf, e)
 			if err != nil {
 				return err
