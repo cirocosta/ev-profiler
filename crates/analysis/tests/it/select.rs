@@ -341,6 +341,95 @@ fn focus_and_ignore_narrow_a_selection_by_its_paths() {
     assert_eq!(none.unfiltered().weight, 42);
 }
 
+/// What `costs` hold of every function with a cost, by name.
+fn by_name<'p>(table: &'p Profile, costs: &Costs) -> Vec<(&'p str, u64, u64)> {
+    let mut rows: Vec<_> = costs
+        .functions()
+        .iter()
+        .map(|&id| {
+            let Cost { own, total } = costs.function(id);
+            (&*table.symbol(id).name, own, total)
+        })
+        .collect();
+    rows.sort_unstable();
+    rows
+}
+
+#[test]
+fn skipped_frames_leave_their_cost_to_what_called_them() {
+    let (p, _, _) = mixed();
+    let named = |name: &'static str| move |s: &evp_model::Symbol| &*s.name == name;
+    // points, intervals and weights without a clock.
+    for &track in &ids(&p) {
+        let whole = Selection::track(&p, track);
+        let before = Costs::of(&whole);
+        assert_eq!((whole.skipped_functions(), before.skipped()), (0, 0));
+        for name in ["A", "B", "C", "F", "G"] {
+            let short = whole.clone().skip(named(name));
+            let costs = Costs::of(&short);
+            assert_eq!(
+                (costs.total(), costs.samples(), costs.unfiltered()),
+                (before.total(), before.samples(), before.unfiltered()),
+                "{name}"
+            );
+            // the slow way: each sample goes to its innermost frame left.
+            let mut own = std::collections::BTreeMap::<String, u64>::new();
+            let mut moved = 0;
+            for sample in p.track(track).samples() {
+                let frames = p.frames(sample.path);
+                let last = frames.iter().rev().map(|&id| &*p.symbol(id).name);
+                let left = last.clone().find(|&frame| frame != name);
+                *own.entry(left.unwrap_or("[skipped]").to_owned())
+                    .or_default() += sample.weight;
+                moved += if last.clone().next() == Some(name) {
+                    sample.weight
+                } else {
+                    0
+                };
+            }
+            let got: std::collections::BTreeMap<_, _> = by_name(short.table(), &costs)
+                .into_iter()
+                .filter(|&(_, own, _)| own != 0)
+                .map(|(name, own, _)| (name.to_owned(), own))
+                .collect();
+            assert_eq!(got, own, "{name}");
+            assert_eq!(costs.skipped(), moved, "{name}");
+        }
+    }
+}
+
+#[test]
+fn filters_see_the_stacks_of_the_recording_whenever_frames_are_skipped() {
+    let (p, _, _) = mixed();
+    let track = ids(&p)[0];
+    let all = || Selection::track(&p, track);
+    let named = |name: &'static str| move |s: &evp_model::Symbol| &*s.name == name;
+    let focused = Costs::of(&all().focus(named("G")));
+    for selection in [
+        all().focus(named("G")).skip(named("G")),
+        all().skip(named("G")).focus(named("G")),
+    ] {
+        let costs = Costs::of(&selection);
+        assert_eq!(costs.total(), focused.total());
+        assert_eq!(costs.samples(), focused.samples());
+        assert_eq!(costs.skipped(), focused.total());
+        let rows = by_name(selection.table(), &costs);
+        assert!(rows.iter().all(|&(name, _, _)| name != "G"), "{rows:?}");
+    }
+    // costs that are computed again for other call paths keep nothing.
+    let short = all().skip(named("F"));
+    let mut costs = Costs::of(&all());
+    costs.rebuild(&short);
+    let fresh = Costs::of(&short);
+    assert_eq!(
+        by_name(short.table(), &costs),
+        by_name(short.table(), &fresh)
+    );
+    costs.rebuild(&all());
+    assert_eq!(by_name(&p, &costs), by_name(&p, &Costs::of(&all())));
+    assert_eq!(costs.skipped(), 0);
+}
+
 #[test]
 fn rebuilding_gives_the_same_answer_as_a_fresh_computation() {
     let (p, ..) = mixed();

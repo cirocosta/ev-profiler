@@ -46,7 +46,7 @@ impl Site {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Sites {
     pub frames: Vec<Site>,
     pub files: Vec<Box<str>>,

@@ -6,4 +6,5 @@
 //! `cargo test -p evp-model --test it build::`.
 
 mod build;
+mod skip;
 mod spans;
