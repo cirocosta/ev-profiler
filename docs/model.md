@@ -126,7 +126,7 @@ Call tree (3 of 3 paths, down to 1% of the selection)
       1   11.11%    1    [skipped]
 ```
 
-A path that loses every frame is the single path `[skipped]`. It differs from `[no stack]`, which is a sample that the recorder had no stack for. Every grouping of `top` and `diff` has it as a group of that name, apart from `(unknown)`, since what it lost was recorded. Filters are evaluated on the recorded paths, so `--focus futex --skip function:futex` keeps the stacks that reach `futex` and charges what called it. Recursion is judged on what is left. Inclusive cost of the functions that remain is the same as without `--skip`. The header still counts the functions of the whole recording.
+A path that loses every frame is the single path `[skipped]`. It differs from `[no stack]`, which is a sample that the recorder had no stack for. Every grouping of `top` and `diff` has it as a group of that name, apart from `(unknown)`, since what it lost was recorded. A recording can have a function named `[skipped]` itself, for example folded stacks that `--skip` wrote. It stays apart from the stacks that are skipped now, so `top` and `tree` then list two rows of that name. Filters are evaluated on the recorded paths, so `--focus futex --skip function:futex` keeps the stacks that reach `futex` and charges what called it. Recursion is judged on what is left. Inclusive cost of the functions that remain is the same as without `--skip`. The header still counts the functions of the whole recording.
 
 ## Spans and coverage
 
