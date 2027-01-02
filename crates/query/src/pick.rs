@@ -316,12 +316,14 @@ fn same_thread(a: &Track, b: &Track, one: bool) -> bool {
 }
 
 /// Whether two tracks surely are of different threads. One id under a
-/// process that is not known can be the same thread.
+/// process that is not known can be the same thread. An id of 0 proves
+/// nothing: the events of a chrome trace have it when they state none.
 fn other_threads(a: &Track, b: &Track, one: bool) -> bool {
     match (thread_key(a, one), thread_key(b, one)) {
         (Some(ThreadKey::Number(a)), Some(ThreadKey::Number(b))) => a != b,
         (Some(ThreadKey::Ids(p, a)), Some(ThreadKey::Ids(q, b))) => {
-            a != b || (p.is_some() && q.is_some() && p != q)
+            let differ = |a: u64, b: u64| a != b && a != 0 && b != 0;
+            differ(a, b) || p.zip(q).is_some_and(|(p, q)| differ(p, q))
         }
         _ => false,
     }
