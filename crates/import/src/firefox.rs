@@ -804,10 +804,10 @@ struct Stacks {
     /// empty when frames do not say.
     library: Vec<Option<Index>>,
     /// the line that each frame was sampled at or called from, and 0
-    /// where that is not known. empty when frames do not say.
+    /// where that is not known. empty when it is of no frame.
     line: Vec<u32>,
     /// whether the file says that a frame is the expansion of an
-    /// inlined call. empty when frames do not say.
+    /// inlined call. empty when none is.
     inlined: Vec<bool>,
     /// something in these two columns does not fit.
     misfit: bool,
@@ -816,8 +816,10 @@ struct Stacks {
     /// the symbol of each function that a sample reached.
     symbols: Vec<Option<SymbolId>>,
     /// for each function, one of its frames that has an observed line.
+    /// empty when no frame has one.
     observed: Vec<Option<FrameId>>,
-    /// what was made of each frame that a sample reached.
+    /// what was made of each frame that a sample reached. empty when no
+    /// frame has a line or inline evidence, and each is its function.
     sites: Vec<Option<FrameId>>,
     /// the path of each stack row that a sample reached. the root path
     /// stands for "not yet": a stack row has at least one frame.
@@ -874,8 +876,12 @@ impl Stacks {
         stacks.read_frames(frame, idle, libraries, evidence)?;
         stacks.read_rows(stack)?;
         stacks.symbols = vec![None; stacks.functions.len()];
-        stacks.observed = vec![None; stacks.functions.len()];
-        stacks.sites = vec![None; stacks.function.len()];
+        if !stacks.line.is_empty() {
+            stacks.observed = vec![None; stacks.functions.len()];
+        }
+        if !stacks.line.is_empty() || !stacks.inlined.is_empty() {
+            stacks.sites = vec![None; stacks.function.len()];
+        }
         stacks.paths = vec![PathId::ROOT; stacks.prefix.len()];
         if !stacks.class.is_empty() {
             stacks.idle = vec![false; stacks.prefix.len()];
@@ -1054,6 +1060,14 @@ impl Stacks {
         } else if let Some(depth) = depth {
             self.inlined = spare_column(depth, length, &mut self.misfit, |_, depth| depth > 0);
         }
+        // a file that was not symbolicated can have both columns and
+        // nothing in them.
+        if self.line.iter().all(|&line| line == 0) {
+            self.line = Vec::new();
+        }
+        if !self.inlined.contains(&true) {
+            self.inlined = Vec::new();
+        }
     }
 
     /// a parent is an earlier row, so the rows
@@ -1213,8 +1227,13 @@ impl Stacks {
         while let Some(row) = chain.pop() {
             let row = row.get();
             let frame = self.frame[row] as usize;
-            let site = self.site(frame, names, decoder)?;
-            path = decoder.builder.push_frame(path, site)?;
+            path = if self.sites.is_empty() {
+                let symbol = self.symbol(frame, names, decoder)?;
+                decoder.builder.push(path, symbol)?
+            } else {
+                let site = self.site(frame, names, decoder)?;
+                decoder.builder.push_frame(path, site)?
+            };
             // a frame without a category takes its caller's.
             idle = match self.class.get(frame) {
                 Some(FrameCategory::Idle) => true,
