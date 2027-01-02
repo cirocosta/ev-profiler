@@ -31,7 +31,7 @@ func (c *converter) transition(e trace.Event) error {
 	}
 	// a goroutine can have at most one active state interval. only the
 	// target's transition out of that state can close its stack.
-	closedBlock := false
+	closed := false
 	if s, ok := c.pending[g]; ok {
 		if from != s.state || (from == trace.GoRunnable && to != trace.GoRunning) ||
 			(from == trace.GoWaiting && to != trace.GoRunnable) {
@@ -51,19 +51,33 @@ func (c *converter) transition(e trace.Event) error {
 		if err := c.endStack(g, e.Time(), s); err != nil {
 			return err
 		}
-		// Waiting -> runnable closes the blocked interval and can also
-		// open the adjacent wake-to-run interval on the same target.
-		if from != trace.GoWaiting || !c.opts.wakes {
+		// A blocked or syscall interval can end at the same transition
+		// that begins the target's runnable interval. Keep both, once.
+		if to != trace.GoRunnable ||
+			!(from == trace.GoWaiting && (c.opts.wakes || c.opts.runnable) ||
+				from == trace.GoSyscall && c.opts.runnable) {
 			return nil
 		}
-		closedBlock = true
+		closed = true
 	}
 
 	var begin event
-	if c.opts.blocks && from == trace.GoWaiting && to == trace.GoRunnable && !closedBlock {
+	if c.opts.blocks && from == trace.GoWaiting && to == trace.GoRunnable && !closed {
 		// A goroutine already waiting at capture start (or created
 		// blocked) has no observed Running -> Waiting entry.
 		c.unmatchedBlockExits++
+	}
+	if c.opts.syscalls && from == trace.GoSyscall && !closed {
+		c.unmatchedExits++
+		if !c.opts.runnable || to != trace.GoRunnable {
+			return nil
+		}
+	}
+	if c.opts.runnable && from == trace.GoRunnable && to == trace.GoRunning {
+		// No pending runnable entry: this is an observed run without
+		// an observed entry, e.g. a runnable status at capture start.
+		c.unmatchedRunnableExits++
+		return nil
 	}
 	switch {
 	case c.opts.blocks && from == trace.GoRunning && to == trace.GoWaiting:
@@ -76,15 +90,27 @@ func (c *converter) transition(e trace.Event) error {
 		}
 	case c.opts.syscalls && to == trace.GoSyscall:
 		begin.Name, begin.Category = "Go syscall", "go.syscall"
-	case c.opts.syscalls && from == trace.GoSyscall:
-		c.unmatchedExits++
-		return nil
-	case c.opts.wakes && from == trace.GoWaiting && to == trace.GoRunnable:
+	case (c.opts.wakes || c.opts.runnable) && from == trace.GoWaiting && to == trace.GoRunnable:
 		begin.Name, begin.Category = "Go wake-to-run", "go.wake"
 		// the event's stack and context belong to the waker. the
 		// transition resource above identifies the goroutine waiting to run.
 		if waker := e.Goroutine(); waker != trace.NoGoroutine {
 			begin.Args = wakeArgs{WakerID: waker}
+		}
+	case c.opts.runnable && to == trace.GoRunnable:
+		begin.Category = "go.runnable"
+		switch from {
+		case trace.GoNotExist:
+			begin.Name = "Go runnable: create"
+		case trace.GoRunning:
+			if len(st.Reason) > 16<<10 {
+				return errors.New("recorded Go runnable reason exceeds 16 KiB")
+			}
+			begin.Name = runnableName(st.Reason)
+		case trace.GoSyscall:
+			begin.Name = "Go runnable: syscall return"
+		default:
+			return nil
 		}
 	default:
 		return nil
@@ -97,6 +123,24 @@ func (c *converter) transition(e trace.Event) error {
 		stack = st.Stack
 	}
 	return c.beginStack(begin, stack, to)
+}
+
+// Keep observed running-to-runnable reasons distinct. A missing reason
+// is not inferred to be preemption or an explicit yield.
+func runnableName(reason string) string {
+	const prefix = "Go runnable: "
+	switch reason {
+	case "":
+		return prefix + "running"
+	case "runtime.Gosched":
+		return prefix + "runtime.Gosched"
+	case "preempted":
+		return prefix + "preempted"
+	case "unspecified":
+		return prefix + "unspecified"
+	default:
+		return prefix + reason
+	}
 }
 
 // Repeated runtime reasons use constant labels rather than allocating the

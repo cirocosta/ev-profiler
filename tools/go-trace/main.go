@@ -65,6 +65,7 @@ type options struct {
 	gcAssists   bool
 	gcMark      bool
 	blocks      bool
+	runnable    bool
 	logPoints   logPoints
 	pairCheck   *pairSpec
 }
@@ -79,19 +80,20 @@ type converter struct {
 
 	// keep only the encoded events until the reader validates the last
 	// generation. a trace.Event would also keep its stack and string tables.
-	events                eventRanges
-	chunks                [][]byte
-	scratch               []byte
-	sourceScratch         sourceArgs
-	taskScratch           regionArgs
-	frameScratch          []trace.StackFrame
-	remaining             int
-	starts, unmatchedEnds int
-	marks                 int
-	pairs                 *pairTracker
-	hasEnd                bool
-	blocksWithoutStack    int
-	unmatchedBlockExits   int
+	events                 eventRanges
+	chunks                 [][]byte
+	scratch                []byte
+	sourceScratch          sourceArgs
+	taskScratch            regionArgs
+	frameScratch           []trace.StackFrame
+	remaining              int
+	starts, unmatchedEnds  int
+	marks                  int
+	pairs                  *pairTracker
+	hasEnd                 bool
+	blocksWithoutStack     int
+	unmatchedBlockExits    int
+	unmatchedRunnableExits int
 }
 
 func newConverter(opts options) *converter {
@@ -234,7 +236,7 @@ func timestamp(t trace.Time) eventTime {
 }
 
 func (c *converter) accept(e trace.Event) error {
-	if (c.opts.syscalls || c.opts.wakes || c.opts.blocks) && e.Kind() == trace.EventStateTransition {
+	if (c.opts.syscalls || c.opts.wakes || c.opts.blocks || c.opts.runnable) && e.Kind() == trace.EventStateTransition {
 		return c.transition(e)
 	}
 	if len(c.opts.logPoints) != 0 && e.Kind() == trace.EventLog {
@@ -303,7 +305,11 @@ func (c *converter) finish(out, diag io.Writer) error {
 	if syscalls != 0 || c.unmatchedExits != 0 || c.syscallsWithoutStack != 0 {
 		fmt.Fprintf(diag, "go-trace: syscalls (unmatched entries=%d, unmatched exits=%d, complete without stack=%d)\n", syscalls, c.unmatchedExits, c.syscallsWithoutStack)
 	}
-	if wakes != 0 || c.wakesWithoutStack != 0 {
+	if c.opts.runnable {
+		if wakes != 0 || c.unmatchedRunnableExits != 0 || c.wakesWithoutStack != 0 {
+			fmt.Fprintf(diag, "go-trace: runnable (unmatched entries=%d, unmatched exits=%d, complete without stack=%d)\n", wakes, c.unmatchedRunnableExits, c.wakesWithoutStack)
+		}
+	} else if wakes != 0 || c.wakesWithoutStack != 0 {
 		fmt.Fprintf(diag, "go-trace: wake-to-run (incomplete wakes=%d, complete without stack=%d)\n", wakes, c.wakesWithoutStack)
 	}
 	if blocks != 0 || c.unmatchedBlockExits != 0 || c.blocksWithoutStack != 0 {
@@ -388,6 +394,7 @@ func main() {
 	flag.BoolVar(&opts.stw, "stw", false, "include recorded stop-the-world intervals on a separate runtime lane")
 	flag.BoolVar(&opts.syscalls, "syscalls", false, "include syscall intervals and entry stacks")
 	flag.BoolVar(&opts.wakes, "wakes", false, "include wake-to-run delays and waking stacks")
+	flag.BoolVar(&opts.runnable, "runnable", false, "include all observed runnable-to-running intervals (includes wakes)")
 	flag.BoolVar(&opts.blocks, "blocks", false, "include recorded running-to-waiting intervals and blocking stacks")
 	flag.BoolVar(&opts.sourceLines, "source-lines", false, "retain recorded source paths and lines in state stacks (may include private paths)")
 	flag.Var(&opts.logPoints, "log-point", "retain an exact CATEGORY=MESSAGE log point (repeatable, may include private data)")

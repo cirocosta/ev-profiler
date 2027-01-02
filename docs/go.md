@@ -776,7 +776,7 @@ reset these measurements. For memory growth, compare live snapshots. For
 rare latency events, use Go's [flight recorder](https://go.dev/blog/flight-recorder)
 to keep a limited recent execution-trace window, then use the
 [Go trace converter](../tools/go-trace/README.md) to query named regions,
-syscalls, resource-blocked intervals, wake-to-run delays and recorded GC intervals (stop-the-world
+syscalls, resource-blocked intervals, runnable delays (including wake-to-run) and recorded GC intervals (stop-the-world
 and mark assist) from saved traces. For a trace co-captured with CPU
 profiling, the optional [Go trace sample exporter](../tools/go-trace/samples/README.md)
 retains timestamped CPU stack observations as count points on the original

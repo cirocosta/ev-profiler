@@ -3,7 +3,7 @@
 Use this optional converter to find slow calls to `runtime/trace.WithRegion`
 or intervals between `StartRegion` and `End`. A region includes time spent
 asleep, blocked or waiting to run. Its duration measures elapsed time.
-Add `-syscalls`, `-wakes`, `-blocks`, `-stw`, `-gc-mark` or `-gc-assists` to inspect individual
+Add `-syscalls`, `-wakes`, `-blocks`, `-runnable`, `-stw`, `-gc-mark` or `-gc-assists` to inspect individual
 delays and recorded garbage-collection ranges.
 For a saved trace containing CPU stack observations, use the separate
 [sample-point exporter](samples/README.md) instead of elapsed intervals.
@@ -230,14 +230,14 @@ The native reader exposes the state transitions and reasons
 The native [sync pprof projection](https://github.com/golang/go/blob/go1.27.1/src/cmd/trace/pprof.go)
 selects waiting reasons containing channel, synchronization or select
 labels. That projection is aggregate; this converter retains the trace
-clock of actual observed entry/exit pairs. The [verifier](testdata/blocks/verify.py)
+clock of actual observed entry/exit pairs. The [verifier](testdata/verify_state.py)
 compares every complete target interval and blocking stack with native
 parsed events, then queries the EV Profiler occurrences. The optional
 source-line mode also compares each recorded file/line, and the diagnostics
 check accounts for incomplete starts/exits and missing entry stacks.
 
 ```sh
-python3 tools/go-trace/testdata/blocks/verify.py \
+python3 tools/go-trace/testdata/verify_state.py \
   tools/go-trace/testdata/blocks/blocks.trace blocks.json \
   --source-lines --diagnostics blocks.diag
 ```
@@ -369,6 +369,125 @@ for both queries because adding syscalls can change the recording origin.
 A trace writer in a `go.syscall` stack shows overlap with a recorded
 syscall. The converter does not reconstruct all running time. Overlap
 alone cannot establish what caused the delay.
+
+## Inspect runnable delays beyond wakes
+
+`-runnable` includes `-wakes` and also captures observed transitions from
+creation, running/yield/preemption, or syscall return into the runnable state,
+ending at the same target's next observed Running transition. Supplying both
+flags does not duplicate wakes. The parent labels distinguish
+`Go runnable: create`, `Go runnable: syscall return`, and
+`Go runnable: <recorded reason>` for Running → Runnable. An absent
+running reason remains `Go runnable: running`, not an inferred yield.
+The wake subset retains its existing `Go wake-to-run` name.
+
+```sh
+go -C tools/go-trace run . -blocks -syscalls -runnable -source-lines \
+  < tools/go-trace/testdata/runnable/runnable.trace > runnable.json 2> runnable.diag
+ev-profiler spans runnable.json --limit 0
+ev-profiler spans runnable.json --track all --during 'Go runnable: syscall return' --json
+```
+
+The nested stack belongs to the entry event's **context**, not necessarily
+the target's execution. A creation's contextual stack is the creator, while
+its separate target stack is available in the
+[goroutine lifecycle catalog](goroutines/README.md). A running-to-runnable
+entry has the yielding target's stack; a wake has the waking context.
+A syscall return may have no usable stack. In that case, keep the synthetic
+state frame and report missing evidence, never the earlier syscall entry
+stack as if it were observed at return.
+
+The owned [native fixture](testdata/runnable/main.go) explicitly yields,
+starts worker goroutines, and blocks a raw pipe read before holding the
+sole Go P busy. The saved capture contains 16 complete runnable intervals:
+
+| Entry kind | Count | Total elapsed ns |
+| --- | ---: | ---: |
+| Creation | 5 | 22,208 |
+| Explicit runtime.Gosched | 7 | 29,440 |
+| Wake | 3 | 145,728 |
+| Syscall return | 1 | 1,977,536 |
+
+These totals sum observed intervals across tracks; concurrent runnable
+intervals can overlap, so the sum is not wall time.
+
+The G10 creation interval has 576 ns attributed to the creator's recorded
+`main.spawnOnly`, not `main.yieldWorker`. The raw source opt-in metadata
+records `./main.go:32` for that contextual frame. On target
+G10, its four explicit yields total 14,400 ns. The G11 pipe-reader's
+syscall-return runnable interval is 1,977,536 ns with no recorded entry
+stack; the earlier syscall interval is separate, not counted twice.
+
+```sh
+ev-profiler stacks runnable.json --track 5 --during 'Go runnable: create' --limit 0 --json
+ev-profiler top runnable.json --track 5 --during 'Go runnable: runtime.Gosched' --focus main.yieldWorker --json
+go tool trace -pprof=sched tools/go-trace/testdata/runnable/runnable.trace > sched.pprof
+ev-profiler stacks sched.pprof --track prefix:delay --focus main.yieldWorker --limit 0 --json
+```
+
+**Source evidence boundary:** `-source-lines` preserves the recorded
+file/line on the new `go.runnable` events in the exported Chrome JSON.
+The ordinary EV Profiler importer currently displays their logical
+stack names and exact interval costs but does not yet recognize that
+new category as physical source-site metadata. The existing block,
+syscall and wake categories retain their source sites as before.
+[Issue #253](https://github.com/cirocosta/ev-profiler/issues/253)
+tracks the separate importer change; rejected variants slowed unrelated
+profile imports and were not shipped. An unknown imported coordinate
+does not mean the original trace lacks source information.
+
+To inspect the actual creator coordinate without interpreting a path
+as a request to open any file:
+
+```sh
+python3 - <<'PY'
+import json
+with open("runnable.json") as f:
+    for event in json.load(f)["traceEvents"]:
+        if event.get("cat") == "go.runnable" and event.get("name") == "main.spawnOnly":
+            print(event["tid"], event["args"])
+PY
+```
+
+For this fixture that prints target 10 with the file
+`./main.go` and line 32. The native verifier below checks the
+raw coordinates independently.
+
+In this saved trace, track 5 is G10. The target-local explicit-yield total
+agrees with the native pprof `runtime.Gosched` leaf's 14,400 ns.
+The native function-focus selection totals 14,976 ns, because a separate
+576 ns wake on **G1** has `main.yieldWorker` as the waking context.
+It is not G10's creation interval, even though it happens to have the
+same duration. Native `-pprof=sched` clips to each goroutine's first **observed** Running
+state in these Go versions: the [CLI's goroutine interval selection](https://github.com/golang/go/blob/go1.27.1/src/cmd/trace/pprof.go#L43-L59)
+uses the [reader summary's first observed Running timestamp](https://github.com/golang/go/blob/go1.27.1/src/internal/trace/summary.go#L404-L412). Thus its `main.spawnOnly` focus is zero in this
+fixture; the converter preserves the actual observed creation-to-first-run
+interval. Do not use aggregate focus as a goroutine-identity filter or
+infer that the two tools necessarily select the same intervals.
+
+With `-blocks` and `-syscalls`, an observed exit into Runnable ends
+the earlier interval and starts the adjacent runnable delay once.
+A first runnable status observation has no recorded entry timestamp;
+the converter reports a later unmatched run separately. Incomplete
+entries at the capture end are discarded. No CPU-time or full running
+time reconstruction is implied.
+
+```sh
+python3 tools/go-trace/testdata/verify_state.py \
+  tools/go-trace/testdata/runnable/runnable.trace runnable.json \
+  --kind runnable --source-lines --diagnostics runnable.diag
+```
+
+For a larger replay benchmark on an owned Linux capture (not capture
+overhead), generate repeated explicit yields:
+
+```sh
+out=$(mktemp -d)
+go -C tools/go-trace build -trimpath -o "$out/workload" ./testdata/runnable/main.go
+"$out/workload" "$out/dense.trace" 80000
+EV_GO_RUNNABLE_TRACE="$out/dense.trace" go -C tools/go-trace test . \
+  -run '^$' -bench BenchmarkSavedRunnable -benchmem
+```
 
 ## Inspect recorded stop-the-world ranges
 
