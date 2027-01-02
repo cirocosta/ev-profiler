@@ -35,9 +35,50 @@ fn blank(bytes: &[u8], mut at: usize) -> usize {
 // at `at`, or the place that is wrong. a place is all there is to say
 // of an error until it is told, so walking a document moves two words.
 
+/// How many of the next eight bytes are digits before the first that is
+/// not, and those bytes, the first the lowest. `None` near the end.
+#[inline]
+fn eight_digits(bytes: &[u8], at: usize) -> Option<(u32, u64)> {
+    let next = u64::from_le_bytes(*bytes.get(at..)?.first_chunk()?);
+    // a digit is 0x30 to 0x39: nothing is left of it above 9. a carry can
+    // mark a byte wrongly, but only above one that is marked rightly.
+    let value = next ^ eight(b'0');
+    let other = (value.wrapping_add(eight(0x80 - 10)) | value) & eight(0x80);
+    Some((other.trailing_zeros() / 8, value))
+}
+
+/// The number that eight digits write, the first the lowest byte. Pairs
+/// are added up, then pairs of pairs, and then the two halves.
+#[inline]
+fn together(digits: u64) -> u64 {
+    let pairs = (digits * 10 + (digits >> 8)) & 0x00ff_00ff_00ff_00ff;
+    let fours = (pairs * 100 + (pairs >> 16)) & 0x0000_ffff_0000_ffff;
+    (fours * 10_000 + (fours >> 32)) & 0xffff_ffff
+}
+
+/// An integer of one to seven digits with what ends a value right after
+/// it, and its end. `None` says nothing of what is there.
+#[inline]
+fn few_digits(bytes: &[u8], at: usize) -> Option<(u64, usize)> {
+    let (count @ 1..=7, digits) = eight_digits(bytes, at)? else {
+        return None;
+    };
+    let end = at + count as usize;
+    let ended = matches!(bytes.get(end), Some(b',' | b']' | b'}'));
+    // only zero itself starts with one.
+    (ended && (digits & 0xff != 0 || count == 1))
+        .then(|| (together(digits << (64 - 8 * count)), end))
+}
+
 /// The digits from `at` on, which may be none.
 #[inline]
 fn digits(bytes: &[u8], mut at: usize) -> usize {
+    while let Some((count, _)) = eight_digits(bytes, at) {
+        at += count as usize;
+        if count < 8 {
+            return at;
+        }
+    }
     while bytes.get(at).is_some_and(u8::is_ascii_digit) {
         at += 1;
     }
@@ -237,7 +278,20 @@ fn value(bytes: &[u8], mut at: usize, room: u32) -> Result<usize, usize> {
         at = blank(bytes, at);
         match bytes.get(at) {
             Some(b'"') => at = text(bytes, at + 1)? + 1,
-            Some(b'-' | b'0'..=b'9') => at = number(bytes, at)?,
+            Some(b'-' | b'0'..=b'9') => {
+                at = number(bytes, at)?;
+                // a column of numbers is most of a large document, and
+                // the next one mostly follows its comma at once.
+                while depth > 0
+                    && objects & 1 == 0
+                    && let Some([b',', b'-' | b'0'..=b'9']) = bytes.get(at..at + 2)
+                {
+                    at = match few_digits(bytes, at + 1) {
+                        Some((_, end)) => end,
+                        None => number(bytes, at + 1)?,
+                    };
+                }
+            }
             Some(&open @ (b'{' | b'[')) if depth < room => {
                 let inside = blank(bytes, at + 1);
                 // the closing brackets come two after the opening ones.
@@ -469,6 +523,10 @@ impl<'a> Json<'a> {
         // the few digits of an index or a count, and what ends them.
         // anything else is read as a number first.
         let bytes = self.doc.as_bytes();
+        if let Some((value, end)) = few_digits(bytes, start) {
+            self.pass(Ok(end))?;
+            return Ok(value);
+        }
         let (mut at, mut value) = (start, 0);
         while let Some(digit @ b'0'..=b'9') = bytes.get(at)
             && at < start + 19
@@ -484,6 +542,26 @@ impl<'a> Json<'a> {
         }
         let text = self.number()?;
         text.parse().map_err(|_| self.invalid_at(start))
+    }
+
+    /// The next element of an array of integers that are not negative,
+    /// or `None` when the array is closed: [`Json::element`] and
+    /// [`Json::unsigned`] in one step where no space is between.
+    #[inline]
+    pub fn unsigned_element(&mut self) -> Result<Option<u64>, Flaw> {
+        if (self.first || self.byte() == Some(b','))
+            && let at = self.at + usize::from(!self.first)
+            && let Some((value, end)) = few_digits(self.doc.as_bytes(), at)
+        {
+            self.at = end;
+            self.first = false;
+            return Ok(Some(value));
+        }
+        if self.element()? {
+            self.unsigned().map(Some)
+        } else {
+            Ok(None)
+        }
     }
 
     /// Fast path for a known JSON object with just one unsigned member,
@@ -981,6 +1059,108 @@ mod tests {
                 actual.unwrap_err().in_format("test").to_string(),
                 "{input}"
             );
+        }
+    }
+
+    #[test]
+    fn digits_are_read_alike_at_every_length_and_place() {
+        // what may stand after a number in JSON, what may not, and the
+        // neighbors of the digits with and without the high bit.
+        let after = [
+            ",", "]", "}", " ,", "", ",7", "/", ":", "x", "\u{b0}", "\u{b9}",
+        ];
+        for text in [
+            "",
+            "0",
+            "7",
+            "00",
+            "01",
+            "10",
+            "90",
+            "1234567",
+            "0234567",
+            "12345678",
+            "99999999",
+            "123456789",
+            "1234567890123456",
+            "12345678901234567890",
+            "18446744073709551615",
+            "18446744073709551616",
+        ] {
+            for after in after {
+                // with and without eight more bytes to look at.
+                for end in ["", "        ", "99999999"] {
+                    let doc = format!("{text}{after}{end}");
+                    let plain = doc.bytes().take_while(u8::is_ascii_digit).count();
+                    assert_eq!(digits(doc.as_bytes(), 0), plain, "{doc:?}");
+                    let written = &doc[..plain];
+                    let ends = number(doc.as_bytes(), 0) == Ok(plain);
+                    let expected = written.parse::<u64>().ok().filter(|_| ends);
+                    let mut json = Json::new(&doc);
+                    assert_eq!(json.unsigned().ok(), expected, "{doc:?}");
+                    if expected.is_some() {
+                        assert_eq!(json.offset(), plain, "{doc:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn integers_in_an_array_are_read_alike_in_one_step_and_in_two() {
+        for doc in [
+            "[]",
+            "[ ]",
+            "[1]",
+            "[0,12,1234567,12345678,123456789012] ",
+            "[ 1 , 2,3 ,4, 5]",
+            "[1,,2]        ",
+            "[,1]        ",
+            "[1,]        ",
+            "[1,02]        ",
+            "[1,-0]        ",
+            "[1,2.5]        ",
+            "[1 2]        ",
+            "[1,null]        ",
+            "[1,2",
+            "[1,2}        ",
+            "1,2        ",
+        ] {
+            let (mut one, mut two) = (Json::new(doc), Json::new(doc));
+            assert_eq!(one.array().is_ok(), two.array().is_ok());
+            loop {
+                let a = one.unsigned_element();
+                let b = two
+                    .element()
+                    .and_then(|more| more.then(|| two.unsigned()).transpose());
+                let told = |flaw: Flaw| flaw.in_format("test").to_string();
+                let (a, b) = (a.map_err(told), b.map_err(told));
+                assert_eq!(a, b, "{doc:?}");
+                assert_eq!(one.offset(), two.offset(), "{doc:?}");
+                if !matches!(a, Ok(Some(_))) {
+                    break;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn columns_of_numbers_are_checked_to_their_end() {
+        for (doc, flaw) in [
+            ("[1,22,-3,4.5,6e7]", None),
+            ("[1 ,2, 3,[4,5],{\"a\":6,\"b\":7}]", None),
+            ("[1,2,]", Some(5)),
+            ("[1,02]", Some(4)),
+            ("[1,-]", Some(4)),
+            ("[1,2}", Some(4)),
+            ("[1,2", Some(4)),
+            ("[1,", Some(3)),
+            ("{\"a\":1,2}", Some(7)),
+            ("1,2", None),
+        ] {
+            let end = if doc == "1,2" { 1 } else { doc.len() };
+            let expected = flaw.map_or(Ok(end), Err);
+            assert_eq!(value(doc.as_bytes(), 0, MAX_DEPTH), expected, "{doc}");
         }
     }
 

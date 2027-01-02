@@ -63,6 +63,21 @@ fn node_id(json: &mut Json<'_>) -> Result<u32, Flaw> {
     u32::try_from(json.unsigned()?).map_err(|_| json.invalid_at(at))
 }
 
+/// The next node id of an array, or `None` when the array is closed.
+fn next_node_id(json: &mut Json<'_>) -> Result<Option<u32>, Flaw> {
+    let before = json.clone();
+    let Some(id) = json.unsigned_element()? else {
+        return Ok(None);
+    };
+    if let Ok(id) = u32::try_from(id) {
+        return Ok(Some(id));
+    }
+    // the place of the number, which the reader has passed.
+    *json = before;
+    json.element()?;
+    node_id(json).map(Some)
+}
+
 /// a hit count or a delta is whole in any spelling: `10.0` and
 /// `1e1` are 10. A delta may be negative, because V8 can write samples
 /// slightly out of order.
@@ -371,9 +386,9 @@ impl CpuProfile {
 
     fn children(&mut self, parent: u32, mut json: Json<'_>) -> Result<(), Flaw> {
         json.array()?;
-        while json.element()? {
+        while let Some(child) = next_node_id(&mut json)? {
             self.link_budget.take(1)?;
-            self.child_links.push((parent, node_id(&mut json)?));
+            self.child_links.push((parent, child));
         }
         Ok(())
     }
@@ -383,9 +398,9 @@ impl CpuProfile {
     fn samples(&mut self, mut json: Json<'_>) -> Result<usize, Flaw> {
         let before = self.samples.len();
         json.array()?;
-        while json.element()? {
+        while let Some(node) = next_node_id(&mut json)? {
             self.sample_budget.take(1)?;
-            self.samples.push(node_id(&mut json)?);
+            self.samples.push(node);
         }
         Ok(self.samples.len() - before)
     }
