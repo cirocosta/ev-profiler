@@ -68,11 +68,13 @@ int main(void)
 {
 	pthread_t holder;
 	long from = now(CLOCK_MONOTONIC);
+	// the thread has run before its program did, which is not recorded.
+	long cpu = now(CLOCK_THREAD_CPUTIME_ID);
 
 	pthread_create(&holder, 0, hold, 0);
 	for (int i = 0; i < 100; i++)
 		request();
 	printf("%ld %ld %ld %ld\n", now(CLOCK_MONOTONIC) - from,
-	       now(CLOCK_THREAD_CPUTIME_ID), slept, locked);
+	       now(CLOCK_THREAD_CPUTIME_ID) - cpu, slept, locked);
 	return 0;
 }
