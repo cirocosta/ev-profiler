@@ -365,6 +365,11 @@ pub fn export_hitches(bundle: &Path, run: u32) -> Result<Vec<u8>, ExportError> {
     export_hitches_resolved(&bundle, run, &Xctrace::locate()?)
 }
 
+/// What the tool may take, beyond twice the time limit, to start a
+/// recording and to save it.
+#[cfg(unix)]
+const STARTING: Duration = Duration::from_secs(60);
+
 /// the bundle that a recording is written to.
 pub const RAW: &str = "recording.trace";
 
@@ -467,7 +472,14 @@ impl Xctrace {
         // export: the program would inherit it, and a build tool that
         // is recorded would then pick another toolchain than it does
         // when it is not. the tool, run by its path, records without.
-        let status = record::run("xctrace record", &mut command, None, request.stop)
+        //
+        // its time limit starts when the recording does, and that can
+        // fail to happen: then it waits for ever. what it takes to
+        // start and to save is not known, so this limit is a wide one.
+        let limit = request
+            .time_limit
+            .map(|limit| limit.saturating_mul(2).saturating_add(STARTING));
+        let status = record::run("xctrace record", &mut command, limit, request.stop)
             .inspect_err(|_| record::abandon(&dir))?;
         // the tool ends with a status of its own when its target fails,
         // when it is interrupted and at a time limit: the bundle that

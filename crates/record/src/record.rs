@@ -15,7 +15,7 @@ use std::fs::DirBuilder;
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -23,6 +23,10 @@ use std::time::{Duration, Instant};
 /// How often a recorder is asked whether it has ended, and the
 /// caller whether it is to stop.
 const EXIT_POLL: Duration = Duration::from_millis(20);
+
+/// How long a recorder that was interrupted at a time limit may take to
+/// write what it has.
+const SAVE: Duration = Duration::from_secs(60);
 
 /// What is recorded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,6 +113,9 @@ pub enum RecordError {
         tool: &'static str,
         status: ExitStatus,
     },
+    /// the recorder went on past its time limit, and did not stop when
+    /// it was interrupted.
+    Stuck { tool: &'static str },
     /// `perf script` failed, took too long or printed too much.
     Script(RunError),
     /// the export of `perf script` could not be made or read back.
@@ -140,6 +147,11 @@ impl fmt::Display for RecordError {
             Self::NoCapture { tool, status } => {
                 write!(f, "{tool} left no capture ({status})")
             }
+            Self::Stuck { tool } => write!(
+                f,
+                "{tool} did not end at its time limit or when it was interrupted, and was \
+                 terminated. Another recording or export at the same time can cause this"
+            ),
             Self::Script(error) => write!(f, "perf script {error}"),
             Self::Export(error) => write!(f, "cannot write the export ({error})"),
             Self::Bundle(error) => write!(f, "{error}"),
@@ -163,6 +175,7 @@ impl std::error::Error for RecordError {
             | Self::InvalidDevice
             | Self::Stopped
             | Self::NoCapture { .. }
+            | Self::Stuck { .. }
             | Self::Empty => None,
         }
     }
@@ -215,11 +228,25 @@ pub(crate) fn find(program: &OsStr, path: Option<&OsStr>) -> Option<PathBuf> {
 /// what it has, and killing it would lose the capture. `kill` is run
 /// for that, because a signal cannot be sent from here without
 /// `unsafe` code.
+///
+/// An interrupt can do nothing: a shell starts its background jobs with
+/// it ignored, and what they start inherits that. After a time limit
+/// nobody may be there to see it, so the recorder is then terminated.
 pub(crate) fn run(
     tool: &'static str,
     command: &mut Command,
     time_limit: Option<Duration>,
     stop: &AtomicBool,
+) -> Result<ExitStatus, RecordError> {
+    run_saving(tool, command, time_limit, stop, SAVE)
+}
+
+fn run_saving(
+    tool: &'static str,
+    command: &mut Command,
+    time_limit: Option<Duration>,
+    stop: &AtomicBool,
+    save: Duration,
 ) -> Result<ExitStatus, RecordError> {
     // an interrupt that came while the recorder was looked for.
     if stop.load(Ordering::Relaxed) {
@@ -240,16 +267,32 @@ pub(crate) fn run(
         }
         thread::sleep(left.map_or(EXIT_POLL, |left| left.min(EXIT_POLL)));
     }
+    signal(&mut child, "-INT");
+    if stop.load(Ordering::Relaxed) {
+        return child.wait().map_err(waited);
+    }
+    let deadline = Instant::now() + save;
+    while Instant::now() < deadline {
+        if let Some(status) = child.try_wait().map_err(waited)? {
+            return Ok(status);
+        }
+        thread::sleep(EXIT_POLL);
+    }
+    signal(&mut child, "-TERM");
+    child.wait().map_err(waited)?;
+    Err(RecordError::Stuck { tool })
+}
+
+/// Sends a signal to a recorder. One that cannot be told to stop would
+/// run on with nobody to stop it, so it is killed.
+fn signal(child: &mut Child, signal: &str) {
     let sent = Command::new("kill")
-        .args(["-INT", &child.id().to_string()])
+        .args([signal, &child.id().to_string()])
         .stdin(Stdio::null())
         .status();
-    // a recorder that cannot be told to stop would run on with nobody
-    // to stop it.
     if !sent.is_ok_and(|status| status.success()) {
         let _ = child.kill();
     }
-    child.wait().map_err(waited)
 }
 
 #[cfg(test)]
@@ -320,5 +363,19 @@ mod tests {
         assert_eq!(status.code(), Some(3));
         assert!(started.elapsed() < Duration::from_secs(20));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_recorder_that_ignores_the_interrupt_is_terminated() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "trap '' INT; while :; do sleep 0.05; done"]);
+        let never = AtomicBool::new(false);
+        let limit = Some(Duration::from_millis(200));
+        let started = Instant::now();
+        let save = Duration::from_millis(300);
+        let error = run_saving("tool", &mut command, limit, &never, save).unwrap_err();
+        assert!(matches!(error, RecordError::Stuck { tool: "tool" }));
+        assert!(started.elapsed() >= Duration::from_millis(500));
+        assert!(started.elapsed() < Duration::from_secs(20));
     }
 }
