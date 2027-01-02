@@ -10,6 +10,9 @@ For a saved trace containing CPU stack observations, use the separate
 For a known co-capture, the optional [clock anchor catalog](clocks/README.md)
 reports the trace reader’s recorded synchronization clocks without
 changing any converted timestamps.
+For exact recorded heap-object, heap-goal and Go concurrency observations,
+use the separate [metric catalog](metrics/README.md). These values are
+not stack weights or an inferred metric timeline.
 
 From the repository root, use Go 1.26 or later to convert an execution
 trace on stdin. The converter uses the pinned `golang.org/x/exp/trace`
