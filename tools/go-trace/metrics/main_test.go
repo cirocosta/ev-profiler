@@ -267,3 +267,73 @@ func TestCatalogChunkedOutputAndWriterErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestDecimalPointReference(t *testing.T) {
+	// Cover every power-of-ten transition and both signed/unsigned limits,
+	// plus a deterministic spread across the full 64-bit domain.
+	boundaries := []uint64{0, 1, math.MaxInt64, 1 << 63, math.MaxUint64}
+	for n := uint64(10); ; n *= 10 {
+		boundaries = append(boundaries, n-1, n, n+1)
+		if n > math.MaxUint64/10 {
+			break
+		}
+	}
+	check := func(n uint64) {
+		t.Helper()
+		for _, name := range []string{"/sched/gomaxprocs:threads", "/memory/classes/heap/objects:bytes", "/gc/heap/goal:bytes"} {
+			want, err := json.Marshal(point{strconv.FormatInt(int64(n), 10), name, strconv.FormatUint(n, 10)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var scratch [160]byte
+			out := appendPoint(scratch[:0], trace.Time(int64(n)), name, n)
+			if !bytes.Equal(out, want) || pointSize(trace.Time(int64(n)), name, n) != len(want) {
+				t.Fatalf("value %d: got %s, want %s", n, out, want)
+			}
+		}
+	}
+	for _, n := range boundaries {
+		check(n)
+	}
+	n := uint64(0x123456789abcde)
+	for i := 0; i < 10_000; i++ {
+		n ^= n << 13
+		n ^= n >> 7
+		n ^= n << 17
+		check(n)
+		check(10_000_000_000_000_000 + n%90_000_000_000_000_000)
+	}
+}
+
+// Ensure more than one full retained block and reuse of a full output buffer
+// preserve reader order, duplicates, exact punctuation and writer errors.
+func TestWriteCatalogAcrossBlocks(t *testing.T) {
+	var blocks [][]retainedPoint
+	var want []point
+	for j := 0; j < 3; j++ {
+		block := make([]retainedPoint, 0, maxBlock)
+		for i := 0; i < maxBlock; i++ {
+			kind := procsMetric + metricID(i%3)
+			at := trace.Time(math.MinInt64 + int64(i))
+			value := uint64(math.MaxUint64 - uint64(i))
+			block = append(block, retainedPoint{at, value, kind})
+			want = append(want, point{strconv.FormatInt(int64(at), 10), metricNames[kind], strconv.FormatUint(value, 10)})
+		}
+		blocks = append(blocks, block)
+	}
+	ref, err := json.Marshal(catalog{Schema: 1, Points: want})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref = append(ref, '\n')
+	var out catalogWriter
+	if err := writeCatalog(&out, blocks, len(ref)); err != nil || !bytes.Equal(out.Bytes(), ref) || out.writes < 9 {
+		t.Fatalf("dense writer: %v (%d writes, %d/%d bytes)", err, out.writes, out.Len(), len(ref))
+	}
+	for _, failAt := range []int{1, 2, out.writes - 1, out.writes} {
+		w := catalogWriter{failAt: failAt, err: io.ErrClosedPipe}
+		if err := writeCatalog(&w, blocks, len(ref)); err != io.ErrClosedPipe || w.writes != failAt || !bytes.HasPrefix(ref, w.Bytes()) {
+			t.Fatalf("dense writer failure at %d: %v, %d writes", failAt, err, w.writes)
+		}
+	}
+}

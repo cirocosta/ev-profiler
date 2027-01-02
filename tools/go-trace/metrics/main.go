@@ -14,36 +14,119 @@ import (
 )
 
 const (
-	maxInput  = 256 << 20
-	maxOutput = 128 << 20
-	maxPoints = 1_000_000
-	maxChunk  = 256 << 10
-	header    = `{"schema":1,"points":[`
-	footer    = "]}\n"
+	maxInput    = 256 << 20
+	maxOutput   = 128 << 20
+	maxPoints   = 1_000_000
+	maxChunk    = 256 << 10
+	maxBlock    = 4096
+	header      = `{"schema":1,"points":[`
+	footer      = "]}\n"
+	pointPrefix = `{"trace_time_ns":"`
+	pointName   = `","name":"`
+	pointValue  = `","value":"`
+	pointEnd    = `"}`
+	pointFixed  = len(pointPrefix) + len(pointName) + len(pointValue) + len(pointEnd)
 )
 
 // The pinned trace reader's process-wide unsigned metric names. This is
 // intentionally not an arbitrary label exporter or a sampled stack profile.
-func knownMetric(name string) bool {
-	switch name {
-	case "/sched/gomaxprocs:threads", "/memory/classes/heap/objects:bytes", "/gc/heap/goal:bytes":
-		return true
-	default:
-		return false
-	}
-}
+func knownMetric(name string) bool { return metricKind(name) != unknownMetric }
 
 // Decimal strings preserve the reader's exact int64/uint64 values, including
 // values outside JSON consumers' exact f64 range. The checked names contain
 // no characters needing JSON escaping.
 func appendPoint(dst []byte, at trace.Time, name string, value uint64) []byte {
-	dst = append(dst, `{"trace_time_ns":"`...)
+	dst = append(dst, pointPrefix...)
 	dst = strconv.AppendInt(dst, int64(at), 10)
-	dst = append(dst, `","name":"`...)
+	dst = append(dst, pointName...)
 	dst = append(dst, name...)
-	dst = append(dst, `","value":"`...)
+	dst = append(dst, pointValue...)
 	dst = strconv.AppendUint(dst, value, 10)
-	return append(dst, `"}`...)
+	return append(dst, pointEnd...)
+}
+
+type retainedPoint struct {
+	at    trace.Time
+	value uint64
+	kind  metricID
+}
+
+type metricID uint8
+
+const (
+	unknownMetric metricID = iota
+	procsMetric
+	objectsMetric
+	goalMetric
+)
+const (
+	procsName   = "/sched/gomaxprocs:threads"
+	objectsName = "/memory/classes/heap/objects:bytes"
+	goalName    = "/gc/heap/goal:bytes"
+)
+
+var metricNames = [...]string{procsMetric: procsName, objectsMetric: objectsName, goalMetric: goalName}
+
+func metricKind(name string) metricID {
+	switch name {
+	case procsName:
+		return procsMetric
+	case objectsName:
+		return objectsMetric
+	case goalName:
+		return goalMetric
+	}
+	return unknownMetric
+}
+
+// Count decimal digits without encoding or allocating. Recursion is bounded
+// by the fixed uint64 domain.
+func unsignedLen(n uint64) int {
+	if n >= 100_000_000_000_000_000 {
+		if n >= 10_000_000_000_000_000_000 {
+			return 20
+		}
+		if n >= 1_000_000_000_000_000_000 {
+			return 19
+		}
+		return 18
+	}
+	if n >= 100_000_000 {
+		return 8 + unsignedLen(n/100_000_000)
+	}
+	if n >= 10000 {
+		if n >= 10000000 {
+			return 8
+		}
+		if n >= 1000000 {
+			return 7
+		}
+		if n >= 100000 {
+			return 6
+		}
+		return 5
+	}
+	if n >= 1000 {
+		return 4
+	}
+	if n >= 100 {
+		return 3
+	}
+	if n >= 10 {
+		return 2
+	}
+	return 1
+}
+
+func signedLen(n int64) int {
+	if n < 0 {
+		return 1 + unsignedLen(-uint64(n))
+	}
+	return unsignedLen(uint64(n))
+}
+
+func pointSize(at trace.Time, name string, value uint64) int {
+	return pointFixed + signedLen(int64(at)) + len(name) + unsignedLen(value)
 }
 
 func convert(in io.Reader, out io.Writer, selected string, inputLimit int64, outputLimit, pointLimit int) error {
@@ -57,16 +140,13 @@ func convert(in io.Reader, out io.Writer, selected string, inputLimit int64, out
 	if err != nil {
 		return err
 	}
-	body := append(make([]byte, 0, min(outputLimit, 4096)), header...)
-	// Keep completed chunks until physical EOF validation. Geometric growth
-	// minimizes sparse-catalog overhead; bounded chunks avoid recopying an
-	// increasingly large contiguous document on dense captures.
-	var chunks [][]byte
+	// Retain compact typed records until physical EOF validation. Calculate
+	// encoded length before retaining each point so no invalid catalog is
+	// written, but serialize only after validation.
+	var blocks [][]retainedPoint
+	var block []retainedPoint
 	remaining := outputLimit - len(header) - len(footer)
 	points := 0
-	// At most 19/20 decimal digits (plus a sign), three fixed metric names,
-	// and the fixed JSON punctuation fit within this reusable stack buffer.
-	var row [160]byte
 	for {
 		event, err := reader.ReadEvent()
 		if input.N == 0 {
@@ -88,39 +168,71 @@ func convert(in io.Reader, out io.Writer, selected string, inputLimit int64, out
 		if selected != "" && selected != m.Name {
 			continue
 		}
-		if !knownMetric(m.Name) || m.Value.Kind() != trace.ValueUint64 {
+		kind := metricKind(m.Name)
+		if kind == unknownMetric || m.Value.Kind() != trace.ValueUint64 {
 			return errors.New("unsupported recorded Go trace metric")
 		}
 		if points == pointLimit {
 			return errors.New("too many recorded Go trace metric points")
 		}
-		scratch := row[:0]
+		at, value := event.Time(), m.Value.Uint64()
+		n := pointSize(at, m.Name, value)
 		if points != 0 {
-			scratch = append(scratch, ',')
+			n++
 		}
-		scratch = appendPoint(scratch, event.Time(), m.Name, m.Value.Uint64())
-		if len(scratch) > remaining {
+		if n > remaining {
 			return errors.New("Go metric catalog exceeds output byte limit")
 		}
-		if cap(body)-len(body) < len(scratch) {
-			chunks = append(chunks, body)
-			body = make([]byte, 0, min(remaining+len(footer), min(cap(body)*2, maxChunk)))
+		if len(block) == cap(block) {
+			if len(block) != 0 {
+				blocks = append(blocks, block)
+			}
+			block = make([]retainedPoint, 0, min(maxBlock, max(8, cap(block)*2)))
 		}
-		body = append(body, scratch...)
-		remaining -= len(scratch)
+		block = append(block, retainedPoint{at, value, kind})
+		remaining -= n
 		points++
 	}
-	if cap(body)-len(body) < len(footer) {
-		chunks = append(chunks, body)
-		body = make([]byte, 0, len(footer))
+	if len(block) != 0 {
+		blocks = append(blocks, block)
 	}
-	body = append(body, footer...)
-	// Input validation is complete. No writes occur before this point.
-	for _, chunk := range chunks {
-		if err := writeChunk(out, chunk); err != nil {
-			return err
+	// Physical EOF and all length/count validation completed before any writes.
+	return writeCatalog(out, blocks, outputLimit)
+}
+
+func writeCatalog(out io.Writer, blocks [][]retainedPoint, outputLimit int) error {
+	body := append(make([]byte, 0, min(outputLimit, 4096)), header...)
+	var row [160]byte
+	first := true
+	for _, block := range blocks {
+		for _, p := range block {
+			scratch := row[:0]
+			if !first {
+				scratch = append(scratch, ',')
+			}
+			first = false
+			scratch = appendPoint(scratch, p.at, metricNames[p.kind], p.value)
+			if cap(body)-len(body) < len(scratch) {
+				if err := writeChunk(out, body); err != nil {
+					return err
+				}
+				// io.Writer must not retain the buffer after Write returns.
+				if cap(body) < min(outputLimit, maxChunk) {
+					body = make([]byte, 0, min(outputLimit, min(cap(body)*2, maxChunk)))
+				} else {
+					body = body[:0]
+				}
+			}
+			body = append(body, scratch...)
 		}
 	}
+	if cap(body)-len(body) < len(footer) {
+		if err := writeChunk(out, body); err != nil {
+			return err
+		}
+		body = body[:0]
+	}
+	body = append(body, footer...)
 	return writeChunk(out, body)
 }
 
