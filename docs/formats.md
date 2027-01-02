@@ -230,7 +230,7 @@ Replace the run and table as needed (use `os-signpost` for signposts).
 
 ## bpftrace
 
-Reads the text and the JSON (`-f json`) output of bpftrace. Each map whose key holds a stack becomes one aggregate track with the name of the map, in the order of the output. The name is also the event of the track, so `--track all` does not add up two maps. No clock and no thread IDs.
+Reads the text and the JSON (`-f json`) output of bpftrace. [The recipes](../tools/ebpf/bpftrace.md) have tested one-liners. Each map whose key holds a stack becomes one aggregate track with the name of the map, in the order of the output. The name is also the event of the track, so `--track all` does not add up two maps. No clock and no thread IDs.
 
 **Units come from the last word of the map's name**, after the last `_`: `ns`, `us` and `ms` are time and are converted to ns, `bytes` is bytes. Any other map is a count. The output does not say what was summed, and a sum of nanoseconds looks like a sum of bytes.
 
