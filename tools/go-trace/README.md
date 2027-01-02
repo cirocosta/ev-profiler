@@ -3,7 +3,7 @@
 Use this optional converter to find slow calls to `runtime/trace.WithRegion`
 or intervals between `StartRegion` and `End`. A region includes time spent
 asleep, blocked or waiting to run. Its duration measures elapsed time.
-Add `-syscalls`, `-wakes`, `-stw` or `-gc-assists` to inspect individual
+Add `-syscalls`, `-wakes`, `-stw`, `-gc-mark` or `-gc-assists` to inspect individual
 delays and recorded garbage-collection ranges.
 For a saved trace containing CPU stack observations, use the separate
 [sample-point exporter](samples/README.md) instead of elapsed intervals.
@@ -298,7 +298,7 @@ non-GC reasons such as starting the trace. Do not equate this measurement
 with CPU time or a runtime/metrics pause histogram: the [Go runtime
 emits the begin before stopping all processors](https://github.com/golang/go/blob/go1.27.1/src/runtime/proc.go#L1641-L1660)
 and the end during resumption. The GC concurrent mark phase, incremental
-sweep and mark assist ranges are not included.
+sweep and mark assist ranges are not included by `-stw` alone.
 
 ```sh
 go -C tools/go-trace run . -stw < gc.trace > gc.json
@@ -339,6 +339,51 @@ goroutine tracks as if they were disjoint process time or count the
 global pause once per goroutine. Adding the opt-in lane can change the
 recording origin, track numbers and default selected track. Compare
 the same lane and capture conditions.
+
+## Inspect the recorded global GC concurrent mark phase
+
+Use `-gc-mark` to retain complete `GC concurrent mark phase` ranges
+reported by the Go trace reader. Their scope is global (`ResourceNone`),
+not the goroutine or processor that happens to emit a boundary. See
+[Go's reader range mapping](https://github.com/golang/go/blob/go1.27.1/src/internal/trace/event.go).
+A begin and end may be emitted in different goroutines. This measures
+elapsed time between the reader's recorded boundaries, **not** GC CPU
+time, the duration of an entire collection, or a stop-the-world pause.
+It does not identify an allocation or show that a collection caused a
+particular request delay.
+
+```sh
+go -C tools/go-trace run . -gc-mark -stw -gc-assists < gc.trace > gc.json
+ev-profiler summary gc.json
+ev-profiler spans gc.json --track 1 --during "GC concurrent mark phase" --json
+ev-profiler top gc.json --track 1 --json
+```
+
+Select the track called `Go GC concurrent mark` (track 1 here).
+It uses one synthetic negative track ID, not a real goroutine
+(`pid: 1, tid: -9223372036854775808` in Chrome; no real `tid`
+in EV Profiler). It stays distinct from the STW and mark-assist lanes;
+when both flags are used an otherwise representable assist actor that
+collides with the reserved ID is rejected rather than silently merged.
+
+For the owned three-collection trace above, the exact native begin/end
+differences were 382,016 ns, 177,152 ns and 258,624 ns, and EV Profiler
+reported 817,792 ns on the global mark lane. The separate STW lane
+retained its original 215,296 ns; these and any concurrent assists or
+application regions can overlap and must not be summed as disjoint CPU
+or pause time. A second saved allocation-heavy Go 1.27.1 trace contained
+95 complete concurrent-mark ranges totaling 21,948,928 ns, independently
+matched against the native Go trace parser.
+
+A snapshot can begin during an ongoing phase: `RangeActive` does not
+establish its starting timestamp. Skip incomplete ranges and report
+their unmatched edges and observed active-without-begin events on stderr; inconsistent overlapping begins or
+reversed ends fail conversion rather than fabricate a duration. Equal
+boundaries have zero elapsed time; no synthetic positive duration is added.
+Overlapping FlightRecorder snapshots can retain the same phase twice.
+In two owned overlapping snapshots the identical 446,592 ns phase
+appeared in both; those are duplicate observations, not two GC phases.
+Compare a known non-overlapping recording window instead.
 
 ## Inspect elapsed GC mark assist by goroutine
 
