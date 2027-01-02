@@ -25,6 +25,7 @@ def main():
         text=True,
     )
     samples, locations = native.split("Locations\n", 1)
+    assert "Samples:\ncontentions/count delay/nanoseconds\n" in samples
     leaf = set()
     focus = set()
     for line in locations.splitlines():
@@ -40,7 +41,7 @@ def main():
         if stack and stack[0] in leaf and focus.intersection(stack):
             counts[0] += int(match[1])
             counts[1] += int(match[2])
-    assert counts[0] == 80_000 and counts[1] >= 0, counts
+    assert counts[0] == 80_000 and counts[1] > 0, counts
     for track, expected in zip(("contentions", "delay"), counts):
         result = json.loads(subprocess.check_output([
             args.ev_profiler, "top", str(args.profile), "--track", "prefix:" + track,
