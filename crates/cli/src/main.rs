@@ -720,6 +720,12 @@ fn presentation_reply(args: &Args, loaded: &Loaded) -> String {
 /// two recordings, as a comparison or as a
 /// report of one.
 fn compare(args: &Args, before: &Loaded, after: &Loaded) -> Result<String, Failure> {
+    // where each side has a choice of its own, the option that failed is
+    // not known by the name of the file, which can be on both.
+    let of = |side: &str, Failure(message): Failure| match args.before_choice {
+        Some(_) => Failure(format!("{side}: {message}")),
+        None => Failure(message),
+    };
     let before = Question::new(
         before,
         args,
@@ -727,8 +733,10 @@ fn compare(args: &Args, before: &Loaded, after: &Loaded) -> Result<String, Failu
         args.before_range.or(args.range),
         args.before_choice.as_ref().unwrap_or(&args.choice),
         None,
-    )?;
-    let after = Question::new(after, args, &args.track, args.range, &args.choice, None)?;
+    )
+    .map_err(|failure| of("BEFORE", failure))?;
+    let after = Question::new(after, args, &args.track, args.range, &args.choice, None)
+        .map_err(|failure| of("AFTER", failure))?;
     let diff = query::diff_by(
         before.side(args.each),
         after.side(args.each),

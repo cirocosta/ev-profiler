@@ -6576,6 +6576,16 @@ fn a_comparison_can_choose_other_occurrences_before() {
     assert_eq!(ran.status, 0, "{}", ran.err);
     assert!(ran.out.contains("4 of 4 occurrences"), "{}", ran.out);
     assert!(ran.out.contains("1 of 4 occurrences"), "{}", ran.out);
+    // one file is on both sides, so its name does not say which failed.
+    for (option, side) in [("--nth", "AFTER: "), ("--before-nth", "BEFORE: ")] {
+        let number = |of: &str| if of == option { "9" } else { "1" };
+        let choice = ["--nth", "--before-nth"].map(|of| [of, number(of)]);
+        let args = ["diff", file.path(), file.path(), "--during", "query"];
+        let ran = run(&[&args, &choice.concat()[..]].concat());
+        assert_eq!(ran.status, 1, "{}", ran.out);
+        assert!(ran.err.contains(side), "{}", ran.err);
+        assert!(ran.err.contains("has the number 9"), "{}", ran.err);
+    }
 }
 
 /// What `command` says of `file` against itself, per occurrence of `query`.

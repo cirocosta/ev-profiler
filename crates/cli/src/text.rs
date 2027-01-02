@@ -57,7 +57,10 @@ pub fn time(ns: u64) -> String {
 
 /// a weight in its unit.
 pub fn weight(unit: Unit, value: u64) -> String {
-    mean(unit, value.into(), 1)
+    match unit {
+        Unit::Samples | Unit::Count => value.to_string(),
+        Unit::Time | Unit::Bytes => mean(unit, value.into(), 1),
+    }
 }
 
 /// One of `parts` equal parts of a weight, in its unit. The product of two
@@ -67,7 +70,6 @@ fn mean(unit: Unit, value: u128, parts: u128) -> String {
     match unit {
         Unit::Time => scaled(value, parts, 1000, ["ns", "us", "ms", "s"]),
         Unit::Bytes => scaled(value, parts, 1024, ["B", "KiB", "MiB", "GiB"]),
-        Unit::Samples | Unit::Count if parts == 1 => value.to_string(),
         Unit::Samples | Unit::Count => match hundredths(value, parts) {
             0 if value != 0 => "<0.01".to_owned(),
             h => format!("{}.{:02}", h / 100, h % 100),
@@ -1145,12 +1147,19 @@ impl Change {
         self.each.map_or((1, 1), counted)
     }
 
+    fn one(&self, value: u64, parts: u64) -> String {
+        match self.each {
+            Some(_) => mean(self.unit, value.into(), parts.into()),
+            None => weight(self.unit, value),
+        }
+    }
+
     fn mean_before(&self, value: u64) -> String {
-        mean(self.unit, value.into(), self.parts().0.into())
+        self.one(value, self.parts().0)
     }
 
     fn mean_after(&self, value: u64) -> String {
-        mean(self.unit, value.into(), self.parts().1.into())
+        self.one(value, self.parts().1)
     }
 
     fn before_with_share(&self, value: u64) -> String {
@@ -1181,12 +1190,11 @@ impl Change {
         if size == 0 {
             return "0".to_owned();
         }
-        let parts = u128::from(parts_b) * u128::from(parts_a);
-        format!(
-            "{}{}",
-            if grew { '+' } else { '-' },
-            mean(self.unit, size, parts)
-        )
+        let size = match self.each {
+            Some(_) => mean(self.unit, size, u128::from(parts_b) * u128::from(parts_a)),
+            None => weight(self.unit, before.abs_diff(after)),
+        };
+        format!("{}{size}", if grew { '+' } else { '-' })
     }
 
     /// The change of the share. A selection that holds nothing has no
@@ -1733,7 +1741,8 @@ mod tests {
             ),
             (Unit::Bytes, 4_097, 2, "2.00 KiB"),
             (Unit::Bytes, 1, 3, "<1 B"),
-            (Unit::Samples, 7, 1, "7"),
+            // one table has both sides.
+            (Unit::Samples, 7, 1, "7.00"),
             (Unit::Samples, 7, 3, "2.33"),
             (Unit::Count, 1, 201, "<0.01"),
             (Unit::Count, 0, 201, "0.00"),
