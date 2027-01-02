@@ -1510,7 +1510,7 @@ fn occurrence_join_numbering_preserves_stable_ties_and_repeated_tracks() {
 /// Two threads whose stacks are exact intervals, each with a track of
 /// spans. The worker has more stacks, and the spans of the main thread
 /// give more samples than its stacks do.
-fn exact_threads(points_too: bool) -> Profile {
+fn exact_threads(points_too: bool, prefer: Option<&str>) -> Profile {
     let mut b = Builder::new("test");
     let [request, a, c] = ["request", "a", "c"].map(|n| b.symbol(SymbolRef::new(n)).unwrap());
     let [on_a, on_c] = [a, c].map(|f| b.path(&[f]).unwrap());
@@ -1518,6 +1518,11 @@ fn exact_threads(points_too: bool) -> Profile {
     let main = b.track(spec("main", Kind::Intervals, 70)).unwrap();
     let worker = b.track(spec("worker", Kind::Intervals, 71)).unwrap();
     let main_spans = b.track(spec("main spans", Kind::Intervals, 70)).unwrap();
+    match prefer {
+        Some("main") => b.prefer(main),
+        Some("worker") => b.prefer(worker),
+        _ => {}
+    }
     b.interval(main, 0..10, on_a).unwrap();
     b.interval(main, 10..40, on_c).unwrap();
     for at in 0..9 {
@@ -1548,10 +1553,15 @@ fn a_thread_with_exact_stacks_is_asked_for_them_and_not_for_its_spans() {
     };
     // without a span the worker is the default, and with one the
     // stacks of its thread are.
-    let p = exact_threads(false);
+    let p = exact_threads(false, None);
     assert_eq!(evp_query::default_track(&p, true), Some(id(&p, 2)));
     assert_eq!(selected(&p, "request"), (vec![1], 20));
     // points of the thread still come first.
-    let p = exact_threads(true);
+    let p = exact_threads(true, None);
+    assert_eq!(selected(&p, "request"), (vec![4], 1));
+    // unless the file prefers the exact ones, and they are of the thread.
+    let p = exact_threads(true, Some("main"));
+    assert_eq!(selected(&p, "request"), (vec![1], 20));
+    let p = exact_threads(true, Some("worker"));
     assert_eq!(selected(&p, "request"), (vec![4], 1));
 }

@@ -348,7 +348,14 @@ fn nearest_sampled_track(
     let stacks = |track: &Track| {
         track.kind() == Kind::Intervals && track.spans().is_empty() && !track.samples().is_empty()
     };
-    nearest_track(profile, span_profile, span_tracks, points)
+    // a file that has both can say which of them it is about.
+    let preferred = profile.preferred().filter(|&id| {
+        let track = profile.track(id);
+        let same = |&span_track| same_thread(track, span_profile.track(span_track));
+        (points(track) || stacks(track)) && span_tracks.iter().any(same)
+    });
+    preferred
+        .or_else(|| nearest_track(profile, span_profile, span_tracks, points))
         .or_else(|| nearest_track(profile, span_profile, span_tracks, stacks))
 }
 
@@ -367,31 +374,29 @@ fn nearest_track(
                 .iter()
                 .any(|&span_track| same_thread(track, span_profile.track(span_track)))
     };
-    profile.preferred().filter(near).or_else(|| {
-        if index_worthwhile(span_tracks.len(), profile.tracks().len())
-            && profile
-                .tracks()
-                .iter()
-                .filter(|track| wanted(track))
-                .take(span_tracks.len())
-                .count()
-                == span_tracks.len()
-        {
-            let mut probe = ThreadProbe::new(span_profile, span_tracks);
-            profile
-                .track_ids()
-                .filter(|&id| {
-                    let track = profile.track(id);
-                    wanted(track) && probe.contains(track)
-                })
-                .max_by_key(|&id| busiest(profile, id))
-        } else {
-            profile
-                .track_ids()
-                .filter(near)
-                .max_by_key(|&id| busiest(profile, id))
-        }
-    })
+    if index_worthwhile(span_tracks.len(), profile.tracks().len())
+        && profile
+            .tracks()
+            .iter()
+            .filter(|track| wanted(track))
+            .take(span_tracks.len())
+            .count()
+            == span_tracks.len()
+    {
+        let mut probe = ThreadProbe::new(span_profile, span_tracks);
+        profile
+            .track_ids()
+            .filter(|&id| {
+                let track = profile.track(id);
+                wanted(track) && probe.contains(track)
+            })
+            .max_by_key(|&id| busiest(profile, id))
+    } else {
+        profile
+            .track_ids()
+            .filter(near)
+            .max_by_key(|&id| busiest(profile, id))
+    }
 }
 
 /// the track to look at when none is named.
