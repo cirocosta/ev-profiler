@@ -451,8 +451,13 @@ impl Builder {
         self.sample(track, Kind::Intervals, Sample { at, weight, path })
     }
 
-    /// the id of a label's text.
-    fn label(&mut self, text: &str) -> Result<LabelId, BuildError> {
+    /// The id of a text that is a label already.
+    pub fn label_id(&self, text: &str) -> Option<LabelId> {
+        self.labels.get(text).copied()
+    }
+
+    /// The id of a label's text, which is kept once.
+    pub fn label(&mut self, text: &str) -> Result<LabelId, BuildError> {
         if let Some(&id) = self.labels.get(text) {
             return Ok(id);
         }
@@ -477,6 +482,21 @@ impl Builder {
         symbol: SymbolId,
         label: Option<&str>,
     ) -> Result<(), BuildError> {
+        let label = label.map(|text| self.label(text)).transpose()?;
+        self.labelled_span(track, range, symbol, label)
+    }
+
+    /// [`Builder::span`] with a label that this builder keeps already.
+    pub fn labelled_span(
+        &mut self,
+        track: TrackId,
+        range: Range<u64>,
+        symbol: SymbolId,
+        label: Option<LabelId>,
+    ) -> Result<(), BuildError> {
+        if label.is_some_and(|label| label.index() >= self.labels.len()) {
+            return Err(BuildError::Unknown("label"));
+        }
         if symbol.index() >= self.symbols.len() {
             return Err(BuildError::Unknown("symbol"));
         }
@@ -485,7 +505,6 @@ impl Builder {
             std::cmp::Ordering::Equal => return Err(BuildError::NoWeight),
             std::cmp::Ordering::Greater => return Err(BuildError::Reversed),
         }
-        let label = label.map(|text| self.label(text)).transpose()?;
         let held = self
             .tracks
             .get_mut(track.index())
