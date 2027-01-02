@@ -33,6 +33,16 @@ must_use_candidate = "allow"
 
 [profile.dev]
 debug = "line-tables-only"
+# the tests read megabytes of text, and take more than three times as
+# long without. overflow and `debug_assert` are still checked.
+opt-level = 1
+
+# a dependency is hot in the tests only if it is listed here.
+[profile.dev.package."*"]
+opt-level = 0
+
+[profile.dev.package.miniz_oxide]
+opt-level = 1
 
 # keep symbols so the profiler can profile itself.
 [profile.release]
