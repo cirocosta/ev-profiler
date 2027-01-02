@@ -27,14 +27,17 @@ const EXIT_POLL: Duration = Duration::from_millis(20);
 /// How long a recorder that is told to stop may take to end.
 #[derive(Clone, Copy, Debug)]
 struct Grace {
-    /// after an interrupt, when it writes what it has.
+    /// after an interrupt, for the program that it started to end.
+    target: Duration,
+    /// after that, when it writes what it has.
     save: Duration,
     /// after it was told to terminate, before it is killed.
     terminate: Duration,
 }
 
 const GRACE: Grace = Grace {
-    save: Duration::from_secs(120),
+    target: Duration::from_secs(30),
+    save: Duration::from_secs(90),
     terminate: Duration::from_secs(10),
 };
 
@@ -279,6 +282,10 @@ fn run_within(
         thread::sleep(left.map_or(EXIT_POLL, |left| left.min(EXIT_POLL)));
     }
     signal(&mut child, "-INT");
+    if let Some(status) = ended_within(&mut child, grace.target).map_err(waited)? {
+        return Ok(status);
+    }
+    kill_started_by(child.id());
     if let Some(status) = ended_within(&mut child, grace.save).map_err(waited)? {
         return Ok(status);
     }
@@ -320,11 +327,33 @@ fn signal(child: &mut Child, signal: &str) {
     }
 }
 
+/// Kills what a recorder started and still waits for. perf tells its
+/// target to terminate and finishes the capture only once it has ended,
+/// so a target that ignores that would cost the whole recording. An
+/// attached process is not a child of the recorder. Does nothing where
+/// the system does not list the children of a process, as on macOS, whose
+/// recorder kills its target itself.
+fn kill_started_by(recorder: u32) {
+    let list = format!("/proc/{recorder}/task/{recorder}/children");
+    for child in std::fs::read_to_string(list)
+        .unwrap_or_default()
+        .split_whitespace()
+    {
+        // one that has just ended is what is wanted.
+        let _ = Command::new("kill")
+            .args(["-KILL", child])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const SHORT: Grace = Grace {
+        target: Duration::from_millis(200),
         save: Duration::from_millis(300),
         terminate: Duration::from_millis(300),
     };
@@ -406,6 +435,34 @@ mod tests {
         assert!(matches!(error, RecordError::Stuck { tool: "tool" }));
         assert!(started.elapsed() >= Duration::from_millis(500));
         assert!(started.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_target_that_ignores_the_stop_does_not_cost_the_capture() {
+        // as perf does, the tool saves once the program it started ended.
+        let dir = std::env::temp_dir().join(format!("ev-target-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let saved = dir.join("saved");
+        let script = format!(
+            "(trap '' INT TERM; exec sleep 20) & \
+             trap 'kill $!; wait $!; echo kept > {}; exit 7' INT; wait $!",
+            saved.display()
+        );
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", &script]);
+        let never = AtomicBool::new(false);
+        let limit = Some(Duration::from_millis(300));
+        let grace = Grace {
+            save: Duration::from_secs(5),
+            ..SHORT
+        };
+        let started = Instant::now();
+        let status = run_within("tool", &mut command, limit, &never, grace).unwrap();
+        assert_eq!(status.code(), Some(7));
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), "kept\n");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
