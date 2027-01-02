@@ -439,7 +439,9 @@ scratch=$(mktemp -d)
   ./control
   for file in original changed restored; do
     go tool pprof -symbolize=none -focus=main.retainExactlyOne -raw "$file.pprof"
-    ev-profiler top "$file.pprof" --focus main.retainExactlyOne --track prefix:inuse_space --json
+    for track in alloc_objects alloc_space inuse_objects inuse_space; do
+      ev-profiler top "$file.pprof" --focus main.retainExactlyOne --track "prefix:$track" --json
+    done
     ev-profiler-pprof-weights "$file.pprof" --json
   done
 )
@@ -461,7 +463,7 @@ in the table. Other runtime and serialization allocations are not
 controlled. This example demonstrates an apparent change of 3,605 live
 bytes with no corresponding new sampled object at the tested site,
 not a memory leak, a profiler bug, or a recommendation to modify a live
-service. The emitted object and byte estimates are rounded separately.
+service. The emitted object and byte estimates are truncated separately to signed integers.
 Do not compensate by scaling the pprof weights again or try to infer the
 original allocation-time rate from the header; preserve the actual
 capture settings and compare like-for-like processes with fixed rates.
