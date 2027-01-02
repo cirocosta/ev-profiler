@@ -651,7 +651,7 @@ pub fn caveats(selected: &SelectionSummary<'_>) -> Vec<String> {
     let mut lines = Vec::new();
     if selected.during.as_ref().is_some_and(|d| d.other_thread) {
         lines.push(format!(
-            "No thread with these spans has timed stacks in this recording. The default, {}, \
+            "No timed stacks here are known to be of a thread with these spans. The default, {}, \
              is of another thread.",
             numbers(&selected.tracks)
         ));

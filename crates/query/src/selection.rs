@@ -53,7 +53,8 @@ pub struct During<'a> {
     pub label: Option<String>,
     pub slowest: Option<usize>,
     /// the tracks were chosen for the user and are of another thread than
-    /// the spans, because no thread of the spans has stacks on the clock.
+    /// the spans, because no thread of the spans is known to have stacks
+    /// on the clock.
     pub other_thread: bool,
 }
 

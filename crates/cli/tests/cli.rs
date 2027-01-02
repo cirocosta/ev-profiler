@@ -6189,7 +6189,7 @@ fn samples_of_another_thread_than_the_spans_are_told() {
     let log = r#""name":"B","tid":"45",
         "markers":{"length":1,"name":[0],"phase":[1],"startTime":[1],"endTime":[3]}"#;
     let doc = firefox(&[cpu, log]);
-    let said = "No thread with these spans has timed stacks in this recording. \
+    let said = "No timed stacks here are known to be of a thread with these spans. \
                 The default, track 1, is of another thread.";
     for (command, track, tells) in [
         ("top", None, true),
@@ -6202,6 +6202,26 @@ fn samples_of_another_thread_than_the_spans_are_told() {
         assert_eq!(ran.status, 0, "{}", ran.err);
         assert_eq!(ran.out.contains(said), tells, "{args:?}: {}", ran.out);
     }
+    // a thread id that is no integer is not kept, and the processes differ.
+    let one = |thread: &str| firefox(&[thread]);
+    let samples = Scratch::new(
+        "other-process",
+        &one(&cpu.replace(r#""tid""#, r#""pid":"1","tid""#)),
+    );
+    let spans = one(&log.replace(r#""tid":"45""#, r#""pid":"2","tid":"44.1""#));
+    let args = [
+        "top",
+        samples.path(),
+        "--during",
+        "pulse",
+        "--spans",
+        "-",
+        "--anchor",
+        "0=0",
+    ];
+    let ran = run_with(&args, spans.as_bytes());
+    assert_eq!(ran.status, 0, "{}", ran.err);
+    assert!(ran.out.contains(said), "{}", ran.out);
 }
 
 #[test]
