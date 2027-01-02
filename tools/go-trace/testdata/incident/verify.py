@@ -80,6 +80,7 @@ def main():
         (task, phase, g, at) for task, phases in tasks.items()
         for phase, (g, at) in phases.items()
     )
+    assert all(m["name"].startswith("phase=") for m in marks["marks"]["rows"])
     actual_marks = sorted(
         (m["go_task_id"], m["name"].removeprefix("phase="), tracks[m["track"]], origin + m["at_ns"])
         for m in marks["marks"]["rows"]
@@ -89,6 +90,15 @@ def main():
     point_origin = int(point_summary["recording"]["origin_ns"])
     point_extent = point_summary["recording"]["duration_ns"]
     assert point_summary["selection"]["weight"] == len(samples)
+    # EV's point extent is exclusive: the final point at extent-1 must
+    # remain selectable, even if a request region ends after that point.
+    assert point_origin == min(at for _, at in samples)
+    assert point_extent == max(at for _, at in samples) - point_origin + 1
+    last = run_json(ev, "top", args.points, "--format", "perf-script", "--track", "all",
+                    "--range", f"{point_extent-1}ns..{point_extent}ns", "--json")
+    assert last["selection"]["weight"] == sum(
+        at == point_origin + point_extent - 1 for _, at in samples
+    )
     label_raw = subprocess.check_output(
         [go, "tool", "pprof", "-symbolize=none", "-sample_index=samples", "-tags", args.pprof], text=True
     )
@@ -119,6 +129,7 @@ def main():
         assert all(a[1] <= b[0] for a, b in zip(spans, spans[1:]))
         resource = sum(b-a for a, b, _ in block)
         scheduler = sum(b-a for a, b, _ in runnable)
+        assert resource + scheduler <= end - begin
         lo, hi = max(0, begin - point_origin), min(point_extent, end - point_origin)
         assert lo < hi
         counts = []
