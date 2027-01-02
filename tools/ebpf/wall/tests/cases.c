@@ -98,6 +98,66 @@ NOINLINE int ask(int port)
 	return 0;
 }
 
+#define MESSAGE (256 * 1024)
+
+// passes messages to and fro over the loopback device for as long as it
+// can. they are large, as the kernel then works more for each switch.
+static void *chat(void *socket)
+{
+	int s = *(int *)socket;
+	char *message = calloc(1, MESSAGE);
+
+	while (send(s, message, MESSAGE, 0) == MESSAGE &&
+	       recv(s, message, MESSAGE, MSG_WAITALL) == MESSAGE)
+		;
+	return NULL;
+}
+
+// waits for what nobody sends, so that only a timer ends each wait.
+static void *listener(void *none)
+{
+	struct sockaddr_in at = { .sin_family = AF_INET };
+	struct timeval limit = { .tv_usec = 3000 };
+	int s = socket(AF_INET, SOCK_DGRAM, 0), i;
+	char byte;
+
+	at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	if (bind(s, (void *)&at, sizeof(at)) ||
+	    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit)))
+		exit(1);
+	for (i = 0; i < 300; i++)
+		if (read(s, &byte, 1) != -1)
+			exit(1);
+	return none;
+}
+
+static int timeouts(void)
+{
+	struct sockaddr_in at = { .sin_family = AF_INET };
+	socklen_t size = sizeof(at);
+	int s = socket(AF_INET, SOCK_STREAM, 0), ends[4], i;
+	pthread_t chatter;
+
+	at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	if (bind(s, (void *)&at, size) || listen(s, 16) ||
+	    getsockname(s, (void *)&at, &size))
+		return 1;
+	for (i = 0; i < 4; i += 2) {
+		ends[i] = socket(AF_INET, SOCK_STREAM, 0);
+		if (connect(ends[i], (void *)&at, size))
+			return 1;
+		ends[i + 1] = accept(s, NULL, NULL);
+	}
+	for (i = 0; i < 4; i++) {
+		pthread_create(&chatter, NULL, chat, &ends[i]);
+		pthread_setname_np(chatter, "chatter");
+	}
+	pthread_create(&other, NULL, listener, NULL);
+	pthread_setname_np(other, "listener");
+	pthread_join(other, NULL);
+	return 0;
+}
+
 int main(int count, char **arguments)
 {
 	const char *which = count > 1 ? arguments[1] : "";
@@ -123,6 +183,8 @@ int main(int count, char **arguments)
 		return serve();
 	} else if (!strcmp(which, "ask")) {
 		return ask(atoi(arguments[2]));
+	} else if (!strcmp(which, "timeouts")) {
+		return timeouts();
 	} else if (!strcmp(which, "spin")) {
 		spin(400);
 	} else {

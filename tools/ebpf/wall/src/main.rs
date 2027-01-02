@@ -255,20 +255,22 @@ fn alive(pid: u32) -> bool {
     }
 }
 
-/// Where the function is that serves the soft interrupts that a thread
-/// raised itself, as with what it sends over the loopback device.
-fn own_softirqs() -> Option<[u64; 2]> {
+/// Where the kernel functions are that `state` of the kernel side asks
+/// for, in its order, each up to where the next function begins.
+fn sent_to_itself() -> Option<[[u64; 2]; 2]> {
     let symbols = fs::read_to_string("/proc/kallsyms").ok()?;
     let address = |line: &str| u64::from_str_radix(line.split(' ').next()?, 16).ok();
-    let own = |line: &&str| line.ends_with(" __local_bh_enable_ip");
-    let from = address(symbols.lines().find(own)?).filter(|&from| from > 0)?;
-    // it ends where the next one begins.
-    let later = symbols.lines().filter_map(address).filter(|&at| at > from);
-    Some([from, later.min()?])
+    let range = |name: &str| {
+        let line = symbols.lines().find(|line| line.ends_with(name))?;
+        let from = address(line).filter(|&from| from > 0)?;
+        let later = symbols.lines().filter_map(address).filter(|&at| at > from);
+        Some([from, later.min()?])
+    };
+    Some([range(" __local_bh_enable_ip")?, range(" process_backlog")?])
 }
 
-/// Writes the range to `state` of the kernel side, after two counts.
-fn set_own_softirqs(object: &Object, [from, to]: [u64; 2]) -> Result<()> {
+/// Writes the ranges to `state` of the kernel side, after two counts.
+fn set_sent_to_itself(object: &Object, ranges: [[u64; 2]; 2]) -> Result<()> {
     let globals = object
         .maps()
         .find(|map| map.name().to_string_lossy().ends_with(".bss"))
@@ -277,8 +279,10 @@ fn set_own_softirqs(object: &Object, [from, to]: [u64; 2]) -> Result<()> {
     let mut state = globals
         .lookup(&key, MapFlags::ANY)?
         .ok_or("the eBPF program has no state")?;
-    state[16..24].copy_from_slice(&from.to_ne_bytes());
-    state[24..32].copy_from_slice(&to.to_ne_bytes());
+    let bytes = ranges.as_flattened().iter().flat_map(|at| at.to_ne_bytes());
+    for (to, from) in state[16..48].iter_mut().zip(bytes) {
+        *to = from;
+    }
     Ok(globals.update(&key, &state, MapFlags::ANY)?)
 }
 
@@ -315,17 +319,33 @@ fn record(options: &Options, file: File, started: &Cell<bool>) -> Result<()> {
         let value = [role, 0, 0, 0].map(u32::to_ne_bytes).concat();
         processes.update(&pid.to_ne_bytes(), &value, MapFlags::ANY)
     };
+    let mut found = false;
     for &pid in &options.pids {
-        if !Path::new(&format!("/proc/{pid}")).exists() {
-            return Err(format!("there is no process {pid}").into());
+        // one of several can end before this looks.
+        let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status")) else {
+            eprintln!("evp-wall: there is no process {pid}");
+            continue;
+        };
+        let process = status.lines().find_map(|line| line.strip_prefix("Tgid:"));
+        let process = process.map_or("", str::trim);
+        if process != pid.to_string() {
+            return Err(format!("{pid} is a thread. Its process is {process}").into());
         }
         record(pid, RECORDED)?;
+        found = true;
+    }
+    if !found && options.program.is_empty() {
+        return Err("there is nothing to record".into());
     }
     if !options.program.is_empty() {
         record(std::process::id(), PARENT)?;
     }
-    if let Some(range) = own_softirqs() {
-        set_own_softirqs(&object, range)?;
+    match sent_to_itself() {
+        Some(ranges) => set_sent_to_itself(&object, ranges)?,
+        None => eprintln!(
+            "evp-wall: the kernel does not say where its functions are, so a wait for data \
+             over the network of this machine is not followed"
+        ),
     }
 
     let stop = Arc::new(AtomicBool::new(false));
