@@ -76,6 +76,7 @@ impl Perf {
             &mut command,
             request.time_limit,
             request.stop,
+            request.notice,
         )
         .inspect_err(|_| record::abandon(&dir))?;
         // perf ends as its command does, and with a status of its own

@@ -69,6 +69,9 @@ pub struct Request<'a> {
     /// already; one that was told by a signal to the caller alone has
     /// not.
     pub stop: &'a AtomicBool,
+    /// is given a line for the user while the recorder runs, when the
+    /// program that is recorded had to be killed.
+    pub notice: fn(&str),
 }
 
 /// A recording that was made and exported.
@@ -268,8 +271,9 @@ pub(crate) fn run(
     command: &mut Command,
     time_limit: Option<Duration>,
     stop: &AtomicBool,
+    notice: fn(&str),
 ) -> Result<ExitStatus, RecordError> {
-    run_within(tool, command, time_limit, stop, GRACE)
+    run_within(tool, command, time_limit, stop, notice, GRACE)
 }
 
 fn run_within(
@@ -277,6 +281,7 @@ fn run_within(
     command: &mut Command,
     time_limit: Option<Duration>,
     stop: &AtomicBool,
+    notice: fn(&str),
     grace: Grace,
 ) -> Result<ExitStatus, RecordError> {
     // an interrupt that came while the recorder was looked for.
@@ -302,7 +307,13 @@ fn run_within(
     if let Some(status) = ended_within(&mut child, grace.target).map_err(waited)? {
         return Ok(status);
     }
-    kill_started_by(child.id());
+    if kill_started_by(child.id()) {
+        notice(&format!(
+            "the program did not end within {} s of being told to, and was killed \
+             so that its recording can be saved",
+            grace.target.as_secs()
+        ));
+    }
     if let Some(status) = ended_within(&mut child, grace.save).map_err(waited)? {
         return Ok(status);
     }
@@ -349,20 +360,23 @@ fn signal(child: &mut Child, signal: &str) {
 /// so a target that ignores that would cost the whole recording. An
 /// attached process is not a child of the recorder. Does nothing where
 /// the system does not list the children of a process, as on macOS, whose
-/// recorder kills its target itself.
-fn kill_started_by(recorder: u32) {
+/// recorder kills its target itself. Says whether something was killed.
+fn kill_started_by(recorder: u32) -> bool {
+    let mut killed = false;
     let list = format!("/proc/{recorder}/task/{recorder}/children");
     for child in std::fs::read_to_string(list)
         .unwrap_or_default()
         .split_whitespace()
     {
-        // one that has just ended is what is wanted.
-        let _ = Command::new("kill")
+        // this fails for one that has just ended, which is what is wanted.
+        killed |= Command::new("kill")
             .args(["-KILL", child])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
-            .status();
+            .status()
+            .is_ok_and(|status| status.success());
     }
+    killed
 }
 
 #[cfg(test)]
@@ -374,6 +388,9 @@ mod tests {
         save: Duration::from_millis(300),
         terminate: Duration::from_millis(300),
     };
+
+    /// a shell that stands in for a recorder can be killed a `sleep`.
+    fn quiet(_: &str) {}
 
     #[test]
     fn a_program_is_found_as_the_system_would() {
@@ -427,7 +444,7 @@ mod tests {
         command.args(["-c", &script]);
         let never = AtomicBool::new(false);
         let limit = Some(Duration::from_millis(300));
-        let status = run("tool", &mut command, limit, &never).unwrap();
+        let status = run("tool", &mut command, limit, &never, quiet).unwrap();
         assert_eq!(status.code(), Some(7));
         assert_eq!(std::fs::read_to_string(&saved).unwrap(), "kept\n");
         assert!(started.elapsed() < Duration::from_secs(20));
@@ -435,7 +452,14 @@ mod tests {
         let started = Instant::now();
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "exit 3"]);
-        let status = run("tool", &mut command, Some(Duration::from_secs(60)), &never).unwrap();
+        let status = run(
+            "tool",
+            &mut command,
+            Some(Duration::from_secs(60)),
+            &never,
+            quiet,
+        )
+        .unwrap();
         assert_eq!(status.code(), Some(3));
         assert!(started.elapsed() < Duration::from_secs(20));
         std::fs::remove_dir_all(dir).unwrap();
@@ -448,7 +472,7 @@ mod tests {
         let never = AtomicBool::new(false);
         let limit = Some(Duration::from_millis(200));
         let started = Instant::now();
-        let error = run_within("tool", &mut command, limit, &never, SHORT).unwrap_err();
+        let error = run_within("tool", &mut command, limit, &never, quiet, SHORT).unwrap_err();
         assert!(matches!(error, RecordError::Stuck { tool: "tool" }));
         assert!(started.elapsed() >= Duration::from_millis(500));
         assert!(started.elapsed() < Duration::from_secs(20));
@@ -457,6 +481,8 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn a_target_that_ignores_the_stop_does_not_cost_the_capture() {
+        static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let said: fn(&str) = |line| SAID.lock().unwrap().push(line.to_owned());
         // as perf does, the tool saves once the program it started ended.
         let dir = std::env::temp_dir().join(format!("ev-target-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -475,10 +501,14 @@ mod tests {
             ..SHORT
         };
         let started = Instant::now();
-        let status = run_within("tool", &mut command, limit, &never, grace).unwrap();
+        let status = run_within("tool", &mut command, limit, &never, said, grace).unwrap();
         assert_eq!(status.code(), Some(7));
         assert_eq!(std::fs::read_to_string(&saved).unwrap(), "kept\n");
         assert!(started.elapsed() < Duration::from_secs(5));
+        // the status alone reads like a system that is out of memory.
+        let said = SAID.lock().unwrap();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("was killed"), "{said:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -489,7 +519,7 @@ mod tests {
         let never = AtomicBool::new(false);
         let limit = Some(Duration::from_millis(200));
         let started = Instant::now();
-        let error = run_within("tool", &mut command, limit, &never, SHORT).unwrap_err();
+        let error = run_within("tool", &mut command, limit, &never, quiet, SHORT).unwrap_err();
         assert!(matches!(error, RecordError::Stuck { tool: "tool" }));
         assert!(started.elapsed() < Duration::from_secs(4));
     }
@@ -505,7 +535,7 @@ mod tests {
                 thread::sleep(Duration::from_millis(200));
                 stop.store(true, Ordering::Relaxed);
             });
-            run_within("tool", &mut command, None, &stop, SHORT).unwrap_err()
+            run_within("tool", &mut command, None, &stop, quiet, SHORT).unwrap_err()
         });
         assert!(matches!(error, RecordError::Stuck { tool: "tool" }));
         assert!(started.elapsed() < Duration::from_secs(4));
