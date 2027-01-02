@@ -446,6 +446,99 @@ Go 1.27.1 snapshots of a bounded allocation workload contained 446 and
 converted weights were 17,326,335 ns and 34,994,558 ns. These are
 overlapping recordings, not 1,325 new observations.
 
+### Relate mark, assist and pause ranges without double-counting elapsed time
+
+Convert one saved trace with `-gc-mark -gc-assists -stw`, then select the
+same global mark windows for each lane using `top --track N --during
+"GC concurrent mark phase" --json`. A lane's selected elapsed weight is
+clipped to those windows; it is not exclusive wall time. On the
+two-goroutine allocation trace above, the results matched an independent
+integer-time intersection of the native Go range boundaries:
+
+| Lane | Whole recording (ns) | Inside mark windows (ns) |
+| --- | ---: | ---: |
+| Global concurrent mark phase | 21,948,928 | 21,948,928 |
+| Assist, goroutine 21 | 16,072,128 | 14,560,832 |
+| Assist, goroutine 20 | 18,163,264 | 16,204,288 |
+| STW | 1,924,792 | 1,732,216 |
+
+The **sum** of the two assist lanes inside the mark windows is 30,765,120 ns,
+greater than the 21,948,928 ns of global mark elapsed time. Only
+19,322,304 ns is covered by at least one recorded assist interval;
+11,442,816 ns is covered by both. These are elapsed overlaps, not a
+measurement of simultaneous CPU execution. Even for the two global
+lanes, summing mark plus STW gives 23,873,720 ns, but their unique
+combined time is 22,141,504 ns because their intersection is 1,732,216 ns.
+
+To calculate the unique assist coverage using the converted trace alone,
+export each set of occurrences and use its exact relative `range_ns`
+boundaries, not the `weight` of an all-track query:
+
+```sh
+go -C tools/go-trace run . -gc-mark -gc-assists -stw < assist.trace > assist.json
+ev-profiler spans assist.json --track all --during 'GC concurrent mark phase' --limit 0 --json > mark.json
+ev-profiler spans assist.json --track all --during 'GC mark assist' --limit 0 --json > assists.json
+```
+
+For example, the first mark occurrence in this capture has
+`range_ns: [179136, 443136]` (264,000 ns). Its row's `weight` is
+264,000 on the mark lane alone but 1,138,112 with `--track all`,
+because that query aggregates selected elapsed samples from multiple
+lanes. It is not a longer phase. The integer endpoints remain the same.
+
+```python
+import json
+from collections import defaultdict
+
+def ranges(name):
+    obj = json.load(open(name))
+    rows = obj["occurrences"]["rows"]
+    assert len(rows) == obj["occurrences"]["total"]
+    return rows
+
+def union(xs):
+    merged = []
+    for lo, hi in sorted(xs):
+        if merged and lo <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], hi))
+        else:
+            merged.append((lo, hi))
+    return merged
+
+def duration(xs):
+    return sum(b - a for a, b in xs)
+
+def intersect(xs, ys):
+    i = j = 0
+    while i < len(xs) and j < len(ys):
+        a, b = xs[i]
+        c, d = ys[j]
+        if max(a, c) < min(b, d):
+            yield max(a, c), min(b, d)
+        if b <= d:
+            i += 1
+        else:
+            j += 1
+
+mark = union(row["range_ns"] for row in ranges("mark.json"))
+actors = defaultdict(list)
+for row in ranges("assists.json"):
+    actors[row["track"]].append(row["range_ns"])
+clips = [piece for xs in actors.values() for piece in intersect(union(xs), mark)]
+print("mark elapsed", duration(mark))
+print("assist sum inside mark", duration(clips))
+print("mark elapsed covered by >=1 assist", duration(union(clips)))
+print("excess overlap multiplicity", duration(clips) - duration(union(clips)))
+```
+
+The script runs on the two JSON results above (same recording and time
+origin). With two actor lanes, the excess overlap multiplicity equals
+their overlap duration. With more actor lanes that difference is an
+extra-incidence total, not necessarily the unique time with multiple
+active assists. None of these calculations attributes latency to the
+garbage collector or replaces measured CPU, queue or application
+timing.
+
 ## Use Go's aggregate pprof projections when a clock is not needed
 
 The [Go trace command](https://go.dev/src/cmd/trace/doc.go) can also
