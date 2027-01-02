@@ -187,7 +187,7 @@ interchange), accumulates runnable time and records the observation on
 entry to running. A new goroutine can also start tracked;
 [the period](https://github.com/golang/go/blob/go1.27.1/src/runtime/runtime2.go)
 is an implementation detail, not one sample per eight arbitrary runnable
-events. The [metric implementation](https://github.com/golang/go/blob/go1.27.1/src/runtime/metrics.go)
+events (also see the [Go 1.26.4 definition](https://github.com/golang/go/blob/go1.26.4/src/runtime/runtime2.go)). The [metric implementation](https://github.com/golang/go/blob/go1.27.1/src/runtime/metrics.go)
 exports the histogram's recorded counts directly, rather than multiplying
 them by the sampling period.
 
@@ -213,7 +213,10 @@ ev-profiler top "$out/schedule.pprof" --track prefix:delay --focus main.yieldLoo
 python3 "$fixture/verify.py" "$out/schedule.pprof" "$out/stats.txt"
 ```
 
-Twenty native Linux/amd64 runs (ten per Go version) gave:
+The command disables ordinary GC and its memory limit **only for the
+short-lived synthetic workload**, to reduce unrelated background activity.
+It is not a production profiling recommendation. Twenty native Linux/amd64
+runs (ten per Go version) gave:
 
 | Producer | Process-wide histogram count delta | Native and EV Profiler count at `runtime.Gosched` under `main.yieldLoop` |
 | --- | ---: | ---: |
@@ -234,8 +237,8 @@ cumulative count in each bucket between observations of the **same
 process**, build and bucket layout; do not difference across restarts,
 changed layouts or decreasing counters. If the total delta is zero, no
 new histogram observation was recorded, not necessarily no waiting.
-A percentile of the delta is bounded by its bucket edges (not an exact
-event timestamp). Individual bucket loads are not a synchronized
+A percentile of the delta gives a bucket-bounded latency estimate, not
+a precise individual duration. Individual bucket loads are not a synchronized
 global snapshot. Use the histogram to identify trends, then collect a
 bounded owned trace and query the appropriate native stack projection
 when you need attribution. Do not multiply all histogram counts by
