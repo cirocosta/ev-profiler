@@ -42,7 +42,7 @@ Queries operate on a selection rather than the entire input by default.
 | Component | Rule |
 | --- | --- |
 | Tracks (`--track`) | Multiple tracks must have matching kind, unit and event. `all` selects the preferred/default track and every compatible track. |
-| Default track | Format preference, otherwise most samples, then marks, then lowest track number. Range or span selection restricts to timed tracks. With `--during`, prefer point tracks whose thread provides the named span. |
+| Default track | Format preference, otherwise most samples, then marks, then lowest track number. Range or span selection restricts to timed tracks. With `--during`, prefer a track whose thread provides the named span: point tracks first, then interval tracks that hold recorded stacks and not spans. |
 | Range (`--range`) | Half-open `[start, end)`; without a range, use the whole clock. Clip to the recording end; reject a range with no remaining time. An empty selection of measurements is valid and weighs zero. |
 | Windows (`--during`) | Clip chosen occurrences to the range. Merge overlapping occurrences, not merely touching ones. |
 | Stack filter (`--focus`, `--ignore`) | Names are matched by case-sensitive substring at any depth, not by source path. Apply the filter last. |
