@@ -316,13 +316,13 @@ fn same_thread(a: &Track, b: &Track, one: bool) -> bool {
 }
 
 /// Whether two tracks surely are of different threads: both are numbered
-/// in `one` recording, or both state an id and it differs, of the process
-/// or of the thread. An id of 0 proves nothing: the events of a chrome
-/// trace have it when they state none.
+/// in `one` recording and do not state the same ids, or both state an id
+/// and it differs, of the process or of the thread. An id of 0 proves
+/// nothing: the events of a chrome trace have it when they state none.
 fn other_threads(a: &Track, b: &Track, one: bool) -> bool {
     let (a, b) = (a.thread(), b.thread());
-    if let Some((a, b)) = a.number.zip(b.number).filter(|_| one) {
-        return a != b;
+    if let Some((x, y)) = a.number.zip(b.number).filter(|_| one) {
+        return x != y && (a.tid.is_none() || (a.pid, a.tid) != (b.pid, b.tid));
     }
     let differ =
         |a: Option<u64>, b: Option<u64>| a.zip(b).is_some_and(|(a, b)| a != b && a != 0 && b != 0);
@@ -486,6 +486,30 @@ fn span_tracks(profile: &Profile, name: &str) -> Result<Vec<TrackId>, PickError>
     Ok(tracks)
 }
 
+/// those of `span_tracks` that are on a thread of `tracks`.
+fn of_threads(
+    profile: &Profile,
+    tracks: &[TrackId],
+    span_profile: &Profile,
+    span_tracks: &[TrackId],
+    one: bool,
+) -> Vec<TrackId> {
+    let of = span_tracks.iter().copied();
+    if index_worthwhile(tracks.len(), span_tracks.len()) {
+        let mut probe = ThreadProbe::new(profile, tracks, one);
+        of.filter(|&id| probe.contains(span_profile.track(id)))
+            .collect()
+    } else {
+        of.filter(|&span_track| {
+            let span_track = span_profile.track(span_track);
+            tracks
+                .iter()
+                .any(|&id| same_thread(profile.track(id), span_track, one))
+        })
+        .collect()
+    }
+}
+
 /// narrow a selection to the chosen occurrences of
 /// the span `name`, which the tracks `span_tracks` have in the recording
 /// of the spans (`pick.spans`, or the selection's own).
@@ -500,25 +524,40 @@ fn narrow<'p>(
     let one = std::ptr::eq(profile, span_profile);
     // when a selected track is on a thread that has the span,
     // only that thread's occurrences count.
-    let near: Vec<TrackId> = if index_worthwhile(selection.track_ids().len(), span_tracks.len()) {
-        let mut probe = ThreadProbe::new(profile, selection.track_ids(), one);
-        span_tracks
+    let mut near = of_threads(
+        profile,
+        selection.track_ids(),
+        span_profile,
+        &span_tracks,
+        one,
+    );
+    if one {
+        // a recording can have one thread several times, as evp-wall does
+        // for what it measured of it, and the spans with one of them. the
+        // ids tell then, for the tracks that have no spans otherwise.
+        let own = thread_keys(span_profile, &near, one);
+        let rest: Vec<TrackId> = selection
+            .track_ids()
             .iter()
             .copied()
-            .filter(|&id| probe.contains(span_profile.track(id)))
-            .collect()
-    } else {
-        span_tracks
-            .iter()
-            .copied()
-            .filter(|&span_track| {
-                let span_track = span_profile.track(span_track);
-                selection
-                    .tracks()
-                    .any(|track| same_thread(track, span_track, one))
+            .filter(|&id| {
+                let track = profile.track(id);
+                track.thread().number.is_some()
+                    && !thread_key(track, one).is_some_and(|key| own.contains(&key))
             })
-            .collect()
-    };
+            .collect();
+        if !rest.is_empty() {
+            near.extend(of_threads(
+                profile,
+                &rest,
+                span_profile,
+                &span_tracks,
+                false,
+            ));
+            near.sort_unstable();
+            near.dedup();
+        }
+    }
     let other_thread = pick.tracks == Tracks::Default
         && selection.tracks().all(|track| {
             let apart = |&id| other_threads(track, span_profile.track(id), one);
