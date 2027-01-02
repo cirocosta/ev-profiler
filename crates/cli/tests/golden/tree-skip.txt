@@ -1,0 +1,16 @@
+stdin: perf-script, 4.00 ms recorded, 1 track, 10 functions
+
+     #  kind    unit     samples  weight  name
+  >  1  points  samples        5       5  app 10/10  cpu-clock
+
+Selection: track 1, all of it: 5 samples, weight 5
+Skip: module "[kernel", module "libc.so": 6 functions left out of the stacks; their own cost was 60.00% of the weight
+
+Call tree (5 of 5 paths, down to 1% of the selection)
+  total   total%  own  function
+      5  100.00%    -  (all)
+      4   80.00%    -    main  app
+      4   80.00%    -    > request  app
+      3   60.00%    3      take  app
+      1   20.00%    1      compare  app
+      1   20.00%    1    [skipped]

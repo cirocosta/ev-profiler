@@ -7,7 +7,7 @@ use evp_analysis::Sort;
 use evp_model::{Kind, SymbolOrigin, Unit};
 use evp_query::{
     CallerRows, Diff, DiffCost, DiffSort, Function, Functions, GroupBy, Groups, MarkRows, Omitted,
-    REPLACEMENT, RecordedIdentitySource, Recording, SelectionSummary, ShareChange,
+    REPLACEMENT, RecordedIdentitySource, Recording, SelectionSummary, ShareChange, Skip,
     SourceLineOrigin, SpanNames, SpanRows, Stacks, Status, Tree, share_change, unsafe_to_print,
 };
 use std::cmp::Reverse;
@@ -617,9 +617,32 @@ pub fn selection(out: &mut String, selected: &SelectionSummary<'_>) {
             share(selected.weight, filter.weight)
         );
     }
+    if let Some(text) = skipped(selected, |text| format!("\"{}\"", sanitize(text))) {
+        let _ = writeln!(out, "Skip: {text}");
+    }
     for line in caveats(selected) {
         let _ = writeln!(out, "{line}");
     }
+}
+
+/// The frames that were left out of the stacks, and the own cost they
+/// had, which other functions have now. `quote` renders the text of the user.
+pub fn skipped(selected: &SelectionSummary<'_>, quote: impl Fn(&str) -> String) -> Option<String> {
+    let skipped = selected.skip.as_ref()?;
+    let frames: Vec<String> = skipped
+        .frames
+        .iter()
+        .map(|skip| match skip {
+            Skip::Module(text) => format!("module {}", quote(text)),
+            Skip::Function(text) => format!("function {}", quote(text)),
+        })
+        .collect();
+    Some(format!(
+        "{}: {} left out of the stacks; their own cost was {} of the weight",
+        frames.join(", "),
+        count(skipped.functions, "function"),
+        share(skipped.weight, selected.weight)
+    ))
 }
 
 /// What a reader has to know before the numbers of a selection, one

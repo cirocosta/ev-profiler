@@ -190,6 +190,7 @@ impl<'a> Question<'a> {
             range,
             focus: args.focus.as_deref(),
             ignore: args.ignore.as_deref(),
+            skip: &args.skip,
             during: args.during.as_deref(),
             choice: args.choice.clone(),
             spans,
@@ -228,7 +229,7 @@ impl<'a> Question<'a> {
 
     /// what a report says of one recording.
     fn part(&'a self, args: &Args) -> markdown::Part<'a> {
-        let profile = &self.loaded.profile;
+        let profile = self.picked.selection.table();
         let costs = &self.costs;
         markdown::Part {
             recording: self.recording(),
@@ -256,7 +257,7 @@ impl<'a> Question<'a> {
 
     /// What the command says of the selection.
     fn answer(&'a self, args: &'a Args, command: View) -> Answer<'a> {
-        let (profile, costs) = (&self.loaded.profile, &self.costs);
+        let (profile, costs) = (self.picked.selection.table(), &self.costs);
         match command {
             View::Summary => Answer::Functions(query::functions(
                 profile,
@@ -589,7 +590,7 @@ fn run(args: &Args) -> Result<io::Result<()>, Failure> {
             // what a pipe holds: standard output splits every buffer at its
             // last line feed, so a small one is two small writes.
             let mut out = io::BufWriter::with_capacity(64 * 1024, io::stdout().lock());
-            let result = query::folded(&asked.loaded.profile, &asked.costs, &mut out)
+            let result = query::folded(asked.picked.selection.table(), &asked.costs, &mut out)
                 .and_then(|()| out.flush());
             // on error, do not retry buffered bytes when dropping the writer.
             let _ = out.into_parts();

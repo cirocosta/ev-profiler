@@ -3,7 +3,7 @@
 use evp_analysis::Sort;
 use evp_analysis::spans::Choice;
 use evp_import::{Format, LabelPredicate, NumericLabelPredicate};
-use evp_query::{Anchor, AskedRange, DiffCost, DiffSort, GroupBy, RowLimit, Tracks};
+use evp_query::{Anchor, AskedRange, DiffCost, DiffSort, GroupBy, RowLimit, Skip, Tracks};
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -122,6 +122,7 @@ enum Opt {
     Anchor,
     Focus,
     Ignore,
+    Skip,
     Function,
     Json,
     Limit,
@@ -135,7 +136,7 @@ enum Opt {
 }
 
 impl Opt {
-    const ALL: [Self; 33] = [
+    const ALL: [Self; 34] = [
         Self::Format,
         Self::PprofKeepLabel,
         Self::BeforePprofKeepLabel,
@@ -159,6 +160,7 @@ impl Opt {
         Self::Anchor,
         Self::Focus,
         Self::Ignore,
+        Self::Skip,
         Self::Function,
         Self::Json,
         Self::Limit,
@@ -197,6 +199,7 @@ impl Opt {
             Self::Anchor => "anchor",
             Self::Focus => "focus",
             Self::Ignore => "ignore",
+            Self::Skip => "skip",
             Self::Function => "function",
             Self::Json => "json",
             Self::Limit => "limit",
@@ -248,6 +251,7 @@ impl Opt {
             | Self::Range
             | Self::Focus
             | Self::Ignore
+            | Self::Skip
             | Self::During
             | Self::Longer
             | Self::Slowest
@@ -323,6 +327,7 @@ pub struct Args {
     pub anchor: Option<Anchor>,
     pub focus: Option<String>,
     pub ignore: Option<String>,
+    pub skip: Vec<Skip>,
     pub function: Option<String>,
     pub json: bool,
     pub limit: Option<usize>,
@@ -387,6 +392,7 @@ impl Args {
             anchor: None,
             focus: None,
             ignore: None,
+            skip: Vec::new(),
             function: None,
             json: false,
             limit: None,
@@ -504,6 +510,10 @@ Selecting:
                          file writes it
   --focus TEXT           keep stacks with a function whose name contains TEXT
   --ignore TEXT          drop stacks with a function whose name contains TEXT
+  --skip TEXT            leave the frames of modules whose name contains TEXT
+                         out of every stack and charge what called them, or
+                         with function:TEXT those of such functions; may be
+                         repeated. --focus and --ignore still see the frames
 
 Output:
   --json                 exact integers and raw names, for programs
@@ -777,6 +787,21 @@ fn needle(name: &str, value: String) -> Result<Option<String>, UsageError> {
     }
 }
 
+/// `--skip`: a part of the name of a module or, after the prefix, of a
+/// function.
+fn parse_skip(name: &str, value: String) -> Result<Skip, UsageError> {
+    let skip = match value.strip_prefix("function:") {
+        Some(text) => Skip::Function(text.into()),
+        None => Skip::Module(value),
+    };
+    match &skip {
+        Skip::Function(text) | Skip::Module(text) if text.is_empty() => {
+            usage(format!("--{name} needs text to look for"))
+        }
+        _ => Ok(skip),
+    }
+}
+
 impl Args {
     fn set_pprof_label(&mut self, opt: Opt, value: String) -> Result<(), UsageError> {
         let name = opt.name();
@@ -885,6 +910,7 @@ impl Args {
             }
             Opt::Focus => self.focus = needle(name, value)?,
             Opt::Ignore => self.ignore = needle(name, value)?,
+            Opt::Skip => self.skip.push(parse_skip(name, value)?),
             Opt::Function => self.function = needle(name, value)?,
             Opt::Limit => self.limit = Some(parse_count(name, &value, 0)?),
             Opt::Depth => self.depth = Some(parse_count(name, &value, 1)?),
@@ -1037,8 +1063,12 @@ impl Args {
         // without a span, `spans` lists the names of the whole
         // recording, and an option that selects would do nothing.
         if command == Command::Spans && self.during.is_none() {
-            let selects =
-                |opt: &&Opt| matches!(opt, Opt::Track | Opt::Range | Opt::Focus | Opt::Ignore);
+            let selects = |opt: &&Opt| {
+                matches!(
+                    opt,
+                    Opt::Track | Opt::Range | Opt::Focus | Opt::Ignore | Opt::Skip
+                )
+            };
             if let Some(opt) = given.iter().find(selects) {
                 return usage(format!(
                     "spans lists the names of every span: --{} needs --during NAME",
@@ -1261,7 +1291,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, UsageEr
         if !opt.goes_with(command) {
             return usage(format!("{} does not take --{name}", command.name()));
         }
-        if opt != Opt::Alias && given.contains(&opt) {
+        if !matches!(opt, Opt::Alias | Opt::Skip) && given.contains(&opt) {
             return usage(format!("--{name} is given twice"));
         }
         given.push(opt);
@@ -1736,6 +1766,12 @@ mod tests {
             (Some("a"), Some("b"))
         );
         assert_eq!((args.limit, args.sort), (Some(0), Sort::Total));
+        let args = run("top x --skip [kernel] --skip=function:mem --skip [kernel]").unwrap();
+        let kernel = Skip::Module("[kernel]".into());
+        assert_eq!(
+            args.skip,
+            [kernel.clone(), Skip::Function("mem".into()), kernel]
+        );
         assert_eq!(run("top x --track all").unwrap().track, Tracks::All);
         let args =
             run("diff a b --alias x=y --alias z=w=v --sort weight --before-track 3").unwrap();
@@ -1763,6 +1799,8 @@ mod tests {
             "top x --track 1,,2",
             "top x --track one",
             "top x --focus=",
+            "top x --skip=",
+            "top x --skip function:",
             "top x --limit -1",
             "top x --sort share",
             "diff a b --sort own",

@@ -61,6 +61,10 @@ Selecting:
                          file writes it
   --focus TEXT           keep stacks with a function whose name contains TEXT
   --ignore TEXT          drop stacks with a function whose name contains TEXT
+  --skip TEXT            leave the frames of modules whose name contains TEXT
+                         out of every stack and charge what called them, or
+                         with function:TEXT those of such functions; may be
+                         repeated. --focus and --ignore still see the frames
 
 Output:
   --json                 exact integers and raw names, for programs

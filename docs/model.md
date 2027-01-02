@@ -45,7 +45,8 @@ Queries operate on a selection rather than the entire input by default.
 | Default track | Format preference, otherwise most samples, then marks, then lowest track number. Range or span selection restricts to timed tracks. With `--during`, prefer a track whose thread provides the named span: the preferred track of the format if it is one of these, then point tracks, then interval tracks that hold recorded stacks and not spans. |
 | Range (`--range`) | Half-open `[start, end)`; without a range, use the whole clock. Clip to the recording end; reject a range with no remaining time. An empty selection of measurements is valid and weighs zero. |
 | Windows (`--during`) | Clip chosen occurrences to the range. Merge overlapping occurrences, not merely touching ones. |
-| Stack filter (`--focus`, `--ignore`) | Names are matched by case-sensitive substring at any depth, not by source path. Apply the filter last. |
+| Stack filter (`--focus`, `--ignore`) | Names are matched by case-sensitive substring at any depth, not by source path. Apply the filter after the clock. |
+| Skipped frames (`--skip`) | Leave frames out of the stacks that the filter kept. Selects nothing: samples and weight stay as they are. |
 
 The `Selection` line counts contributing records once and shows their total weight. With a stack filter, `Filter` reports what was retained. Marks, span rows and time-window coverage are evaluated before stack filtering.
 
@@ -100,6 +101,32 @@ The first stack contains `f` twice, but its weight counts once towards the inclu
 `top --by inline` uses positive recorder-reported inline evidence on physical frame sites. The same logical function can belong to both `recorded_inline` and `unknown` (no positive evidence). Own weights partition the selection by leaf context. An inclusive weight counts a stack once if any frame has that class; a mixed stack contributes to both inclusive weights but repeated inline frames do not multiply it. These are selection weights, not number of calls, execution time of an inline expansion, or verified machine identity.
 
 `callers` starts from a function's own cost and walks from callee to caller, allocating that cost to the matching caller chains. When a stack ends at a row's outermost caller there is no deeper row, so child rows need not add to the parent. For the folded example `f` has own 6, with callers `g` (4) and `main` (2). `stacks` ranks complete paths by own cost, leaf first. Caller rows and stacks rank by weight then stored order.
+
+### Leave frames out
+
+`--skip` takes the frames of some modules or functions out of every selected path before costs are summed. The frames around one that is left out become neighbors, and paths that are then the same are one path. So the own cost of a skipped function goes to the nearest frame further out that is left, and no weight is lost:
+
+```text waits.folded
+main;take;lock;futex 5
+main;take;syscall;futex 2
+main;take 1
+futex 1
+```
+
+```
+$ ev-profiler tree waits.folded --skip function:futex --skip function:lock --skip function:syscall
+Selection: track 1, all of it: 4 stacks, weight 9
+Skip: function "futex", function "lock", function "syscall": 3 functions left out of the stacks; their own cost was 88.89% of the weight
+
+Call tree (3 of 3 paths, down to 1% of the selection)
+  total   total%  own  function
+      9  100.00%    -  (all)
+      8   88.89%    -    main
+      8   88.89%    8    > take
+      1   11.11%    1    [skipped]
+```
+
+A path that loses every frame is the single path `[skipped]`. It differs from `[no stack]`, which is a sample that the recorder had no stack for. Filters are evaluated on the recorded paths, so `--focus futex --skip function:futex` keeps the stacks that reach `futex` and charges what called it. Recursion is judged on what is left. Inclusive cost of the functions that remain is the same as without `--skip`. The header still counts the functions of the whole recording.
 
 ## Spans and coverage
 
