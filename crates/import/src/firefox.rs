@@ -469,6 +469,89 @@ impl MarkerPhase {
     }
 }
 
+/// The columns of a marker table that say what its rows are.
+struct MarkerRows<'a> {
+    name: Column<'a>,
+    start: Column<'a>,
+    end: Option<Column<'a>>,
+    phase: Option<Column<'a>>,
+}
+
+struct MarkerRow {
+    phase: MarkerPhase,
+    /// a string index.
+    name: u32,
+    /// the endpoints that the phase uses.
+    from: Option<i64>,
+    to: Option<i64>,
+}
+
+impl<'a> MarkerRows<'a> {
+    /// The columns, and that of the payloads. `None` for a table without
+    /// rows, which needs no columns. Those it has are empty too.
+    fn open(table: Table<'a, 6>) -> Result<Option<(Self, Option<Json<'a>>)>, Flaw> {
+        let [name, start, time, end, phase, data] = table.members;
+        let start = start.or(time);
+        if table.length == 0 {
+            for column in [name, start, end, phase, data].into_iter().flatten() {
+                Column::open(column)?.close()?;
+            }
+            return Ok(None);
+        }
+        let rows = Self {
+            name: Column::open(name.ok_or_else(|| table.at.invalid())?)?,
+            start: Column::open(start.ok_or("missing Firefox marker times")?)?,
+            end: end.map(Column::open).transpose()?,
+            phase: phase.map(Column::open).transpose()?,
+        };
+        Ok(Some((rows, data)))
+    }
+
+    /// The next row, whose name is one of `strings`.
+    fn next(&mut self, strings: usize) -> Result<MarkerRow, Flaw> {
+        // an endpoint that the phase does not use is not read.
+        let endpoint = |json: &mut Json<'_>, used: bool| -> Result<Option<i64>, Flaw> {
+            if used {
+                return fine_to_nanos(read_fine(json)?).map(Some);
+            }
+            json.skip()?;
+            Ok(None)
+        };
+        // without a phase column every row is an instant.
+        let phase = match &mut self.phase {
+            Some(phase) => MarkerPhase::read(phase.next()?)?,
+            None => MarkerPhase::Instant,
+        };
+        let name = row_index(self.name.next()?, strings, BAD_STRING)?;
+        let from = endpoint(self.start.next()?, phase.has_start())?;
+        let to = match &mut self.end {
+            Some(end) => endpoint(end.next()?, phase.has_end())?,
+            None if phase.has_end() => return Err("missing Firefox marker end".into()),
+            None => None,
+        };
+        if let (Some(from), Some(to)) = (from, to)
+            && to < from
+        {
+            return Err("reversed Firefox marker interval".into());
+        }
+        Ok(MarkerRow {
+            phase,
+            name,
+            from,
+            to,
+        })
+    }
+
+    fn close(self) -> Result<(), Flaw> {
+        self.name.close()?;
+        self.start.close()?;
+        for column in [self.end, self.phase].into_iter().flatten() {
+            column.close()?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Suffix {
     Plain,
@@ -1215,10 +1298,30 @@ struct Interval {
     start: u64,
     end: u64,
     name: SymbolId,
-    /// the row it starts on, which orders intervals of one range.
-    row: u32,
+    /// the rows it starts and ends on. They order intervals of one range,
+    /// and marks of one time.
+    rows: [u32; 2],
     /// its label in [`Decoder::labels`].
     label: Option<Index>,
+}
+
+/// A mark that waits for what comes of the intervals around it.
+struct HeldMark {
+    at: u64,
+    row: u32,
+    label: SymbolId,
+}
+
+/// What the marker table of a thread gives.
+#[derive(Default)]
+struct Markers {
+    /// all starts, ends and instants. An interval has two.
+    endpoints: usize,
+    intervals: Vec<Interval>,
+    /// the marks from the first row on that is no instant. What a start or
+    /// an interval gives is known later, and marks of one time are in the
+    /// order of the file.
+    held: Vec<HeldMark>,
 }
 
 /// The intervals of one thread, and what their tracks need to know of it.
@@ -1233,6 +1336,7 @@ struct Timeline {
     pid: Option<u64>,
     tid: Option<u64>,
     intervals: Vec<Interval>,
+    held: Vec<HeldMark>,
 }
 
 /// How a thread ranks when the reader names no track: whether the file
@@ -1433,9 +1537,14 @@ impl<'a> Decoder<'a> {
         }
         let mut endpoints = 0;
         if let Some(table) = thread.markers {
-            let intervals;
-            (endpoints, intervals) = self.markers(table, track, string_table)?;
-            if !intervals.is_empty() {
+            let markers = self.markers(table, track, string_table)?;
+            let Markers {
+                intervals, held, ..
+            } = markers;
+            endpoints = markers.endpoints;
+            if intervals.is_empty() {
+                self.release(track, held)?;
+            } else {
                 self.timelines.push(Timeline {
                     track,
                     bare: samples == 0 && endpoints == 2 * intervals.len(),
@@ -1445,6 +1554,7 @@ impl<'a> Decoder<'a> {
                     pid,
                     tid,
                     intervals,
+                    held,
                 });
             }
         }
@@ -1586,55 +1696,30 @@ impl<'a> Decoder<'a> {
     /// markers become marks and intervals, never samples. An instant is
     /// a mark, and so is a start or an end that has no other half: its
     /// label ends in ` (start)` or ` (end)`. An interval that takes no
-    /// time is two such marks. Gives the number of all endpoints, and the
-    /// intervals, which have two each.
+    /// time is two such marks.
     fn markers(
         &mut self,
         table: Table<'a, 6>,
         track: TrackId,
         string_table: &mut StringTable<'a>,
-    ) -> Result<(usize, Vec<Interval>), Flaw> {
+    ) -> Result<Markers, Flaw> {
         let length = table.length;
-        let [name, start, time, end, phase, data] = table.members;
-        let start = start.or(time);
-        // an empty table needs no columns. those it has are
-        // empty too.
-        if length == 0 {
-            for column in [name, start, end, phase, data].into_iter().flatten() {
-                Column::open(column)?.close()?;
-            }
-            return Ok((0, Vec::new()));
-        }
-        let mut name = Column::open(name.ok_or_else(|| table.at.invalid())?)?;
-        let mut start = Column::open(start.ok_or("missing Firefox marker times")?)?;
-        let mut end = end.map(Column::open).transpose()?;
-        let mut phase = phase.map(Column::open).transpose()?;
+        let Some((mut rows, data)) = MarkerRows::open(table)? else {
+            return Ok(Markers::default());
+        };
         let mut data = data.map(Column::open).transpose()?;
         let strings = string_table.strings.len();
-        // an endpoint that the phase does not use is not read.
-        let endpoint = |json: &mut Json<'_>, used: bool| -> Result<Option<i64>, Flaw> {
-            if used {
-                return fine_to_nanos(read_fine(json)?).map(Some);
-            }
-            json.skip()?;
-            Ok(None)
-        };
-        let (mut endpoints, mut intervals) = (0, Vec::new());
+        let mut given = Markers::default();
+        let mut hold = false;
         // the starts of each name that wait for their end, and their rows.
         let mut open: HashMap<u32, Vec<(u32, u64, Option<Index>)>> = HashMap::new();
         for row in 0..length {
-            // without a phase column every row is an instant.
-            let phase = match &mut phase {
-                Some(phase) => MarkerPhase::read(phase.next()?)?,
-                None => MarkerPhase::Instant,
-            };
-            let name = row_index(name.next()?, strings, BAD_STRING)?;
-            let from = endpoint(start.next()?, phase.has_start())?;
-            let to = match &mut end {
-                Some(end) => endpoint(end.next()?, phase.has_end())?,
-                None if phase.has_end() => return Err("missing Firefox marker end".into()),
-                None => None,
-            };
+            let MarkerRow {
+                phase,
+                name,
+                from,
+                to,
+            } = rows.next(strings)?;
             let label = match &mut data {
                 Some(data) => {
                     let used = phase != MarkerPhase::Instant;
@@ -1642,12 +1727,8 @@ impl<'a> Decoder<'a> {
                 }
                 None => None,
             };
-            if let (Some(from), Some(to)) = (from, to)
-                && to < from
-            {
-                return Err("reversed Firefox marker interval".into());
-            }
-            endpoints += usize::from(from.is_some()) + usize::from(to.is_some());
+            given.endpoints += usize::from(from.is_some()) + usize::from(to.is_some());
+            hold |= phase != MarkerPhase::Instant;
             // what lies before tick 0 makes the file be read again, and
             // nothing of this time is used then.
             let Some(at) = from.or(to).and_then(|at| self.tick(at)) else {
@@ -1656,7 +1737,12 @@ impl<'a> Decoder<'a> {
             let row = u32::try_from(row).expect("MAX_ROWS fits u32");
             let first = match phase {
                 MarkerPhase::Instant => {
-                    self.mark(string_table, track, name, Suffix::Plain, at)?;
+                    let label = self.mark_label(string_table, name, Suffix::Plain)?;
+                    if hold {
+                        given.held.push(HeldMark { at, row, label });
+                    } else {
+                        self.builder.mark(track, at, label)?;
+                    }
                     continue;
                 }
                 MarkerPhase::IntervalStart => {
@@ -1671,39 +1757,46 @@ impl<'a> Decoder<'a> {
             let Some(end) = to.and_then(|to| self.tick(to)) else {
                 continue;
             };
-            if let Some((row, start, said)) = first {
+            if let Some((first_row, start, said)) = first {
                 if start < end {
                     self.interval_budget.take(1)?;
                     let name = self.mark_label(string_table, name, Suffix::Plain)?;
-                    intervals.push(Interval {
+                    given.intervals.push(Interval {
                         start,
                         end,
                         name,
-                        row,
+                        rows: [first_row, row],
                         label: said.or(label),
                     });
                     continue;
                 }
-                self.mark(string_table, track, name, Suffix::Start, start)?;
+                let label = self.mark_label(string_table, name, Suffix::Start)?;
+                let (at, row) = (start, first_row);
+                given.held.push(HeldMark { at, row, label });
             }
-            self.mark(string_table, track, name, Suffix::End, end)?;
+            let label = self.mark_label(string_table, name, Suffix::End)?;
+            given.held.push(HeldMark {
+                at: end,
+                row,
+                label,
+            });
         }
         // a start without an end is no interval: when it ended is not
-        // known. in the order of the file.
+        // known. by row, so that every run numbers their labels alike.
         let mut unended: Vec<_> = open
             .into_iter()
             .flat_map(|(name, starts)| starts.into_iter().map(move |(row, at, _)| (row, at, name)))
             .collect();
         unended.sort_unstable();
-        for (_, at, name) in unended {
-            self.mark(string_table, track, name, Suffix::Start, at)?;
+        for (row, at, name) in unended {
+            let label = self.mark_label(string_table, name, Suffix::Start)?;
+            given.held.push(HeldMark { at, row, label });
         }
-        name.close()?;
-        start.close()?;
-        for column in [end, phase, data].into_iter().flatten() {
-            column.close()?;
+        rows.close()?;
+        if let Some(data) = data {
+            data.close()?;
         }
-        Ok((endpoints, intervals))
+        Ok(given)
     }
 
     /// the text that the payload of a marker has under `name`, as an index
@@ -1747,16 +1840,15 @@ impl<'a> Decoder<'a> {
         Ok(Index::new(at))
     }
 
-    fn mark(
-        &mut self,
-        string_table: &mut StringTable<'_>,
-        track: TrackId,
-        name: u32,
-        suffix: Suffix,
-        at: u64,
-    ) -> Result<(), Flaw> {
-        let label = self.mark_label(string_table, name, suffix)?;
-        Ok(self.builder.mark(track, at, label)?)
+    /// the marks that were held, in the order of the file. The model keeps
+    /// that order among marks of one time.
+    fn release(&mut self, track: TrackId, mut held: Vec<HeldMark>) -> Result<(), Flaw> {
+        // the start and the end of one row stay in that order.
+        held.sort_by_key(|mark| mark.row);
+        for mark in held {
+            self.builder.mark(track, mark.at, mark.label)?;
+        }
+        Ok(())
     }
 
     /// the intervals of every thread become spans, on tracks after those
@@ -1774,7 +1866,7 @@ impl<'a> Decoder<'a> {
             // the outer of two that start together first, and of two with
             // one range the one that the file starts first.
             thread.intervals.sort_unstable_by_key(|interval| {
-                (interval.start, Reverse(interval.end), interval.row)
+                (interval.start, Reverse(interval.end), interval.rows[0])
             });
             let room = tracks.saturating_sub(self.tracks).min(MAX_LANES);
             let mut lanes = Lanes::new(room, depth.into());
@@ -1783,14 +1875,19 @@ impl<'a> Decoder<'a> {
                 let range = interval.start..interval.end;
                 let Some(lane) = lanes.place(&range) else {
                     left += 1;
-                    let [start, end] = match ends.get(&interval.name) {
+                    let labels = match ends.get(&interval.name) {
                         Some(&labels) => labels,
                         None => *ends
                             .entry(interval.name)
                             .or_insert(self.end_labels(interval.name)?),
                     };
-                    self.builder.mark(thread.track, range.start, start)?;
-                    self.builder.mark(thread.track, range.end, end)?;
+                    for ((at, row), label) in [range.start, range.end]
+                        .into_iter()
+                        .zip(interval.rows)
+                        .zip(labels)
+                    {
+                        thread.held.push(HeldMark { at, row, label });
+                    }
                     thread.bare = false;
                     continue;
                 };
@@ -1814,6 +1911,7 @@ impl<'a> Decoder<'a> {
                 let label = interval.label.map(|label| &*self.labels[label.get()]);
                 self.builder.span(on[lane], range, interval.name, label)?;
             }
+            self.release(thread.track, thread.held)?;
             // the track of a thread that has nothing but spans goes away.
             if thread.bare && shown == Some(thread.track) {
                 shown = on.first().copied();
