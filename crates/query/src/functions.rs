@@ -21,13 +21,10 @@ pub struct Function<'a> {
     /// Positive recorded inline evidence, only for physical stacks.
     #[serde(rename = "recorded_inline", skip_serializing_if = "std::ops::Not::not")]
     pub recorded_inlined: bool,
-    /// whether the name is an address that no symbol was found for.
-    /// A function that its author named `0x42` is `Named`.
-    #[serde(
-        rename = "address",
-        skip_serializing_if = "super::ser::named",
-        serialize_with = "super::ser::address"
-    )]
+    /// whether the name is an address that no symbol was found for, or
+    /// made up for skipped stacks. A function that its author named
+    /// `0x42` or `[skipped]` is `Named`.
+    #[serde(flatten, serialize_with = "super::ser::origin")]
     pub origin: SymbolOrigin,
 }
 
@@ -297,6 +294,10 @@ pub struct GroupRow<'a> {
     /// group of skipped stacks has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<u32>,
+    /// the group of stacks that `--skip` left nothing of. A recorded
+    /// module or file can have the same name.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub skipped: bool,
     /// how many of its functions have a cost.
     pub functions: usize,
     pub own: u64,
@@ -427,7 +428,7 @@ fn inline_groups<'a>(
             &[Some(false), None],
             &[whole(costs.total() - skipped), whole(skipped)],
             &[costs.functions().len() - left_out, left_out],
-            or_skipped(inline_label),
+            |key| key.map(inline_label),
         )
     };
     let mut evidence = InlineEvidence {
@@ -438,7 +439,7 @@ fn inline_groups<'a>(
         if row.name == "recorded_inline" {
             evidence.leaf_recorded_inline = row.own;
             evidence.stack_with_recorded_inline = row.total;
-        } else if row.name == SKIPPED {
+        } else if row.skipped {
             evidence.skipped = row.own;
         } else {
             evidence.leaf_unknown = row.own;
@@ -459,13 +460,6 @@ fn inline_label(inlined: bool) -> (&'static str, Option<u32>) {
         },
         None,
     )
-}
-
-/// The label of a group whose key is `None` for the skipped stacks.
-fn or_skipped<'a, K>(
-    label: impl Fn(K) -> (&'a str, Option<u32>),
-) -> impl Fn(Option<K>) -> (&'a str, Option<u32>) {
-    move |key| key.map_or((SKIPPED, None), &label)
 }
 
 fn inline_site_groups<'a>(profile: &'a Profile, costs: &Costs, sort: Sort) -> Groups<'a> {
@@ -512,7 +506,7 @@ fn inline_site_groups<'a>(profile: &'a Profile, costs: &Costs, sort: Sort) -> Gr
         &names[..used],
         &grouped,
         &functions[..used],
-        or_skipped(inline_label),
+        |key| key.map(inline_label),
     )
 }
 
@@ -554,7 +548,10 @@ fn origin_groups<'a>(
         &origins,
         &grouped,
         &functions,
-        |origin| (origin_label(origin), None),
+        |origin| {
+            let recorded = origin != SymbolOrigin::Skipped;
+            recorded.then(|| (origin_label(origin), None))
+        },
     )
 }
 
@@ -609,15 +606,9 @@ fn groups_by_key<'a, K: Copy + std::hash::Hash + Eq>(
             group_costs(profile, costs, names.len(), |id| group_of[&id] as usize)
         }
     };
-    ranked_groups(
-        by,
-        sort,
-        limit,
-        &names,
-        &grouped,
-        &functions,
-        or_skipped(label),
-    )
+    ranked_groups(by, sort, limit, &names, &grouped, &functions, |key| {
+        key.map(&label)
+    })
 }
 
 /// A lookup for the active physical sites of a selection. The file and
@@ -737,15 +728,9 @@ fn groups_by_site<'a, K: Copy + std::hash::Hash + Eq>(
         })
     };
     let functions = membership_counts(names.len(), profile.symbols().len(), memberships);
-    ranked_groups(
-        by,
-        sort,
-        limit,
-        &names,
-        &grouped,
-        &functions,
-        or_skipped(label),
-    )
+    ranked_groups(by, sort, limit, &names, &grouped, &functions, |key| {
+        key.map(&label)
+    })
 }
 
 /// A logical function may have many sites in a group. A compact bit
@@ -785,17 +770,19 @@ fn ranked_groups<'a, K: Copy>(
     names: &[K],
     grouped: &[Cost],
     functions: &[usize],
-    label: impl Fn(K) -> (&'a str, Option<u32>),
+    // none for the group of skipped stacks.
+    label: impl Fn(K) -> Option<(&'a str, Option<u32>)>,
 ) -> Groups<'a> {
     let count = grouped.iter().filter(|cost| cost.total != 0).count();
     let take = limit.rows().min(count);
     let present = || (0..names.len()).filter(|&group| grouped[group].total != 0);
-    let group_label = |group: usize| label(names[group]);
+    let group_label = |group: usize| label(names[group]).unwrap_or((SKIPPED, None));
     let row = |group: usize| {
         let (name, line) = group_label(group);
         GroupRow {
             name,
             line,
+            skipped: label(names[group]).is_none(),
             functions: functions[group],
             own: grouped[group].own,
             total: grouped[group].total,

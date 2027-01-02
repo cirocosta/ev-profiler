@@ -3428,6 +3428,98 @@ fn a_comparison_of_observed_lines_says_what_was_moved() {
     assert!(json(&[])["diff"].get("moved").is_none());
 }
 
+/// A recorded function that has the name of the made-up one.
+const NAMESAKE: &str = "main;hide 7\n[skipped] 3\nhide 5\n";
+
+/// The weight of each row named `[skipped]` and what its `skipped` says.
+fn skipped_rows(rows: &serde_json::Value, weight: &str) -> Vec<(u64, Option<bool>)> {
+    let rows = rows.as_array().unwrap().iter();
+    rows.filter(|row| row["name"] == "[skipped]" || row["frames"][0]["name"] == "[skipped]")
+        .map(|row| {
+            let named = row.get("frames").map_or(row, |frames| &frames[0]);
+            let mark = named.get("skipped").map(|mark| mark.as_bool().unwrap());
+            (row.pointer(weight).unwrap().as_u64().unwrap(), mark)
+        })
+        .collect()
+}
+
+#[test]
+fn json_tells_skipped_stacks_from_a_function_of_that_name() {
+    let skip = ["--skip", "function:hide", "--json"];
+    let ask = |args: &[&str], input: &str| -> serde_json::Value {
+        let ran = run_with(args, input.as_bytes());
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""), "{args:?}");
+        serde_json::from_str(&ran.out).unwrap()
+    };
+    for (command, rows) in [
+        ("top", "/functions/rows"),
+        ("tree", "/tree/rows"),
+        ("stacks", "/stacks/rows"),
+    ] {
+        let out = ask(&[&[command, "-"][..], &skip].concat(), NAMESAKE);
+        let rows = skipped_rows(out.pointer(rows).unwrap(), "/own");
+        assert_eq!(rows, [(5, Some(true)), (3, None)], "{command}");
+    }
+    for by in [
+        "module",
+        "file",
+        "origin",
+        "line",
+        "observed-line",
+        "inline",
+    ] {
+        let out = ask(&[&["top", "-", "--by", by][..], &skip].concat(), NAMESAKE);
+        let rows = skipped_rows(&out["groups"]["rows"], "/own");
+        assert_eq!(rows, [(5, Some(true))], "{by}");
+    }
+
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let before = dir.join("namesake.folded");
+    std::fs::write(&before, NAMESAKE).unwrap();
+    // every share is another one: a row that did not change is not listed.
+    let after = "main;hide 7\n[skipped] 6\nhide 9\n";
+    let before = before.to_str().unwrap();
+    let out = ask(&[&["diff", before, "-"][..], &skip].concat(), after);
+    let mut rows = skipped_rows(&out["diff"]["rows"], "/after/own");
+    rows.sort_unstable();
+    assert_eq!(rows, [(6, None), (9, Some(true))]);
+    for by in ["module", "file", "origin", "observed-line"] {
+        let args = [&["diff", before, "-", "--by", by][..], &skip].concat();
+        let rows = skipped_rows(&ask(&args, after)["diff"]["rows"], "/after/own");
+        assert_eq!(rows, [(9, Some(true))], "{by}");
+    }
+}
+
+#[test]
+fn folded_stacks_do_not_keep_what_was_skipped_apart() {
+    let folded = run_with(
+        &["folded", "-", "--skip", "function:hide"],
+        NAMESAKE.as_bytes(),
+    );
+    assert_eq!((folded.status, folded.err.as_str()), (0, ""));
+    let top = |more: &[&str]| -> serde_json::Value {
+        let ran = run_with(
+            &[&["top", "-", "--format", "folded", "--json"][..], more].concat(),
+            folded.out.as_bytes(),
+        );
+        serde_json::from_str(&ran.out).unwrap()
+    };
+    // the name is all that the format has: both are one function now,
+    // which was recorded as far as the file says.
+    let read = top(&[]);
+    assert_eq!(read["selection"]["weight"], 15);
+    assert_eq!(
+        skipped_rows(&read["functions"]["rows"], "/own"),
+        [(8, None)]
+    );
+    // so what is skipped next stays apart from it.
+    let again = top(&["--skip", "function:main"]);
+    assert_eq!(
+        skipped_rows(&again["functions"]["rows"], "/own"),
+        [(8, None), (7, Some(true))]
+    );
+}
+
 #[test]
 fn a_function_is_not_looked_for_in_the_name_of_skipped_stacks() {
     let top = waits(&["top", "-", "--function", "k"], &SKIP).out;

@@ -240,11 +240,7 @@ pub struct DiffRow<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<std::num::NonZeroU32>,
     pub module: &'a str,
-    #[serde(
-        rename = "address",
-        skip_serializing_if = "super::ser::named",
-        serialize_with = "super::ser::address"
-    )]
+    #[serde(flatten, serialize_with = "super::ser::origin")]
     pub origin: SymbolOrigin,
     #[serde(serialize_with = "super::ser::cost")]
     pub before: Cost,
@@ -691,12 +687,12 @@ fn diff_observed_lines<'a>(
             .take(limit.rows())
             .map(|(_, i)| {
                 let (file, line) = names[i];
-                let mut row = diff_row(
-                    (file, "", SymbolOrigin::Named),
-                    costs_b[i],
-                    costs_a[i],
-                    None,
-                );
+                let origin = if (file, line) == (SKIPPED, 0) {
+                    SymbolOrigin::Skipped
+                } else {
+                    SymbolOrigin::Named
+                };
+                let mut row = diff_row((file, "", origin), costs_b[i], costs_a[i], None);
                 row.line = std::num::NonZeroU32::new(line);
                 row
             })
