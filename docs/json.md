@@ -169,7 +169,7 @@ work hulls*, not proof of CPU time, causality or physical FPS.
 | `duration_ns` | Integer | Normalized-clock extent, zero for untimed data |
 | `functions` | Integer | Distinct logical function identities in recording (including span/mark names) |
 | `tracks` | Array | Tracks in recording order |
-| `preferred` | Integer/null | Format's preferred track number |
+| `preferred` | Integer/null | Number of the track that the format prefers. For a Firefox file with spans it is always given: the thread that would be the default without them, or the first markers track of a thread that has no other |
 | `notes` | String array | Reader observations and limitations |
 | `pprof` | Object, omitted for other formats | Informational capture metadata from the pprof message |
 | `image_catalog` | Object, omitted when no image definitions were read | Advisory Instruments or sample report image identity metadata |

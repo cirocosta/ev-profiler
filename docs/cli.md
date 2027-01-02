@@ -221,7 +221,7 @@ Selections apply track, range, occurrence windows, then stack filters. See [mode
 | `--focus TEXT` | Keep stacks containing a function name with this case-sensitive substring. |
 | `--ignore TEXT` | Drop stacks containing a function name with this case-sensitive substring. Both filters can apply; nonempty text only; module/file are not matched. |
 
-The default track comes from the format when possible; otherwise most samples, then marks, then lowest number. Time queries restrict to timed tracks. Span windows favor points on the same thread as the spans. A recording of multiple threads is not necessarily selected in its entirety: always read the selection and compatible-track hint.
+The default track comes from the format when possible; otherwise most samples, then marks, then lowest number. Time queries restrict to timed tracks. Span windows favor a track on the same thread as the spans: the preferred track if it is one and holds stacks, then points, then intervals with recorded stacks. When that thread has none of these, the default track is used, which can be another thread. A recording of multiple threads is not necessarily selected in its entirety: always read the selection and compatible-track hint.
 
 ### Cross-recording spans
 
