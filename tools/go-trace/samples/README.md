@@ -100,6 +100,84 @@ Neither overlap with a region nor an actor annotation establishes cause
 or measured time on CPU. The selected recording's span is the time
 between its retained earliest and latest points, not the entire trace.
 
+## Investigate CPU observations during one region
+
+A slow application region is not necessarily a CPU bottleneck: it can include waiting, and unrelated goroutines can be active at the same time. Use the elapsed converter to locate a complete region and the sample exporter to inspect **recorded CPU observations** on its goroutine during that time. Neither export alone makes a task-to-CPU attribution.
+
+The [owned fixture](testdata/correlate/main.go) runs one labelled request worker (prepare, selected, finish) alongside an unrelated worker doing the same CPU function. The saved co-capture was generated with Go 1.27.1 on Linux/amd64. Both workers migrate between OS threads in this recording.
+
+```mermaid
+flowchart LR
+    A[Same saved Go trace] --> B[Elapsed regions]
+    A --> C[CPU sample points]
+    B --> D[Region actor and absolute half-open time window]
+    C --> E[All recorded thread tracks for actor]
+    D --> F[Intersect exact clocks and actor]
+    E --> F
+    F --> G[Count observations and inspect sampled source sites]
+```
+
+Run from the repository root with the built EV Profiler CLI on PATH:
+
+```sh
+fixture=tools/go-trace/samples/testdata/correlate
+# Both exports must use this SAME saved trace.
+go -C tools/go-trace run . < "$fixture/cpu.trace" > elapsed.json
+go -C tools/go-trace run ./samples -source-lines < "$fixture/cpu.trace" > points.perf.txt
+ev-profiler spans elapsed.json --format chrome-trace --track all \
+  --during selected --json > selected.json
+ev-profiler summary points.perf.txt --format perf-script --track all --json > points.json
+```
+
+Read the one occurrence's `track` and `range_ns`, and find that track's `tid` in `recording.tracks` (a Go goroutine ID in the elapsed export). The sample export's `tid` is instead an OS thread ID. Its track **name** contains the Go goroutine annotation. The origins can differ, even for one capture, because each export retains different events. Convert the region's endpoints into the point export's relative coordinates using integer arithmetic:
+
+```python
+import json
+r = json.load(open("selected.json"))
+p = json.load(open("points.json"))
+assert r["occurrences"]["total"] == 1  # select a single complete occurrence
+row, = r["occurrences"]["rows"]
+actor = next(t["tid"] for t in r["recording"]["tracks"]
+             if t["number"] == row["track"])
+a, b = [int(r["recording"]["origin_ns"]) + v for v in row["range_ns"]]
+origin = int(p["recording"]["origin_ns"])
+lo, hi = a - origin, b - origin
+print(actor, lo, hi)
+# 1 195965312 595971520
+```
+
+The fixture's absolute selected interval is `[11529226683972672, 11529227083978880)` ns. The elapsed and point origins are respectively 11529226483958272 and 11529226488007360 ns. Do not parse origin strings as JavaScript-style floating-point numbers; these values exceed 2^53. If a region begins before the first retained sample, clip a negative relative start to zero **for the point query only**; do not change the original region duration. If it lies entirely outside the retained point extent, there are no matching recorded points, not evidence of no CPU activity. Query half-open intervals, including a point at the start but excluding one at the end.
+
+```sh
+ev-profiler top points.perf.txt --format perf-script \
+  --track 'prefix:Go trace G=1 ' --range 195965312ns..595971520ns \
+  --by observed-line --limit 4
+```
+
+The trailing space in the track prefix matters: it distinguishes G=1 from G=10, for example. This saved capture gives these independently checked results (`go tool trace -d=parsed` counts agree exactly):
+
+| Scope | Recorded observations |
+| --- | ---: |
+| All actors/all retained times | 150 |
+| All actors/selected region time only | 80 |
+| G=1/all retained times | 81 |
+| G=1 **and** selected time | 41 |
+
+`top --by observed-line` in the last scope reports own weights of 15, 10, 9 and 7 at `correlate/main.go` lines 22, 23, 21 and 20 respectively, all 41 with recorded source-line evidence. Time-only counts include 39 observations from the unrelated worker; actor-only includes 40 outside the selected region. The region elapsed duration was 400,006,208 ns, not the CPU sample weight converted to nanoseconds.
+
+The co-captured pprof label has a different meaning:
+
+```sh
+ev-profiler summary "$fixture/cpu.pprof" \
+  --pprof-keep-label role=request-worker --track 1 --json
+# selection.weight = 81 (aggregate sample count, 19 sample messages)
+```
+
+This agrees with the G=1 whole-capture count in this fixture, but the label is attached to all of that worker's phases. The aggregate file cannot select a time window. Trace CPU actor annotations are best effort; matching actor/time is not a guarantee that the task caused the sampled work, or that every pprof observation appeared in the trace. Do not attribute every concurrent sample inside a task's lifetime to that task, particularly when tasks span goroutines or overlap. The separate [task catalog](../tasks/README.md) is useful for checking observed begin/end and parent metadata, not CPU ownership.
+
+To regenerate the fixture in a disposable directory, build its Go source with `go build -trimpath`; a new recording may have different IDs, counts, and timestamps. The checked-in original trace and pprof are small, immutable inputs generated solely by the fixture. The `TestRegionCPUCorrelation` test checks the native reader against the sample export and the real CLI when `EV_PROFILER` is set.
+
+
 ## Flight recorder snapshots can overlap
 
 Go's [FlightRecorder](https://pkg.go.dev/runtime/trace#FlightRecorder) keeps a
