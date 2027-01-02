@@ -32,11 +32,13 @@ def main():
     stack = None
     weights = None
     stacks = set()
+    focused_rows = 0
     for line in samples.splitlines():
         row = re.match(r"\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+):\s+([\d ]+)", line)
         if row:
             weights = tuple(map(int, row.groups()[:4]))
             stack = tuple(map(int, row[5].split()))
+            focused_rows += int(stack[0] in leaf_ids)
         elif stack and stack[0] in leaf_ids:
             label = re.search(r"bytes:\[(\d+)\]", line)
             if label:
@@ -47,6 +49,7 @@ def main():
                 stack = None
     expected = {size: (n, n * size, n, n * size) for size, n in CLASSES.items()}
     assert rows == expected, (rows, expected)
+    assert focused_rows == len(expected), focused_rows
     assert len(stacks) == 1, stacks
 
     def own(track, size=None):
