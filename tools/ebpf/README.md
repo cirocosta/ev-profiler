@@ -8,6 +8,8 @@ what they see fits what `ev-profiler` already answers.
 - [evp-wall](#record-wall-time) records what every thread of a program did
   at every instant, and what each wait was for, also where that is
   [another process](#a-request-through-several-processes).
+- [slow-queries.md](slow-queries.md) finds out with it why some queries of
+  PostgreSQL are slow.
 - [bpftrace.md](bpftrace.md) has one-liners for other questions, such as
   who allocates, faults or writes. `ev-profiler` reads what they print.
 - [self.md](self.md) has the probes that were useful on `ev-profiler`.
@@ -41,6 +43,9 @@ With sudo, the program runs as the user who called it, with the `PATH` that
 sudo sets. Use `--pid PID` for a program that runs already, `--time-limit
 5s` to stop early, and `-F` for another rate of CPU samples than 999 each
 second. Processes that it starts while it is recorded are recorded too.
+
+The file is a profile in the format of the Firefox Profiler, which loads it
+too, for a time line of all threads. Spans are markers there.
 
 A thread has up to four tracks:
 
