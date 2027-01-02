@@ -36,13 +36,15 @@ Paths, PCs and arbitrary log contents are not exported. Function names
 may contain private package names; review the optional output before
 sharing.
 
-The [Go reader's state-transition implementation](https://github.com/golang/go/blob/go1.27.1/src/internal/trace/event.go)
+The [pinned reader's state-transition implementation](https://github.com/golang/exp/blob/e3970619a1a4/trace/event.go)
 distinguishes creation, destruction, and status observations. In the
-[ordering implementation](https://github.com/golang/go/blob/go1.27.1/src/internal/trace/order.go),
+[ordering implementation](https://github.com/golang/exp/blob/e3970619a1a4/trace/order.go),
 a status for a previously unknown goroutine in the initial generation
 has old state `GoUndetermined`; later status snapshots preserve the
 known state. This is reader-derived classification, not an invented
-creation time.
+creation time. Some decoded transitions (for example, destruction during
+a goroutine switch) are synthesized by the reader from the native
+event semantics; these rows are not a raw wire-event census.
 
 ## Worked example
 
@@ -66,7 +68,7 @@ One row:
 The short worker has an observed lifetime of 704 ns; elapsed time is
 not CPU time. For G5, subtracting the first status timestamp from the
 destroy timestamp would only measure the observed interval, not its
-lifetime. The source fixture explicitly releases and waits for G10
+lifetime. The source fixture releases G10 and waits for its completion signal
 after trace stop: its missing destroy is not evidence of a leak.
 
 IDs and times are decimal strings so no JSON floating-point consumer
@@ -77,6 +79,39 @@ ownership or application-task identifier. Use the exact trace clock
 from the same capture when correlating catalog rows to EV Profiler
 elapsed events; an initial status observation is not a trace-wide
 snapshot of every goroutine at a single instant.
+
+The fixture also logs a marker from the preexisting worker after its
+release. The ordinary converter and EV Profiler correlate that mark
+to the same goroutine, without manufacturing a birth timestamp:
+
+```sh
+go -C tools/go-trace run . -log-point fixture=preexisting-release \
+  < tools/go-trace/goroutines/testdata/lifecycle.trace > elapsed.json
+ev-profiler marks elapsed.json --json
+```
+
+For this saved fixture, the mark is on track G5, at relative 0 ns with
+recording origin 11537395307394880 ns, between G5's status and destroy.
+The catalog timestamps remain in the original trace clock.
+
+### Overlapping FlightRecorder snapshots
+
+The second [owned fixture](testdata/flight/main.go) creates one worker,
+takes a snapshot while it is blocked, releases it, and takes another
+snapshot after its completion signal. Both actual native snapshots
+retain exactly the same create row for G8 at 11537460179651264 ns.
+The first has no destroy; the second records destruction at
+11537460179851008 ns. Counting both snapshots independently would count
+the same observed create twice. The pinned reader may assign initial
+status observations to different windows; these are not replacement
+birth timestamps.
+
+```sh
+go -C tools/go-trace run ./goroutines -functions \
+  < tools/go-trace/goroutines/testdata/flight/first.trace > first.json
+go -C tools/go-trace run ./goroutines -functions \
+  < tools/go-trace/goroutines/testdata/flight/second.trace > second.json
+```
 
 No creation endpoint implies unknown birth time; no destruction endpoint
 implies unknown death time. Overlapping FlightRecorder snapshots may
@@ -94,7 +129,29 @@ The input cap is 256 MiB. The catalog retains at most 200,000 edges,
 name bytes. All integers, state labels, and fixed JSON punctuation have
 bounded size; escaped names expand by at most six times their source
 bytes. The typed record blocks grow to at most 4,096 rows each; earlier
-blocks are never copied. This is a representation limit, not a hard
+blocks are never copied. The name columns are allocated lazily only for
+blocks with at least one retained name, so unnamed rows do not need
+space for two string headers. This is a representation limit, not a hard
 process heap cap. The complete native reader stream and physical EOF
 must validate before any output. Writer errors can leave partial output;
 a valid trace still does not imply complete process history.
+
+
+## Verify against the native tool and benchmark replay
+
+```sh
+out=$(mktemp -d)
+go -C tools/go-trace build -trimpath -o "$out/workload" ./goroutines/testdata/dense/main.go
+go -C tools/go-trace build -trimpath -o "$out/goroutines" ./goroutines
+"$out/workload" "$out/dense.trace"
+"$out/goroutines" -functions < "$out/dense.trace" > "$out/dense.json"
+python3 tools/go-trace/goroutines/verify.py "$out/dense.trace" "$out/dense.json" --functions
+EV_GO_GOROUTINE_TRACE="$out/dense.trace" go -C tools/go-trace test ./goroutines \
+  -run '^$' -bench BenchmarkConvertNativeTrace -benchmem
+```
+
+The dense workload creates 50,000 short-lived workers. Native Go tool
+parsed events independently validate the target/context IDs, state
+pairs, times, and optional top names; the verifier compares those rows
+to the catalog. Benchmarks measure conversion of a saved trace, not
+overhead of enabling tracing.
