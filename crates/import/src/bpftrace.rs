@@ -304,7 +304,7 @@ fn read_json<'a>(text: &'a str, maps: &mut Maps<'a>) -> Result<(), Flaw> {
                     data.skip()?;
                 }
             }
-            ("lost_events" | "helper_error" | "runtime_error", _) => maps.lost += 1,
+            ("lost_events" | "helper_error", _) => maps.lost += 1,
             ("attached_probes", _) => {}
             _ => maps.other += 1,
         }
@@ -507,6 +507,17 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
         read_text(text, &mut maps)?;
     }
     let mut builder = Builder::with_limits(FORMAT, limits);
+    builder.note(
+        "The unit of a map comes from its name, and its values are taken as counts or sums: \
+         the output says neither.",
+    );
+    if maps.lost > 0 {
+        builder.note(format!(
+            "bpftrace reported lost events or values {} times: whether the maps are complete \
+             is not known.",
+            maps.lost
+        ));
+    }
     let mut left_out = Vec::new();
     let mut usable = false;
     for map in maps.all {
@@ -526,12 +537,6 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
                      as in @[kstack, ustack] = count()"
                 .into(),
         });
-    }
-    if maps.lost > 0 {
-        builder.note(format!(
-            "bpftrace reported lost events or values, {} times: the weights are too small.",
-            maps.lost
-        ));
     }
     for (name, problem) in left_out {
         builder.note(format!("Map {name} is left out: {problem}."));
