@@ -276,11 +276,13 @@ do not apply these settings to a long-running service just to profile it.
 out=$(mktemp -d)
 go build -trimpath -o "$out/workload" \
   crates/import/tests/fixtures/pprof/heap-publication-workload/main.go
-(cd "$out" && GOGC=off GOMEMLIMIT=off ./workload)
+(cd "$out" && GOGC=off GOMEMLIMIT=off ./workload > stats.txt)
 for stage in first second postgc1 postgc2 released_before_gc released_gc1 released_gc2; do
   ev-profiler top "$out/$stage.pprof" --track prefix:inuse_space --limit 0 --json
   ev-profiler top "$out/$stage.pprof" --track prefix:alloc_space --limit 0 --json
 done
+# Optional deterministic cross-check with native Go and EV Profiler:
+python3 crates/import/tests/fixtures/pprof/heap-publication-workload/verify.py "$out"
 ```
 
 Here are the **own** recorded byte weights for the two allocation sites
@@ -298,20 +300,31 @@ each capture. Ten independent runs on each of Go 1.26.4 and Go 1.27.1
 | Released, GC 1 | 3 | 0 | 0 | 524,288 | 1,048,576 |
 | Released, GC 2 | 4 | 0 | 0 | 524,288 | 1,048,576 |
 
-Both functions have a native one-object allocation after publication;
-zero here means zero recorded weight, not proof of no allocation. In the
-second capture, the native `go tool pprof -symbolize=none -raw` output
-actually includes a sample at the later site with values
-`[0, 0, 0, 0]` (alloc_objects, alloc_space, inuse_objects, inuse_space)
-and numeric label `bytes:[1048576]`. The ordinary importer correctly
-omits it from the positive-weight results. The raw numeric-label catalog
-can retain evidence of that zero-weight size class:
+Both functions have a native one-object allocation after publication.
+In the first capture the later-site row is absent (not yet allocated);
+in the second it is present in the native `go tool pprof -symbolize=none -raw`
+output with values `[0, 0, 0, 0]` (alloc_objects, alloc_space, inuse_objects,
+inuse_space). The ordinary importer correctly omits it from positive-weight
+results. Zero recorded weight does not prove no allocation. Go 1.27.1
+also records numeric label `bytes:[1048576]` on that zero row. The raw
+numeric-label catalog can retain evidence of that zero-weight size class:
 
 ```sh
 ev-profiler pprof-num-labels "$out/second.pprof" \
   --label-key bytes --sample-type alloc_space --limit 0 --json
-# excerpt from rows: {"value":"1048576","messages":1,"weight":0}
+# Go 1.27.1 excerpt: {"value":"1048576","messages":1,"weight":0}
 ```
+
+Go 1.26.4 instead omits the size label on that zero row. Its
+[heap writer](https://github.com/golang/go/blob/go1.26.4/src/runtime/pprof/protomem.go)
+only derives block size from published nonzero allocation totals; the
+[Go 1.27.1 writer](https://github.com/golang/go/blob/go1.27.1/src/runtime/pprof/protomem.go)
+uses the record's explicit `ObjectSize`. The size-class query has no
+1 MiB row on the 1.26.4 second capture in this fixture, even though the
+underlying native zero sample row is present. This is a producer change,
+not a regression in the label reader. The optional verifier compares the
+actual native size-class label rows with EV Profiler and allows
+`--zero-size-class present` for 1.27.1 or `absent` for 1.26.4.
 
 A size class is not an allocation-site filter or count of allocated
 objects: the native location and sample rows establish the site in
