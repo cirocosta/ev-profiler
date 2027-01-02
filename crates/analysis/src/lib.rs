@@ -1,8 +1,8 @@
 //! Questions of a recording. Every one is asked of a [`Selection`]:
-//! some tracks, the windows of the clock that count, and a filter on
-//! stacks. [`Costs`] adds up what the selection holds per call path
-//! and per function, [`Callers`] turns that around, and [`spans`]
-//! finds when a named thing ran.
+//! some tracks, the windows of the clock that count, a filter on stacks
+//! and frames that are left out of them. [`Costs`] adds up what the
+//! selection holds per call path and per function, [`Callers`] turns
+//! that around, and [`spans`] finds when a named thing ran.
 //!
 //! Nothing here reads a file, formats a number or serializes.
 

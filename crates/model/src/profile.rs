@@ -257,7 +257,7 @@ impl Profile {
     }
 
     #[inline]
-    fn logical_symbol(&self, frame: FrameId) -> SymbolId {
+    pub(crate) fn logical_symbol(&self, frame: FrameId) -> SymbolId {
         self.sites.as_ref().map_or(SymbolId(frame.0), |sites| {
             sites.frames[frame.index()].symbol
         })

@@ -1,8 +1,9 @@
 //! What a question is asked of: some tracks, a range, optionally
-//! windows inside the range, and optionally a filter on the call paths.
+//! windows inside the range, and optionally a filter on the call paths
+//! and frames that are left out of them.
 
 use crate::Unfiltered;
-use evp_model::{Kind, PathId, Profile, Symbol, Track, TrackId, Unit};
+use evp_model::{Kind, PathId, Profile, Shortened, Symbol, Track, TrackId, Unit};
 use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
@@ -72,6 +73,9 @@ pub struct Selection<'p> {
     outside: usize,
     // one flag per call path; narrowing the clock shares the mask.
     keep: Option<Arc<Vec<bool>>>,
+    // the call paths that costs are counted on, when some frames are
+    // left out. `keep` is about the paths of the recording.
+    short: Option<Arc<Shortened>>,
 }
 
 /// What was selected, and not what it was selected from: a recording
@@ -263,6 +267,7 @@ impl<'p> Selection<'p> {
             windows: None,
             outside: 0,
             keep: None,
+            short: None,
         })
     }
 
@@ -499,6 +504,36 @@ impl<'p> Selection<'p> {
             self.keep = Some(Arc::new(hit));
         }
         self
+    }
+
+    /// Leave every frame of the functions that match out of the stacks.
+    /// What they cost is then the cost of what called them, so the
+    /// weight of the selection stays as it is. Filters see the stacks
+    /// of the recording, whether they come before or after this. To
+    /// skip again replaces what was skipped.
+    #[must_use]
+    pub fn skip(mut self, matches: impl Fn(&Symbol) -> bool) -> Self {
+        self.short = Some(Arc::new(self.profile.without_frames(matches)));
+        self
+    }
+
+    /// The functions and call paths that [`Costs`] of this selection are
+    /// about: those of the recording, unless frames were skipped. Ask
+    /// [`Selection::profile`] for anything else.
+    ///
+    /// [`Costs`]: crate::Costs
+    #[inline]
+    pub fn table(&self) -> &Profile {
+        self.short.as_deref().map_or(self.profile, Shortened::table)
+    }
+
+    /// How many functions of the recording [`Selection::skip`] left out.
+    pub fn skipped_functions(&self) -> usize {
+        self.short.as_deref().map_or(0, Shortened::functions)
+    }
+
+    pub(crate) fn short(&self) -> Option<&Shortened> {
+        self.short.as_deref()
     }
 
     pub(crate) fn keeps(&self, path: PathId) -> bool {

@@ -37,6 +37,7 @@ pub struct Costs {
     samples: usize,
     marks: usize,
     unfiltered: Unfiltered,
+    skipped: u64,
 }
 
 /// How much work a rebuild does between two times of asking whether
@@ -172,12 +173,13 @@ impl Costs {
         self.samples = 0;
         self.marks = 0;
         self.unfiltered = Unfiltered::default();
+        self.skipped = 0;
     }
 
     /// The rebuild. `false` when it stopped, with the costs half
     /// written.
     fn build(&mut self, selection: &Selection<'_>, stopped: &impl Fn() -> bool) -> bool {
-        let profile = selection.profile();
+        let profile = selection.table();
         let n = profile.path_count();
         let mut pace = Pace::default();
         if !self.forget(profile, &mut pace, stopped) {
@@ -229,7 +231,7 @@ impl Costs {
                         let weight = track.weight_in(sample, window);
                         self.unfiltered.weight += weight;
                         if selection.keeps(sample.path) {
-                            let path = sample.path.index();
+                            let path = self.place(selection, sample.path, weight);
                             self.paths[path].own += weight;
                             self.met[path >> 6] |= 1 << (path & 63);
                             kept += usize::from(at >= again);
@@ -294,9 +296,10 @@ impl Costs {
         stopped: &impl Fn() -> bool,
     ) -> bool {
         self.unfiltered.samples += samples.len();
-        // all points are kept without a filter. once the dense walk is
-        // certain there is no need to keep marking paths in the bitmap.
-        let filtered = selection.filtered();
+        // all points are kept without a filter, on the paths they were
+        // recorded with. once the dense walk is certain there is no need
+        // to keep marking paths in the bitmap.
+        let filtered = selection.filtered() || selection.short().is_some();
         if !filtered {
             self.samples = self.unfiltered.samples;
         }
@@ -309,7 +312,7 @@ impl Costs {
                 for sample in some {
                     self.unfiltered.weight += sample.weight;
                     if selection.keeps(sample.path) {
-                        let path = sample.path.index();
+                        let path = self.place(selection, sample.path, sample.weight);
                         self.paths[path].own += sample.weight;
                         self.met[path >> 6] |= 1 << (path & 63);
                         self.samples += 1;
@@ -327,6 +330,20 @@ impl Costs {
             }
         }
         true
+    }
+
+    /// Where the weight of a sample goes: to its own path, or to what
+    /// is left of it.
+    #[inline]
+    fn place(&mut self, selection: &Selection<'_>, recorded: PathId, weight: u64) -> usize {
+        let Some(short) = selection.short() else {
+            return recorded.index();
+        };
+        let leaf = selection.profile().leaf(recorded);
+        if leaf.is_some_and(|leaf| short.skips(leaf)) {
+            self.skipped += weight;
+        }
+        short.path(recorded).index()
     }
 
     /// Clear what the last rebuild wrote: one path at a time while
@@ -374,6 +391,7 @@ impl Costs {
         self.marks = 0;
         self.depth = 0;
         self.unfiltered = Unfiltered::default();
+        self.skipped = 0;
         true
     }
 
@@ -520,6 +538,12 @@ impl Costs {
 
     pub fn unfiltered(&self) -> Unfiltered {
         self.unfiltered
+    }
+
+    /// The weight whose innermost frame [`Selection::skip`] left out. It
+    /// is part of the total, as the own cost of what called that frame.
+    pub fn skipped(&self) -> u64 {
+        self.skipped
     }
 
     /// The deepest path with a cost, in frames.
