@@ -270,7 +270,7 @@ Each `tracks` object:
 | `explicit` | Boolean | `--range` was supplied |
 | `samples`, `marks`, `weight` | Integer | Selected sample count, marks and denominator. Stack filters affect samples and weight, not marks. |
 | `filter` | Object/null | `focus`, `ignore` strings/null and pre-filter `samples`, `weight` |
-| `skip` | Object, only with `--skip` | `frames`: one object per option in the order given, `{"module":TEXT}` or `{"function":TEXT}`; `functions`: matching functions of the recording; `weight`: the part of the selected weight whose innermost frame was left out. A stack without any frame left is a function named `[skipped]`. |
+| `skip` | Object, only with `--skip` | `frames`: one object per option in the order given, `{"module":TEXT}` or `{"function":TEXT}`; `functions`: matching functions of the recording; `weight`: the part of the selected weight whose innermost frame was left out. A stack without any frame left is a function named `[skipped]`, and in `groups` and a grouped `diff` a group of that name, without `line`. It is not part of `diff.unknown`, and `source_line_evidence` and `inline_evidence` hold its weight in `skipped`, a member that is absent when zero, and not in the unknown ones. |
 | `during` | Object/null | Span selection metadata below |
 | `windows` | Object/null | Time coverage metadata below |
 

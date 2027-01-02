@@ -760,21 +760,29 @@ pub fn groups(out: &mut String, list: &Groups<'_>, selected: &SelectionSummary<'
     if let Some(evidence) = list.inline_evidence {
         let _ = writeln!(
             out,
-            "Own inline evidence: {} recorded inline, {} unknown. Stacks containing recorded inline: {}; stacks containing unknown: {}.",
+            "Own inline evidence: {} recorded inline, {} unknown. Stacks containing recorded inline: {}; stacks containing unknown: {}{}.",
             weight(selected.unit, evidence.leaf_recorded_inline),
             weight(selected.unit, evidence.leaf_unknown),
             weight(selected.unit, evidence.stack_with_recorded_inline),
             weight(selected.unit, evidence.stack_with_unknown),
+            match evidence.skipped {
+                0 => String::new(),
+                skipped => format!("; skipped: {}", weight(selected.unit, skipped)),
+            },
         );
         out.push_str("Unknown means no positive inline evidence, not a confirmed non-inlined call. Inclusive totals can overlap; these are weights, not call counts.\n");
     }
     if let Some(evidence) = list.source_line_evidence {
         let _ = writeln!(
             out,
-            "Own source-line evidence: {} observed, {} symbol metadata, {} unknown",
+            "Own source-line evidence: {} observed, {} symbol metadata, {} unknown{}",
             weight(selected.unit, evidence.observed),
             weight(selected.unit, evidence.symbol),
             weight(selected.unit, evidence.unknown),
+            match evidence.skipped {
+                0 => String::new(),
+                skipped => format!(", {} skipped", weight(selected.unit, skipped)),
+            },
         );
         if list.by == GroupBy::ObservedLine {
             out.push_str(

@@ -2,7 +2,7 @@
 
 use super::{GroupBy, RowLimit};
 use evp_analysis::{Cost, Costs, Selection};
-use evp_model::{SymbolOrigin, Unit};
+use evp_model::{SKIPPED, SymbolOrigin, Unit};
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -377,6 +377,9 @@ fn group_key<'a>(
     by: Option<GroupBy>,
     rename: &mut dyn FnMut(&'a str) -> &'a str,
 ) -> (&'a str, &'a str, SymbolOrigin) {
+    if by.is_some() && symbol.origin == SymbolOrigin::Skipped {
+        return SKIPPED_KEY;
+    }
     match by {
         None => (&symbol.name, rename(&symbol.module), symbol.origin),
         Some(GroupBy::Module) => (rename(&symbol.module), "", SymbolOrigin::Named),
@@ -393,6 +396,10 @@ fn group_key<'a>(
 }
 
 type GroupKey<'a> = (&'a str, &'a str, SymbolOrigin);
+
+/// The group of the stacks that were skipped as a whole. The origin
+/// keeps it apart from a module or a file of this name.
+const SKIPPED_KEY: GroupKey<'_> = (SKIPPED, "", SymbolOrigin::Skipped);
 
 struct DiffKeys<'a> {
     by: Option<GroupBy>,
@@ -441,8 +448,14 @@ impl<'a> DiffKeys<'a> {
     ) -> DiffGroups {
         let profile = side.selection.table();
         if self.by == Some(GroupBy::File) && profile.has_sampled_sites() {
+            let skipped = profile.skipped();
             return DiffGroups::Sites(super::functions::site_index(profile, side.costs, |site| {
-                self.intern((site.file, "", SymbolOrigin::Named), side_index)
+                let key = if skipped == Some(site.symbol) {
+                    SKIPPED_KEY
+                } else {
+                    (site.file, "", SymbolOrigin::Named)
+                };
+                self.intern(key, side_index)
             }));
         }
         let mut group_of = vec![u32::MAX; profile.symbols().len()];
@@ -596,8 +609,15 @@ fn diff_observed_lines<'a>(
     let mut index = HashMap::new();
     let mut names = Vec::new();
     let mut group = |side: Side<'a>| {
-        super::functions::site_index(side.selection.table(), side.costs, |site| {
-            let key = super::functions::observed_line_key(site);
+        let profile = side.selection.table();
+        let skipped = profile.skipped();
+        super::functions::site_index(profile, side.costs, |site| {
+            // no line is 0 in a file, so this is no observed line.
+            let key = if skipped == Some(site.symbol) {
+                (SKIPPED, 0)
+            } else {
+                super::functions::observed_line_key(site)
+            };
             *index.entry(key).or_insert_with(|| {
                 names.push(key);
                 u32::try_from(names.len() - 1).expect("fewer groups than the model limit")

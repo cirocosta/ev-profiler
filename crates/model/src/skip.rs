@@ -3,13 +3,13 @@
 use crate::hash::Seeded;
 use crate::path::{Node, logical_paths, mark_outermost};
 use crate::site::{FrameId, Site};
-use crate::{PathId, Profile, Symbol, SymbolId};
+use crate::{PathId, Profile, Symbol, SymbolId, SymbolOrigin};
 use std::collections::HashMap;
 
 /// The function that a path of a recording leads to when none of its
 /// frames is left. The recording had a stack there, which `[no stack]`
 /// would deny.
-const NOTHING_LEFT: &str = "[skipped]";
+pub const SKIPPED: &str = "[skipped]";
 
 /// The call paths of a recording without some of its functions, and
 /// which of them each path of the recording became.
@@ -85,7 +85,8 @@ impl Profile {
         if paths[1..].contains(&PathId::ROOT) {
             let symbol = SymbolId(u32::try_from(symbols.len()).expect("the symbol limit fits u32"));
             symbols.push(Symbol {
-                name: NOTHING_LEFT.into(),
+                name: SKIPPED.into(),
+                origin: SymbolOrigin::Skipped,
                 ..Symbol::default()
             });
             let frame = match &mut sites {

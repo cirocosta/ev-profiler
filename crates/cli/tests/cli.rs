@@ -3319,6 +3319,36 @@ fn skipped_frames_are_left_out_of_every_answer() {
 }
 
 #[test]
+fn groups_name_the_stacks_that_were_skipped_as_a_whole() {
+    for by in [
+        "module",
+        "file",
+        "line",
+        "observed-line",
+        "origin",
+        "inline",
+    ] {
+        let out = waits(&["top", "-", "--by", by], &SKIP).out;
+        let rows = out.splitn(4, "\n\n").last().unwrap();
+        let skipped: Vec<_> = rows
+            .lines()
+            .filter(|line| line.ends_with("  [skipped]"))
+            .collect();
+        assert_eq!(skipped.len(), 1, "{by} {out}");
+        assert!(skipped[0].trim_start().starts_with("1  20.00%"), "{out}");
+        // the evidence adds up to the selection.
+        let evidence = match by {
+            "line" | "observed-line" => "0 observed, 0 symbol metadata, 4 unknown, 1 skipped\n",
+            "inline" => "stacks containing unknown: 4; skipped: 1.\n",
+            _ => "",
+        };
+        assert!(rows.contains(evidence), "{by} {out}");
+    }
+    let by_module = waits(&["top", "-", "--by", "module"], &SKIP).out;
+    assert!(!by_module.contains("(unknown)"), "{by_module}");
+}
+
+#[test]
 fn a_skip_is_a_module_or_with_a_prefix_a_function() {
     // `take` is a function and no module.
     let folded = |skip: &[&str]| waits(&["folded", "-"], skip).out;

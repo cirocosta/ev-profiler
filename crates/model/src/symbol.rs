@@ -23,6 +23,9 @@ pub enum SymbolOrigin {
     Absolute,
     /// File offset with the complete build ID recorded by pprof.
     BuildOffset,
+    /// No name of the recording: [`crate::SKIPPED`], which stands for
+    /// the stacks that lost all of their frames. No importer gives it.
+    Skipped,
 }
 
 /// A function or a named event. An empty `module` or `file`, or a zero

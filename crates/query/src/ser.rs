@@ -55,6 +55,12 @@ pub(super) fn sort<S: Serializer>(sort: &Sort, to: S) -> Result<S::Ok, S::Error>
     to.serialize_str(sort_name(*sort))
 }
 
+// serde hands a reference to the field.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+pub(super) fn zero(weight: &u64) -> bool {
+    *weight == 0
+}
+
 /// `{"own", "total"}`.
 pub(super) fn cost<S: Serializer>(cost: &Cost, to: S) -> Result<S::Ok, S::Error> {
     let mut members = to.serialize_struct("Cost", 2)?;
@@ -63,18 +69,17 @@ pub(super) fn cost<S: Serializer>(cost: &Cost, to: S) -> Result<S::Ok, S::Error>
     members.end()
 }
 
-/// The member `address` is left out for a name that a recording
-/// gave: serde hands a reference to the field to both callbacks.
+/// The member `address` is left out for what is not one: serde hands a reference to the field to both callbacks.
 #[allow(clippy::trivially_copy_pass_by_ref)]
 pub(super) fn named(origin: &SymbolOrigin) -> bool {
-    *origin == SymbolOrigin::Named
+    matches!(origin, SymbolOrigin::Named | SymbolOrigin::Skipped)
 }
 
 /// What kind of address stands where a name would.
 #[allow(clippy::trivially_copy_pass_by_ref)]
 pub(super) fn address<S: Serializer>(origin: &SymbolOrigin, to: S) -> Result<S::Ok, S::Error> {
     match origin {
-        SymbolOrigin::Named => to.serialize_none(),
+        SymbolOrigin::Named | SymbolOrigin::Skipped => to.serialize_none(),
         SymbolOrigin::Absolute => to.serialize_str("absolute"),
         SymbolOrigin::BuildOffset => to.serialize_str("build_offset"),
     }

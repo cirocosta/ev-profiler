@@ -2,7 +2,7 @@
 
 use super::RowLimit;
 use evp_analysis::{Cost, Costs, Sort};
-use evp_model::{FrameId, FrameSite, Profile, Symbol, SymbolId, SymbolOrigin};
+use evp_model::{FrameId, FrameSite, Profile, SKIPPED, Symbol, SymbolId, SymbolOrigin};
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -221,6 +221,9 @@ pub struct SourceLineEvidence {
     pub observed: u64,
     pub symbol: u64,
     pub unknown: u64,
+    /// stacks that were skipped as a whole.
+    #[serde(skip_serializing_if = "super::ser::zero")]
+    pub skipped: u64,
 }
 
 /// Own weights partition the selection; inclusive weights can overlap.
@@ -230,6 +233,15 @@ pub struct InlineEvidence {
     pub leaf_unknown: u64,
     pub stack_with_recorded_inline: u64,
     pub stack_with_unknown: u64,
+    /// stacks that were skipped as a whole, own and inclusive alike.
+    #[serde(skip_serializing_if = "super::ser::zero")]
+    pub skipped: u64,
+}
+
+/// The weight of the stacks that lost all of their frames. What was
+/// recorded of them is not unknown: it was left out.
+fn skipped_weight(profile: &Profile, costs: &Costs) -> u64 {
+    profile.skipped().map_or(0, |id| costs.function(id).own)
 }
 
 fn line_evidence(profile: &Profile, costs: &Costs) -> SourceLineEvidence {
@@ -254,7 +266,8 @@ fn line_evidence(profile: &Profile, costs: &Costs) -> SourceLineEvidence {
             }
         }
     }
-    evidence.unknown = costs.total() - evidence.observed - evidence.symbol;
+    evidence.skipped = skipped_weight(profile, costs);
+    evidence.unknown = costs.total() - evidence.observed - evidence.symbol - evidence.skipped;
     evidence
 }
 
@@ -262,7 +275,8 @@ fn line_evidence(profile: &Profile, costs: &Costs) -> SourceLineEvidence {
 pub struct GroupRow<'a> {
     /// empty for functions whose module or file is not known.
     pub name: &'a str,
-    /// Present for source-line groups, zero for an unknown line.
+    /// Present for source-line groups, zero for an unknown line. The
+    /// group of skipped stacks has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<u32>,
     /// how many of its functions have a cost.
@@ -379,21 +393,23 @@ fn inline_groups<'a>(
     sort: Sort,
     limit: RowLimit,
 ) -> Groups<'a> {
-    // At most two rows, so retain both until the evidence is computed,
+    // At most three rows, so retain all until the evidence is computed,
     // even when the user limits the table. No sampled sites means every
     // frame is unknown; use the selection totals rather than a path walk.
     let mut result = if profile.has_sampled_sites() {
         inline_site_groups(profile, costs, sort)
     } else {
-        let total = costs.total();
+        let skipped = skipped_weight(profile, costs);
+        let whole = |total| Cost { own: total, total };
+        let left_out = usize::from(skipped != 0);
         ranked_groups(
             GroupBy::Inline,
             sort,
             RowLimit::NONE,
-            &[false],
-            &[Cost { own: total, total }],
-            &[costs.functions().len()],
-            inline_label,
+            &[Some(false), None],
+            &[whole(costs.total() - skipped), whole(skipped)],
+            &[costs.functions().len() - left_out, left_out],
+            or_skipped(inline_label),
         )
     };
     let mut evidence = InlineEvidence::default();
@@ -401,6 +417,8 @@ fn inline_groups<'a>(
         if row.name == "recorded_inline" {
             evidence.leaf_recorded_inline = row.own;
             evidence.stack_with_recorded_inline = row.total;
+        } else if row.name == SKIPPED {
+            evidence.skipped = row.own;
         } else {
             evidence.leaf_unknown = row.own;
             evidence.stack_with_unknown = row.total;
@@ -422,29 +440,38 @@ fn inline_label(inlined: bool) -> (&'static str, Option<u32>) {
     )
 }
 
+/// The label of a group whose key is `None` for the skipped stacks.
+fn or_skipped<'a, K>(
+    label: impl Fn(K) -> (&'a str, Option<u32>),
+) -> impl Fn(Option<K>) -> (&'a str, Option<u32>) {
+    move |key| key.map_or((SKIPPED, None), &label)
+}
+
 fn inline_site_groups<'a>(profile: &'a Profile, costs: &Costs, sort: Sort) -> Groups<'a> {
     let active = costs.functions().len();
     let symbols = profile.symbols().len();
     let broad = active >= symbols.div_ceil(2);
-    // A single byte per symbol records membership in both possible classes.
+    let skipped = profile.skipped();
+    // A single byte per symbol records membership in the possible classes.
     // Keep narrow selections sparse rather than clearing the whole profile.
     let mut dense = broad.then(|| vec![0u8; symbols]);
     let mut sparse = HashMap::<SymbolId, u8>::with_capacity(if broad { 0 } else { active });
-    let mut groups = [usize::MAX; 2];
-    let mut names = [false; 2];
-    let mut functions = [0usize; 2];
+    let mut groups = [usize::MAX; 3];
+    let mut names = [None; 3];
+    let mut functions = [0usize; 3];
     let mut used = 0;
     // The cost fold visits each active path once and deduplicates the
-    // inclusive contribution within each class. Register the two possible
+    // inclusive contribution within each class. Register the possible
     // groups in encounter order, and count distinct logical functions here.
     let grouped = costs.by_growing_path_group(|path| {
         let frame = profile.frame_site(path).expect("not root");
         let site = profile.site(frame);
-        let class = usize::from(site.recorded_inlined);
+        let inlined = (skipped != Some(site.symbol)).then_some(site.recorded_inlined);
+        let class = inlined.map_or(2, usize::from);
         let group = &mut groups[class];
         if *group == usize::MAX {
             *group = used;
-            names[used] = site.recorded_inlined;
+            names[used] = inlined;
             used += 1;
         }
         let bits = if let Some(dense) = &mut dense {
@@ -464,7 +491,7 @@ fn inline_site_groups<'a>(profile: &'a Profile, costs: &Costs, sort: Sort) -> Gr
         &names[..used],
         &grouped,
         &functions[..used],
-        inline_label,
+        or_skipped(inline_label),
     )
 }
 
@@ -474,6 +501,7 @@ pub(crate) fn origin_label(origin: SymbolOrigin) -> &'static str {
         SymbolOrigin::Named => "named",
         SymbolOrigin::BuildOffset => "build_offset",
         SymbolOrigin::Absolute => "absolute",
+        SymbolOrigin::Skipped => SKIPPED,
     }
 }
 
@@ -487,13 +515,15 @@ fn origin_groups<'a>(
         SymbolOrigin::Named,
         SymbolOrigin::BuildOffset,
         SymbolOrigin::Absolute,
+        SymbolOrigin::Skipped,
     ];
-    // Three known keys need neither a name map nor a per-symbol table.
+    // Known keys need neither a name map nor a per-symbol table.
     let (grouped, functions) = group_costs(profile, costs, origins.len(), |id| {
         match profile.symbol(id).origin {
             SymbolOrigin::Named => 0,
             SymbolOrigin::BuildOffset => 1,
             SymbolOrigin::Absolute => 2,
+            SymbolOrigin::Skipped => 3,
         }
     });
     ranked_groups(
@@ -520,7 +550,7 @@ fn groups_by_key<'a, K: Copy + std::hash::Hash + Eq>(
     let mut numbers = HashMap::new();
     let active = costs.functions();
     let mut group_for = |symbol: &'a Symbol| {
-        let name = key(symbol);
+        let name = (symbol.origin != SymbolOrigin::Skipped).then(|| key(symbol));
         *numbers.entry(name).or_insert_with(|| {
             names.push(name);
             u32::try_from(names.len() - 1).expect("the symbol limit fits u32")
@@ -558,7 +588,15 @@ fn groups_by_key<'a, K: Copy + std::hash::Hash + Eq>(
             group_costs(profile, costs, names.len(), |id| group_of[&id] as usize)
         }
     };
-    ranked_groups(by, sort, limit, &names, &grouped, &functions, label)
+    ranked_groups(
+        by,
+        sort,
+        limit,
+        &names,
+        &grouped,
+        &functions,
+        or_skipped(label),
+    )
 }
 
 /// A lookup for the active physical sites of a selection. The file and
@@ -644,9 +682,10 @@ fn groups_by_site<'a, K: Copy + std::hash::Hash + Eq>(
     // full name, so identical paths from either source share a group.
     let mut source_groups =
         (broad && by == GroupBy::File).then(|| vec![u32::MAX; profile.source_file_count()]);
+    let skipped = profile.skipped();
     let mut register = |site: FrameSite<'a>| {
         let mut intern = || {
-            let name = key(site);
+            let name = (skipped != Some(site.symbol)).then(|| key(site));
             *numbers.entry(name).or_insert_with(|| {
                 names.push(name);
                 u32::try_from(names.len() - 1).expect("the site limit fits u32")
@@ -677,7 +716,15 @@ fn groups_by_site<'a, K: Copy + std::hash::Hash + Eq>(
         })
     };
     let functions = membership_counts(names.len(), profile.symbols().len(), memberships);
-    ranked_groups(by, sort, limit, &names, &grouped, &functions, label)
+    ranked_groups(
+        by,
+        sort,
+        limit,
+        &names,
+        &grouped,
+        &functions,
+        or_skipped(label),
+    )
 }
 
 /// A logical function may have many sites in a group. A compact bit
