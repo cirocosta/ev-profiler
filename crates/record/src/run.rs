@@ -8,7 +8,7 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -136,20 +136,20 @@ pub(crate) fn last_lines(text: &[u8], count: usize) -> Vec<String> {
     lines
 }
 
-/// Read `stream` to its end and give the last [`MAX_COMPLAINT`] bytes.
-fn tail(mut stream: impl Read) -> Vec<u8> {
-    let mut text = Vec::new();
+/// Read `stream` to its end and keep the last [`MAX_COMPLAINT`] bytes
+/// or up to twice as many in `text`, which can be looked at meanwhile.
+fn tail(mut stream: impl Read, text: &Mutex<Vec<u8>>) {
     let mut chunk = [0; 8192];
     while let Ok(read @ 1..) = stream.read(&mut chunk) {
+        let mut text = text.lock().unwrap_or_else(PoisonError::into_inner);
         text.extend_from_slice(&chunk[..read]);
         // twice the bound is held before the older half goes, so that
         // the bytes are moved once for every bound that is read.
         if text.len() >= 2 * MAX_COMPLAINT {
-            text.drain(..text.len() - MAX_COMPLAINT);
+            let old = text.len() - MAX_COMPLAINT;
+            text.drain(..old);
         }
     }
-    text.drain(..text.len().saturating_sub(MAX_COMPLAINT));
-    text
 }
 
 /// Run `command` with no standard input and give its standard output.
@@ -192,9 +192,14 @@ pub(crate) fn run<W: Write + Send + 'static>(
     thread::spawn(move || {
         let _ = sent.send(copy(stdout, bounds.max_bytes, &mut to).map(|()| to));
     });
-    let (said, complaint) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = said.send(tail(stderr));
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let (ended, end) = mpsc::channel();
+    thread::spawn({
+        let said = Arc::clone(&said);
+        move || {
+            tail(stderr, &said);
+            let _ = ended.send(());
+        }
     });
     let left = || deadline.saturating_duration_since(Instant::now());
     let Ok(output) = output.recv_timeout(left()) else {
@@ -211,23 +216,28 @@ pub(crate) fn run<W: Write + Send + 'static>(
         }
         thread::sleep(EXIT_POLL);
     };
+    if status.success() && !diagnostics_requested {
+        return Ok(Captured {
+            stdout,
+            stderr: None,
+        });
+    }
     // a descendant may still own stderr. diagnostics share the same
     // deadline as stdout and the process itself.
-    let diagnostics = || complaint.recv_timeout(COMPLAINT_WAIT.min(left())).ok();
+    let ended = end.recv_timeout(COMPLAINT_WAIT.min(left())).is_ok();
+    let text = std::mem::take(&mut *said.lock().unwrap_or_else(PoisonError::into_inner));
+    let text = &text[text.len().saturating_sub(MAX_COMPLAINT)..];
     if status.success() {
         return Ok(Captured {
             stdout,
-            stderr: if diagnostics_requested {
-                diagnostics()
-            } else {
-                None
-            },
+            stderr: ended.then(|| text.to_vec()),
         });
     }
-    let text = diagnostics().unwrap_or_default();
+    // what it wrote before it failed is its reason, also where another
+    // process could still write more.
     Err(RunError::Failed {
         status,
-        complaint: last_lines(&text, 1).concat(),
+        complaint: last_lines(text, 1).concat(),
     })
 }
 
@@ -295,6 +305,16 @@ mod tests {
         assert_eq!(
             RunError::TooLong(Duration::from_secs(120)).to_string(),
             "did not finish within 120 seconds"
+        );
+    }
+
+    #[test]
+    fn the_last_words_are_not_lost_to_a_process_that_was_left_behind() {
+        // it holds standard error open and outlives the wait for its end.
+        let script = "sleep 2 >/dev/null & echo 'the reason' >&2; exit 3";
+        assert_eq!(
+            sh(script, LONG, 64).unwrap_err().to_string(),
+            "failed (exit status: 3): the reason"
         );
     }
 
