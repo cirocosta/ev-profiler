@@ -237,6 +237,22 @@ The text is looked for in the module as `top` prints it after the name. `perf` c
 
 The `Skip` line says how many functions of the recording matched and the share of the weight that was their own cost. `0 functions` is most often a slip in the text; it is not an error, because one side of a comparison may have no such module. A stack that loses all of its frames is listed as `[skipped]`, which is also a group of its own in every `--by`: its module, file and line were recorded and left out, so they are not `(unknown)`. `--function TEXT` does not find it, as it is no function of the recording. Every command that selects takes the option, `folded` and both sides of a comparison included. It changes neither the filters, which see the recorded stacks, nor the rows of `spans`.
 
+The own cost that `--skip` moves to a caller is counted at the caller's frame. With a source line, that is the line of the call, which was recorded, but not as the innermost frame. `top --by line`, `observed-line` and `inline`, and comparisons by `observed-line`, say how much that is on a `Moved by --skip` line. For a program with a call on line 7 of `app.rs` and samples in the callee on line 17:
+
+```text call.txt
+Call graph:
+  12 Thread_1
+    12 caller (in app) + 1 app.rs:7
+      8 work (in app) + 1 app.rs:17
+```
+
+```
+$ ev-profiler top call.txt --by observed-line --skip function:work
+   12  100.00%     12  100.00%          1  app.rs:7
+Own source-line evidence: 12 observed, 0 symbol metadata, 0 unknown
+Moved by --skip: 8 (66.67%) of this own cost. It counts at the line of the caller, not of the innermost frame recorded.
+```
+
 In a comparison `--skip` sees the module names as recorded, before `--alias`. To leave out a module that was renamed, give both names: `--skip libold.so --skip libnew.so`. An `--alias` whose OLD module is skipped entirely has nothing left to rename and is an error. See [the model](model.md#leave-frames-out) for the arithmetic.
 
 ### Cross-recording spans

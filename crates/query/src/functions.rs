@@ -228,6 +228,10 @@ pub struct SourceLineEvidence {
     /// stacks that were skipped as a whole.
     #[serde(skip_serializing_if = "super::ser::zero")]
     pub skipped: u64,
+    /// The part of the weights above that `--skip` moved to a caller:
+    /// the line is the caller's, and not of the innermost frame recorded.
+    #[serde(skip_serializing_if = "super::ser::zero")]
+    pub moved: u64,
 }
 
 /// Own weights partition the selection; inclusive weights can overlap.
@@ -240,12 +244,21 @@ pub struct InlineEvidence {
     /// stacks that were skipped as a whole, own and inclusive alike.
     #[serde(skip_serializing_if = "super::ser::zero")]
     pub skipped: u64,
+    /// The part of the leaf weights that `--skip` moved to a caller: the
+    /// evidence is the caller's, and not of the innermost frame recorded.
+    #[serde(skip_serializing_if = "super::ser::zero")]
+    pub moved: u64,
 }
 
 /// The weight of the stacks that lost all of their frames. What was
 /// recorded of them is not unknown: it was left out.
 fn skipped_weight(profile: &Profile, costs: &Costs) -> u64 {
     profile.skipped().map_or(0, |id| costs.function(id).own)
+}
+
+/// The own weight that a caller has because what it called was skipped.
+pub(crate) fn moved_weight(profile: &Profile, costs: &Costs) -> u64 {
+    costs.skipped() - skipped_weight(profile, costs)
 }
 
 fn line_evidence(profile: &Profile, costs: &Costs) -> SourceLineEvidence {
@@ -271,6 +284,7 @@ fn line_evidence(profile: &Profile, costs: &Costs) -> SourceLineEvidence {
         }
     }
     evidence.skipped = skipped_weight(profile, costs);
+    evidence.moved = moved_weight(profile, costs);
     evidence.unknown = costs.total() - evidence.observed - evidence.symbol - evidence.skipped;
     evidence
 }
@@ -416,7 +430,10 @@ fn inline_groups<'a>(
             or_skipped(inline_label),
         )
     };
-    let mut evidence = InlineEvidence::default();
+    let mut evidence = InlineEvidence {
+        moved: moved_weight(profile, costs),
+        ..InlineEvidence::default()
+    };
     for row in &result.rows {
         if row.name == "recorded_inline" {
             evidence.leaf_recorded_inline = row.own;
