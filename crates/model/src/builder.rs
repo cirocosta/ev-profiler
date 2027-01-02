@@ -85,6 +85,8 @@ pub struct Builder {
     sample_period_ns: Option<std::num::NonZeroU64>,
     // the first and last tick declared without a cost.
     clock: Option<(u64, u64)>,
+    /// where tick 0 lies on the clock of the recording.
+    base: i128,
     preferred: Option<TrackId>,
 }
 
@@ -123,6 +125,7 @@ impl Builder {
             images: None,
             sample_period_ns: None,
             clock: None,
+            base: 0,
             preferred: None,
         }
     }
@@ -741,6 +744,12 @@ impl Builder {
         Ok(())
     }
 
+    /// Tick 0 lies at `base` on the clock of the recording, for a clock
+    /// that starts below zero. The origin of the profile counts it in.
+    pub fn clock_base(&mut self, base: i64) {
+        self.base = base.into();
+    }
+
     /// a tick the recording covers without a cost to attribute.
     pub fn clock(&mut self, tick: u64) {
         let (first, last) = self.clock.get_or_insert((tick, tick));
@@ -962,6 +971,7 @@ impl Builder {
             images,
             sample_period_ns,
             clock,
+            base,
             preferred,
             symbols,
             sites,
@@ -1033,7 +1043,7 @@ impl Builder {
             images,
             sample_period_ns,
             preferred,
-            origin: i128::from(origin),
+            origin: base + i128::from(origin),
             duration,
             symbols,
             sites,

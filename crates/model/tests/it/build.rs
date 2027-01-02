@@ -951,3 +951,17 @@ fn go_mark_context_is_bounded_and_stays_attached_during_normalization() {
     let p = b.finish().unwrap();
     assert_eq!(p.go_mark_task_id(&p.tracks()[0].marks()[0]), None);
 }
+
+#[test]
+fn a_clock_that_starts_below_zero_keeps_its_origin() {
+    let mut b = Builder::new("test");
+    let f = b.symbol(SymbolRef::new("f")).unwrap();
+    let path = b.path(&[f]).unwrap();
+    let t = b
+        .track(TrackSpec::new("t", Kind::Points, Unit::Time))
+        .unwrap();
+    b.clock_base(-100);
+    b.point(t, 30, 1, path).unwrap();
+    let p = b.finish().unwrap();
+    assert_eq!((p.origin(), p.tracks()[0].samples()[0].at), (-70, 0));
+}
