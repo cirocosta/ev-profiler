@@ -187,6 +187,11 @@ class Check:
         drop = {p: w for p, w in paths.items() if p not in keep}
         self.costs("--focus", keep, "--focus", some, *options)
         self.costs("--ignore", drop, "--ignore", some, *options)
+        short = Counter()
+        for path, weight in paths.items():
+            left = tuple(f for f in path if some not in f)
+            short[left or ("[skipped]",)] += weight
+        self.costs("--skip", short, "--skip", f"function:{some}", *options)
 
         rows = self.ask(
             "diff", self.path, self.path, "--sort", "weight", "--limit", "0", *options

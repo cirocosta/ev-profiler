@@ -28,8 +28,8 @@ MiB, and twice the formats at once (`--jobs`) need about twice the memory.
 
 `check.py` writes small recordings of the same tree and compares what each
 command answers with a count made in Python. It covers `top`, `tree`,
-`stacks`, `callers`, `folded`, `diff`, stack filters, `--range`, gzip and the
-shares in text. It prints every difference and exits 1 if there is one:
+`stacks`, `callers`, `folded`, `diff`, stack filters, `--skip`, `--range`,
+gzip and the shares in text. It prints every difference and exits 1 if there is one:
 
 ```sh
 python3 tools/self-profile/check.py $EVP
