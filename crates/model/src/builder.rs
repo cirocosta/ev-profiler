@@ -24,6 +24,7 @@ pub struct TrackSpec<'a> {
     pub pid: Option<u64>,
     pub tid: Option<u64>,
     pub process: &'a str,
+    pub thread_number: Option<u32>,
 }
 
 impl<'a> TrackSpec<'a> {
@@ -36,6 +37,7 @@ impl<'a> TrackSpec<'a> {
             pid: None,
             tid: None,
             process: "",
+            thread_number: None,
         }
     }
 
@@ -49,6 +51,13 @@ impl<'a> TrackSpec<'a> {
     pub fn thread(mut self, pid: Option<u64>, tid: Option<u64>) -> Self {
         self.pid = pid;
         self.tid = tid;
+        self
+    }
+
+    /// Number the thread within the recording. See [`Thread::number`].
+    #[must_use]
+    pub fn thread_number(mut self, number: u32) -> Self {
+        self.thread_number = Some(number);
         self
     }
 
@@ -369,6 +378,7 @@ impl Builder {
                 pid: spec.pid,
                 tid: spec.tid,
                 process: spec.process.into(),
+                number: spec.thread_number,
             },
             total: 0,
             samples: Vec::new(),

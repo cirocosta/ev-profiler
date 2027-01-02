@@ -137,6 +137,11 @@ pub struct Thread {
     pub pid: Option<u64>,
     pub tid: Option<u64>,
     pub process: Box<str>,
+    /// which thread of the recording this is, for a reader that knows it
+    /// without the ids: they can be missing, be no integers or be shared.
+    /// Tracks with one number are of one thread. The number means nothing
+    /// in another recording.
+    pub number: Option<u32>,
 }
 
 /// CPU time a thread used between samples. It is a second measurement
