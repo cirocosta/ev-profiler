@@ -411,6 +411,61 @@ when the retained valid type and unit match; JSON retains both headers. It never
 Equal reported periods do not establish comparable capture conditions;
 merged pprof profiles may report the maximum period from their inputs.
 
+### Why matching the process is not enough when the memory profile rate changes
+
+Set `runtime.MemProfileRate` once, early in application startup. The
+[Go runtime contract](https://pkg.go.dev/runtime#MemProfileRate) assumes
+a constant rate over the process lifetime. Go's
+[heap profile writer](https://github.com/golang/go/blob/go1.27.1/src/runtime/pprof/pprof.go)
+passes the current rate when serializing existing sampled allocation
+records; the [scaling implementation](https://github.com/golang/go/blob/go1.27.1/src/runtime/pprof/protomem.go)
+uses it for both the cumulative allocation and in-use estimates. Changing
+the rate later can therefore change the weight of an old sampled bucket,
+not merely how frequently future allocations are collected.
+
+The [disposable control](../crates/import/tests/fixtures/pprof/rate-reweight-workload/main.go)
+intentionally violates that contract **only in a scratch process**. It
+keeps one 1,024-byte object at an isolated non-inlined allocation site,
+checks the raw `runtime.MemProfile` bucket before and after each capture,
+and does no new work at that site. Run from the repository root with Go
+and EV Profiler available:
+
+```sh
+src="$PWD/crates/import/tests/fixtures/pprof/rate-reweight-workload/main.go"
+scratch=$(mktemp -d)
+(
+  cd "$scratch"
+  go build -trimpath -o control "$src"
+  ./control
+  for file in original changed restored; do
+    go tool pprof -symbolize=none -focus=main.retainExactlyOne -raw "$file.pprof"
+    ev-profiler top "$file.pprof" --focus main.retainExactlyOne --track prefix:inuse_space --json
+    ev-profiler-pprof-weights "$file.pprof" --json
+  done
+)
+```
+
+Twenty independent local Go 1.27.1 runs gave the same focused values:
+
+| Capture | Declared period (space/bytes) | Raw sampled alloc/in-use (objects/bytes, each) | Emitted alloc/in-use (objects/bytes, each) |
+| --- | ---: | ---: | ---: |
+| Original | 1 | 1 / 1,024 | 1 / 1,024 |
+| Changed | 4,096 | 1 / 1,024 | 4 / 4,629 |
+| Restored | 1 | 1 / 1,024 | 1 / 1,024 |
+
+The raw focused bucket remained unchanged before and after all 60
+captures, and Go pprof's raw four-track rows matched EV Profiler's four
+selected weights (240 comparisons). The companion reported each file's
+declared period; its **whole-recording** totals are not the focused values
+in the table. Other runtime and serialization allocations are not
+controlled. This example demonstrates an apparent change of 3,605 live
+bytes with no corresponding new sampled object at the tested site,
+not a memory leak, a profiler bug, or a recommendation to modify a live
+service. The emitted object and byte estimates are rounded separately.
+Do not compensate by scaling the pprof weights again or try to infer the
+original allocation-time rate from the header; preserve the actual
+capture settings and compare like-for-like processes with fixed rates.
+
 ## Longer-running applications
 
 Keep a bounded series of periodic full snapshots and short CPU recordings,
