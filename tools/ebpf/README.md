@@ -22,18 +22,19 @@ on any system.
 Linux 7.0 on arm64. Before 5.19 the kernel reports a switch in another
 way, and it does not load.
 
+It runs as root and sees more than one program's speed, so it matters where
+it is used. Record only programs that are yours to look into, on a machine
+that you may do this on, such as a virtual machine of your own. Being root
+is not that permission, least of all where others have programs running.
+The file has names of processes, threads and functions, paths, ids and
+addresses: treat it as private, and look at it before you share it. No
+setting of the system has to be changed for a recording.
+
 ```sh
 cargo build --locked --release --manifest-path tools/ebpf/wall/Cargo.toml
 sudo tools/ebpf/wall/target/release/evp-wall -o wall.json -- ./program
 ev-profiler summary wall.json
 ```
-
-It runs as root, and a recording is about more than the program's speed.
-Record programs that are yours to look into, on a machine where you may do
-that: a virtual machine is a good place. The file has the names of
-processes, threads and functions, the paths of binaries, and ids and
-addresses, so look at it before you share it. No setting of the system has
-to be changed for it.
 
 With sudo, the program runs as the user who called it, with the `PATH` that
 sudo sets. Use `--pid PID` for a program that runs already, `--time-limit
