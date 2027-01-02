@@ -114,7 +114,7 @@ inferring a sampling rate or rescaling the recorded weights.
 
 For a long-running process, the cumulative runtime metric
 [`/sync/mutex/wait/total:seconds`](https://pkg.go.dev/runtime/metrics)
-is an inexpensive signal of process-wide contention, including
+is a continuous signal of process-wide contention, including
 `sync.Mutex`, `sync.RWMutex`, and runtime-internal locks. It is approximate,
 not an exact event ledger. Subtract snapshots within the same process and
 divide by elapsed wall time for an approximate waiting-seconds-per-second
@@ -128,7 +128,9 @@ The [runtime also samples internal lock waiting](https://github.com/golang/go/bl
 the [metric adds those cumulative counters](https://github.com/golang/go/blob/go1.27.1/src/runtime/debug.go#L167-L178).
 Mutex pprof has a separate
 [sampling fraction](https://github.com/golang/go/blob/go1.27.1/src/runtime/mprof.go#L812-L838)
-and attributes waiting to the releasing stack. Its recorded totals already
+and attributes application mutex waiting to the releasing stack; runtime
+internal contention may have unresolved attribution (for example,
+`runtime._LostContendedRuntimeLock`). Its recorded totals already
 include the producer's sampling weights: do not multiply by the profile
 fraction or by eight. The metric and the profile need not match even
 when both observe the same workload.
@@ -169,9 +171,12 @@ ground truth for the other. These independent captures are not a
 benchmark of profiling overhead.
 
 For continuous monitoring, chart the counter's interval rate, record
-process identity/start time to avoid subtracting across restarts, and
-collect a separate suitably scoped mutex profile to investigate elevated
-waiting. Keep raw captures and sampling settings. Do not make a
+process identity/start time to avoid subtracting across restarts, discard
+negative/reset intervals, and collect a separate suitably scoped mutex
+profile to investigate elevated
+waiting. The metric sums multiple atomic counters, not a simultaneous
+transactional snapshot; its read cost is not measured by this fixture.
+Keep raw captures and sampling settings. Do not make a
 monitoring threshold depend on exact agreement with pprof or infer a
 lock identity from the metric.
 
