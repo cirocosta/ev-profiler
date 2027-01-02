@@ -77,6 +77,43 @@ pub fn terminate(pid: u32) {
     unsafe { libc::kill(pid as i32, libc::SIGTERM) };
 }
 
+/// Raises how many files may be open to what the system allows. Gives the
+/// limits from before.
+pub fn raise_open_files() -> Result<libc::rlimit> {
+    let mut before = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `before` is ours, and so is the changed copy of it.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut before) != 0 {
+            return Err(Error::last_os_error());
+        }
+        let raised = libc::rlimit {
+            rlim_cur: before.rlim_max,
+            ..before
+        };
+        if libc::setrlimit(libc::RLIMIT_NOFILE, &raw const raised) != 0 {
+            return Err(Error::last_os_error());
+        }
+    }
+    Ok(before)
+}
+
+/// Gives `command` a limit of open files.
+pub fn limit_open_files(command: &mut Command, limit: libc::rlimit) {
+    // SAFETY: this runs in the child between fork and exec, and makes one
+    // system call, with a value that it owns.
+    unsafe {
+        command.pre_exec(
+            move || match libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) {
+                0 => Ok(()),
+                _ => Err(Error::last_os_error()),
+            },
+        );
+    }
+}
+
 /// Makes `command` run as a user, with the groups and the names that the
 /// user has after a login.
 pub fn run_as(command: &mut Command, user: u32, group: u32) -> Result<()> {

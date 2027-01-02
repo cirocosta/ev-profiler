@@ -83,6 +83,10 @@ pub struct Symbols {
     changed: HashSet<u32>,
     /// whether every change is told.
     pub told: bool,
+    /// how many more files may be held open.
+    pub spare: usize,
+    /// files that were not held, for want of that.
+    pub not_held: usize,
     places: Vec<Place>,
     place_numbers: HashMap<Place, u32>,
     stacks: Vec<Vec<u32>>,
@@ -91,12 +95,11 @@ pub struct Symbols {
 
 /// The executable mappings in `/proc/PID/maps`. `file` gives a number to
 /// the file with a path and an inode that is mapped in a range.
-fn mappings(text: &str, mut file: impl FnMut(&str, u64, &str) -> u32) -> Vec<Mapping> {
+fn mappings(text: &str, mut file: impl FnMut(&str, u64, [u64; 2]) -> u32) -> Vec<Mapping> {
     text.lines()
         .filter_map(|line| {
             let mut words = line.splitn(6, ' ');
-            let range = words.next()?;
-            let (from, to) = range.split_once('-')?;
+            let (from, to) = words.next()?.split_once('-')?;
             if !words.next()?.contains('x') {
                 return None;
             }
@@ -105,11 +108,12 @@ fn mappings(text: &str, mut file: impl FnMut(&str, u64, &str) -> u32) -> Vec<Map
             let inode = words.nth(1)?.parse().ok()?;
             let path = words.next().unwrap_or("").trim();
             let path = path.strip_suffix(" (deleted)").unwrap_or(path);
+            let (from, to) = (hex(from)?, hex(to)?);
             Some(Mapping {
-                from: hex(from)?,
-                to: hex(to)?,
+                from,
+                to,
                 offset,
-                file: (!path.is_empty()).then(|| file(path, inode, range)),
+                file: (!path.is_empty()).then(|| file(path, inode, [from, to])),
             })
         })
         .collect()
@@ -126,18 +130,33 @@ impl Symbols {
         self.changed.insert(tgid);
     }
 
+    /// Events were lost, and any process can have mapped something.
+    pub fn doubt(&mut self) {
+        self.changed.extend(self.processes.keys());
+    }
+
     fn read_mappings(&mut self, tgid: u32) {
         // gone already. what is known of it stays.
         let Ok(text) = fs::read_to_string(format!("/proc/{tgid}/maps")) else {
             return;
         };
         let (files, numbers) = (&mut self.files, &mut self.file_numbers);
-        let maps = mappings(&text, |path, inode, range| {
+        let (spare, not_held) = (&mut self.spare, &mut self.not_held);
+        let maps = mappings(&text, |path, inode, [from, to]| {
             *numbers.entry((path.to_owned(), inode)).or_insert_with(|| {
+                let file = match *spare {
+                    0 => {
+                        *not_held += 1;
+                        None
+                    }
+                    // the name has no zeros before the numbers.
+                    _ => File::open(format!("/proc/{tgid}/map_files/{from:x}-{to:x}")).ok(),
+                };
+                *spare -= usize::from(file.is_some());
                 files.push(Mapped {
                     path: path.to_owned(),
                     inode,
-                    file: File::open(format!("/proc/{tgid}/map_files/{range}")).ok(),
+                    file,
                 });
                 files.len() as u32 - 1
             })
@@ -478,8 +497,8 @@ ffff0000-ffff1000 r-xp 00000000 00:00 0                  [vdso]
 ffff2000-ffff3000 r-xp 00000000 00:00 0
 ";
         let mut files = Vec::new();
-        let found = mappings(maps, |path, inode, range| {
-            files.push(format!("{range} {inode} {path}"));
+        let found = mappings(maps, |path, inode, [from, to]| {
+            files.push(format!("{from:x}-{to:x} {inode} {path}"));
             files.len() as u32 - 1
         });
         assert_eq!(

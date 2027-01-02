@@ -7,6 +7,9 @@ what they see fits what `ev-profiler` already answers.
 
 - [evp-wall](#record-wall-time) records what every thread of a program did
   at every instant, and what each wait was for.
+- [bpftrace.md](bpftrace.md) has one-liners for other questions, such as
+  who allocates, faults or writes. `ev-profiler` reads what they print.
+- [self.md](self.md) has the probes that were useful on `ev-profiler`.
 - [lima.yaml](#a-linux-machine) is a virtual machine to run it in from a Mac.
 
 Nothing here is part of the default build. `ev-profiler` reads the files
@@ -142,7 +145,8 @@ return of 64 nested calls in a thread, and deeper ones are left out.
 - A wakeup that is done in an interrupt is not followed, and that includes
   data over a loopback connection.
 - A process that ends within a millisecond or so can keep bare addresses,
-  as its memory map is read after it starts.
+  as its memory map is read after it starts. A library that is there for
+  less than that can have the names of the one that took its place.
 - The time of the recorder itself is in the recording. On an Apple M6
   virtual machine, a switch took 0.65 us with its two stacks, a wakeup 0.2
   us and a CPU sample 0.2 to 0.7 us. Two processes that only pass
