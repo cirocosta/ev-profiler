@@ -2,6 +2,7 @@
 //! address space with it, so an address becomes a place in a file as soon
 //! as it arrives. The names are looked up once, after the recording.
 
+use crate::hash::Map;
 use crate::timeline::StackId;
 use blazesym::symbolize::source::{Elf, Kernel, Source};
 use blazesym::symbolize::{CodeInfo, Input, Symbolized, Symbolizer};
@@ -78,7 +79,7 @@ pub struct Symbols {
     files: Vec<Mapped>,
     /// by path and inode.
     file_numbers: HashMap<(String, u64), u32>,
-    processes: HashMap<u32, Vec<Mapping>>,
+    processes: Map<u32, Vec<Mapping>>,
     /// those that mapped something since it was read.
     changed: HashSet<u32>,
     /// whether every change is told.
@@ -88,9 +89,14 @@ pub struct Symbols {
     /// files that were not held, for want of that.
     pub not_held: usize,
     places: Vec<Place>,
-    place_numbers: HashMap<Place, u32>,
+    place_numbers: Map<Place, u32>,
+    /// how many addresses were in no file.
+    nowhere: u64,
     stacks: Vec<Vec<u32>>,
-    stack_numbers: HashMap<Vec<u32>, StackId>,
+    stack_numbers: Map<Vec<u32>, StackId>,
+    /// the stacks of each process as they came, for as long as what it
+    /// has mapped stays the same. most events have one that was there.
+    seen: Map<u32, Map<Box<[u64]>, StackId>>,
 }
 
 /// The executable mappings in `/proc/PID/maps`. `file` gives a number to
@@ -123,16 +129,24 @@ impl Symbols {
     /// The process replaced its address space.
     pub fn forget(&mut self, tgid: u32) {
         self.processes.remove(&tgid);
+        self.seen.remove(&tgid);
+    }
+
+    /// The first thread of the process ended, and most often that is all.
+    pub fn end(&mut self, tgid: u32) {
+        self.seen.remove(&tgid);
     }
 
     /// The process mapped something.
     pub fn change(&mut self, tgid: u32) {
         self.changed.insert(tgid);
+        self.seen.remove(&tgid);
     }
 
     /// Events were lost, and any process can have mapped something.
     pub fn doubt(&mut self) {
         self.changed.extend(self.processes.keys());
+        self.seen.clear();
     }
 
     fn read_mappings(&mut self, tgid: u32) {
@@ -192,10 +206,26 @@ impl Symbols {
         }
     }
 
-    /// The number of a stack, both parts with the innermost frame first.
-    /// `interrupted` says that the first address is an instruction that
-    /// was about to run. the others are where a call returns to.
-    pub fn stack(&mut self, tgid: u32, kernel: &[u64], user: &[u64]) -> StackId {
+    /// The number of a stack of which the first `kernel` are addresses in
+    /// the kernel, and the others in the program.
+    pub fn stack(&mut self, tgid: u32, stack: &[u64], kernel: usize) -> StackId {
+        if let Some(&known) = self.seen.get(&tgid).and_then(|seen| seen.get(stack)) {
+            return known;
+        }
+        let nowhere = self.nowhere;
+        let id = self.new_stack(tgid, &stack[..kernel], &stack[kernel..]);
+        // an address that is in no file can be in one the next time, where
+        // a change is not told.
+        if self.told || self.nowhere == nowhere {
+            self.seen.entry(tgid).or_default().insert(stack.into(), id);
+        }
+        id
+    }
+
+    /// Both parts have the innermost frame first. The first address of each
+    /// is an instruction that was about to run, and the others are where a
+    /// call returns to.
+    fn new_stack(&mut self, tgid: u32, kernel: &[u64], user: &[u64]) -> StackId {
         let mut reread = false;
         let mut stack = Vec::with_capacity(kernel.len() + user.len());
         let returns = |i: usize, address: u64| if i == 0 { address } else { address - 1 };
@@ -209,6 +239,7 @@ impl Symbols {
             .filter(|&(_, &address)| address != 0)
         {
             let place = self.user_place(tgid, returns(i, address), &mut reread);
+            self.nowhere += u64::from(matches!(place, Place::Nowhere(_)));
             stack.push(self.number(place));
         }
         if let Some(&known) = self.stack_numbers.get(&stack) {
@@ -444,6 +475,42 @@ pub fn function(path: &Path, wanted: &str) -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stack_that_was_seen_is_looked_up_again_after_a_change() {
+        // no process has this id, so what is set here stays.
+        const NONE: u32 = u32::MAX;
+        for change in [
+            Symbols::forget,
+            Symbols::change,
+            |symbols: &mut Symbols, _| {
+                symbols.doubt();
+            },
+        ] {
+            let mut symbols = Symbols {
+                told: true,
+                ..Symbols::default()
+            };
+            let ask = |symbols: &mut Symbols, file| {
+                let mapping = Mapping {
+                    from: 0x1000,
+                    to: 0x2000,
+                    offset: 0,
+                    file: Some(file),
+                };
+                symbols.processes.insert(NONE, vec![mapping]);
+                symbols.stack(NONE, &[0x1100, 0x1200], 0)
+            };
+            let first = ask(&mut symbols, 1);
+            // it was not told of this one.
+            assert_eq!(ask(&mut symbols, 2), first);
+            change(&mut symbols, NONE);
+            let second = ask(&mut symbols, 2);
+            assert_ne!(second, first);
+            change(&mut symbols, NONE);
+            assert_eq!(ask(&mut symbols, 1), first);
+        }
+    }
 
     /// the names that are left of a stack, the outermost first. a `*` is
     /// before those of the kernel.

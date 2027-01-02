@@ -1,6 +1,7 @@
 //! Writes the processed profile format of the Firefox Profiler.
 
 use crate::causes::{self, Causes, ChainId, Chains, Room};
+use crate::hash::Map;
 use crate::symbols::{Frame, Resolved};
 use crate::timeline::{By, Doing, Span, StackId, Thread, Timeline};
 use std::collections::HashMap;
@@ -17,19 +18,19 @@ struct Tables {
     /// caller, frame.
     stacks: Numbers<(Option<u32>, u32)>,
     modules: Numbers<u32>,
-    done: HashMap<(ChainId, Option<Doing>, StackId), Option<u32>>,
+    done: Map<(ChainId, Option<Doing>, StackId), Option<u32>>,
 }
 
 struct Numbers<T> {
     rows: Vec<T>,
-    numbers: HashMap<T, u32>,
+    numbers: Map<T, u32>,
 }
 
 impl<T> Default for Numbers<T> {
     fn default() -> Self {
         Self {
             rows: Vec::new(),
-            numbers: HashMap::new(),
+            numbers: Map::default(),
         }
     }
 }
