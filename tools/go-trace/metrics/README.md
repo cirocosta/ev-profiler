@@ -147,3 +147,27 @@ versus 424.8 ns/op, 240 B/op and 5 allocs/op for the tested
 `encoding/json.Marshal` reference. These are isolated encoder timings,
 not trace-reader throughput or whole-command allocation counts.
 
+
+### Benchmark the saved-trace catalog
+
+Generate one owned dense fixture and reuse those exact bytes across builds:
+
+```sh
+out=$(mktemp -d)
+go -C tools/go-trace build -o "$out/workload" ./metrics/testdata/dense
+"$out/workload" > "$out/dense.trace"
+EV_GO_METRIC_TRACE="$out/dense.trace" go -C tools/go-trace test ./metrics \
+  -run '^$' -bench BenchmarkNativeMetricCatalog -benchmem -count 5
+EV_GO_METRIC_TRACE="$out/dense.trace" go -C tools/go-trace test ./metrics \
+  -run '^$' -bench 'BenchmarkNativeMetricCatalog/all$' \
+  -cpuprofile "$out/cpu.pprof" -memprofile "$out/mem.pprof"
+ev-profiler top "$out/cpu.pprof"
+ev-profiler top "$out/mem.pprof" --track prefix:alloc_space
+```
+
+This benchmark reads the trace once and discards output instead of retaining
+another JSON copy in the test harness. Encoded bytes are still checked against
+the catalog limit during replay. The exporter retains bounded typed points
+until native input validation completes, then emits the identical JSON using
+a reusable bounded output buffer. The encoded-byte cap is not a hard cap on
+the trace reader's memory or process RSS; measure those separately.
