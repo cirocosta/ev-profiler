@@ -1278,8 +1278,10 @@ impl<'a> Decoder<'a> {
     fn run(document: &Document<'a>, limits: Limits, base: i64) -> Result<(Self, Meta), Flaw> {
         let meta = Meta::read(document.meta.clone())?;
         let interval_budget = Budget::new(limits.spans, "Firefox interval markers");
+        let mut builder = Builder::with_limits(FORMAT, limits);
+        builder.clock_base(base);
         let mut decoder = Self {
-            builder: Builder::with_limits(FORMAT, limits),
+            builder,
             base,
             lowest: base,
             row_budget: Budget::new(MAX_ROWS, ROWS),
@@ -1928,8 +1930,8 @@ impl<'a> Decoder<'a> {
                  reader knows ({NEWEST}). Its layout was taken from the members it has."
             ),
         );
-        // the origin of a profile cannot be below zero, so the note
-        // says where tick 0 is on the file's clock.
+        // ranges count from tick 0, so the note says where that is on the
+        // file's clock.
         let base = self.base;
         note(
             base < 0,

@@ -5820,3 +5820,94 @@ fn interval_markers_of_firefox_choose_the_stacks_of_their_thread() {
         assert_eq!(top["selection"]["weight"], 40_000_000);
     }
 }
+
+/// A file for the length of a test.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str, text: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("ev-{name}-{}.json", std::process::id()));
+        std::fs::write(&path, text).unwrap();
+        Self(path)
+    }
+
+    fn path(&self) -> &str {
+        self.0.to_str().unwrap()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// A Firefox file with the stacks `main` (0) and `main > work` (1), and
+/// these members in its threads.
+fn firefox(threads: &[&str]) -> String {
+    format!(
+        r#"{{"meta":{{"preprocessedProfileVersion":58}},"shared":{{
+            "stringArray":["pulse","paint","main","work"],
+            "funcTable":{{"length":2,"name":[2,3]}},
+            "frameTable":{{"length":2,"func":[0,1]}},
+            "stackTable":{{"length":2,"frame":[0,1],"prefix":[null,0]}}}},
+            "threads":[{{{}}}]}}"#,
+        threads.join("},{")
+    )
+}
+
+/// The functions with cost of their own in an answer of `top --json`.
+fn own_costs(args: &[&str], stdin: &str) -> Vec<(String, u64)> {
+    let ran = run_with(&[args, &["--json"]].concat(), stdin.as_bytes());
+    assert_eq!(ran.status, 0, "{}", ran.err);
+    let top: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+    let rows = top["functions"]["rows"].as_array().unwrap();
+    rows.iter()
+        .map(|row| {
+            (
+                row["name"].as_str().unwrap().into(),
+                row["own"].as_u64().unwrap(),
+            )
+        })
+        .filter(|&(_, own)| own > 0)
+        .collect()
+}
+
+#[test]
+fn spans_of_a_clock_below_zero_line_up_with_samples_of_another_file() {
+    let samples = |first: i64| {
+        let times: Vec<_> = (0..10).map(|i| (first + i).to_string()).collect();
+        firefox(&[&format!(
+            r#""name":"cpu","samples":{{"length":10,"stack":[0,0,0,0,0,1,1,1,1,1],"time":[{}]}}"#,
+            times.join(",")
+        )])
+    };
+    let spans = |first: i64, from: i64| {
+        firefox(&[&format!(
+            r#""name":"log","markers":{{"length":2,"name":[1,0],"phase":[0,1],
+               "startTime":[{first},{from}],"endTime":[null,{}]}}"#,
+            from + 2
+        )])
+    };
+    // `main` runs for five samples and then `work` does. whichever clock
+    // starts below zero, the span is open during the second and third.
+    for (name, samples, spans) in [
+        ("neither", samples(0), spans(0, 1)),
+        ("the spans", samples(0), spans(-5, 1)),
+        ("the samples", samples(-3), spans(-2, -2)),
+        ("both", samples(-3), spans(-5, -2)),
+    ] {
+        let cpu = Scratch::new(&format!("clock-{}", name.replace(' ', "-")), &samples);
+        let args = [
+            "top",
+            cpu.path(),
+            "--during",
+            "pulse",
+            "--spans",
+            "-",
+            "--anchor",
+            "0=0",
+        ];
+        assert_eq!(own_costs(&args, &spans), [("main".into(), 2)], "{name}");
+    }
+}

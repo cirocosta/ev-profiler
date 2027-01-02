@@ -233,9 +233,8 @@ fn the_samply_example_through_gzip() {
     assert_eq!(ids(worker), (Some(42), Some(43), "app".to_owned()));
     assert_eq!(ids(events), (Some(42), None, String::new()));
 
-    // the marker at -1 ms is the earliest tick. the model
-    // cannot hold an origin below zero, so a note states it.
-    assert_eq!((p.origin(), p.duration()), (0, 7_000_000));
+    // the marker at -1 ms is the earliest tick, and a note states it.
+    assert_eq!((p.origin(), p.duration()), (-1_000_000, 7_000_000));
     assert_eq!(
         p.notes(),
         [
@@ -2141,7 +2140,7 @@ fn times_below_zero_are_counted_from_the_earliest() {
         ),
     ] {
         let p = read(&sampled(samples)).unwrap();
-        assert_eq!(p.origin(), 0, "{samples}");
+        assert_eq!(p.origin().to_string(), origin_note, "{samples}");
         let note = format!(
             "The file's clock starts below zero. Tick 0 of the profile is {origin_note} ns \
              on that clock."
