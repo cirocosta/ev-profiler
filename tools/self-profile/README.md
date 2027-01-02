@@ -9,9 +9,11 @@ paths and addresses are invented.
 ```sh
 cargo build --locked --release
 EVP=./target/release/ev-profiler
+dsymutil $EVP # macOS: source lines and inlined calls
 python3 tools/self-profile/generate.py /tmp/evp-large
 $EVP record /tmp/evp-self -- $EVP top /tmp/evp-large/pprof.pb
 $EVP top /tmp/evp-self
+$EVP top /tmp/evp-self --by line
 ```
 
 Name formats to write only those, `--samples N` to change the size, and
