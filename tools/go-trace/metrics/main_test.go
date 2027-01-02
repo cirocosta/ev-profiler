@@ -212,3 +212,58 @@ func TestPointMaxWidthAndKnownNames(t *testing.T) {
 		t.Fatal("unknown metric accepted")
 	}
 }
+
+type catalogWriter struct {
+	bytes.Buffer
+	writes int
+	failAt int
+	err    error
+}
+
+func (w *catalogWriter) Write(p []byte) (int, error) {
+	w.writes++
+	if w.writes == w.failAt {
+		if w.err != nil {
+			return 0, w.err
+		}
+		return len(p) - 1, nil
+	}
+	return w.Buffer.Write(p)
+}
+
+func TestCatalogChunkedOutputAndWriterErrors(t *testing.T) {
+	raw, err := os.ReadFile("../samples/testdata/flight/second.trace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var normal catalogWriter
+	if err := convert(bytes.NewReader(raw), &normal, "", maxInput, maxOutput, maxPoints); err != nil || normal.writes < 2 {
+		t.Fatalf("expected multi-chunk output: %d writes, %v", normal.writes, err)
+	}
+	// The same native input at its exact encoded limit must not grow
+	// beyond the limit or alter a byte at the chunk/footer boundary.
+	var exact catalogWriter
+	if err := convert(bytes.NewReader(raw), &exact, "", maxInput, normal.Len(), maxPoints); err != nil || !bytes.Equal(normal.Bytes(), exact.Bytes()) {
+		t.Fatalf("exact-size output changed: %v", err)
+	}
+	for _, failAt := range []int{1, 2} {
+		for _, failure := range []error{nil, io.ErrClosedPipe} {
+			w := catalogWriter{failAt: failAt, err: failure}
+			want := failure
+			if want == nil {
+				want = io.ErrShortWrite
+			}
+			if err := convert(bytes.NewReader(raw), &w, "", maxInput, maxOutput, maxPoints); err != want || w.writes != failAt {
+				t.Fatalf("writer failure at %d: %v, writes=%d", failAt, err, w.writes)
+			}
+		}
+	}
+	// Even when earlier chunks exist, a later validation error cannot
+	// publish them. Exercise both a point cap and encoded-byte cap.
+	for _, caps := range [][2]int{{maxOutput, 62}, {normal.Len() - 1, maxPoints}} {
+		var w catalogWriter
+		if err := convert(bytes.NewReader(raw), &w, "", maxInput, caps[0], caps[1]); err == nil || w.writes != 0 {
+			t.Fatalf("published invalid catalog: %v, writes=%d", err, w.writes)
+		}
+	}
+}

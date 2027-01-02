@@ -17,6 +17,7 @@ const (
 	maxInput  = 256 << 20
 	maxOutput = 128 << 20
 	maxPoints = 1_000_000
+	maxChunk  = 256 << 10
 	header    = `{"schema":1,"points":[`
 	footer    = "]}\n"
 )
@@ -57,6 +58,10 @@ func convert(in io.Reader, out io.Writer, selected string, inputLimit int64, out
 		return err
 	}
 	body := append(make([]byte, 0, min(outputLimit, 4096)), header...)
+	// Keep completed chunks until physical EOF validation. Geometric growth
+	// minimizes sparse-catalog overhead; bounded chunks avoid recopying an
+	// increasingly large contiguous document on dense captures.
+	var chunks [][]byte
 	remaining := outputLimit - len(header) - len(footer)
 	points := 0
 	// At most 19/20 decimal digits (plus a sign), three fixed metric names,
@@ -97,13 +102,31 @@ func convert(in io.Reader, out io.Writer, selected string, inputLimit int64, out
 		if len(scratch) > remaining {
 			return errors.New("Go metric catalog exceeds output byte limit")
 		}
+		if cap(body)-len(body) < len(scratch) {
+			chunks = append(chunks, body)
+			body = make([]byte, 0, min(remaining+len(footer), min(cap(body)*2, maxChunk)))
+		}
 		body = append(body, scratch...)
 		remaining -= len(scratch)
 		points++
 	}
+	if cap(body)-len(body) < len(footer) {
+		chunks = append(chunks, body)
+		body = make([]byte, 0, len(footer))
+	}
 	body = append(body, footer...)
-	n, err := out.Write(body)
-	if err == nil && n != len(body) {
+	// Input validation is complete. No writes occur before this point.
+	for _, chunk := range chunks {
+		if err := writeChunk(out, chunk); err != nil {
+			return err
+		}
+	}
+	return writeChunk(out, body)
+}
+
+func writeChunk(out io.Writer, chunk []byte) error {
+	n, err := out.Write(chunk)
+	if err == nil && n != len(chunk) {
 		return io.ErrShortWrite
 	}
 	return err
