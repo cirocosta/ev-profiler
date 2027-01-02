@@ -549,6 +549,39 @@ fn a_process_that_has_ended_does_not_keep_others_from_it() {
 }
 
 #[test]
+fn a_program_goes_on_when_its_first_thread_ends() {
+    let directory = directory("first");
+    let program = built(&directory, "cases");
+    let program = program.to_str().unwrap();
+    let out = directory.join("run.json");
+    let output = wall(&["-o", out.to_str().unwrap(), "--", program, "first"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    // the work of the thread that is left.
+    let work = |out: &Path| -> u64 {
+        let profile = read(out);
+        let tracks = profile.tracks().iter();
+        let samples = tracks.filter(|track| track.name().contains("cases cpu samples ["));
+        samples
+            .map(|track| weight(&profile, track, &["spin"]))
+            .sum()
+    };
+    let samples = work(&out);
+    assert!((200..=480).contains(&samples), "{samples} samples");
+
+    let turn = turn();
+    let mut runs = Command::new(program).arg("first").spawn().unwrap();
+    let pid = runs.id().to_string();
+    let stat = format!("/proc/{pid}/stat");
+    while !fs::read_to_string(&stat).unwrap().contains(") Z") {}
+    let out = directory.join("attached.json");
+    let output = wall_in(&turn, &["-o", out.to_str().unwrap(), "--pid", &pid]);
+    runs.wait().unwrap();
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let samples = work(&out);
+    assert!(samples > 20, "{samples} samples");
+}
+
+#[test]
 fn a_thread_is_no_process() {
     let directory = directory("thread");
     let program = built(&directory, "cases");

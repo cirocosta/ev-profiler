@@ -243,14 +243,17 @@ fn map<'a>(object: &'a Object, name: &str) -> Result<libbpf_rs::Map<'a>> {
         .ok_or_else(|| format!("the eBPF program has no map {name}").into())
 }
 
-/// Whether a process runs. One that ended stays until its parent asks.
+/// Whether a process runs. One that ended stays until its parent asks,
+/// and its first thread stays as ended for as long as others run.
 fn alive(pid: u32) -> bool {
-    match fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Ok(stat) => {
-            // the state is after the name, which can have anything in it.
-            let state = stat.rsplit(')').next().unwrap_or("").trim_start();
-            !state.starts_with(['Z', 'X'])
-        }
+    let runs = |thread: u32| {
+        let stat = fs::read_to_string(format!("/proc/{thread}/stat"))?;
+        // the state is after the name, which can have anything in it.
+        let state = stat.rsplit(')').next().unwrap_or("").trim_start();
+        Ok::<_, std::io::Error>(!state.starts_with(['Z', 'X']))
+    };
+    match runs(pid) {
+        Ok(first) => first || symbols::threads(pid).any(|thread| runs(thread).unwrap_or(false)),
         // it is not gone because it cannot be looked at.
         Err(_) => Path::new(&format!("/proc/{pid}")).exists(),
     }
