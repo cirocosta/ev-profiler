@@ -884,10 +884,29 @@ pub fn callers(
     };
     let _ = writeln!(out, "\n{heading} {}% of the selection)", min(millionths));
     if list.rows.is_empty() && list.omitted.count == 0 {
-        out.push_str(match list.cost {
-            DiffCost::Own => "No function with a cost of its own matches.\n",
-            DiffCost::Total => "No function with a total cost matches.\n",
-        });
+        let _ = match list.without_own_cost {
+            0 => writeln!(out, "No function in the selection matches."),
+            n => writeln!(
+                out,
+                "No function with a cost of its own matches. {} with inclusive cost only: \
+                 use --cost total.",
+                count(n, "matching function")
+            ),
+        };
+        return;
+    }
+    // a table of only headings would look like an answer of nothing.
+    if list.rows.is_empty() {
+        // starting functions overlap in total mode: their sum says little.
+        let sum = match (list.cost, u64::try_from(list.omitted.weight)) {
+            (DiffCost::Own, Ok(sum)) => format!(" ({})", weight(unit, sum)),
+            _ => String::new(),
+        };
+        let _ = writeln!(
+            out,
+            "{}{sum} below this share: use --min 0.",
+            count(list.omitted.count, "matching function")
+        );
         return;
     }
     let columns = match list.cost {

@@ -296,7 +296,7 @@ A function row contains `name`, `module`, `file`, `line`, alongside its costs or
 | `functions` | `sort` (`own`/`total`/`name`), `count` eligible functions (own cost in summary, any cost in top), `rows`: function fields plus `own`, `total` |
 | `groups` | `by` (`module`/`file`/`line`), `sort`, `count`, `rows`: `name` (empty when unknown), distinct logical `functions`, `own`, `total`; line groups include `line` (zero if file or line unknown) |
 | `tree` | `min_weight`, `depth`, `count` paths with cost, `omitted`, `rows`: function fields plus `depth`, `own`, `total`, `omitted` |
-| `callers` | `min_weight`, `depth`, `omitted`, `rows`: function fields plus `depth`, `weight` (starting function own cost under this chain), `omitted` |
+| `callers` | `min_weight`, `depth`, `omitted`, `rows`: function fields plus `depth`, `weight` (starting function own cost under this chain), `omitted`; `without_own_cost` only when no starting function has own cost: how many matching functions have inclusive cost |
 | `stacks` | `count` paths with own cost, `rows`: `own`, `frames` (function objects leaf-first), `omitted` frame count |
 | `spans` | `total` eligible names, `names`: `name`, `tracks`, `occurrences`, `time_ns`, `shortest_ns`, `longest_ns` |
 | `occurrences` | `total` chosen occurrences, `rows`: `number`, `track`, `range_ns`, `label` string/null, `samples`, `weight` (pre-filter) |

@@ -4725,6 +4725,45 @@ fn callers_total_omissions_and_filters_are_exact() {
 }
 
 #[test]
+fn callers_with_no_row_says_why() {
+    let fixture = b"scroll;layout;draw 995\nresize;layout;text 5\n";
+    let query = |extra: &[&str]| {
+        let args = [&["callers", "--format", "folded", "-"], extra].concat();
+        let ran = run_with(&args, fixture);
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        ran.out
+    };
+    let said = |extra: &[&str]| query(extra).lines().last().unwrap().to_owned();
+    assert_eq!(
+        said(&["--function", "text"]),
+        "1 matching function (5) below this share: use --min 0."
+    );
+    assert_eq!(
+        said(&["--function", "resize", "--cost", "total"]),
+        "1 matching function below this share: use --min 0."
+    );
+    assert_eq!(
+        said(&["--function", "layout"]),
+        "No function with a cost of its own matches. 1 matching function with inclusive cost \
+         only: use --cost total."
+    );
+    assert_eq!(
+        said(&["--function", "Draw"]),
+        "No function in the selection matches."
+    );
+
+    // JSON says the same, and nothing new when there is an answer.
+    let json = |extra: &[&str]| {
+        let out = query(&[extra, &["--json"]].concat());
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()["callers"].clone()
+    };
+    assert_eq!(json(&["--function", "layout"])["without_own_cost"], 1);
+    for name in ["draw", "text", "Draw"] {
+        assert_eq!(json(&["--function", name]).get("without_own_cost"), None);
+    }
+}
+
+#[test]
 fn callers_total_omitted_root_sum_can_exceed_u64() {
     let input = b"a;b;c;leaf 18446744073709551615\n";
     let args = [
