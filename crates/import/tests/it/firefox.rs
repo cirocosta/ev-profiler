@@ -2727,3 +2727,43 @@ fn labels_of_intervals_are_bounded_and_refuse_nothing() {
     let many = |i: usize| format!("{i:04096}");
     assert_eq!(with(8200, &many), (8192, note(8)));
 }
+
+#[test]
+fn marks_of_one_time_keep_the_order_of_the_file() {
+    // a start without an end before an instant.
+    let p = read(&markers(
+        r#""length":2,"name":[0,1],"phase":[2,0],"startTime":[1,1]"#,
+    ))
+    .unwrap();
+    assert_eq!(
+        marks(&p, &p.tracks()[0]),
+        [(0, "pulse (start)"), (0, "paint")]
+    );
+    // nine that cross, each between two instants of its own start and
+    // end. the ninth finds no track.
+    let (mut names, mut phases, mut starts, mut ends) = (vec![], vec![], vec![], vec![]);
+    for i in 0..9 {
+        for (phase, name, at) in [(0, 1, i), (1, 0, i), (0, 2, i), (0, 2, 100 + i)] {
+            names.push(name.to_string());
+            phases.push(phase.to_string());
+            starts.push(at.to_string());
+            ends.push((100 + i).to_string());
+        }
+    }
+    let p = read(&markers(&format!(
+        r#""length":36,"name":[{}],"phase":[{}],"startTime":[{}],"endTime":[{}]"#,
+        names.join(","),
+        phases.join(","),
+        starts.join(","),
+        ends.join(",")
+    )))
+    .unwrap();
+    let all = marks(&p, &p.tracks()[0]);
+    let at = |ms: u64| -> Vec<_> {
+        let here = all.iter().filter(|&&(at, _)| at == ms * 1_000_000);
+        here.map(|&(_, name)| name).collect()
+    };
+    assert_eq!(at(7), ["paint", "(unnamed)"]);
+    assert_eq!(at(8), ["paint", "pulse (start)", "(unnamed)"]);
+    assert_eq!(at(108), ["pulse (end)", "(unnamed)"]);
+}
