@@ -604,3 +604,104 @@ GNU build ID are not necessarily the same identifier; compare the type of
 identity recorded by the profiler. Use original capture metadata where
 available, and do not assign names from an unmatched binary. EV Profiler
 does not automatically open binaries or fetch symbol information.
+
+### Record the executable identity and build configuration separately
+
+On Linux, Go's runtime pprof writer obtains the executable mapping's
+**GNU ELF build ID**, not the Go toolchain's build ID. See
+[the runtime ELF note parser](https://go.dev/src/runtime/pprof/elf.go)
+and [mapping producer](https://go.dev/src/runtime/pprof/proto.go).
+The GNU note may be absent even when the binary still has a Go build ID.
+EV Profiler preserves that missing mapping identity as unknown. It neither
+reads the binary nor reconstructs an identity from a function name.
+
+Use the [owned co-capture fixture](../tools/go-trace/samples/testdata/correlate/main.go)
+to exercise the distinction. From the repository root, on a Linux Go
+toolchain with `readelf` and the built EV Profiler on PATH:
+
+```sh
+out=$(mktemp -d)
+pkg=./samples/testdata/correlate
+mkdir -p "$out"/{normal,no-note,stripped,debug}
+go -C tools/go-trace build -trimpath -buildvcs=false -o "$out/normal/probe" "$pkg"
+go -C tools/go-trace build -trimpath -buildvcs=false -ldflags='-B none' -o "$out/no-note/probe" "$pkg"
+go -C tools/go-trace build -trimpath -buildvcs=false -ldflags='-s -w' -o "$out/stripped/probe" "$pkg"
+go -C tools/go-trace build -trimpath -buildvcs=false -gcflags='-N -l' -o "$out/debug/probe" "$pkg"
+for variant in normal no-note stripped debug; do
+  (cd "$out/$variant" && ./probe)
+  go version -m "$out/$variant/probe"
+  go tool buildid "$out/$variant/probe"
+  readelf -n "$out/$variant/probe"
+  sha256sum "$out/$variant/probe"
+  go tool pprof -raw "$out/$variant/cpu.pprof"
+  ev-profiler summary "$out/$variant/cpu.pprof" --json
+done
+```
+
+These builds use the same source; flags are laboratory controls rather
+than production recommendations. In the actual Linux/amd64 Go 1.27.1
+experiment, the identities recorded in the saved pprof mappings match
+the GNU notes byte-for-byte. All four have a Go build ID; all four
+binaries have different SHA-256 digests. The ID values below are from
+this particular build, not golden values for future toolchains.
+
+| Build | GNU note / recorded pprof ID for `probe` | File bytes |
+| --- | --- | ---: |
+| Normal | `91ce5923e1b143fb8317da28e31583f219d9086a` | 2,979,604 |
+| No GNU note | absent / null | 2,979,585 |
+| Stripped | `020be61bf23156e43a64e637dc5375e89b07d3b1` | 1,941,664 |
+| Package debug | `dcf2d89c643fafa97e67f54a19975121af1cc903` | 2,979,429 |
+
+The normal binary's `go tool buildid` instead reports
+`ZJ7TmvfS_Vlg1S6dzo_S/pYJ5oPFyfBJGYAT05te1/jPsdnq4UNjeNrF-hw5uw/n4oQcIV77TDzpXqeO4dR`.
+Do not compare these different identifier namespaces.
+
+An important reproducibility trap: `go version -m` prints the **same**
+module and build settings for normal, no-note and stripped variants
+(excluding the first line that contains the executable pathname). This
+is expected: Go's [build-info generation](https://go.dev/src/cmd/go/internal/load/pkg.go)
+omits linker flags when `-trimpath` is set, because linker flags can contain
+system paths. The debug variant does record `-gcflags="-N -l"`.
+Equal printed build info is not proof of identical binaries. Preserve
+the actual build recipe and the compiled artifact.
+
+```sh
+ev-profiler diff "$out/normal/cpu.pprof" "$out/stripped/cpu.pprof" --json
+ev-profiler diff "$out/normal/cpu.pprof" "$out/no-note/cpu.pprof" --json
+```
+
+On these captures, `diff.recorded_identity_context.shared_basenames`
+lists `probe` as having a different reported identity for normal vs.
+stripped, with two unresolved system mappings. Normal vs. no-note has
+three unresolved shared basenames and no different reported identities.
+Unresolved is not equal; the advisory catalog does not change logical
+function matching. All four native CPU captures still have observed
+source-line evidence, including the stripped build with no ELF `.symtab`
+or `.debug_line` but a retained `.gopclntab`. Embedded Go metadata can
+preserve attribution without conventional debug sections. The measured
+weights varied across independent executions; this is an attribution
+experiment, not a performance comparison.
+
+When saving a profile for later investigation, keep these facts together:
+
+```mermaid
+flowchart LR
+    P[Saved owned profile] --> M[Recorded mapping identity]
+    B[Exact built artifact] --> G[GNU build ID]
+    B --> H[Executable SHA-256]
+    B --> I[Go build ID and build info]
+    R[Build recipe and source revision] --> B
+    M --> C[Compare same identity namespace]
+    G --> C
+    H --> V[Verify retained artifact bytes]
+    C --> Q[Attribution confidence]
+    V --> Q
+```
+
+Save the actual compiler version, flags (avoid recording secrets), source
+revision, artifact digest and capture settings alongside the profile.
+Use the digest to confirm the later artifact is exactly the one you saved.
+Build identifiers and module names are advisory corroboration, not a
+replacement for that provenance. Do not substitute a different binary
+because a symbol spelling, printed module version or source path matches.
+Only inspect artifacts you built or are authorized to inspect.
