@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"math"
 	"os"
+	runtimeTrace "runtime/trace"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -175,6 +177,74 @@ func BenchmarkCatalogAdd(b *testing.B) {
 			if err := c.add(edge{id: trace.TaskID(i), name: "request"}, maxEdges, maxTypeBytes); err != nil {
 				b.Fatal(err)
 			}
+		}
+	}
+}
+
+// Native capture with enough recorded edges to fill and cross several
+// blocks. The generated IDs and times vary, so compare each record to the
+// independent reader instead of expecting fixed values.
+func TestCatalogBlocksNative(t *testing.T) {
+	var raw bytes.Buffer
+	if err := runtimeTrace.Start(&raw); err != nil {
+		t.Fatal(err)
+	}
+	const tasks = 5000
+	for range tasks {
+		_, task := runtimeTrace.NewTask(context.Background(), "work")
+		task.End()
+	}
+	runtimeTrace.Stop()
+	var out bytes.Buffer
+	if err := convert(bytes.NewReader(raw.Bytes()), &out, maxInput, tasks*2, tasks*2*len("work")); err != nil {
+		t.Fatal(err)
+	}
+	var got struct{ Edges []map[string]string }
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Edges) != tasks*2 {
+		t.Fatalf("got %d edges", len(got.Edges))
+	}
+	reader, err := trace.NewReader(bytes.NewReader(raw.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := 0
+	for {
+		ev, err := reader.ReadEvent()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		kind := ev.Kind()
+		if kind != trace.EventTaskBegin && kind != trace.EventTaskEnd {
+			continue
+		}
+		task := ev.Task()
+		if i >= len(got.Edges) {
+			t.Fatalf("reader produced extra edge %d", i)
+		}
+		row := got.Edges[i]
+		wantKind := "begin"
+		if kind == trace.EventTaskEnd {
+			wantKind = "end"
+		}
+		if row["kind"] != wantKind || row["task_id"] != fmt.Sprint(task.ID) || row["parent_task_id"] != fmt.Sprint(task.Parent) || row["goroutine_id"] != fmt.Sprint(ev.Goroutine()) || row["trace_time_ns"] != fmt.Sprint(ev.Time()) || row["type"] != task.Type {
+			t.Fatalf("edge %d mismatch: %v", i, row)
+		}
+		i++
+	}
+	if i != len(got.Edges) {
+		t.Fatalf("reader saw %d edges", i)
+	}
+	// Exceeding limits after several allocated blocks still publishes no output.
+	for _, limits := range [][2]int{{tasks*2 - 1, maxTypeBytes}, {tasks * 2, tasks*2*len("work") - 1}} {
+		out.Reset()
+		if err := convert(bytes.NewReader(raw.Bytes()), &out, maxInput, limits[0], limits[1]); err == nil || out.Len() != 0 {
+			t.Fatalf("limit %v wrote %d bytes: %v", limits, out.Len(), err)
 		}
 	}
 }
