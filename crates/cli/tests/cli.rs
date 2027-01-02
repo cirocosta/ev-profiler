@@ -6225,6 +6225,48 @@ fn samples_of_another_thread_than_the_spans_are_told() {
 }
 
 #[test]
+fn fractions_of_a_nanosecond_can_move_a_sample_out_of_a_span() {
+    let file = |body: &str| {
+        format!(
+            r#"{{"$schema":"https://www.speedscope.app/file-format-schema.json",
+               "shared":{{"frames":[{{"name":"a"}},{{"name":"b"}},{{"name":"c"}},{{"name":"pulse"}}]}},
+               "profiles":[{{"name":"one","unit":"nanoseconds",{body}}}]}}"#
+        )
+    };
+    let samples = Scratch::new(
+        "fractions",
+        &file(
+            r#""type":"sampled","startValue":-1.6,"endValue":1.4,
+               "samples":[[0],[1],[2]],"weights":[1,1,1]"#,
+        ),
+    );
+    let spans = file(
+        r#""type":"evented","startValue":-1.1,"endValue":0.4,
+           "events":[{"type":"O","frame":3,"at":-0.6},{"type":"C","frame":3,"at":0.4}]"#,
+    );
+    let args = [
+        "top",
+        samples.path(),
+        "--during",
+        "pulse",
+        "--spans",
+        "-",
+        "--anchor",
+        "0=0",
+    ];
+    // a documented limit, not what is wanted. the samples lie at -1.6,
+    // -0.6 and 0.4, so the span from -0.6 to 0.4 holds b. each file
+    // rounds its start and the distances from it: the samples come to
+    // -2, -1 and 0, the span to 0..1, and that holds c.
+    assert_eq!(own_costs(&args, &spans), [("c".into(), 1)]);
+    let ran = run_with(&[&args[..], &["--json"]].concat(), spans.as_bytes());
+    let top: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!(top["recording"]["origin_ns"], "-2");
+    let windows = &top["selection"]["windows"];
+    assert_eq!(windows["ranges_ns"], serde_json::json!([[2, 3]]));
+}
+
+#[test]
 fn an_anchor_can_lie_below_zero() {
     let file = |body: &str| {
         format!(
