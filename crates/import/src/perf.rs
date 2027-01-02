@@ -49,16 +49,24 @@ fn timestamp(token: &str) -> Option<u64> {
 /// whether a line can hold a timestamp: a digit, a colon, and
 /// then whitespace or the end. Every header does, and few frames do, so
 /// a frame is told from a header without reading its tokens.
+#[allow(clippy::needless_bitwise_bool)] // a lazy operator is a branch per byte.
 fn stamped(line: &str) -> bool {
     let bytes = line.as_bytes();
-    bytes.iter().enumerate().any(|(i, &byte)| {
-        byte == b':'
-            && i > 0
-            && bytes[i - 1].is_ascii_digit()
-            && bytes
-                .get(i + 1)
-                .is_none_or(|&next| matches!(next, 0x09..=0x0d | b' ') || next >= 0x80)
-    })
+    if let [.., digit, b':'] = bytes
+        && digit.is_ascii_digit()
+    {
+        return true;
+    }
+    // without an early exit the compiler takes many bytes at once, and
+    // nearly every line is read to its end anyway.
+    let after = |next: u8| matches!(next, 0x09..=0x0d | b' ') | (next >= 0x80);
+    bytes
+        .iter()
+        .zip(bytes.iter().skip(1))
+        .zip(bytes.iter().skip(2))
+        .fold(false, |found, ((&digit, &colon), &next)| {
+            found | (digit.is_ascii_digit() & (colon == b':') & after(next))
+        })
 }
 
 /// A sample header: `COMM ID [CPU] TIME: [PERIOD] EVENT: [FRAME]`. The time
@@ -292,19 +300,21 @@ fn hex(digits: &str) -> bool {
 
 /// `PC` without `0x`, and what follows it on the row.
 fn pc(line: &str) -> Option<(&str, &str)> {
-    let (pc, rest) = line.split_once(char::is_whitespace)?;
-    let digits = pc.strip_prefix("0x").unwrap_or(pc);
-    hex(digits).then_some((digits, rest))
+    let pc = line.strip_prefix("0x").unwrap_or(line);
+    let len = pc.bytes().take_while(u8::is_ascii_hexdigit).count();
+    let (digits, rest) = pc.split_at(len);
+    let mut after = rest.chars();
+    let apart = after.next().is_some_and(char::is_whitespace);
+    (apart && (1..=16).contains(&len)).then_some((digits, after.as_str()))
 }
 
 /// a symbol without the offset `+0x..` at its end.
 fn without_offset(symbol: &str) -> &str {
-    match symbol.rsplit_once("+0x") {
-        Some((name, offset))
-            if !offset.is_empty() && offset.bytes().all(|b| b.is_ascii_hexdigit()) =>
-        {
-            name.trim_end()
-        }
+    // from the end, and no further than the digits: a name without an
+    // offset is not searched.
+    let name = symbol.trim_end_matches(|c: char| c.is_ascii_hexdigit());
+    match name.strip_suffix("+0x") {
+        Some(named) if name.len() < symbol.len() => named.trim_end(),
         _ => symbol,
     }
 }
@@ -331,13 +341,13 @@ fn frame(line: &str) -> Option<Frame<'_>> {
     let (digits, rest) = pc(line)?;
     let inner = rest.strip_suffix(')')?;
     let mut depth = 1usize;
-    let open = inner.char_indices().rev().find_map(|(i, c)| {
-        match c {
-            ')' => depth += 1,
-            '(' => depth -= 1,
+    let open = inner.bytes().rposition(|byte| {
+        match byte {
+            b')' => depth += 1,
+            b'(' => depth -= 1,
             _ => {}
         }
-        (depth == 0).then_some(i)
+        depth == 0
     })?;
     let image = inner[open + 1..].trim();
     let before = &inner[..open];
@@ -749,6 +759,60 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_is_taken_apart_at_its_bytes() {
+        for (line, expected) in [
+            ("a 1 2.5:", true),
+            ("a 1 2.5: e:", true),
+            ("1:\u{a0}x", true),
+            ("1:\tx", true),
+            ("1:", true),
+            (":", false),
+            ("", false),
+            ("1", false),
+            (": 1", false),
+            ("a::b 1:x c: d", false),
+            ("x: 1:", true),
+        ] {
+            assert_eq!(stamped(line), expected, "{line}");
+        }
+        for (line, expected) in [
+            ("4f f", Some(("4f", "f"))),
+            ("0x4f  f", Some(("4f", " f"))),
+            ("4f\u{a0}f", Some(("4f", "f"))),
+            ("0123456789abcdef f", Some(("0123456789abcdef", "f"))),
+            ("00123456789abcdef f", None),
+            ("0x f", None),
+            ("0x0x1 f", None),
+            ("4g f", None),
+            ("4f", None),
+            (" f", None),
+            ("", None),
+        ] {
+            assert_eq!(pc(line), expected, "{line}");
+        }
+        for (symbol, expected) in [
+            ("f+0x1f", "f"),
+            ("f +0x1f", "f"),
+            ("f+0x1+0x2", "f+0x1"),
+            ("f+0x", "f+0x"),
+            ("f+0xg", "f+0xg"),
+            ("f+0x1g", "f+0x1g"),
+            ("+0x1", ""),
+            ("decade", "decade"),
+            ("\u{e9}+0xA", "\u{e9}"),
+        ] {
+            assert_eq!(without_offset(symbol), expected, "{symbol}");
+        }
+        let parts = |line| frame(line).map(|frame| (frame.symbol, frame.image));
+        assert_eq!(
+            parts("1 f(a) (/\u{e9}(x)/b)"),
+            Some(("f(a)", Some("/\u{e9}(x)/b")))
+        );
+        assert_eq!(parts("1 f (inlined)"), Some(("f", None)));
+        assert_eq!(parts("1 f) (b))"), None);
+    }
 
     #[test]
     fn a_timestamp_is_converted_in_integers() {
