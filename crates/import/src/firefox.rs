@@ -1631,7 +1631,7 @@ impl Decoder {
         evidence: Evidence,
     ) -> Self {
         let mut builder = Builder::with_limits(FORMAT, limits);
-        builder.clock_base(base);
+        builder.clock_base(base.into());
         Self {
             builder,
             base,

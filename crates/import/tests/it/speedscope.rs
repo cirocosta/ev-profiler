@@ -9,8 +9,6 @@ use std::time::{Duration, Instant};
 
 const SAMPLED_NOTE: &str = "Sampled profiles hold no timestamps. \
      Each sample is placed at startValue plus the weights before it.";
-const BELOW_ZERO_NOTE: &str = "The file's clock starts below zero. \
-     Times are counted from its earliest startValue.";
 
 /// Three frames named `a`, `b` and `c`.
 const ABC: &str = r#"[{"name":"a"},{"name":"b"},{"name":"c"}]"#;
@@ -1190,10 +1188,10 @@ fn example_2_a_clock_below_zero_and_a_zero_width_call() {
     assert_eq!(rows(&p, second), [(0, vec!["worker"], 3)]);
     assert_eq!(marks(&p, second), [(300_000_001, "notify")]);
     assert_eq!(first.marks(), []);
-    // a tick cannot lie below zero, so the clock counts
-    // from its start and a note says so.
-    assert_eq!(p.origin(), 0);
-    assert_eq!(p.notes(), [BELOW_ZERO_NOTE]);
+    // a tick cannot lie below zero, so the clock counts from its start,
+    // and the origin and a note say where that is.
+    assert_eq!(p.origin(), -1);
+    assert_eq!(p.notes(), [below_zero(-1)]);
     assert_eq!(p.duration(), 300_000_002);
 }
 
@@ -1373,6 +1371,43 @@ fn both_encodings_hold_1024_frames() {
 }
 
 // ---- clock ----
+
+/// what is said of a file whose earliest `startValue` is `start` ns.
+fn below_zero(start: i128) -> String {
+    format!("The file's clock starts below zero: its earliest startValue is {start} ns.")
+}
+
+#[test]
+fn a_clock_below_zero_keeps_its_origin() {
+    for (unit, start, at, base, origin) in [
+        ("nanoseconds", "-5", "-5", -5, -5),
+        // the first record may come later, and even above zero.
+        ("nanoseconds", "-5", "-2", -5, -2),
+        ("nanoseconds", "-5", "3", -5, 3),
+        ("milliseconds", "-2", "-1.5", -2_000_000, -1_500_000),
+        // a half rounds up, as it does above zero.
+        ("nanoseconds", "-1.5", "-1.5", -1, -1),
+        ("nanoseconds", "-1.6", "-1.6", -2, -2),
+    ] {
+        let calls = events(&format!("O0@{at} C0@4"));
+        let text = file(ABC, &evented(unit, start, "4", &calls));
+        let p = forced(&text).unwrap();
+        assert_eq!(p.origin(), origin, "{start} {at}");
+        assert_eq!(p.notes(), [below_zero(base)], "{start} {at}");
+    }
+    // a start that an i64 cannot hold.
+    let first = "-18446744073709551615";
+    let calls = events(&format!("O0@{first} C0@0"));
+    let p = forced(&file(ABC, &evented("nanoseconds", first, "0", &calls))).unwrap();
+    assert_eq!(
+        (p.origin(), p.duration()),
+        (-i128::from(u64::MAX), u64::MAX)
+    );
+    // less than half a nanosecond below zero is zero.
+    let calls = events("O0@-0.4 C0@4");
+    let p = forced(&file(ABC, &evented("nanoseconds", "-0.4", "4", &calls))).unwrap();
+    assert_eq!((p.origin(), p.notes().len()), (0, 0));
+}
 
 #[test]
 fn a_clock_range_must_fit() {

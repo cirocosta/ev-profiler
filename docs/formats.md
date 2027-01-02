@@ -191,7 +191,7 @@ Counters, allocation tables and the rest of marker payloads are not imported. Id
 
 ## speedscope
 
-Each named profile becomes a track and `activeProfileIndex` selects preferred. No thread IDs. Timed units are seconds/ms/us/ns; all timed profiles share an origin from the smallest `startValue`. For time-unit sampled profiles, there are no native timestamps: infer point position from `startValue` plus preceding weights and report that fact. Empty sampled stacks advance the clock without a record. Evented time profiles convert O/C to spans (zero-duration to marks); closes must match the last open frame, events are ordered within range and no frame can remain open.
+Each named profile becomes a track and `activeProfileIndex` selects preferred. No thread IDs. Timed units are seconds/ms/us/ns; all timed profiles share an origin from the smallest `startValue`, which can lie below zero: `origin_ns` and `--anchor` use the file's own times. For time-unit sampled profiles, there are no native timestamps: infer point position from `startValue` plus preceding weights and report that fact. Empty sampled stacks advance the clock without a record. Evented time profiles convert O/C to spans (zero-duration to marks); closes must match the last open frame, events are ordered within range and no frame can remain open.
 
 For units `bytes` or `none`, both sampled and evented profiles are aggregate bytes/counts respectively; evented stretches bill the innermost frame, sampled empty stacks become `[no stack]`. Names from shared frame name (or `(anonymous)`), file, line, no module. Reject unsupported unit, fractional bytes/counts and invalid frame indices.
 

@@ -116,6 +116,9 @@ struct Clock {
     origin: i128,
     /// the tick that stands for the origin.
     base: u64,
+    /// where tick 0 lies, in nanoseconds: at 0, or at the origin when
+    /// that is below zero.
+    zero: i128,
 }
 
 impl Clock {
@@ -354,6 +357,7 @@ impl Reader {
             }
         }
         self.clock = Self::clock(&headers)?;
+        self.builder.clock_base(self.clock.zero);
         for (i, header) in headers.iter().enumerate() {
             // the profile that the file calls active is the preferred track.
             if active == Some(i) {
@@ -373,13 +377,17 @@ impl Reader {
     fn clock(headers: &[Header<'_>]) -> Result<Clock, Flaw> {
         let timed = headers.iter().filter(|header| header.scale.timed());
         let origin = timed.map(|header| header.start).min().unwrap_or(0);
+        let grain = GRAIN.cast_signed();
+        // half up on both sides of zero.
+        let start = (origin + grain / 2).div_euclid(grain);
         // a tick cannot lie below zero. a clock that starts there is
-        // counted from its start, and a note says so.
-        let base = match u128::try_from(origin) {
-            Ok(origin) => round(origin, GRAIN)?,
-            Err(_) => 0,
-        };
-        Ok(Clock { origin, base })
+        // counted from its start, and the model is told where that is.
+        let base = u64::try_from(start.max(0)).map_err(|_| OVERFLOW)?;
+        Ok(Clock {
+            origin,
+            base,
+            zero: start.min(0),
+        })
     }
 
     fn spend(&mut self) -> Result<(), Flaw> {
@@ -614,11 +622,11 @@ impl Reader {
                  Each sample is placed at startValue plus the weights before it.",
             );
         }
-        if self.clock.origin < 0 {
-            self.builder.note(
-                "The file's clock starts below zero. \
-                 Times are counted from its earliest startValue.",
-            );
+        if self.clock.zero < 0 {
+            self.builder.note(format!(
+                "The file's clock starts below zero: its earliest startValue is {} ns.",
+                self.clock.zero
+            ));
         }
         if self.rounded_away > 0 {
             self.builder.note(format!(

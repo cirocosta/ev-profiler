@@ -6132,6 +6132,58 @@ fn spans_of_a_clock_below_zero_line_up_with_samples_of_another_file() {
 }
 
 #[test]
+fn speedscope_spans_below_zero_line_up_with_samples_of_another_file() {
+    let file = |profile: &str| {
+        format!(
+            r#"{{"$schema":"https://www.speedscope.app/file-format-schema.json",
+               "shared":{{"frames":[{{"name":"main"}},{{"name":"work"}},{{"name":"pulse"}}]}},
+               "profiles":[{{"name":"one","unit":"milliseconds",{profile}}}]}}"#
+        )
+    };
+    // `main` runs for five milliseconds and then `work` does.
+    let samples = |first: i64| {
+        file(&format!(
+            r#""type":"sampled","startValue":{first},"endValue":{},
+               "samples":[[0],[0],[0],[0],[0],[1],[1],[1],[1],[1]],
+               "weights":[1,1,1,1,1,1,1,1,1,1]"#,
+            first + 10
+        ))
+    };
+    let spans = |first: i64, from: i64| {
+        file(&format!(
+            r#""type":"evented","startValue":{first},"endValue":{to},
+               "events":[{{"type":"O","frame":2,"at":{from}}},{{"type":"C","frame":2,"at":{to}}}]"#,
+            to = from + 2
+        ))
+    };
+    // whichever clock starts below zero, the span is open during the
+    // second and third sample.
+    for (name, samples, spans) in [
+        ("neither", samples(0), spans(0, 1)),
+        ("the spans", samples(0), spans(-5, 1)),
+        ("the samples", samples(-3), spans(-2, -2)),
+        ("both", samples(-3), spans(-5, -2)),
+    ] {
+        let cpu = Scratch::new(&format!("scope-{}", name.replace(' ', "-")), &samples);
+        let args = [
+            "top",
+            cpu.path(),
+            "--during",
+            "pulse",
+            "--spans",
+            "-",
+            "--anchor",
+            "0=0",
+        ];
+        assert_eq!(
+            own_costs(&args, &spans),
+            [("main".into(), 2_000_000)],
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn the_markers_of_a_thread_ask_that_thread_whatever_its_id_is() {
     let busy = r#""samples":{"length":6,"stack":[1,1,1,1,1,1],"time":[0,1,2,3,4,5]}"#;
     let owner = r#""samples":{"length":3,"stack":[0,0,0],"time":[0,1,2]},
