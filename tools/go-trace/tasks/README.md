@@ -21,7 +21,8 @@ per TaskBegin or TaskEnd in native reader order:
 ```
 
 All integers are exact decimal strings; trace timestamps are not Unix
-timestamps. The parent/type on a TaskEnd are **reader-derived** from
+timestamps. The goroutine ID is the contextual emitter, not ownership
+of the work performed by the task. The parent/type on a TaskEnd are **reader-derived** from
 an observed TaskBegin, not independent metadata emitted at the end.
 The [Go trace reader ordering implementation](https://github.com/golang/go/blob/go1.27.1/src/internal/trace/order.go)
 normalizes a root parent to the no-task sentinel
@@ -62,8 +63,8 @@ For this particular unambiguous operation, task 2 has begin
 11528304259931392 and end 11528304259938752. Its task elapsed time
 is 7,360 ns, not CPU time. The child is nested in this fixture; task
 parentage by itself does not prove lifetime containment for every trace.
-The parent and child can execute concurrently, so adding their elapsed
-times would double-count the child.
+The parent and child lifetimes overlap, so adding their elapsed
+times would double-count the overlap.
 
 ```sh
 go -C tools/go-trace run . \
