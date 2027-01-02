@@ -518,7 +518,8 @@ The [owned size fixture](../crates/import/tests/fixtures/pprof/heap-size-workloa
 keeps eight dynamically sized byte slices alive, allocating them through the
 same non-inlined function and call site. The following native Go 1.26.4
 and 1.27.1 Linux/amd64 captures, with MemProfileRate=1 and two explicit GCs,
-had exactly one recorded allocation stack and five labeled size classes:
+had exactly one recorded allocation stack and five labeled size classes
+at `main.allocate`:
 
 | Requested slice lengths (bytes) | Recorded size label | Objects | Recorded bytes |
 | --- | ---: | ---: | ---: |
