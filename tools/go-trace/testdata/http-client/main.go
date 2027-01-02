@@ -1,4 +1,4 @@
-// Generates three request-local task traces using only an owned HTTP/1
+// Generates four request-local task traces using only an owned HTTP/1
 // loopback server. The error path injects a failure before DialContext
 // opens a socket. Gates establish ordering; timeouts only bound failures.
 package main
@@ -147,6 +147,49 @@ func preWriteFailure(parent context.Context) {
 	mark(ctx, "request-error")
 }
 
+// A small HTTP/1 request can fit in net/http's write buffer. Fail the
+// underlying in-memory connection write unconditionally, without sending
+// even one byte. This tests whether WroteRequest is evidence of peer receipt.
+type failingWriteConn struct {
+	net.Conn
+	ctx context.Context
+	err error
+}
+
+func (c failingWriteConn) Write([]byte) (int, error) {
+	mark(c.ctx, "underlying-write-error")
+	return 0, c.err
+}
+
+func bufferedWriteFailure(parent context.Context) {
+	ctx, task := trace.NewTask(parent, "buffered-write-failure")
+	defer task.End()
+	injected := errors.New("injected local connection write failure")
+	local, peer := net.Pipe()
+	defer local.Close()
+	defer peer.Close()
+	transport := &http.Transport{
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			return failingWriteConn{Conn: local, ctx: ctx, err: injected}, nil
+		},
+	}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport}
+	req, err := http.NewRequestWithContext(withHooks(ctx), http.MethodGet, "http://127.0.0.1:1/", nil)
+	if err != nil {
+		panic(err)
+	}
+	mark(ctx, "admitted")
+	resp, err := client.Do(req)
+	if resp != nil {
+		resp.Body.Close()
+	}
+	if !errors.Is(err, injected) {
+		panic(fmt.Errorf("want injected write failure, got %v", err))
+	}
+	mark(ctx, "request-error")
+}
+
 func main() {
 	if len(os.Args) != 2 {
 		panic("usage: fixture OUTPUT.trace")
@@ -163,6 +206,7 @@ func main() {
 	defer cancel()
 	success(ctx)
 	preWriteFailure(ctx)
+	bufferedWriteFailure(ctx)
 	reject, task := trace.NewTask(ctx, "local-guard")
 	// This explicitly models a guard refusal, with no HTTP call.
 	mark(reject, "guard-reject")
