@@ -87,6 +87,10 @@ process memory use; the converter independently enforces its input/output
 limits. The integration test takes two actual flight-recorder snapshots,
 one inside an open parent and one after it ends.
 
+For lifecycle investigations, the independent [goroutine catalog](goroutines/README.md)
+records initial status, creation and destruction edges before any derived
+lifetime calculation. It does not interpret incomplete lifetimes as leaks.
+
 
 ## Keep selected phase log points
 
