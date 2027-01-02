@@ -200,11 +200,12 @@ func convert(in io.Reader, out io.Writer, selected string, inputLimit int64, out
 		blocks = append(blocks, block)
 	}
 	// Physical EOF and all length/count validation completed before any writes.
-	return writeCatalog(out, blocks, outputLimit)
+	return writeCatalog(out, blocks, outputLimit-remaining)
 }
 
-func writeCatalog(out io.Writer, blocks [][]retainedPoint, outputLimit int) error {
-	body := append(make([]byte, 0, min(outputLimit, 4096)), header...)
+func writeCatalog(out io.Writer, blocks [][]retainedPoint, encodedSize int) error {
+	remaining := encodedSize
+	body := append(make([]byte, 0, min(remaining, 4096)), header...)
 	var row [160]byte
 	first := true
 	for _, block := range blocks {
@@ -219,9 +220,12 @@ func writeCatalog(out io.Writer, blocks [][]retainedPoint, outputLimit int) erro
 				if err := writeChunk(out, body); err != nil {
 					return err
 				}
-				// io.Writer must not retain the buffer after Write returns.
-				if cap(body) < min(outputLimit, maxChunk) {
-					body = make([]byte, 0, min(outputLimit, min(cap(body)*2, maxChunk)))
+				remaining -= len(body)
+				// Reuse the buffer when it can hold the next bounded chunk.
+				// io.Writer must not retain it after Write returns.
+				nextCap := min(remaining, cap(body)*2, maxChunk)
+				if nextCap > cap(body) {
+					body = make([]byte, 0, nextCap)
 				} else {
 					body = body[:0]
 				}
