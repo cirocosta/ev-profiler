@@ -15,6 +15,11 @@ use std::fmt::Write as _;
 
 /// a name from a recording, made safe to print on one line.
 pub fn sanitize(name: &str) -> String {
+    // nearly every name is plain ASCII, which holds nothing to replace
+    // but controls: a listing of all stacks prints millions of them.
+    if name.bytes().all(|b| matches!(b, b' '..=b'~')) {
+        return name.to_owned();
+    }
     name.chars()
         .map(|c| if unsafe_to_print(c) { REPLACEMENT } else { c })
         .collect()
@@ -106,17 +111,21 @@ impl Table {
         };
         let widths: Vec<usize> = (0..self.right.len()).map(width).collect();
         for row in &self.rows {
-            let mut line = String::new();
+            let start = out.len();
             for (cell, (&width, &right)) in row.iter().zip(widths.iter().zip(&self.right)) {
-                let pad = " ".repeat(width - cell.chars().count());
-                let _ = if right {
-                    write!(line, "  {pad}{cell}")
+                let pad = std::iter::repeat_n(' ', width - cell.chars().count());
+                out.push_str("  ");
+                if right {
+                    out.extend(pad);
+                    out.push_str(cell);
                 } else {
-                    write!(line, "  {cell}{pad}")
-                };
+                    out.push_str(cell);
+                    out.extend(pad);
+                }
             }
-            let _ = write!(line, "  {}", row[self.right.len()]);
-            out.push_str(line.trim_end());
+            out.push_str("  ");
+            out.push_str(&row[self.right.len()]);
+            out.truncate(start + out[start..].trim_end().len());
             out.push('\n');
         }
     }
@@ -162,7 +171,8 @@ fn place(function: &Function<'_>, parents: usize) -> Option<String> {
     let Some(file) = path.next() else {
         return (!function.module.is_empty()).then(|| function.module.to_owned());
     };
-    let mut place = String::with_capacity(function.module.len() + 1 + file.len());
+    // room for what most frames add: a line number and its origin.
+    let mut place = String::with_capacity(function.module.len() + 1 + file.len() + 32);
     if !function.module.is_empty() {
         place.push_str(function.module);
         place.push(' ');
@@ -195,7 +205,7 @@ fn function(function: &Function<'_>) -> String {
 
 fn located(function: &Function<'_>, place: Option<String>) -> String {
     match place {
-        Some(place) => format!("{}  {}", sanitize(function.name), sanitize(&place)),
+        Some(place) => [&sanitize(function.name), "  ", &sanitize(&place)].concat(),
         None => sanitize(function.name),
     }
 }
@@ -991,7 +1001,7 @@ pub fn stacks(out: &mut String, list: &Stacks<'_>, selected: &SelectionSummary<'
                 (String::new(), String::new())
             };
             let indent = if i == 0 { "" } else { "  " };
-            table.row(vec![own, part, format!("{indent}{}", function(frame))]);
+            table.row(vec![own, part, [indent, &function(frame)].concat()]);
         }
         if row.omitted != 0 {
             let more = format!("  ({})", count(row.omitted, "more frame"));
@@ -1362,6 +1372,24 @@ mod tests {
         assert_eq!(at("", "node:fs", 7).as_deref(), Some("node:fs:7"));
         assert_eq!(at("", "dir/", 1).as_deref(), Some("dir:1"));
         assert_eq!(at("", "", 9), None);
+    }
+
+    #[test]
+    fn names_keep_every_character_that_is_safe_to_print() {
+        for c in (0..=0x2100).filter_map(char::from_u32) {
+            let shown = if unsafe_to_print(c) { REPLACEMENT } else { c };
+            assert_eq!(sanitize(&format!("a{c}b")), format!("a{shown}b"), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn a_table_pads_by_characters_and_ends_no_line_in_spaces() {
+        let mut table = Table::new(&[true, false], &["own", "name", "place"]);
+        table.row(vec!["1".into(), "é".into(), String::new()]);
+        table.row(vec![String::new(), String::new(), String::new()]);
+        let mut out = "before  \n".to_owned();
+        table.render(&mut out);
+        assert_eq!(out, "before  \n  own  name  place\n    1  é\n\n");
     }
 
     #[test]
