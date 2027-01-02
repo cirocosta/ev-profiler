@@ -541,6 +541,10 @@ struct Reader<'a> {
     /// in a byte or two; without this every naming walks all of its
     /// frames again.
     leaps: HashMap<(PathId, usize), PathId>,
+    /// The locations of the last sample, outermost first, and the path
+    /// that each leads to. Stacks that follow each other mostly share
+    /// their callers, which need not be looked up again.
+    last: Vec<(u64, PathId)>,
     no_stack: Option<SymbolId>,
     unnamed_locations: usize,
 }
@@ -641,12 +645,20 @@ impl Reader<'_> {
     /// runs from the last location to the first. A sample without
     /// locations is charged to `[no stack]`.
     fn path(&mut self, locations: &[u64]) -> Result<PathId, Flaw> {
-        let mut path = PathId::ROOT;
-        for &id in locations.iter().rev() {
+        let shared = locations
+            .iter()
+            .rev()
+            .zip(&self.last)
+            .take_while(|(id, (last, _))| *id == last)
+            .count();
+        self.last.truncate(shared);
+        let mut path = self.last.last().map_or(PathId::ROOT, |&(_, path)| path);
+        for &id in locations.iter().rev().skip(shared) {
             let (row, frames) = self.location(id)?;
             let leap = (frames.len() > 1).then_some((path, row));
             if let Some(&end) = leap.and_then(|leap| self.leaps.get(&leap)) {
                 path = end;
+                self.last.push((id, path));
                 continue;
             }
             for at in frames {
@@ -657,6 +669,7 @@ impl Reader<'_> {
             {
                 self.leaps.insert(leap, path);
             }
+            self.last.push((id, path));
         }
         if path == PathId::ROOT {
             let symbol = match self.no_stack {
@@ -903,6 +916,7 @@ fn read_unfiltered(bytes: &[u8], limits: Limits) -> Result<Profile, Flaw> {
         builder: Builder::with_limits(FORMAT, limits),
         frames: Vec::new(),
         leaps: HashMap::new(),
+        last: Vec::new(),
         no_stack: None,
         unnamed_locations: 0,
     };
@@ -1018,6 +1032,7 @@ fn read_filtered(bytes: &[u8], limits: Limits, predicate: Predicate<'_>) -> Resu
         builder: Builder::with_limits(FORMAT, limits),
         frames: Vec::new(),
         leaps: HashMap::new(),
+        last: Vec::new(),
         no_stack: None,
         unnamed_locations: 0,
     };
