@@ -125,8 +125,8 @@ pub enum RecordError {
     NoCapture {
         tool: &'static str,
         status: ExitStatus,
-        /// the value of `kernel.perf_event_paranoid`, where it keeps
-        /// this user from sampling.
+        /// the value of `kernel.perf_event_paranoid`, where that may be
+        /// why.
         paranoid: Option<i32>,
     },
     /// the recorder did not end when it was interrupted, at a time limit
@@ -169,9 +169,10 @@ impl fmt::Display for RecordError {
                 match paranoid {
                     Some(level) => write!(
                         f,
-                        ". kernel.perf_event_paranoid is {level} here, and above 2 only \
-                         root or a process with CAP_PERFMON may sample. Record as root, \
-                         or have it set to 2"
+                        ". That may be because kernel.perf_event_paranoid is {level}: \
+                         above 2, the kernels of some distributions let only root or a \
+                         program with CAP_PERFMON sample. If so, record as root, or have \
+                         it set to 2"
                     ),
                     None => Ok(()),
                 }

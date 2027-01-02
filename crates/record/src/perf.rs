@@ -91,14 +91,18 @@ impl Perf {
             return Err(RecordError::NoCapture {
                 tool: "perf record",
                 status,
-                // one that was stopped did not fail for want of permission.
-                paranoid: status.code().and_then(|_| {
-                    let read = |path| std::fs::read_to_string(path).unwrap_or_default();
-                    paranoid(
-                        &read("/proc/sys/kernel/perf_event_paranoid"),
-                        &read("/proc/self/status"),
-                    )
-                }),
+                // perf ends with this when it cannot open the event, and
+                // also when it cannot make its file. a process that is
+                // not there is another status.
+                paranoid: (status.code() == Some(255))
+                    .then(|| {
+                        let read = |path| std::fs::read_to_string(path).unwrap_or_default();
+                        paranoid(
+                            &read("/proc/sys/kernel/perf_event_paranoid"),
+                            &read("/proc/self/status"),
+                        )
+                    })
+                    .flatten(),
             });
         }
         // demangling is the reader's, and looking up the source of
@@ -143,17 +147,21 @@ impl Perf {
     }
 }
 
-/// The level in `setting`, the text of `perf_event_paranoid`, when it
-/// keeps a process with the capabilities in `status` from sampling even
-/// its own user time. The kernel itself stops at 2, which allows that;
-/// Debian and Ubuntu add higher levels, and ship with one.
+/// The level in `setting`, the text of `perf_event_paranoid`, when it may
+/// keep a program that the process of `status` starts from sampling its
+/// own user time. The kernel itself allows that at any level: it treats
+/// what is above 2 as 2. Some distributions change theirs to refuse it.
+/// A `perf` whose file carries the capability may sample all the same.
 fn paranoid(setting: &str, status: &str) -> Option<i32> {
     const CAP_SYS_ADMIN: u64 = 1 << 21;
     const CAP_PERFMON: u64 = 1 << 38;
     let level = setting.trim().parse().ok().filter(|&level| level > 2)?;
-    let held = status
-        .lines()
-        .find_map(|line| line.strip_prefix("CapEff:"))
+    let field = |name: &str| status.lines().find_map(|line| line.strip_prefix(name));
+    // a program that root starts holds what root does. for another user
+    // only the ambient capabilities are handed on, and not what the file
+    // of this program carries.
+    let root = field("Uid:")?.split_whitespace().nth(1) == Some("0");
+    let held = field(if root { "CapEff:" } else { "CapAmb:" })
         .and_then(|set| u64::from_str_radix(set.trim(), 16).ok())?;
     (held & (CAP_SYS_ADMIN | CAP_PERFMON) == 0).then_some(level)
 }
@@ -185,17 +193,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sampling_is_forbidden_above_level_two_without_the_capability() {
-        let status = |held: &str| format!("Name:\tev\nCapPrm:\t{held}\nCapEff:\t{held}\n");
-        let none = status("0000000000000000");
-        assert_eq!(paranoid("4\n", &none), Some(4));
-        assert_eq!(paranoid("3\n", &none), Some(3));
+    fn a_level_above_two_may_forbid_what_perf_is_started_without() {
+        let status = |uid: u32, effective: &str, ambient: &str| {
+            format!("Uid:\t1000\t{uid}\t0\t0\nCapEff:\t{effective}\nCapAmb:\t{ambient}\n")
+        };
+        let (none, perfmon, admin) = ("0000000000000000", "0000004000000000", "0000000000200000");
+        let user = status(1000, none, none);
+        assert_eq!(paranoid("4\n", &user), Some(4));
+        assert_eq!(paranoid("3\n", &user), Some(3));
         for allowed in ["2\n", "-1\n", "", "x"] {
-            assert_eq!(paranoid(allowed, &none), None, "{allowed}");
+            assert_eq!(paranoid(allowed, &user), None, "{allowed}");
         }
-        for held in ["000001ffffffffff", "0000004000000000", "0000000000200000"] {
-            assert_eq!(paranoid("4\n", &status(held)), None, "{held}");
+        for held in ["000001ffffffffff", perfmon, admin] {
+            assert_eq!(paranoid("4\n", &status(0, held, none)), None, "{held}");
+            assert_eq!(paranoid("4\n", &status(1000, held, held)), None, "{held}");
+            // what the file of this program carries is not perf's.
+            let own = status(1000, held, none);
+            assert_eq!(paranoid("4\n", &own), Some(4), "{held}");
         }
+        // root in a container can be without it.
+        assert_eq!(paranoid("4\n", &status(0, none, none)), Some(4));
         // what is held is not known, so nothing is claimed.
         assert_eq!(paranoid("4\n", ""), None);
     }
