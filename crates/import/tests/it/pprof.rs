@@ -1057,6 +1057,24 @@ fn unsymbolized_and_empty_stacks_still_have_a_name() {
 }
 
 #[test]
+fn a_blank_name_is_no_name() {
+    let named = |name: u64, system: u64| function(4, name, 0, 0).number(3, system);
+    for (row, expected) in [
+        (named(12, 5), "main.main"),
+        (named(0, 12), "0x42"),
+        (named(12, 12), "0x42"),
+    ] {
+        let m = Message::default()
+            .message(1, &value_type(1, 2))
+            .message(2, &sample(&[8], &[4]))
+            .message(4, &location(8, 0, 0x42, &[4]))
+            .message(5, &row);
+        let p = read(&strings(m).bytes(6, b" \t")).unwrap();
+        assert_eq!(names(&p, p.tracks()[0].samples()[0].path), [expected]);
+    }
+}
+
+#[test]
 fn mapped_addresses_use_exact_build_ids_and_checked_file_offsets() {
     let mapped = |start, limit, offset, addr, build: &[u8]| {
         let mapping = Message::default()
