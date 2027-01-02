@@ -251,15 +251,16 @@ fn stream(
     options: &Options,
 ) -> Result<Profile, ImportError> {
     let head = source::start(&mut input, size, BLOCK)?;
-    let perf = matches!(source::is_gzip(&head), Ok(false))
-        && if let Some(format) = options.format {
-            format == Format::PerfScript
-        } else {
-            // A short first block has reached EOF, including its final
-            // line even if there is no trailing newline.
-            detect::starts_perf(name, detect::strip_bom(&head), head.len() < BLOCK)
-        };
-    let limit = if perf {
+    let blocks = if !matches!(source::is_gzip(&head), Ok(false)) {
+        None
+    } else if let Some(format) = options.format {
+        matches!(format, Format::PerfScript | Format::Folded).then_some(format)
+    } else {
+        // A short first block has reached EOF, including its final
+        // line even if there is no trailing newline.
+        detect::in_blocks(name, detect::strip_bom(&head), head.len() < BLOCK)
+    };
+    let limit = if blocks == Some(Format::PerfScript) {
         options.max_perf_bytes
     } else {
         options.max_bytes
@@ -267,37 +268,71 @@ fn stream(
     if size.is_some_and(|size| size > limit) {
         return Err(ImportError::TooLarge { limit });
     }
-    if perf {
+    if let Some(format) = blocks {
         if options
             .predicate()
-            .map_err(|e| e.in_format(Format::PerfScript.name()))?
+            .map_err(|e| e.in_format(format.name()))?
             .is_some()
         {
-            return Err(Flaw::from("pprof label filter requires pprof input")
-                .in_format(Format::PerfScript.name()));
+            return Err(
+                Flaw::from("pprof label filter requires pprof input").in_format(format.name())
+            );
         }
-        return perf_blocks(head, input, BLOCK, options);
+        let blocks = Blocks {
+            size: BLOCK,
+            held: options.max_bytes,
+            limit,
+        };
+        return if format == Format::Folded {
+            folded_blocks(head, input, blocks, options.limits)
+        } else {
+            perf_blocks(head, input, blocks, options.limits)
+        };
     }
     let bytes = source::rest(head, input, options.max_bytes, size)?;
     payload(name, &bytes, options)
 }
 
-/// The text of `perf script` that starts with `head`, a block of `size`
-/// bytes at a time.
+/// The text of `perf script` that starts with `head`, in blocks.
 fn perf_blocks(
     head: Vec<u8>,
     input: impl Read,
-    size: usize,
-    options: &Options,
+    blocks: Blocks,
+    limits: Limits,
 ) -> Result<Profile, ImportError> {
     let format = Format::PerfScript.name();
-    let mut reader = perf::Reader::new(options.limits);
+    let mut reader = perf::Reader::new(limits);
+    text_blocks(format, head, input, blocks, |text, last| {
+        reader.block(text, last)
+    })?;
+    reader.finish().map_err(|flaw| flaw.in_format(format))
+}
+
+/// Folded stacks that start with `head`, in blocks.
+fn folded_blocks(
+    head: Vec<u8>,
+    input: impl Read,
+    blocks: Blocks,
+    limits: Limits,
+) -> Result<Profile, ImportError> {
+    let format = Format::Folded.name();
+    let mut reader = folded::Reader::new(limits).map_err(|flaw| flaw.in_format(format))?;
+    text_blocks(format, head, input, blocks, |text, _| {
+        reader.block(text).map(|()| text.len())
+    })?;
+    reader.finish().map_err(|flaw| flaw.in_format(format))
+}
+
+/// Hands text to `read` as [`Blocks::read`] does, without the byte order
+/// mark it may start with.
+fn text_blocks(
+    format: &'static str,
+    head: Vec<u8>,
+    input: impl Read,
+    blocks: Blocks,
+    mut read: impl FnMut(&str, bool) -> Result<usize, Flaw>,
+) -> Result<(), ImportError> {
     let mut mark = head.len() - detect::strip_bom(&head).len();
-    let blocks = Blocks {
-        size,
-        held: options.max_bytes,
-        limit: options.max_perf_bytes,
-    };
     blocks.read(head, input, |block, last| {
         // the first line is longer than the first block.
         if block.len() < mark {
@@ -307,12 +342,9 @@ fn perf_blocks(
         let text = std::str::from_utf8(&block[skipped..]).map_err(|_| ImportError::NotText {
             format: Some(format),
         })?;
-        let used = reader
-            .block(text, last)
-            .map_err(|flaw| flaw.in_format(format))?;
+        let used = read(text, last).map_err(|flaw| flaw.in_format(format))?;
         Ok(skipped + used)
-    })?;
-    reader.finish().map_err(|flaw| flaw.in_format(format))
+    })
 }
 
 /// Read a recording that is already in memory. `name` is the file name
@@ -489,35 +521,63 @@ one 1/2 [000] 1.000000005: cpu-clock:u: 3 main (/bin/app)\r
 swapper 0 [000] 1.000000006: cpu-clock:u:
 \t9 idle ([kernel.kallsyms])";
 
-    #[test]
-    fn perf_reads_the_same_in_blocks_of_any_size() {
-        let options = Options::default();
-        let read = |text: &str, size| {
-            let mut input = text.as_bytes();
-            let head = source::start(&mut input, None, size).unwrap();
-            match perf_blocks(head, input, size, &options) {
-                Ok(profile) => format!("{profile:?}"),
-                Err(error) => error.to_string(),
-            }
-        };
-        let whole = |text: &str| match decode("a.perf", text.as_bytes(), &options) {
+    /// Every cut of `text` reads as it does whole, in blocks of any size:
+    /// an error is at the same line, and a cut that reads gives the same
+    /// profile.
+    fn reads_the_same_in_blocks(format: Format, text: &str) {
+        let shown = |profile: Result<Profile, ImportError>| match profile {
             Ok(profile) => format!("{profile:?}"),
             Err(error) => error.to_string(),
         };
-        // the whole of it, and cut after every character: an error is at
-        // the same line, and a cut that reads gives the same profile. a
-        // block has room for the byte order mark.
-        for cut in (4..=PERF.len()).filter(|&cut| PERF.is_char_boundary(cut)) {
-            let text = &PERF[..cut];
+        let options = Options {
+            format: Some(format),
+            ..Options::default()
+        };
+        let read = |text: &str, size| {
+            let mut input = text.as_bytes();
+            let head = source::start(&mut input, None, size).unwrap();
+            let blocks = Blocks {
+                size,
+                held: MAX_BYTES,
+                limit: MAX_BYTES,
+            };
+            shown(if format == Format::Folded {
+                folded_blocks(head, input, blocks, options.limits)
+            } else {
+                perf_blocks(head, input, blocks, options.limits)
+            })
+        };
+        let whole = |text: &str| shown(decode("", text.as_bytes(), &options));
+        // a block has room for the byte order mark.
+        for cut in (4..=text.len()).filter(|&cut| text.is_char_boundary(cut)) {
+            let text = &text[..cut];
             let expected = whole(text);
             for size in [3, 4, 7, 40, 41, 100, 300, cut - 1, cut, cut + 1] {
                 assert_eq!(read(text, size), expected, "{cut} {size}");
             }
         }
-        assert!(whole(PERF).starts_with("Profile {"));
-        for size in 3..PERF.len() {
-            assert_eq!(read(PERF, size), whole(PERF), "{size}");
+        assert!(whole(text).starts_with("Profile {"));
+        for size in 3..text.len() {
+            assert_eq!(read(text, size), whole(text), "{size}");
         }
+    }
+
+    #[test]
+    fn perf_reads_the_same_in_blocks_of_any_size() {
+        reads_the_same_in_blocks(Format::PerfScript, PERF);
+    }
+
+    #[test]
+    fn folded_stacks_read_the_same_in_blocks_of_any_size() {
+        let text = "\u{feff}# comment\n\nmain;caf\u{e9};_RNvCs1234_3foo3bar 3\n\
+             main;caf\u{e9};_RNvCs1234_3foo3bar;leaf 4\r\n  main ; work  5\n\
+             main;work 2\n\n#\nidle 1\nmain;caf\u{e9};_RNvCs1234_3foo3bar 12";
+        reads_the_same_in_blocks(Format::Folded, text);
+        // and a flaw in a later block is at its line in the file.
+        let options = Options::default();
+        let long = format!("{}main;work x\n", "main;work 3\n".repeat(800_000));
+        let error = read_from("", long.as_bytes(), &options).unwrap_err();
+        assert!(error.to_string().contains("line 800001 "), "{error}");
     }
 
     #[test]

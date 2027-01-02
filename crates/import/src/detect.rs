@@ -19,20 +19,19 @@ pub(crate) fn strip_bom(bytes: &[u8]) -> &[u8] {
     bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes)
 }
 
-/// Whether [`detect`] says perf script of a file that starts with `head`:
-/// without a gzip layer and a byte order mark. `false` where
-/// that depends on what follows. An incomplete binary-looking prefix
-/// must use the ordinary bound and whole-file detector.
-pub(crate) fn starts_perf(name: &str, head: &[u8], complete: bool) -> bool {
+/// What [`detect`] says of a file that starts with `head`, where that is
+/// a format that is read in blocks: without a gzip layer and a byte order
+/// mark. `None` where that depends on what follows. An incomplete
+/// binary-looking prefix must use the ordinary bound and whole-file
+/// detector.
+pub(crate) fn in_blocks(name: &str, head: &[u8], complete: bool) -> Option<Format> {
     let extension = extension(name);
-    if matches!(
-        extension.as_deref(),
-        Some("pprof" | "prof" | "pb" | "folded" | "collapsed")
-    ) {
-        return false;
+    let extension = extension.as_deref();
+    if matches!(extension, Some("pprof" | "prof" | "pb")) {
+        return None;
     }
     if has_controls(head) && (!complete || pprof::looks_like(head)) {
-        return false;
+        return None;
     }
     let head = if complete {
         head
@@ -41,16 +40,27 @@ pub(crate) fn starts_perf(name: &str, head: &[u8], complete: bool) -> bool {
     };
     let payload = head.trim_ascii_start();
     // a raw capture and an empty file have errors of their own.
-    if matches!(extension.as_deref(), Some("perf" | "perf-script")) {
-        return !payload.is_empty() && !is_raw_perf(payload);
+    if payload.is_empty() || is_raw_perf(payload) {
+        return None;
     }
+    match extension {
+        Some("folded" | "collapsed") => return Some(Format::Folded),
+        Some("perf" | "perf-script") => return Some(Format::PerfScript),
+        _ => {}
+    }
+    let text = std::str::from_utf8(payload).ok()?;
     // XML, JSON and folded stacks that look like them start with one of
     // these.
-    if matches!(payload.first(), None | Some(b'<' | b'[' | b'{')) {
-        return false;
+    if matches!(payload[0], b'<' | b'[' | b'{') {
+        return folded::starts_with_a_stack(text).then_some(Format::Folded);
     }
-    std::str::from_utf8(payload)
-        .is_ok_and(|text| !sample::looks_like(text) && perf::looks_like(text))
+    if sample::looks_like(text) {
+        None
+    } else if perf::looks_like(text) {
+        Some(Format::PerfScript)
+    } else {
+        folded::looks_like(text).then_some(Format::Folded)
+    }
 }
 
 /// Whether there is a byte below a tab, which no text holds. In blocks,
@@ -357,7 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn perf_is_told_by_its_start_as_by_the_whole() {
+    fn formats_read_in_blocks_are_told_by_their_start() {
         let sample = b"app 1 1.0: cpu:\n 1 main (app)\n";
         let report = b"Call graph:\n    1 Thread_1\n";
         let profile = [0x0a, 4, 8, 1, 16, 2, 0x32, 0, 0x32, 1, b'a', 0x32, 1, b'b'];
@@ -382,19 +392,25 @@ mod tests {
                 b"app 1 1.0: cpu:\n 1 \xff (app)\n",
                 b"app 1 1.0: cpu:\n 1 \x01 (app)\n",
                 b"[]\n",
+                b"[worker];work 3\n",
+                b"<main>;work 3\n",
+                b"{\"a;b\": 3\n",
                 b"plain\n",
                 &[&sample[..], report].concat(),
                 &[report, &sample[..]].concat(),
             ] {
-                let whole = matches!(detect(name, content), Ok(Format::PerfScript));
+                let whole = detect(name, content)
+                    .ok()
+                    .filter(|format| matches!(format, Format::PerfScript | Format::Folded));
                 let text = String::from_utf8_lossy(content);
-                assert_eq!(starts_perf(name, content, true), whole, "{name}: {text}");
+                assert_eq!(in_blocks(name, content, true), whole, "{name}: {text}");
             }
         }
-        assert!(!starts_perf(
-            "profile.perf",
-            &profile[..profile.len() - 1],
-            false
-        ));
+        let cut = &profile[..profile.len() - 1];
+        assert_eq!(in_blocks("profile.perf", cut, false), None);
+        // a line that is cut off says nothing yet.
+        assert_eq!(in_blocks("", b"main;wo", false), None);
+        let folded = Some(Format::Folded);
+        assert_eq!(in_blocks("", b"main;work 3\nma", false), folded);
     }
 }
