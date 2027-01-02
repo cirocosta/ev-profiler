@@ -2066,7 +2066,12 @@ impl Decoder {
         }
         let raw = &*string_table.strings[name as usize];
         let end = suffix.text();
-        self.spend_label_work(raw.len() + end.len())?;
+        // a name alone is worked on once for each time the file writes it,
+        // which the size of the file bounds. an interval takes that beside
+        // the names of its two ends, and is not refused for it.
+        if !end.is_empty() {
+            self.spend_label_work(raw.len() + end.len())?;
+        }
         let mut label = self.label(raw);
         if !end.is_empty() {
             label.to_mut().push_str(end);
