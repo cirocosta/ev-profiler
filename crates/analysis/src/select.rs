@@ -513,12 +513,12 @@ impl<'p> Selection<'p> {
     /// skip again replaces what was skipped.
     #[must_use]
     pub fn skip(mut self, matches: impl Fn(&Symbol) -> bool) -> Self {
-        self.short = Some(Arc::new(self.profile.without_frames(matches)));
+        self.short = self.profile.without_frames(matches).map(Arc::new);
         self
     }
 
     /// The functions and call paths that [`Costs`] of this selection are
-    /// about: those of the recording, unless frames were skipped. Ask
+    /// about: those of the recording, unless frames were left out. Ask
     /// [`Selection::profile`] for anything else.
     ///
     /// [`Costs`]: crate::Costs

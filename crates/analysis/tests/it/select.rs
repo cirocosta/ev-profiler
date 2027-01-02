@@ -416,6 +416,11 @@ fn filters_see_the_stacks_of_the_recording_whenever_frames_are_skipped() {
         let rows = by_name(selection.table(), &costs);
         assert!(rows.iter().all(|&(name, _, _)| name != "G"), "{rows:?}");
     }
+    // where nothing matches the paths are those of the recording.
+    assert!(std::ptr::eq(
+        all().skip(named("missing")).table(),
+        &raw const p
+    ));
     // costs that are computed again for other call paths keep nothing.
     let short = all().skip(named("F"));
     let mut costs = Costs::of(&all());
