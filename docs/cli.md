@@ -80,7 +80,7 @@ The new directory is private to its owner. Captures can contain symbols, paths, 
 
 ## Reading a recording
 
-`FILE` is a path or `-` for stdin (at most one stdin operand). Format detection is automatic; `--format NAME` overrides detection on every query input. Gzip is accepted directly; both compressed and expanded input are limited to 256 MiB. Uncompressed `perf script` text may have 4 GiB, because it is read in blocks and not held in memory. Use `formats` or the [format reference](formats.md) to discover names.
+`FILE` is a path or `-` for stdin (at most one stdin operand). Format detection is automatic; `--format NAME` overrides detection on every query input. Gzip is accepted directly; both compressed and expanded input are limited to 256 MiB. Uncompressed `perf script` text may have 4 GiB, because a long recording has much of it. It is read in blocks and not held in memory. Uncompressed folded stacks are read in blocks too, and still stop at 256 MiB. Use `formats` or the [format reference](formats.md) to discover names.
 
 A directory produced by `record` is read as its export, portable across operating systems with no run selection. Other directory inputs must be Instruments `.trace` bundles, which require macOS and Xcode. The tool invokes `xctrace export` for the Time Profiler and signposts. `--run N` (one-based) selects a bundle run; a multi-run bundle requires it and otherwise lists runs. `--before-run N` overrides the selection for BEFORE. `--run` without a bundle is an error. `--format instruments` is the only explicit format accepted for bundles. If signpost export fails but Time Profiler succeeds, the query continues with a warning.
 
