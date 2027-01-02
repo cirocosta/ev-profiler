@@ -1,6 +1,7 @@
 //! Records where the time of a program goes, on a CPU and off it, with
 //! eBPF. Writes a profile that `ev-profiler` and the Firefox Profiler read.
 
+mod causes;
 mod event;
 mod firefox;
 mod symbols;
@@ -317,7 +318,20 @@ fn record(options: &Options, file: File) -> Result<()> {
     let names = symbols.resolve();
     let spans: Vec<String> = options.spans.iter().map(|span| span.name.clone()).collect();
     let mut file = BufWriter::new(file);
-    firefox::write(&mut file, &timeline, &names, &spans, options.frequency)?;
+    let room = MAX_RECORDS.saturating_sub(timeline.records);
+    let enough = firefox::write(
+        &mut file,
+        &timeline,
+        &names,
+        &spans,
+        options.frequency,
+        room,
+    )?;
+    if !enough {
+        eprintln!(
+            "evp-wall: the causes of waits are left out for some threads, as they are too many."
+        );
+    }
     file.flush()?;
     if let Some((user, group)) = caller() {
         std::os::unix::fs::chown(&options.out, Some(user), Some(group))?;
