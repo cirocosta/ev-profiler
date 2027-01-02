@@ -2604,14 +2604,6 @@ fn interval_markers_do_not_make_a_recording_exceed_a_limit() {
         ..limits
     };
     assert_eq!(read(&doc, limits).unwrap(), (vec![0, 0], 1));
-    // the spans themselves have a limit, which is held before they
-    // are kept.
-    let limits = Limits {
-        spans: 1,
-        ..Limits::default()
-    };
-    let error = read(&doc, limits).unwrap_err().to_string();
-    assert_eq!(error, "firefox: more than 1 Firefox interval markers");
 }
 
 #[test]
@@ -2696,12 +2688,6 @@ fn the_name_in_the_payload_of_an_interval_is_its_label() {
     .unwrap();
     let given = labels(&p, &p.tracks()[0]);
     assert_eq!(given, [Some("paint".to_owned()), None, None, None]);
-    let short =
-        r#""length":2,"name":[0,0],"phase":[1,1],"startTime":[0,0],"endTime":[1,1],"data":[null]"#;
-    assert_eq!(
-        flaw(&markers(short)),
-        "a Firefox table column does not have the length of its table"
-    );
 }
 
 #[test]
@@ -2809,5 +2795,140 @@ fn the_two_fragments_of_a_network_load_are_two_spans() {
     assert_eq!(
         spans(&p, &p.tracks()[0]),
         [(0, 1_000_000, "pulse"), (1_000_000, 9_000_000, "pulse")]
+    );
+}
+
+#[test]
+fn payloads_that_do_not_fit_the_table_give_no_labels() {
+    let note =
+        "The payloads of markers are not read where their column does not fit the table (1).";
+    for data in [
+        "[null]",
+        "[]",
+        "{}",
+        "7",
+        r#"[{"name":"a"},{"name":"b"},null]"#,
+    ] {
+        for phase in ["0,0", "1,1"] {
+            let p = read(&markers(&format!(
+                r#""length":2,"name":[0,1],"phase":[{phase}],"startTime":[1,3],"endTime":[2,4],"data":{data}"#
+            )))
+            .unwrap();
+            let given: Vec<_> = p.tracks().iter().flat_map(|t| labels(&p, t)).collect();
+            assert!(given.iter().all(Option::is_none), "{data} {phase}");
+            assert_eq!(p.notes().last().unwrap(), note, "{data} {phase}");
+        }
+    }
+    // a table without rows has nothing to say.
+    let doc = change(
+        &sampled(r#""length":1,"stack":[0],"time":[0]"#),
+        r#","samples""#,
+        r#","markers":{"length":0,"data":[null]},"samples""#,
+    );
+    assert_eq!(read(&doc).unwrap().notes(), NO_NOTES);
+}
+
+/// Intervals of these names, one after another, as the members of a
+/// thread. `data` gives the payload of each.
+fn one_by_one(names: &[usize], data: &dyn Fn(usize) -> String) -> String {
+    let column =
+        |cell: &dyn Fn(usize) -> String| (0..names.len()).map(cell).collect::<Vec<_>>().join(",");
+    format!(
+        r#""name":"t","markers":{{"length":{},"name":[{}],"phase":[{}],
+            "startTime":[{}],"endTime":[{}],"data":[{}]}}"#,
+        names.len(),
+        column(&|i| names[i].to_string()),
+        column(&|_| "1".into()),
+        column(&|i| (i * 2).to_string()),
+        column(&|i| (i * 2 + 1).to_string()),
+        column(data),
+    )
+}
+
+#[test]
+fn labels_give_way_to_the_names_of_a_recording() {
+    // 540 names of 65 kB are 35 MB, and 8100 labels of 4 kB 33 MB more.
+    let strings: Vec<_> = (0..540).map(|i| format!(r#""{i:065000}""#)).collect();
+    let names: Vec<_> = (0..8100).map(|i| i % 540).collect();
+    let thread = one_by_one(&names, &|i| format!(r#"{{"name":"{i:04096}"}}"#));
+    let doc = format!(
+        r#"{{"meta":{{"preprocessedProfileVersion":49}},"threads":[{{"stringArray":[{}],{thread}}}]}}"#,
+        strings.join(",")
+    );
+    let p = read(&doc).unwrap();
+    let given = labels(&p, &p.tracks()[0]);
+    assert_eq!((given.len(), given.iter().flatten().count()), (8100, 0));
+    assert_eq!(
+        p.notes().last().unwrap(),
+        "Names in the payloads of markers are left out. With them the recording exceeds 67108864 \
+         bytes of names."
+    );
+}
+
+#[test]
+fn a_long_thread_name_is_cut_on_the_tracks_of_its_spans() {
+    // 65,520 bytes, of characters of two.
+    let name = "\u{e9}".repeat(32_760);
+    let doc = change(
+        &markers(&intervals(&[(0, 5), (1, 6)])),
+        r#""name":"t""#,
+        &format!(r#""name":"{name}""#),
+    );
+    let p = read(&doc).unwrap();
+    for (track, prefix) in p.tracks().iter().zip(["markers · ", "markers 2 · "]) {
+        let rest = track.name().strip_prefix(prefix).unwrap();
+        assert!(
+            name.starts_with(rest) && rest.len() > 65_400,
+            "{}",
+            rest.len()
+        );
+        assert_eq!(track.spans().len(), 1);
+    }
+}
+
+#[test]
+fn spans_that_exceed_a_limit_stay_marks() {
+    // as marks the intervals take two records each, no path, and names
+    // that other marks have too.
+    let doc = threads("", &[&one_by_one(&[0, 1, 2], &|_| "null".into())]);
+    for (limits, what) in [
+        (
+            Limits {
+                spans: 2,
+                ..Limits::default()
+            },
+            "2 spans",
+        ),
+        (
+            Limits {
+                paths: 2,
+                ..Limits::default()
+            },
+            "2 call paths",
+        ),
+    ] {
+        let p = decode_as(Format::Firefox, doc.as_bytes(), limits).unwrap();
+        let [t] = p.tracks() else { panic!("{what}") };
+        assert_eq!(t.marks().len(), 6);
+        assert_eq!(
+            marks(&p, t)[..2],
+            [(0, "pulse (start)"), (1_000_000, "pulse (end)")]
+        );
+        assert_eq!(
+            p.notes(),
+            [format!(
+                "Interval markers stay marks at their start and end. As spans they exceed {what}."
+            )]
+        );
+    }
+    // what is too much either way is refused as it always was.
+    let limits = Limits {
+        records: 2,
+        ..Limits::default()
+    };
+    let error = decode_as(Format::Firefox, doc.as_bytes(), limits).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "firefox: the recording exceeds 2 samples and marks"
     );
 }

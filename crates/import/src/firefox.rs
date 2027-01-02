@@ -17,8 +17,8 @@ use crate::json::{self, Json, ValueKind};
 use crate::lanes::{Lanes, MAX_LANES};
 use crate::text::count;
 use evp_model::{
-    Builder, Kind, LabelId, Limits, PathId, Profile, SymbolId, SymbolRef, ThreadCpu, TrackId,
-    TrackSpec, Unit,
+    BuildError, Builder, Kind, LabelId, Limit, Limits, PathId, Profile, SymbolId, SymbolRef,
+    ThreadCpu, TrackId, TrackSpec, Unit,
 };
 use std::borrow::Cow;
 use std::cmp::Reverse;
@@ -468,6 +468,44 @@ impl MarkerPhase {
     }
 }
 
+/// The column of the payloads, which is worth no error. One that does not
+/// fit its table says nothing.
+struct Payloads<'a> {
+    column: Option<Column<'a>>,
+    misfit: bool,
+}
+
+impl<'a> Payloads<'a> {
+    fn open(json: Option<Json<'a>>) -> Self {
+        let column = json.map(Column::open);
+        Self {
+            misfit: matches!(column, Some(Err(_))),
+            column: column.and_then(Result::ok),
+        }
+    }
+
+    fn next(&mut self, strings: usize, used: bool) -> Result<Option<Payload<'a>>, Flaw> {
+        let Some(Column(json)) = &mut self.column else {
+            return Ok(None);
+        };
+        if json.element()? {
+            return Payload::read(json, strings, used);
+        }
+        self.column = None;
+        self.misfit = true;
+        Ok(None)
+    }
+
+    /// Whether the column had a row for each of its table, or is not there.
+    fn fits(self) -> Result<bool, Flaw> {
+        let more = match self.column {
+            Some(Column(mut json)) => json.element()?,
+            None => false,
+        };
+        Ok(!self.misfit && !more)
+    }
+}
+
 /// The columns of a marker table that say what its rows are.
 struct MarkerRows<'a> {
     name: Column<'a>,
@@ -492,7 +530,7 @@ impl<'a> MarkerRows<'a> {
         let [name, start, time, end, phase, data] = table.members;
         let start = start.or(time);
         if table.length == 0 {
-            for column in [name, start, end, phase, data].into_iter().flatten() {
+            for column in [name, start, end, phase].into_iter().flatten() {
                 Column::open(column)?.close()?;
             }
             return Ok(None);
@@ -1374,6 +1412,16 @@ struct Timeline {
     held: Vec<HeldMark>,
 }
 
+/// What is made of the intervals of markers. A file is not refused for
+/// them: when they exceed a limit it is read again with less.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Spans {
+    Labelled,
+    Unlabelled,
+    /// none. An interval is a mark at each end.
+    Marks,
+}
+
 /// How a thread ranks when the reader names no track: whether the file
 /// selects it, its samples, and the endpoints of its markers.
 type Rank = (bool, usize, usize);
@@ -1388,10 +1436,14 @@ struct Decoder {
     lowest: i64,
     /// declared sample and marker rows of all threads.
     row_budget: Budget,
-    interval_budget: Budget,
+    spans: Spans,
+    /// how many spans there are to place.
+    intervals: usize,
     /// bytes of the labels of spans, each text once.
     label_budget: Budget,
     unlabelled: u64,
+    /// threads whose payloads do not fit their markers.
+    misfits: u64,
     /// the threads that have intervals, in file order.
     timelines: Vec<Timeline>,
     /// the tracks that the builder was asked for.
@@ -1414,19 +1466,19 @@ struct Decoder {
 }
 
 impl Decoder {
-    fn run(document: &Document<'_>, limits: Limits, base: i64) -> Result<(Self, Meta), Flaw> {
-        let meta = Meta::read(document.meta.clone())?;
-        let interval_budget = Budget::new(limits.spans, "Firefox interval markers");
+    fn new(document: &Document<'_>, meta: &Meta, limits: Limits, base: i64, spans: Spans) -> Self {
         let mut builder = Builder::with_limits(FORMAT, limits);
         builder.clock_base(base);
-        let mut decoder = Self {
+        Self {
             builder,
             base,
             lowest: base,
             row_budget: Budget::new(MAX_ROWS, ROWS),
-            interval_budget,
+            spans,
+            intervals: 0,
             label_budget: Budget::new(MAX_SPAN_LABELS, "bytes of Firefox payload names"),
             unlabelled: 0,
+            misfits: 0,
             timelines: Vec::new(),
             tracks: 0,
             shown: None,
@@ -1439,28 +1491,31 @@ impl Decoder {
             unsymbolicated: meta.unsymbolicated,
             unscaled: false,
             unread: document.counters,
-        };
-        let mut shared = SharedTables::read(document, &meta)?;
+        }
+    }
+
+    fn run(&mut self, document: &Document<'_>, meta: &Meta) -> Result<(), Flaw> {
+        let mut shared = SharedTables::read(document, meta)?;
         let mut json = document.threads.clone().named("Firefox threads");
         let mut place = 0u64;
         json.array()?;
         while json.element()? {
             let thread = Thread::read(&mut json)?;
             json.about("Firefox threads");
-            let (track, samples, endpoints) = decoder.thread(thread, &mut shared, &meta)?;
+            let (track, samples, endpoints) = self.thread(thread, &mut shared, meta)?;
             // the first thread that the file selects is the preferred
             // track.
             let selected = meta.preferred == Some(place);
             if selected {
-                decoder.builder.prefer(track);
+                self.builder.prefer(track);
             }
             let rank = (selected, samples, endpoints);
-            if samples + endpoints > 0 && decoder.shown.is_none_or(|(best, _)| rank > best) {
-                decoder.shown = Some((rank, track));
+            if samples + endpoints > 0 && self.shown.is_none_or(|(best, _)| rank > best) {
+                self.shown = Some((rank, track));
             }
             place += 1;
         }
-        Ok((decoder, meta))
+        Ok(())
     }
 
     /// where a file time lies on the builder's clock. Not at
@@ -1740,7 +1795,8 @@ impl Decoder {
         let Some((mut rows, data)) = MarkerRows::open(table)? else {
             return Ok(Markers::default());
         };
-        let mut data = data.map(Column::open).transpose()?;
+        let wanted = data.filter(|_| self.spans == Spans::Labelled);
+        let mut payloads = Payloads::open(wanted);
         let strings = string_table.strings.len();
         let mut given = Markers::default();
         let mut hold = false;
@@ -1753,20 +1809,18 @@ impl Decoder {
                 from,
                 to,
             } = rows.next(strings)?;
-            let payload = match &mut data {
-                Some(data) => {
-                    let used = phase != MarkerPhase::Instant;
-                    Payload::read(data.next()?, strings, used)?
-                }
-                None => None,
-            };
+            let payload = payloads.next(strings, phase != MarkerPhase::Instant)?;
             given.endpoints += usize::from(from.is_some()) + usize::from(to.is_some());
-            hold |= phase != MarkerPhase::Instant;
             // what lies before tick 0 makes the file be read again, and
             // nothing of this time is used then.
             let Some(at) = from.or(to).and_then(|at| self.tick(at)) else {
                 continue;
             };
+            if self.spans == Spans::Marks {
+                self.endpoints(track, string_table, name, phase, [from, to])?;
+                continue;
+            }
+            hold |= phase != MarkerPhase::Instant;
             let row = u32::try_from(row).expect("MAX_ROWS fits u32");
             let first = match phase {
                 MarkerPhase::Instant => {
@@ -1792,7 +1846,7 @@ impl Decoder {
             };
             if let Some((first_row, start, said)) = first {
                 if start < end {
-                    self.interval_budget.take(1)?;
+                    self.intervals += 1;
                     let name = self.mark_label(string_table, name, Suffix::Plain)?;
                     // what the end says stands over what the start says, as
                     // in the Firefox Profiler.
@@ -1832,10 +1886,35 @@ impl Decoder {
             given.held.push(HeldMark { at, row, label });
         }
         rows.close()?;
-        if let Some(data) = data {
-            data.close()?;
+        if !payloads.fits()? {
+            self.misfits += 1;
+            for interval in &mut given.intervals {
+                interval.label = None;
+            }
         }
         Ok(given)
+    }
+
+    /// one row as marks alone.
+    fn endpoints(
+        &mut self,
+        track: TrackId,
+        string_table: &mut StringTable<'_>,
+        name: u32,
+        phase: MarkerPhase,
+        [from, to]: [Option<i64>; 2],
+    ) -> Result<(), Flaw> {
+        let first = match phase {
+            MarkerPhase::Instant => Suffix::Plain,
+            _ => Suffix::Start,
+        };
+        for (at, suffix) in [(from, first), (to, Suffix::End)] {
+            if let Some(at) = at.and_then(|at| self.tick(at)) {
+                let label = self.mark_label(string_table, name, suffix)?;
+                self.builder.mark(track, at, label)?;
+            }
+        }
+        Ok(())
     }
 
     /// what the payload of a marker says, as the label of its span.
@@ -1926,14 +2005,20 @@ impl Decoder {
                     continue;
                 };
                 if lane == on.len() {
-                    let name = match lane {
-                        0 => format!("markers \u{b7} {}", thread.title),
-                        _ => format!("markers {} \u{b7} {}", lane + 1, thread.title),
+                    let mut name = match lane {
+                        0 => "markers \u{b7} ".to_owned(),
+                        _ => format!("markers {} \u{b7} ", lane + 1),
                     };
                     // the event keeps the spans apart from stacks that are
                     // intervals too: both added up are no time at all.
+                    let event = "markers";
+                    // the name of the thread fits the limit on one name, and
+                    // with more before it may not.
+                    let other = name.len() + event.len() + thread.process.len();
+                    let fits = self.builder.limits().label_bytes.saturating_sub(other);
+                    name += &thread.title[..thread.title.floor_char_boundary(fits)];
                     let spec = TrackSpec::new(&name, Kind::Intervals, Unit::Time)
-                        .event("markers")
+                        .event(event)
                         .thread(thread.pid, thread.tid)
                         .thread_number(thread.number)
                         .process(&thread.process);
@@ -1991,9 +2076,81 @@ impl Decoder {
         Ok(label)
     }
 
+    /// what became of the intervals of markers, as
+    /// [`Decoder::place_intervals`] counts them.
+    fn span_notes(
+        &self,
+        [placed, crossing, left]: [u64; 3],
+        over: Option<(Limit, u64)>,
+    ) -> Vec<String> {
+        let mut notes = Vec::new();
+        let mut note = |when: bool, text: String| {
+            if when {
+                notes.push(text);
+            }
+        };
+        note(
+            placed > 0,
+            format!(
+                "Interval markers appear as spans on the tracks named markers \
+                 ({placed} intervals)."
+            ),
+        );
+        note(
+            crossing > 0,
+            format!(
+                "Interval markers that cross another on their thread are on a track of \
+                 their own ({crossing})."
+            ),
+        );
+        note(
+            left > 0,
+            format!(
+                "Interval markers for which their thread has no track left stay marks at \
+                 their start and end ({left})."
+            ),
+        );
+        if let Some((limit, max)) = over {
+            note(
+                self.spans == Spans::Unlabelled,
+                format!(
+                    "Names in the payloads of markers are left out. With them the recording \
+                     exceeds {max} {limit}."
+                ),
+            );
+            note(
+                self.spans == Spans::Marks,
+                format!(
+                    "Interval markers stay marks at their start and end. As spans they \
+                     exceed {max} {limit}."
+                ),
+            );
+        }
+        let n = self.misfits;
+        note(
+            n > 0,
+            format!(
+                "The payloads of markers are not read where their column does not fit the \
+                 table ({n})."
+            ),
+        );
+        let n = self.unlabelled;
+        note(
+            n > 0,
+            format!(
+                "Names in the payloads of markers that are too long or too many are left \
+                 out ({n})."
+            ),
+        );
+        notes
+    }
+
     /// The notes, in a fixed order, and the finished profile.
-    fn finish(mut self, meta: &Meta) -> Result<Profile, Flaw> {
-        let [placed, crossing, left] = self.place_intervals()?;
+    /// `over` is the limit that the file exceeded when more was made of its
+    /// intervals.
+    fn finish(mut self, meta: &Meta, over: Option<(Limit, u64)>) -> Result<Profile, Flaw> {
+        let placed = self.place_intervals()?;
+        let about_spans = self.span_notes(placed, over);
         let mut note = |when: bool, text: String| {
             if when {
                 self.builder.note(text);
@@ -2032,35 +2189,9 @@ impl Decoder {
             self.unread,
             "Counters and allocation tables are not read.".into(),
         );
-        note(
-            placed > 0,
-            format!(
-                "Interval markers appear as spans on the tracks named markers \
-                 ({placed} intervals)."
-            ),
-        );
-        note(
-            crossing > 0,
-            format!(
-                "Interval markers that cross another on their thread are on a track of \
-                 their own ({crossing})."
-            ),
-        );
-        note(
-            left > 0,
-            format!(
-                "Interval markers for which their thread has no track left stay marks at \
-                 their start and end ({left})."
-            ),
-        );
-        let n = self.unlabelled;
-        note(
-            n > 0,
-            format!(
-                "Names in the payloads of markers that are too long or too many are left \
-                 out ({n})."
-            ),
-        );
+        for text in about_spans {
+            note(true, text);
+        }
         let version = meta.version;
         note(
             version > NEWEST,
@@ -2085,18 +2216,34 @@ impl Decoder {
 
 pub(crate) fn read(json: Json<'_>, limits: Limits) -> Result<Profile, Flaw> {
     let document = Document::find(json)?;
-    // the builder counts ticks from zero up, and a file may
-    // hold times below its own zero. such a file is read once to find
-    // its earliest time and once more from there.
-    let (decoder, meta) = Decoder::run(&document, limits, 0)?;
-    if decoder.lowest >= decoder.base {
-        return decoder.finish(&meta);
+    let meta = Meta::read(document.meta.clone())?;
+    let (mut base, mut spans, mut over) = (0, Spans::Labelled, None);
+    // each turn starts from an earlier time or makes less of the
+    // intervals, and lets go of the turn before.
+    loop {
+        let mut decoder = Decoder::new(&document, &meta, limits, base, spans);
+        let read = decoder.run(&document, &meta);
+        // the builder counts ticks from zero up, and a file may
+        // hold times below its own zero. such a file is read once to find
+        // its earliest time and once more from there.
+        if read.is_ok() && decoder.lowest < base {
+            base = decoder.lowest;
+            continue;
+        }
+        let (intervals, labels) = (decoder.intervals > 0, decoder.label_budget.taken() > 0);
+        match read.and_then(|()| decoder.finish(&meta, over)) {
+            Err(Flaw::Build(BuildError::Limit { limit, max }, _)) if intervals => {
+                // labels take room among the names and nowhere else.
+                spans = if labels && limit == Limit::TextBytes {
+                    Spans::Unlabelled
+                } else {
+                    Spans::Marks
+                };
+                over = Some((limit, max));
+            }
+            done => return done,
+        }
     }
-    let lowest = decoder.lowest;
-    // Do not hold the first pass's builder while rebuilding.
-    drop(decoder);
-    let (decoder, meta) = Decoder::run(&document, limits, lowest)?;
-    decoder.finish(&meta)
 }
 
 #[cfg(test)]
