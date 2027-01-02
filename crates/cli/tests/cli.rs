@@ -5763,3 +5763,55 @@ fn a_rust_method_is_found_without_the_bracket_of_its_type() {
         assert_eq!(callers.out.contains("No function"), names.is_empty());
     }
 }
+
+/// Exact stacks of one thread, `a` 0 to 10 ms, `b` to 30 and `a` to 40,
+/// and its requests, 0 to 15 ms and 20 to 40. Times are wall time, as a
+/// recorder of context switches writes them.
+const REQUESTS: &str = r#"{"meta":{"preprocessedProfileVersion":49},"threads":[
+  {"name":"serve","processName":"server","pid":7,"tid":9,
+   "stringArray":["a","b","request"],
+   "funcTable":{"length":2,"name":[0,1]},
+   "frameTable":{"length":2,"func":[0,1]},
+   "stackTable":{"length":2,"frame":[0,1],"prefix":[null,null]},
+   "samples":{"length":3,"stack":[0,1,0],"time":[0,10,30],"weight":[10,20,10],
+              "weightType":"tracing-ms"},
+   "markers":{"length":2,"name":[2,2],"phase":[1,1],"startTime":[0,20],"endTime":[15,40],
+              "data":[null,null]}}]}"#;
+
+#[test]
+fn interval_markers_of_firefox_choose_the_stacks_of_their_thread() {
+    let ask = |args: &[&str]| {
+        let ran = run_with(args, REQUESTS.as_bytes());
+        assert_eq!(ran.status, 0, "{}", ran.err);
+        serde_json::from_str::<serde_json::Value>(&ran.out).unwrap()
+    };
+    let listed = ask(&["spans", "-", "--json"]);
+    let request = &listed["spans"]["names"][0];
+    assert_eq!(request["name"], "request", "{listed}");
+    assert_eq!(request["occurrences"], 2);
+    assert_eq!(request["longest_ns"], 20_000_000);
+    for choice in [["--nth", "2"], ["--longer", "16ms"], ["--slowest", "1"]] {
+        let args = [&["top", "-", "--during", "request", "--json"], &choice[..]].concat();
+        let top = ask(&args);
+        let selected = &top["selection"];
+        assert_eq!(selected["tracks"], serde_json::json!([1]), "{top}");
+        assert_eq!(selected["weight"], 20_000_000);
+        let costs: Vec<_> = top["functions"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (row["name"].as_str().unwrap(), row["own"].as_u64().unwrap()))
+            .collect();
+        assert_eq!(costs.len(), 2);
+        assert!(costs.contains(&("a", 10_000_000)) && costs.contains(&("b", 10_000_000)));
+    }
+    // the thread stays what is shown, and its spans are not added to it.
+    for args in [
+        &["top", "-", "--json"][..],
+        &["top", "-", "--track", "all", "--json"],
+    ] {
+        let top = ask(args);
+        assert_eq!(top["selection"]["tracks"], serde_json::json!([1]));
+        assert_eq!(top["selection"]["weight"], 40_000_000);
+    }
+}

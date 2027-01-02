@@ -168,6 +168,12 @@ impl Builder {
         Ok(self.symbols.insert(hash, &symbol, discriminator))
     }
 
+    /// The name that a symbol of this builder was given.
+    pub fn symbol_name(&self, symbol: SymbolId) -> Option<&str> {
+        let symbol = self.symbols.symbols.get(symbol.index())?;
+        Some(&symbol.name)
+    }
+
     /// Enable sampled frame locations. Existing frame IDs keep their identity.
     /// Importers call this before interning the first symbol with a source site.
     pub fn sampled_sites(&mut self) {

@@ -10,7 +10,7 @@ All formats produce [the same measurement model](model.md), but not all provide 
 | `perf-script` | Linux perf | `perf record -g` then export (below) | Timed observations per thread/event |
 | `chrome-trace` | Trace event writers/Node | `node --trace-event-categories v8 app.js` | Intervals, marks, embedded CPU profiles |
 | `cpuprofile` | V8 | `node --cpu-prof app.js` | One timed or aggregate CPU track |
-| `firefox` | Processed Firefox Profiler or Samply | Save the processed profile | Thread measurements and marker instants |
+| `firefox` | Processed Firefox Profiler or Samply | Save the processed profile | Thread measurements, interval markers as spans, marker instants |
 | `speedscope` | speedscope exporters | Export a profile | Timed observations, spans or aggregate weights |
 | `instruments` | Xcode Time Profiler/signposts | `xctrace record --template 'Time Profiler' --output run.trace --launch -- ./app` | Time-weighted samples and signposts |
 
@@ -70,6 +70,7 @@ Default model and decoder limits are explicit. Exceeding a limit refuses the rec
 | chrome-trace: a thread or process name; an event `id` | 4,096 bytes; 256 bytes | `a thread or process name is longer than 4096 bytes`; the event is skipped |
 | cpuprofile: nodes; links between nodes; samples | 2,000,000; 2,000,000; 4,000,000 | `more than 2000000 CPU profile nodes` |
 | firefox: sample and marker rows; strings; stack and frame rows | 4,000,000; 2,000,000; 2,000,000 | `more than 4000000 Firefox samples or markers` |
+| firefox: interval markers | the limit on spans, 2,000,000 | `more than 2000000 Firefox interval markers` |
 | firefox: functions, resources and sources, libraries; text of the names it puts together | 500,000 each; 256 MiB | `more than 500000 Firefox functions`, `Firefox labels expand to more than 256 MiB of text` |
 | speedscope: frames; samples and events; a frame's `file` | 500,000; 4,000,000; 65,536 bytes | `too many speedscope frames`, `too many speedscope samples or events`, `speedscope source path exceeds 64 KiB` |
 | instruments: nested elements, attributes on one element; an attribute value, the text of one element | 32 each; 65,536 bytes each | `more than 32 nested elements`, `an attribute value of more than 65536 bytes` |
@@ -159,7 +160,17 @@ One `JavaScript` track, no spans/marks/thread IDs. With `samples` and `timeDelta
 
 ## firefox
 
-One track per processed thread in file order. Name incorporates process and thread labels and IDs when known, including integer or digit-string PID/TID. Default preferred thread is the first `meta.initialSelectedThreads`. `weightType` absent or `samples` means point/sample weight; `bytes` means point/bytes; `tracing-ms` means time intervals. Use `weight` or one; missing stacks and zero weights are dropped with notes. `time` or `timeDeltas` is ms; negative clock starts are rebased with a note. Marker instants become marks, and interval markers become separate `(start)` and `(end)` marks, **not spans**. Names use function (or `(unnamed)`), library or resource as module, file and line when present.
+One track per processed thread in file order. Name incorporates process and thread labels and IDs when known, including integer or digit-string PID/TID. Default preferred thread is the first `meta.initialSelectedThreads`. `weightType` absent or `samples` means point/sample weight; `bytes` means point/bytes; `tracing-ms` means time intervals. Use `weight` or one; missing stacks and zero weights are dropped with notes. `time` or `timeDeltas` is ms; negative clock starts are rebased with a note. Names use function (or `(unnamed)`), library or resource as module, file and line when present.
+
+Interval markers become [spans](model.md#spans-and-coverage), so `spans` lists them and `--during` selects by them. They go on a track named `markers · <thread>` with the pid and tid of the thread, because spans and samples cannot share a track. These tracks follow all threads in the numbering, and their event is `markers`, so `--track all` does not add them to threads that hold `tracing-ms` intervals. Intervals of one thread that cross go to `markers 2 · <thread>` and so on, up to eight tracks.
+
+| Marker phase | Result |
+| --- | --- |
+| 0, instant | A mark on the track of the thread |
+| 1, interval | A span, or two marks when it takes no time |
+| 2, start only, and 3, end only | An end closes the last open start of the same name on the thread, in the order of the table, as Firefox Profiler does. The pair is a span, or two marks when it takes no time or ends before it starts. A start or an end without the other half stays one mark: no time is made up for it. |
+
+An interval that finds no track, because eight already hold one that it crosses or the recording has all the tracks it may have, also stays two marks, and a note counts these. Marks that stand for one end of an interval have names ending in ` (start)` or ` (end)`. The default track is the thread that it would be without the spans; for a thread that holds nothing but intervals it is its first markers track.
 
 Counters, allocation tables and marker payloads are not imported. Idle-category samples count and their share is noted. Versions above 79 are read by available members with a note. Raw Gecko profiles must be saved through Firefox Profiler first. Other time units, negative/comparison weights and unknown weight types fail.
 

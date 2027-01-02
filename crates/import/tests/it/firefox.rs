@@ -164,7 +164,7 @@ fn the_samply_example_through_gzip() {
     let bytes = gzip.finish().unwrap();
     let p = decode("profile.json.gz", &bytes, &Options::default()).unwrap();
     assert_eq!(p.format(), "firefox");
-    let [app, worker, events] = p.tracks() else {
+    let [app, worker, events, intervals] = p.tracks() else {
         panic!()
     };
     // flags 0 makes the resource 0 padding. flags 4 names the
@@ -175,8 +175,7 @@ fn the_samply_example_through_gzip() {
             ("main", "", "", 0),
             ("0x2a", "lib.so", "", 0),
             ("pulse", "", "", 0),
-            ("paint (start)", "", "", 0),
-            ("paint (end)", "", "", 0),
+            ("paint", "", "", 0),
         ]
     );
 
@@ -211,14 +210,14 @@ fn the_samply_example_through_gzip() {
     // the 0 in startTime of row 3 are never read.
     assert_eq!(events.name(), "markers [42:44.1]");
     assert!(events.samples().is_empty() && events.cpu().is_none());
+    assert_eq!(marks(&p, events), [(0, "pulse")]);
+    // row 1 is an interval, and so are rows 2 and 3 together.
+    assert_eq!(intervals.name(), "markers · markers [42:44.1]");
     assert_eq!(
-        marks(&p, events),
+        spans(&p, intervals),
         [
-            (0, "pulse"),
-            (2_000_000, "paint (start)"),
-            (5_000_000, "paint (end)"),
-            (6_000_000, "paint (start)"),
-            (7_000_000, "paint (end)"),
+            (2_000_000, 5_000_000, "paint"),
+            (6_000_000, 7_000_000, "paint")
         ]
     );
     // the ids as numbers and the name of the process. `44.1` is no
@@ -236,13 +235,14 @@ fn the_samply_example_through_gzip() {
 
     // the marker at -1 ms is the earliest tick. the model
     // cannot hold an origin below zero, so a note states it.
-    assert_eq!((p.origin(), p.duration()), (0, 7_000_001));
+    assert_eq!((p.origin(), p.duration()), (0, 7_000_000));
     assert_eq!(
         p.notes(),
         [
             "Skipped samples without a stack (1)",
             UNSYMBOLICATED,
             "Skipped samples with zero weight (1)",
+            "Interval markers appear as spans on the tracks named markers (2 intervals).",
             "The file's clock starts below zero. Tick 0 of the profile is -1000000 ns on \
              that clock.",
         ]
@@ -660,7 +660,8 @@ fn recursion_is_kept_up_to_the_depth_limit() {
     // a stack that no sample uses is not made into a path.
     let p = read(&chain(100_000, 5)).unwrap();
     assert_eq!(p.depth(p.tracks()[1].samples()[0].path), 6);
-    assert_eq!(p.path_count(), 7);
+    // the seventh is that of the `paint` spans.
+    assert_eq!(p.path_count(), 8);
 }
 
 // ---- metadata ----
@@ -1179,7 +1180,14 @@ fn a_thread_is_a_track_named_after_its_ids() {
     );
     let p = read(&doc).unwrap();
     let tracks: Vec<_> = p.tracks().iter().map(Track::name).collect();
-    assert_eq!(tracks, ["app [42:42]", "markers [42:44.1]"]);
+    assert_eq!(
+        tracks,
+        [
+            "app [42:42]",
+            "markers [42:44.1]",
+            "markers · markers [42:44.1]"
+        ]
+    );
     assert_eq!(
         refusal(r#"{"meta":{"preprocessedProfileVersion":49},"threads":[]}"#),
         BuildError::Empty
@@ -1344,10 +1352,8 @@ fn markers_become_marks_at_the_endpoints_their_phase_uses() {
         r#""length":2,"name":[0,0],"phase":[2,3],"startTime":[1,{"x":[]}],"endTime":["x",2]"#,
     ))
     .unwrap();
-    assert_eq!(
-        marks(&p, &p.tracks()[0]),
-        [(0, "pulse (start)"), (1_000_000, "pulse (end)")]
-    );
+    assert_eq!(p.tracks()[0].marks(), []);
+    assert_eq!(spans(&p, &p.tracks()[0]), [(0, 1_000_000, "pulse")]);
 }
 
 #[test]
@@ -1533,7 +1539,7 @@ fn strings_and_libraries_are_counted_as_they_are_read() {
             &array,
         )
     };
-    assert_eq!(read(&strings(2_000_000)).unwrap().tracks().len(), 3);
+    assert_eq!(read(&strings(2_000_000)).unwrap().tracks().len(), 4);
     assert_eq!(
         flaw(&strings(2_000_001)),
         "more than 2000000 Firefox strings"
@@ -1542,7 +1548,7 @@ fn strings_and_libraries_are_counted_as_they_are_read() {
         let array = format!(r#""libs":[{}],"shared""#, vec!["{}"; n].join(","));
         change(EXAMPLE, r#""shared""#, &array)
     };
-    assert_eq!(read(&libs(500_000)).unwrap().tracks().len(), 3);
+    assert_eq!(read(&libs(500_000)).unwrap().tracks().len(), 4);
     assert_eq!(flaw(&libs(500_001)), "more than 500000 Firefox libraries");
 }
 
@@ -1592,27 +1598,27 @@ fn the_limits_of_the_caller_apply() {
         other => panic!("{:?}", other.map(|_| ())),
     };
     let default = Limits::default();
-    // three samples and five marks.
+    // three samples, a mark, and the samples of two spans.
     assert!(
         with(Limits {
-            records: 8,
+            records: 6,
             ..default
         })
         .is_ok()
     );
     assert_eq!(
         limit(Limits {
-            records: 7,
+            records: 5,
             ..default
         }),
-        (Limit::Records, 7)
+        (Limit::Records, 5)
     );
     assert_eq!(
         limit(Limits {
-            symbols: 4,
+            symbols: 3,
             ..default
         }),
-        (Limit::Symbols, 4)
+        (Limit::Symbols, 3)
     );
     assert_eq!(
         limit(Limits {
@@ -1909,9 +1915,16 @@ fn the_file_names_the_thread_to_show_first() {
         let p = read(&doc).unwrap();
         p.preferred().map(|id| p.track(id).name().to_owned())
     };
-    assert_eq!(selected(""), None);
-    assert_eq!(selected(r#""initialSelectedThreads":null,"#), None);
-    assert_eq!(selected(r#""initialSelectedThreads":[],"#), None);
+    // a file that names none has spans, and its thread with the most
+    // samples is shown.
+    for meta in [
+        "",
+        r#""initialSelectedThreads":null,"#,
+        r#""initialSelectedThreads":[],"#,
+        r#""initialSelectedThreads":[3],"#,
+    ] {
+        assert_eq!(selected(meta).as_deref(), Some("app [42:42]"), "{meta}");
+    }
     assert_eq!(
         selected(r#""initialSelectedThreads":[2,0],"#).as_deref(),
         Some("markers [42:44.1]")
@@ -1920,7 +1933,6 @@ fn the_file_names_the_thread_to_show_first() {
         selected(r#""initialSelectedThreads":[1],"#).as_deref(),
         Some("app / worker [42:43]")
     );
-    assert_eq!(selected(r#""initialSelectedThreads":[3],"#), None);
     // the thread exists and its track was dropped.
     let doc = change(
         EXAMPLE,
@@ -1932,7 +1944,7 @@ fn the_file_names_the_thread_to_show_first() {
         r#""symbolicated":false,"#,
         r#""initialSelectedThreads":[1],"#,
     );
-    assert_eq!(read(&doc).unwrap().preferred(), None);
+    assert_eq!(preferred(&read(&doc).unwrap()), Some("app [42:42]"));
 }
 
 /// Stacks `root`, `root > wait` and `root > wait > poll`, with these
@@ -2393,4 +2405,257 @@ fn a_blank_library_name_is_not_read_again_for_every_frame() {
     assert_eq!(&*p.symbols()[0].module, "");
     // read again for every frame it takes minutes.
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+}
+
+// ---- interval markers ----
+
+fn spans<'a>(p: &'a Profile, t: &Track) -> Vec<(u64, u64, &'a str)> {
+    t.spans()
+        .iter()
+        .map(|s| (s.start, s.end, &*p.symbol(s.symbol).name))
+        .collect()
+}
+
+fn track_names(p: &Profile) -> Vec<&str> {
+    p.tracks().iter().map(Track::name).collect()
+}
+
+/// A marker table of intervals, all named `pulse`, in microseconds.
+fn intervals(rows: &[(u64, u64)]) -> String {
+    let column =
+        |cell: &dyn Fn(&(u64, u64)) -> String| rows.iter().map(cell).collect::<Vec<_>>().join(",");
+    format!(
+        r#""length":{},"name":[{}],"phase":[{}],"startTime":[{}],"endTime":[{}]"#,
+        rows.len(),
+        column(&|_| "0".into()),
+        column(&|_| "1".into()),
+        column(&|row| format!("{}e-3", row.0)),
+        column(&|row| format!("{}e-3", row.1)),
+    )
+}
+
+/// A file of threads, each the members of its object. Strings 0 to 2
+/// are those of [`markers`] and there is one stack.
+fn threads(meta: &str, threads: &[&str]) -> String {
+    format!(
+        r#"{{"meta":{{"preprocessedProfileVersion":49{meta}}},"shared":{{
+            "stringArray":["pulse","paint"," "],"funcTable":{{"length":1,"name":[2]}},
+            "frameTable":{{"length":1,"func":[0]}},
+            "stackTable":{{"length":1,"frame":[0],"prefix":[null]}}}},
+            "threads":[{{{}}}]}}"#,
+        threads.join("},{")
+    )
+}
+
+fn preferred(p: &Profile) -> Option<&str> {
+    p.preferred().map(|id| p.track(id).name())
+}
+
+#[test]
+fn interval_markers_are_spans_on_a_track_of_their_own() {
+    let p = read(&threads(
+        "",
+        &[
+            r#""name":"t","processName":"app","pid":7,"tid":"9",
+               "samples":{"length":1,"stack":[0],"time":[1],"weight":[9],"weightType":"tracing-ms"},
+               "markers":{"length":3,"name":[0,1,0],"phase":[1,1,0],
+                          "startTime":[2,3,4],"endTime":[8,5,null]}"#,
+            r#""name":"u","tid":10,
+               "samples":{"length":1,"stack":[0],"time":[3]}"#,
+        ],
+    ))
+    .unwrap();
+    // the tracks that were there keep their numbers.
+    let [own, other, added] = p.tracks() else {
+        panic!("{:?}", track_names(&p))
+    };
+    assert_eq!((own.name(), other.name()), ("app / t [7:9]", "u [?:10]"));
+    assert_eq!(added.name(), "markers · app / t [7:9]");
+    assert_eq!(added.thread(), own.thread());
+    assert_eq!((added.kind(), added.unit()), (Kind::Intervals, Unit::Time));
+    assert_eq!(
+        spans(&p, added),
+        [
+            (1_000_000, 7_000_000, "pulse"),
+            (2_000_000, 4_000_000, "paint")
+        ]
+    );
+    // the samples of the thread, and the instant, are where they were.
+    assert_eq!(rows(&p, own), [(0, vec!["(unnamed)"], 9_000_000)]);
+    assert_eq!(marks(&p, own), [(3_000_000, "pulse")]);
+    assert!(own.spans().is_empty() && added.marks().is_empty());
+    // the spans are never added to the stacks of their thread.
+    assert!(!own.compatible(added));
+    assert_eq!(
+        p.notes(),
+        ["Interval markers appear as spans on the tracks named markers (2 intervals)."]
+    );
+}
+
+#[test]
+fn a_start_and_an_end_of_one_name_are_a_span() {
+    // pulse 1, paint 2, pulse 3 | pulse 4, paint 5, pulse 6: an end
+    // closes the last start of its name, and names may cross.
+    let p = read(&markers(
+        r#""length":6,"name":[0,1,0,0,1,0],"phase":[2,2,2,3,3,3],
+           "startTime":[1,2,3,0,0,0],"endTime":[0,0,0,4,5,6]"#,
+    ))
+    .unwrap();
+    assert_eq!(track_names(&p), ["markers · t"]);
+    assert_eq!(
+        spans(&p, &p.tracks()[0]),
+        [
+            (0, 5_000_000, "pulse"),
+            (1_000_000, 4_000_000, "paint"),
+            (2_000_000, 3_000_000, "pulse"),
+        ]
+    );
+}
+
+#[test]
+fn what_is_no_span_stays_marks() {
+    // an end before any start, a start without an end, a pair whose end
+    // is the earlier one, and a pair and an interval without length.
+    let p = read(&markers(
+        r#""length":8,"name":[0,0,1,1,1,1,1,1],"phase":[3,2,2,3,2,3,1,2],
+           "startTime":[0,2,9,0,3,0,4,8],"endTime":[1,0,0,7,0,3,4,0]"#,
+    ))
+    .unwrap();
+    let [t] = p.tracks() else { panic!() };
+    assert_eq!(
+        marks(&p, t),
+        [
+            (0, "pulse (end)"),
+            (1_000_000, "pulse (start)"),
+            (2_000_000, "paint (start)"),
+            (2_000_000, "paint (end)"),
+            (3_000_000, "paint (start)"),
+            (3_000_000, "paint (end)"),
+            (6_000_000, "paint (end)"),
+            (7_000_000, "paint (start)"),
+            (8_000_000, "paint (start)"),
+        ]
+    );
+    assert_eq!(t.spans(), []);
+    assert_eq!(p.notes(), NO_NOTES);
+}
+
+#[test]
+fn interval_markers_that_cross_have_a_bounded_number_of_tracks() {
+    // each starts inside the one before and ends after it.
+    let rows: Vec<_> = (0..10).map(|i| (i, 100 + i)).collect();
+    let p = read(&markers(&intervals(&rows))).unwrap();
+    let tracks = track_names(&p);
+    assert_eq!(tracks.len(), 9);
+    assert_eq!(
+        (tracks[0], tracks[1], tracks[2], tracks[8]),
+        ("t", "markers · t", "markers 2 · t", "markers 8 · t")
+    );
+    // the last two fit none and stay marks.
+    assert_eq!(
+        marks(&p, &p.tracks()[0]),
+        [
+            (8000, "pulse (start)"),
+            (9000, "pulse (start)"),
+            (108_000, "pulse (end)"),
+            (109_000, "pulse (end)"),
+        ]
+    );
+    assert_eq!(
+        p.notes(),
+        [
+            "Interval markers appear as spans on the tracks named markers (8 intervals).",
+            "Interval markers that cross another on their thread are on a track of their own (7).",
+            "Interval markers for which their thread has no track left stay marks at their start \
+             and end (2).",
+        ]
+    );
+}
+
+#[test]
+fn interval_markers_do_not_make_a_recording_exceed_a_limit() {
+    let read = |doc: &str, limits: Limits| {
+        decode_as(Format::Firefox, doc.as_bytes(), limits).map(|p| {
+            let spans: Vec<_> = p.tracks().iter().map(|t| t.spans().len()).collect();
+            (spans, p.tracks()[0].marks().len())
+        })
+    };
+    // three that nest, on tracks that hold two.
+    let doc = markers(&intervals(&[(0, 9), (1, 8), (2, 7)]));
+    let limits = Limits {
+        depth: 2,
+        ..Limits::default()
+    };
+    assert_eq!(read(&doc, limits).unwrap(), (vec![2, 1], 0));
+    // two threads that cross, and room for one track more.
+    let table = format!(
+        r#""name":"t","markers":{{{}}}"#,
+        intervals(&[(0, 5), (1, 6)])
+    );
+    let instant = r#""name":"u","markers":{"length":1,"name":[0],"startTime":[0]}"#;
+    let doc = threads("", &[instant, &table]);
+    let limits = Limits {
+        tracks: 3,
+        ..Limits::default()
+    };
+    assert_eq!(read(&doc, limits).unwrap(), (vec![0, 0, 1], 1));
+    let limits = Limits {
+        tracks: 2,
+        ..limits
+    };
+    assert_eq!(read(&doc, limits).unwrap(), (vec![0, 0], 1));
+    // the spans themselves have a limit, which is held before they
+    // are kept.
+    let limits = Limits {
+        spans: 1,
+        ..Limits::default()
+    };
+    let error = read(&doc, limits).unwrap_err().to_string();
+    assert_eq!(error, "firefox: more than 1 Firefox interval markers");
+}
+
+#[test]
+fn interval_markers_leave_the_default_thread_as_it_is() {
+    let sampled = r#""samples":{"length":1,"stack":[0],"time":[0]}"#;
+    let busy = format!(
+        r#""markers":{{{}}}"#,
+        intervals(&[(0, 9), (1, 2), (3, 4), (5, 6)])
+    );
+    let a = format!(r#""name":"a",{busy}"#);
+    let b = format!(r#""name":"b",{sampled}"#);
+    let c = format!(r#""name":"c",{sampled},{busy}"#);
+    let chosen = |meta: &str, list: &[&str]| {
+        let p = read(&threads(meta, list)).unwrap();
+        preferred(&p).map(str::to_owned)
+    };
+    // the most samples, then the most ends of markers, then the first.
+    assert_eq!(chosen("", &[&a, &b, &c]).as_deref(), Some("c"));
+    assert_eq!(chosen("", &[&a, &b]).as_deref(), Some("b"));
+    assert_eq!(
+        chosen("", &[&c, &c.replace("\"c\"", "\"d\"")]).as_deref(),
+        Some("c")
+    );
+    let first = r#","initialSelectedThreads":[1]"#;
+    assert_eq!(chosen(first, &[&c, &b]).as_deref(), Some("b"));
+    // a thread of intervals alone has its content on the added track.
+    assert_eq!(chosen("", &[&a]).as_deref(), Some("markers · a"));
+    let first = r#","initialSelectedThreads":[0]"#;
+    assert_eq!(chosen(first, &[&a, &b]).as_deref(), Some("markers · a"));
+    // without intervals the file alone says what is preferred.
+    assert_eq!(chosen("", &[&b]), None);
+}
+
+#[test]
+fn interval_markers_keep_the_origin_of_the_clock() {
+    let p = read(&markers(&intervals(&[(3000, 5000)]))).unwrap();
+    // a span ends where the recording does. the mark of its end, one
+    // tick long, made that a tick later.
+    assert_eq!((p.origin(), p.duration()), (3_000_000, 2_000_000));
+    // below zero the file is read twice, and its spans are kept once.
+    let p = read(&markers(
+        r#""length":2,"name":[0,1],"phase":[1,0],"startTime":[-2,1],"endTime":[1,0]"#,
+    ))
+    .unwrap();
+    assert_eq!(spans(&p, &p.tracks()[1]), [(0, 3_000_000, "pulse")]);
+    assert_eq!(marks(&p, &p.tracks()[0]), [(3_000_000, "paint")]);
 }
