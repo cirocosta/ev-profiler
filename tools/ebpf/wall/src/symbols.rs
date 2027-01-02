@@ -35,6 +35,15 @@ pub struct Frame {
     pub line: u32,
 }
 
+impl Frame {
+    pub fn named(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Symbols {
     files: Vec<String>,

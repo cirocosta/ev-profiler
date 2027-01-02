@@ -8,7 +8,14 @@
 
 // the members that are read. the loader finds where the running kernel
 // has them.
+struct thread_info {
+	struct {
+		__u32 count;
+	} preempt; // arm64. x86 counts for each CPU, not for each thread.
+} __attribute__((preserve_access_index));
+
 struct task_struct {
+	struct thread_info thread_info;
 	int pid;
 	int tgid;
 	char comm[16];
@@ -20,7 +27,8 @@ struct task_struct {
 
 enum kind {
 	OUT = 1,    // left the CPU. `since` is when it had entered it, or 0.
-	IN = 2,     // entered a CPU. `since` is when it became runnable, or 0.
+	IN = 2,     // entered a CPU. `since` is when it became runnable, or 0,
+	            // and `waker` the thread that made it so, or 0.
 	SAMPLE = 3, // was on a CPU.
 	EXEC = 4,   // the process runs another program from here on.
 	BEGIN = 5,  // entered the function of span number `state`.
@@ -44,7 +52,7 @@ struct event {
 	__u32 state;
 	__u32 kernel_bytes;
 	__u32 user_bytes;
-	__u32 unused;
+	__u32 waker;
 	char comm[16];
 	__u64 stack[2 * DEPTH];
 };
@@ -69,6 +77,7 @@ struct thread {
 	__u64 woken;
 	__u32 seq;
 	__u32 blocked;
+	__u32 waker;
 };
 
 struct {
@@ -136,7 +145,7 @@ static __always_inline void describe(struct event *event, __u32 kind,
 	event->state = 0;
 	event->kernel_bytes = 0;
 	event->user_bytes = 0;
-	event->unused = 0;
+	event->waker = 0;
 	bpf_probe_read_kernel(event->comm, sizeof(event->comm), task->comm);
 }
 
@@ -185,34 +194,83 @@ int BPF_PROG(on_switch, _Bool preempt, struct task_struct *prev,
 		describe(event, IN, next, now);
 		event->seq = ++it->seq;
 		event->since = it->woken;
+		event->waker = it->waker;
 		it->entered = now;
 		it->woken = 0;
 		it->blocked = 0;
+		it->waker = 0;
 		send(event, HEAD_BYTES);
 	}
 	return 0;
 }
 
+#ifdef __TARGET_ARCH_x86
+extern const int __preempt_count __ksym __weak;
+#endif
+
+// whether this is an interrupt, which has nothing to do with the thread
+// that it interrupted.
+static __always_inline int interrupted(struct task_struct *current)
+{
+	__u32 count;
+
+#ifdef __TARGET_ARCH_x86
+	// without the symbol it is not known, and no thread is blamed.
+	if (!&__preempt_count)
+		return 1;
+	count = *(int *)bpf_this_cpu_ptr(&__preempt_count);
+#else
+	count = BPF_CORE_READ(current, thread_info.preempt.count);
+#endif
+	// a softirq that is served, hardirqs and NMIs. 0x200 is added where
+	// softirqs are only held off.
+	return count & 0x00ff0100;
+}
+
+static __always_inline void wake(struct thread *it)
+{
+	if (it->blocked && !it->woken)
+		it->woken = bpf_ktime_get_ns();
+}
+
+// runs in the thread that wakes the other. sched_wakeup can run on the
+// CPU that the other will be on.
+SEC("tp_btf/sched_waking")
+int BPF_PROG(on_waking, struct task_struct *task)
+{
+	struct task_struct *current = (void *)bpf_get_current_task_btf();
+	__u32 tid = task->pid;
+	struct thread *it = bpf_map_lookup_elem(&threads, &tid);
+
+	if (!it)
+		return 0;
+	it->waker = interrupted(current) ? 0 : current->pid;
+	wake(it);
+	return 0;
+}
+
+// the thread can still be about to leave its CPU when sched_waking runs.
 SEC("tp_btf/sched_wakeup")
 int BPF_PROG(on_wakeup, struct task_struct *task)
 {
 	__u32 tid = task->pid;
 	struct thread *it = bpf_map_lookup_elem(&threads, &tid);
 
-	if (it && it->blocked) {
-		it->blocked = 0;
-		it->woken = bpf_ktime_get_ns();
-	}
+	if (it)
+		wake(it);
 	return 0;
 }
 
 SEC("tp_btf/sched_wakeup_new")
 int BPF_PROG(on_start, struct task_struct *task)
 {
+	struct task_struct *current = (void *)bpf_get_current_task_btf();
 	struct thread *it;
 
-	if (recorded(task->tgid) && (it = thread(task->pid)))
+	if (recorded(task->tgid) && (it = thread(task->pid))) {
 		it->woken = bpf_ktime_get_ns();
+		it->waker = current->pid;
+	}
 	return 0;
 }
 

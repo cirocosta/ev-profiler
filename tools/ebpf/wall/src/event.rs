@@ -11,8 +11,9 @@ pub enum State {
 pub enum Kind {
     /// left the CPU. `since` is when it had entered it, or 0.
     Out(State),
-    /// entered a CPU. `since` is when it became runnable, or 0.
-    In,
+    /// entered a CPU. `since` is when it became runnable, or 0, and this
+    /// is the thread that made it so, or 0.
+    In(u32),
     Sample,
     Exec,
     /// entered the function of a span, and returned from it.
@@ -57,13 +58,13 @@ impl Event {
         let mut bytes = Bytes(bytes);
         let (kind, tgid, tid, seq) = (bytes.u32()?, bytes.u32()?, bytes.u32()?, bytes.u32()?);
         let (time, since) = (bytes.u64()?, bytes.u64()?);
-        let (state, kernel, user, _) = (bytes.u32()?, bytes.u32()?, bytes.u32()?, bytes.u32()?);
+        let (state, kernel, user, waker) = (bytes.u32()?, bytes.u32()?, bytes.u32()?, bytes.u32()?);
         let comm = bytes.take()?;
         let kind = match (kind, state) {
             (1, 0) => Kind::Out(State::Runnable),
             (1, 1) => Kind::Out(State::Blocked),
             (1, 2) => Kind::Out(State::Dead),
-            (2, _) => Kind::In,
+            (2, _) => Kind::In(waker),
             (3, _) => Kind::Sample,
             (4, _) => Kind::Exec,
             (5, span) => Kind::Begin(span),

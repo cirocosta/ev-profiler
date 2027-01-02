@@ -21,6 +21,8 @@ pub struct Stretch {
     pub to: u64,
     pub doing: Doing,
     pub stack: StackId,
+    /// the place of the thread that ended this, or that started a thread.
+    pub by: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,11 +84,15 @@ impl Timeline {
     }
 
     pub fn add(&mut self, event: &Event, stack: StackId) {
+        let by = match event.kind {
+            Kind::In(waker) => self.living.get(&waker).copied(),
+            _ => None,
+        };
         let at = self.thread(event);
         let thread = &mut self.threads[at];
         // a program or a thread names itself after it began.
         thread.comm = event.comm;
-        if matches!(event.kind, Kind::Out(_) | Kind::In) {
+        if matches!(event.kind, Kind::Out(_) | Kind::In(_)) {
             if thread
                 .seq
                 .is_some_and(|seq| seq.wrapping_add(1) != event.seq)
@@ -102,7 +108,7 @@ impl Timeline {
                 // the kernel side keeps when it entered, so that this is
                 // known even where the event that said it was lost.
                 if event.since != 0 {
-                    thread.stretch(event.since, event.time, Doing::Running, 0);
+                    thread.stretch(event.since, event.time, Doing::Running, 0, None);
                 }
                 thread.open = Open::Out(event.time, state, stack);
                 if state == State::Dead {
@@ -110,10 +116,10 @@ impl Timeline {
                     self.living.remove(&event.tid);
                 }
             }
-            Kind::In => {
+            Kind::In(_) => {
                 match thread.open {
                     Open::Out(out, State::Runnable, stack) => {
-                        thread.stretch(out, event.time, Doing::Waiting, stack);
+                        thread.stretch(out, event.time, Doing::Waiting, stack, None);
                     }
                     Open::Out(out, _, stack) => {
                         // without a wakeup that was seen, all of it is
@@ -122,12 +128,12 @@ impl Timeline {
                             0 => event.time,
                             since => since.clamp(out, event.time),
                         };
-                        thread.stretch(out, woken, Doing::Blocked, stack);
-                        thread.stretch(woken, event.time, Doing::Waiting, stack);
+                        thread.stretch(out, woken, Doing::Blocked, stack, by);
+                        thread.stretch(woken, event.time, Doing::Waiting, stack, None);
                     }
                     // a new thread waits for its first CPU.
                     Open::Unknown if event.seq == 1 && event.since != 0 => {
-                        thread.stretch(event.since, event.time, Doing::Waiting, 0);
+                        thread.stretch(event.since, event.time, Doing::Waiting, 0, by);
                     }
                     Open::Unknown | Open::Running(_) => {}
                 }
@@ -169,12 +175,12 @@ impl Timeline {
         for &at in self.living.values() {
             let thread = &mut self.threads[at];
             match thread.open {
-                Open::Running(from) => thread.stretch(from, now, Doing::Running, 0),
+                Open::Running(from) => thread.stretch(from, now, Doing::Running, 0, None),
                 Open::Out(from, State::Blocked, stack) => {
-                    thread.stretch(from, now, Doing::Blocked, stack);
+                    thread.stretch(from, now, Doing::Blocked, stack, None);
                 }
                 Open::Out(from, State::Runnable, stack) => {
-                    thread.stretch(from, now, Doing::Waiting, stack);
+                    thread.stretch(from, now, Doing::Waiting, stack, None);
                 }
                 Open::Out(_, State::Dead, _) | Open::Unknown => {}
             }
@@ -190,13 +196,14 @@ impl Timeline {
 }
 
 impl Thread {
-    fn stretch(&mut self, from: u64, to: u64, doing: Doing, stack: StackId) {
+    fn stretch(&mut self, from: u64, to: u64, doing: Doing, stack: StackId, by: Option<usize>) {
         if from < to {
             self.stretches.push(Stretch {
                 from,
                 to,
                 doing,
                 stack,
+                by,
             });
         }
     }

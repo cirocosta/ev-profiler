@@ -1,7 +1,8 @@
 //! Writes the processed profile format of the Firefox Profiler.
 
+use crate::causes::{self, ChainId, Chains};
 use crate::symbols::{Frame, Resolved};
-use crate::timeline::{Doing, StackId, Thread, Timeline};
+use crate::timeline::{Doing, Span, StackId, Thread, Timeline};
 use std::collections::HashMap;
 use std::io::{Result, Write};
 
@@ -16,7 +17,7 @@ struct Tables {
     /// caller, frame.
     stacks: Numbers<(Option<u32>, u32)>,
     modules: Numbers<u32>,
-    done: HashMap<(Option<Doing>, StackId), Option<u32>>,
+    done: HashMap<(ChainId, Option<Doing>, StackId), Option<u32>>,
 }
 
 struct Numbers<T> {
@@ -64,27 +65,50 @@ impl Tables {
     }
 
     /// The row of a stack, below a frame that says what the thread was
-    /// doing. `None` is a stack without frames.
-    fn stack(&mut self, doing: Option<Doing>, id: StackId, names: &Resolved) -> Option<u32> {
-        if let Some(&known) = self.done.get(&(doing, id)) {
+    /// doing, and below the waits that led to it. `None` is a stack
+    /// without frames.
+    fn stack(
+        &mut self,
+        names: &Names,
+        chain: ChainId,
+        doing: Option<Doing>,
+        id: StackId,
+    ) -> Option<u32> {
+        if let Some(&known) = self.done.get(&(chain, doing, id)) {
             return known;
         }
-        let root = doing.map(|doing| Frame {
-            name: match doing {
+        let mut row = names.chains.get(chain).and_then(|link| {
+            let wait = self.stack(names, link.before, Some(Doing::Blocked), link.stack);
+            let waker = Frame::named(&format!("[woken by {}]", comm(&names.threads[link.thread])));
+            Some(self.push(wait, &waker))
+        });
+        if let Some(doing) = doing {
+            let doing = Frame::named(match doing {
                 Doing::Running => "[on cpu]",
                 Doing::Blocked => "[blocked]",
                 Doing::Waiting => "[waiting for a cpu]",
-            }
-            .to_owned(),
-            ..Frame::default()
-        });
-        let row = root
-            .iter()
-            .chain(names.stack(id))
-            .fold(None, |caller, frame| Some(self.push(caller, frame)));
-        self.done.insert((doing, id), row);
+            });
+            row = Some(self.push(row, &doing));
+        }
+        for frame in names.resolved.stack(id) {
+            row = Some(self.push(row, frame));
+        }
+        self.done.insert((chain, doing, id), row);
         row
     }
+}
+
+/// what the numbers in a timeline stand for.
+struct Names<'a> {
+    resolved: &'a Resolved,
+    chains: &'a Chains,
+    threads: &'a [Thread],
+}
+
+/// the name that a thread has.
+fn comm(thread: &Thread) -> String {
+    let name = thread.comm.split(|&byte| byte == 0).next().unwrap_or(&[]);
+    String::from_utf8_lossy(name).into_owned()
 }
 
 fn quote(text: &str) -> String {
@@ -124,74 +148,128 @@ fn or_null(row: Option<u32>) -> String {
     row.map_or_else(|| "null".to_owned(), |row| row.to_string())
 }
 
-/// Writes one thread as it was for the whole of its time, and one with
-/// its samples if it has any. `spans` are the names of the spans.
+/// One track of the file.
+struct Track<'a> {
+    thread: &'a Thread,
+    what: &'a str,
+    /// where a sample is, how long it is if that was measured, and its stack.
+    samples: Vec<(u64, Option<u64>, Option<u32>)>,
+    spans: &'a [Span],
+}
+
+impl Track<'_> {
+    fn write(&self, out: &mut impl Write, first: &mut bool, span_names: &[u32]) -> Result<()> {
+        let Self {
+            thread,
+            samples,
+            spans,
+            ..
+        } = self;
+        if samples.is_empty() {
+            return Ok(());
+        }
+        let comma = if std::mem::take(first) { "" } else { "," };
+        let name = comm(thread);
+        let measured = samples[0].1.is_some();
+        write!(
+            out,
+            "{comma}{{\"name\":{},\"processName\":{},\"processType\":\"default\",\
+             \"isMainThread\":{},\"pid\":\"{}\",\"tid\":{},\
+             \"samples\":{{\"length\":{},\"weightType\":\"{}\"",
+            quote(&format!("{name} {}", self.what)),
+            quote(&name),
+            thread.tgid == thread.tid,
+            thread.tgid,
+            thread.tid,
+            samples.len(),
+            if measured { "tracing-ms" } else { "samples" },
+        )?;
+        column(out, "stack", samples, |s| or_null(s.2))?;
+        column(out, "time", samples, |s| millis(s.0))?;
+        if measured {
+            column(out, "weight", samples, |s| millis(s.1.unwrap_or(0)))?;
+        }
+        write!(out, "}},\"markers\":{{\"length\":{}", spans.len())?;
+        column(out, "name", spans, |s| {
+            span_names[s.name as usize].to_string()
+        })?;
+        column(out, "startTime", spans, |s| millis(s.from))?;
+        column(out, "endTime", spans, |s| millis(s.to))?;
+        column(out, "phase", spans, |_| "1".to_owned())?;
+        column(out, "category", spans, |_| "0".to_owned())?;
+        column(out, "data", spans, |_| "null".to_owned())?;
+        write!(out, "}}}}")
+    }
+}
+
+/// Writes up to four tracks for a thread: what it did at every instant,
+/// its CPU samples, and both again with its waits followed to their
+/// causes. `spans` are the names of the spans, and `room` is how many
+/// records the causes may take. Says whether that was enough.
 pub fn write(
     out: &mut impl Write,
     timeline: &Timeline,
-    names: &Resolved,
+    resolved: &Resolved,
     spans: &[String],
     frequency: u64,
-) -> Result<()> {
+    mut room: usize,
+) -> Result<bool> {
     let mut tables = Tables::default();
     let span_names: Vec<u32> = spans.iter().map(|name| tables.string(name)).collect();
     write!(
         out,
         "{{\"meta\":{{\"preprocessedProfileVersion\":58,\"version\":32,\"symbolicated\":true,\
-         \"product\":\"evp-wall\",\"interval\":{},\"startTime\":0,\"initialSelectedThreads\":[0],\"processType\":0,\"stackwalk\":1,\
+         \"product\":\"evp-wall\",\"interval\":{},\"startTime\":0,\"initialSelectedThreads\":[0],\
+         \"processType\":0,\"stackwalk\":1,\
          \"debug\":false,\"categories\":[{{\"name\":\"Other\",\"color\":\"grey\",\
          \"subcategories\":[\"Other\"]}}],\"markerSchema\":[]}},\"libs\":[],\"threads\":[",
         millis(1_000_000_000 / frequency)
     )?;
     let mut first = true;
-    for thread in &timeline.threads {
-        if !thread.stretches.is_empty() {
-            separate(out, &mut first)?;
-            let rows: Vec<Option<u32>> = thread
-                .stretches
-                .iter()
-                .map(|stretch| tables.stack(Some(stretch.doing), stretch.stack, names))
-                .collect();
-            head(out, thread, "wall")?;
-            write!(
-                out,
-                "\"length\":{},\"weightType\":\"tracing-ms\"",
-                rows.len()
-            )?;
-            column(out, "stack", &rows, |&row| or_null(row))?;
-            column(out, "time", &thread.stretches, |s| millis(s.from))?;
-            column(out, "weight", &thread.stretches, |s| millis(s.to - s.from))?;
-            write!(out, "}},\"markers\":{{\"length\":{}", thread.spans.len())?;
-            column(out, "name", &thread.spans, |s| {
-                span_names[s.name as usize].to_string()
-            })?;
-            column(out, "startTime", &thread.spans, |s| millis(s.from))?;
-            column(out, "endTime", &thread.spans, |s| millis(s.to))?;
-            column(out, "phase", &thread.spans, |_| "1".to_owned())?;
-            column(out, "category", &thread.spans, |_| "0".to_owned())?;
-            column(out, "data", &thread.spans, |_| "null".to_owned())?;
-            write!(out, "}}}}")?;
-        }
-        if !thread.samples.is_empty() {
-            separate(out, &mut first)?;
-            let rows: Vec<Option<u32>> = thread
-                .samples
-                .iter()
-                .map(|&(_, stack)| tables.stack(None, stack, names))
-                .collect();
-            head(out, thread, "cpu samples")?;
-            write!(out, "\"length\":{},\"weightType\":\"samples\"", rows.len())?;
-            column(out, "stack", &rows, |&row| or_null(row))?;
-            column(out, "time", &thread.samples, |&(time, _)| millis(time))?;
-            write!(
-                out,
-                "}},\"markers\":{{\"length\":0,\"name\":[],\"startTime\":[],"
-            )?;
-            write!(
-                out,
-                "\"endTime\":[],\"phase\":[],\"category\":[],\"data\":[]}}}}"
-            )?;
-        }
+    let mut enough = true;
+    let mut chains = Chains::default();
+    for (at, thread) in timeline.threads.iter().enumerate() {
+        let followed = causes::follow(&timeline.threads, at, &mut chains, room);
+        let waits = |s: &crate::timeline::Stretch| s.doing == Doing::Blocked && s.by.is_some();
+        enough &= followed.is_some() || !thread.stretches.iter().any(waits);
+        let names = Names {
+            resolved,
+            chains: &chains,
+            threads: &timeline.threads,
+        };
+        let mut track = |what, samples, spans| {
+            Track {
+                thread,
+                what,
+                samples,
+                spans,
+            }
+            .write(out, &mut first, &span_names)
+        };
+        let samples = thread.stretches.iter().map(|s| {
+            let stack = tables.stack(&names, 0, Some(s.doing), s.stack);
+            (s.from, Some(s.to - s.from), stack)
+        });
+        track("wall", samples.collect(), &thread.spans)?;
+        let samples = thread
+            .samples
+            .iter()
+            .map(|&(time, stack)| (time, None, tables.stack(&names, 0, None, stack)));
+        track("cpu samples", samples.collect(), &[])?;
+        let Some(followed) = followed else {
+            continue;
+        };
+        room -= followed.pieces.len() + followed.samples.len();
+        let samples = followed.pieces.iter().map(|p| {
+            let stack = tables.stack(&names, p.chain, Some(p.doing), p.stack);
+            (p.from, Some(p.to - p.from), stack)
+        });
+        track("causes", samples.collect(), &[])?;
+        let samples = followed
+            .samples
+            .iter()
+            .map(|&(time, stack, chain)| (time, None, tables.stack(&names, chain, None, stack)));
+        track("causes cpu samples", samples.collect(), &[])?;
     }
     write!(out, "],\"shared\":{{\"stringArray\":[")?;
     for (i, text) in tables.strings.iter().enumerate() {
@@ -235,27 +313,6 @@ pub fn write(
     write!(out, "}},\"stackTable\":{{\"length\":{}", stacks.len())?;
     column(out, "frame", stacks, |s| s.1.to_string())?;
     column(out, "prefix", stacks, |s| or_null(s.0))?;
-    writeln!(out, "}}}}}}")
-}
-
-fn separate(out: &mut impl Write, first: &mut bool) -> Result<()> {
-    if !std::mem::take(first) {
-        write!(out, ",")?;
-    }
-    Ok(())
-}
-
-fn head(out: &mut impl Write, thread: &Thread, what: &str) -> Result<()> {
-    let comm = thread.comm.split(|&byte| byte == 0).next().unwrap_or(&[]);
-    let comm = String::from_utf8_lossy(comm);
-    write!(
-        out,
-        "{{\"name\":{},\"processName\":{},\"processType\":\"default\",\"isMainThread\":{},\
-         \"pid\":\"{}\",\"tid\":{},\"samples\":{{",
-        quote(&format!("{comm} {what}")),
-        quote(&comm),
-        thread.tgid == thread.tid,
-        thread.tgid,
-        thread.tid
-    )
+    writeln!(out, "}}}}}}")?;
+    Ok(enough)
 }
