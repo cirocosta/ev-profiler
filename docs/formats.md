@@ -13,6 +13,7 @@ All formats produce [the same measurement model](model.md), but not all provide 
 | `firefox` | Processed Firefox Profiler or Samply | Save the processed profile | Thread measurements, interval markers as spans, marker instants |
 | `speedscope` | speedscope exporters | Export a profile | Timed observations, spans or aggregate weights |
 | `instruments` | Xcode Time Profiler/signposts | `xctrace record --template 'Time Profiler' --output run.trace --launch -- ./app` | Time-weighted samples and signposts |
+| `bpftrace` | Maps that bpftrace prints | `bpftrace -q -o out.txt -p PID -e '... { @[kstack, ustack] = count(); }'` | Aggregate track per map with a stack in its key |
 
 `ev-profiler formats` lists names. For recording with the tool itself see [record](cli.md#recording-a-program).
 
@@ -32,7 +33,7 @@ The detector uses the first matching rule, and never falls back after the chosen
 2. After leading ASCII whitespace, reject raw perf magic `PERFILE2`, `2ELIFREP` or `PERFFILE`, then empty content.
 3. `.folded`/`.collapsed` or `.perf`/`.perf-script` extension.
 4. UTF-8 check. A leading `<`, `[` or `{` with a folded stack on its first line takes precedence over structured formats (e.g. `[kernel]`). Otherwise `<` selects XML; `{` or `[` selects JSON below.
-5. A macOS sample report header or `Call graph:` line, then perf sample header, then folded text (semicolon in first nonblank noncomment line). Otherwise unrecognized.
+5. A macOS sample report header or `Call graph:` line, then perf sample header, then folded text (semicolon in first nonblank noncomment line), then any line that starts an entry of a bpftrace map (`@name[`). Otherwise unrecognized.
 
 A single-frame folded line like `main 5` is ambiguous; name the file `.folded` or use `--format folded`. Override detection with `--format NAME`; bundle format is always instruments. Positional diagnostics use the content's original whitespace after BOM/decompression so they match editor lines and columns.
 
@@ -44,8 +45,9 @@ A single-frame folded line like `main 5` is ambiguous; name the file `.folded` o
 | `profiles`, `$schema`, or `shared` without `meta` | `speedscope` |
 | `snapshot` | Unsupported V8 heap snapshot |
 | `head` | Unsupported legacy CPU/sampling heap layout |
+| First object has a string `type`, `data` or `helper`, and none of the members above | `bpftrace` |
 
-Objects are syntax-checked through the entire document, even ignored fields; null counts as absent. Array syntax is handled by the Chrome decoder, which additionally accepts a cut between complete events with an explicit missing-bracket note.
+Objects are syntax-checked through the entire document, even ignored fields; null counts as absent. bpftrace writes one object after another: its first object chooses the format and the decoder checks the rest. Array syntax is handled by the Chrome decoder, which additionally accepts a cut between complete events with an explicit missing-bracket note.
 
 ## Limits
 
@@ -78,6 +80,8 @@ Default model and decoder limits are explicit. Exceeding a limit refuses the rec
 | instruments: a process label, binary, source file or signpost name, signpost message | 4,096 bytes | `a signpost name of more than 4096 bytes` |
 | perf-script, sample: call chain depth | 1,024 | `the call chain is deeper than 1024 on line N`, `invalid stack depth on line N` |
 | perf-script: command, id and event of a sample; sample: a row after ` (in ` | 131,072 bytes | the line is not a sample; `oversized image details on line N` |
+| bpftrace: maps; entries of maps that hold a weight | 8,192; 4,000,000 | `more than 8192 bpftrace maps`, `more than 4000000 entries of bpftrace maps` |
+| bpftrace: the name of a map | 256 bytes | `the name of a map is longer than 256 bytes` |
 | `.trace` bundle: each export | 120 seconds, 268,435,456 bytes | `xctrace export did not finish within 120 seconds` |
 
 Presentation rows also spend this shared record budget; their timestamps are diagnostic data, not additional sample weights. Reader notes are capped at 32 and 4096 bytes per note; excess notes may be dropped. Physical frame sites have the same numerical ceiling as symbols, including default sites. Observed source paths spend the shared name-byte budget. Never infer a complete capture simply because a decoder accepted it.
@@ -223,6 +227,47 @@ ev-profiler summary profile.xml
 ```
 
 Replace the run and table as needed (use `os-signpost` for signposts).
+
+## bpftrace
+
+Reads the text and the JSON (`-f json`) output of bpftrace. Each map whose key holds a stack becomes one aggregate track with the name of the map, in the order of the output. The name is also the event of the track, so `--track all` does not add up two maps. No clock and no thread IDs.
+
+**Units come from the last word of the map's name**, after the last `_`: `ns`, `us` and `ms` are time and are converted to ns, `bytes` is bytes. Any other map is a count. The output does not say what was summed, and a sum of nanoseconds looks like a sum of bytes.
+
+| Map | Track |
+| --- | --- |
+| `@offcpu_ns[kstack, ustack, comm] = sum(...)` | time |
+| `@alloc_bytes[ustack] = sum(...)` | bytes |
+| `@[kstack] = count()`, `@faults[ustack, comm] = count()` | count |
+
+**Keys.** A key holds one or two stacks, in any order, and any scalar parts. The program's stack calls the kernel's. The output does not mark the sides, so the keys have to show them: by an address in the upper half of the address space, or by a function through which the kernel is entered, such as `el0t_64_sync` or `entry_SYSCALL_64_after_hwframe`. One key shows it for the whole map. When none does, for example in `kstack(5)`, the first stack is read as called by the second, with a note. Write `kstack, ustack` in this order. Two stacks of the same side are not one call path, and the map is left out.
+
+The scalar parts are frames outside the stack, with the module `[map key]`: `--focus` then selects a command or a system call. They are not turned into process or thread IDs, because the output does not say which number is which. Parts that stand side by side, as in `comm, pid`, are one frame, `app, 7`: a string can hold a comma too. A key with empty stacks becomes `[no stack]`.
+
+**Stacks.** Functions lose their `+OFFSET`, unresolved addresses are absolute-address names. The default stack mode has no modules. `ustack(perf)` and `kstack(perf)` add them, in the text form only. The modes `raw` and `build_id` are not read. There are no source lines. bpftrace looks user functions up when it prints: a note counts the stacks without one name, which is what a process that ended too early leaves.
+
+**Values.** Each positive integer is a weight. Zero adds nothing, and negative values are skipped with a note. These are left out as a whole, each with a note: maps without a stack in the key (such as the `@start[tid]` of a latency script), maps of which one key cannot be read, and the values of `hist()`, `lhist()`, `stats()`, tuples, strings and stacks. JSON also marks `avg()`. Text does not, and neither form marks `min()` and `max()`: **they look like a count and are read as one**. Do not aggregate by stack with them.
+
+A map that is printed twice is refused. `print(@a)` at an interval repeats what was there before, unless `clear(@a)` follows, and bpftrace prints every map again when it exits. The output does not say which of these happened, and a sum could count events twice. The same key twice within one print is added up: bpftrace keeps the stacks of two processes apart.
+
+**Text or JSON.** Prefer text. JSON has no spaces in its keys: `operator new(unsigned long)` is written `operatornew(unsignedlong)`, and names then do not match those of another recording. But JSON records the values that a full map lost, as `helper_error`, and a note then says so. The text form prints that warning on the terminal only. Neither shows a `print(@a, 5)` that kept five entries.
+
+Reject a file without a readable map, a key without an end and JSON that is cut short. A cut between two entries of a text file cannot be seen.
+
+```
+$ ev-profiler summary workload.txt
+workload.txt: bpftrace, 5 tracks, 86 functions
+
+     #  kind       unit   samples      weight  name
+     1  aggregate  bytes        2    1.05 MiB  @alloc_bytes
+  >  2  aggregate  count       14         269  @faults
+     3  aggregate  count       14        1074  @syscalls
+     4  aggregate  time         2   234.57 ms  @offcpu_ns
+     5  aggregate  bytes        1  256.00 KiB  @io_bytes
+...
+Note: Map @io_size is left out: its values are not integers, and only a count or a sum is a weight.
+Note: Map @on is left out: its key holds no stack.
+```
 
 ## Errors
 

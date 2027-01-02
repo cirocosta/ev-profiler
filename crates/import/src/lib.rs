@@ -4,6 +4,7 @@
 //! All remove one layer of gzip, find the format and run its decoder. A
 //! caller that knows the format can name it in [`Options`].
 
+mod bpftrace;
 mod budget;
 mod chrome;
 mod cpuprofile;
@@ -59,10 +60,12 @@ pub enum Format {
     Speedscope,
     /// The XML that `xctrace export` writes for a Time Profiler table.
     Instruments,
+    /// The maps that bpftrace prints, as text or as JSON.
+    Bpftrace,
 }
 
 impl Format {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Pprof,
         Self::Folded,
         Self::Sample,
@@ -72,6 +75,7 @@ impl Format {
         Self::Firefox,
         Self::Speedscope,
         Self::Instruments,
+        Self::Bpftrace,
     ];
 
     /// The name a profile reports as its format, and the name a caller
@@ -87,6 +91,7 @@ impl Format {
             Self::Firefox => firefox::FORMAT,
             Self::Speedscope => speedscope::FORMAT,
             Self::Instruments => instruments::FORMAT,
+            Self::Bpftrace => bpftrace::FORMAT,
         }
     }
 
@@ -418,6 +423,7 @@ fn read(
         Format::CpuProfile => cpuprofile::read(json()?, limits),
         Format::Firefox => firefox::read(json()?, limits),
         Format::Speedscope => speedscope::read(json()?, limits),
+        Format::Bpftrace => bpftrace::read(text()?, limits),
         Format::Instruments => {
             let xml = text()?;
             if instruments::hitches::recognizes(xml) {
@@ -461,6 +467,7 @@ mod tests {
             Firefox,
             Speedscope,
             Instruments,
+            Bpftrace,
         );
         assert_eq!(Format::ALL, every);
         // a name that two formats share would hide the second one.

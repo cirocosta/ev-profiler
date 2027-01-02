@@ -11,7 +11,7 @@ pub const PERF_EXPORT: &str =
 /// what can be read, for the message that says nothing matched.
 pub(crate) const FORMATS: &str = "pprof, folded stacks, macOS sample, perf script, \
      Chrome trace events, V8 .cpuprofile, Firefox Profiler and Samply profiles, speedscope, \
-     Instruments XML";
+     Instruments XML, maps that bpftrace printed";
 
 #[derive(Debug)]
 pub enum ImportError {

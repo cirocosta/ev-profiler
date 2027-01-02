@@ -1,0 +1,18 @@
+// every map is printed once while the process is still there: `exit`
+// stops it, bpftrace prints with the names of its functions, and it goes on.
+uprobe:./workload:main { @on = 1; }
+uprobe:libc:malloc /pid == cpid && @on/ { @size[tid] = arg0; }
+uretprobe:libc:malloc /@size[tid]/ { @alloc_bytes[ustack, comm] = sum(@size[tid]); delete(@size[tid]); }
+software:page-faults:1 /pid == cpid && @on/ { @faults[ustack(3)] = count(); }
+tracepoint:raw_syscalls:sys_enter /pid == cpid && @on/ { @syscalls[syscall_name(args.id), ustack(3), comm] = count(); }
+tracepoint:sched:sched_switch /pid == cpid && @on/ { @start[tid] = nsecs; }
+kprobe:finish_task_switch* /@start[tid] && @on/ { @offcpu_ns[ustack, kstack, comm] = sum(nsecs - @start[tid]); delete(@start[tid]); }
+tracepoint:block:block_rq_issue /pid == cpid && @on/ { @io_bytes[kstack, comm] = sum(args.bytes); @io_size[comm] = hist(args.bytes); }
+uprobe:libc:exit /pid == cpid/ {
+  @on = 0;
+  signal("SIGSTOP");
+  print(@alloc_bytes); print(@faults); print(@syscalls); print(@offcpu_ns); print(@io_bytes); print(@io_size);
+  clear(@alloc_bytes); clear(@faults); clear(@syscalls); clear(@offcpu_ns); clear(@io_bytes); clear(@io_size);
+  system("kill -CONT %d", pid);
+  exit();
+}

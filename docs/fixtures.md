@@ -17,6 +17,7 @@ independent reading of the **same recording**.
 | [Chrome trace](../crates/import/tests/fixtures/chrome/README.md) | `workload.js`, Node 24.23.0 on macOS arm64 | Unmodified, including Node version and thread metadata | `own.py` computes exclusive time from nested events |
 | [V8 CPU profile](../crates/import/tests/fixtures/cpuprofile/README.md) | `workload.js`, Node 24. The exact version and platform are unknown. | Script URL under `file:///work/` | `own.py` counts 749 samples by leaf |
 | [Linux perf](../crates/import/tests/fixtures/perf/README.md) | `workload.rs`, perf 6.8.12 on Ubuntu 24.04 x86-64 | Normalized path and process/thread IDs, trimmed trailing spaces, compressed | First frames in the text export give 16 layout and 8 paint samples |
+| [bpftrace maps](../crates/import/tests/fixtures/bpftrace/README.md) | `workload.c` and `record.bt`, bpftrace 0.25.0 on Ubuntu 26.04 arm64 | Unmodified | The program does a known number of things and times its own sleeps. `own.py` adds up the text by leaf. |
 | [macOS sample](../crates/import/tests/fixtures/sample/README.md) | `workload.c`, system `sample` on macOS 27.2.1 arm64, report version 7 | Fixed dates and executable path, removed parent shell and unused images | The report's own top-of-stack counts sum to 1,706 |
 
 The five rows in [address-origin.xml](../crates/import/tests/fixtures/instruments/address-origin.xml)
@@ -45,6 +46,6 @@ recordings with the checked-in counts. The second checks presentation
 output against the scripted cases.
 
 ```sh
-cargo test --locked -p evp-import --test it -- pprof_fixtures:: real_chrome:: real_recordings:: sample_fixtures::
+cargo test --locked -p evp-import --test it -- pprof_fixtures:: real_chrome:: real_recordings:: sample_fixtures:: bpftrace::
 cargo test --locked -p evp-cli --test cli -- toolkit_presentation ev_ui_writer
 ```

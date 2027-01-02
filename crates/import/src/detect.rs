@@ -3,7 +3,7 @@
 
 use crate::error::Flaw;
 use crate::json::{Json, ValueKind};
-use crate::{Format, ImportError, folded, perf, pprof, sample};
+use crate::{Format, ImportError, bpftrace, folded, perf, pprof, sample};
 
 /// the extension of a file name, lowercased, with
 /// one trailing `.gz` set aside.
@@ -119,14 +119,17 @@ pub(crate) fn detect(name: &str, bytes: &[u8]) -> Result<Format, ImportError> {
         b'{' | b'[' => return json(whole).map_err(|flaw| flaw.in_format("json")),
         _ => {}
     }
-    // in this order. folded stacks come last: their test is the loosest,
-    // a `;` in one line.
+    // in this order. folded stacks have the loosest test, a `;` in one
+    // line. the maps of bpftrace can follow anything a program printed,
+    // so they only get what nothing else takes.
     if sample::looks_like(text) {
         Ok(Format::Sample)
     } else if perf::looks_like(text) {
         Ok(Format::PerfScript)
     } else if folded::looks_like(text) {
         Ok(Format::Folded)
+    } else if bpftrace::looks_like(text) {
+        Ok(Format::Bpftrace)
     } else {
         Err(ImportError::Unrecognized)
     }
@@ -141,19 +144,27 @@ pub(crate) fn checked(bytes: &[u8]) -> bool {
 /// Which JSON format a document is, from the members of its outer
 /// object. An array is a list of trace events. An object is checked for
 /// syntax to its end, also inside the members that no decoder reads.
+/// bpftrace writes one object after another, and the first tells it.
 fn json(text: &str) -> Result<Format, Flaw> {
     let mut json = Json::new(text).named("profile JSON");
     if json.peek()? == ValueKind::Array {
         return Ok(Format::ChromeTrace);
     }
     let mut seen = [false; NAMES.len()];
+    let (mut kind, mut printed) = (false, false);
     json.object()?;
     while let Some(key) = json.key()? {
+        kind |= key == "type" && json.peek()? == ValueKind::String;
+        printed |= key == "data" || key == "helper";
         // a member that is null is absent.
         let present = json.nullable(Json::skip)?.is_some();
         if let Some(i) = NAMES.iter().position(|&name| name == key) {
             seen[i] = present;
         }
+    }
+    // no other format has both without a name of its own.
+    if kind && printed && !seen.contains(&true) {
+        return Ok(Format::Bpftrace);
     }
     json.end()?;
     let [

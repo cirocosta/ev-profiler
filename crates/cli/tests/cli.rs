@@ -2573,6 +2573,23 @@ fn speedscope_is_found_by_its_content_and_puts_samples_on_the_clock() {
     golden("top-speedscope-range.json", &args, SPEEDSCOPE.as_bytes());
 }
 
+/// The maps of one real run (fixtures/bpftrace/README.md).
+const BPFTRACE: &str = "../bpftrace/workload.txt";
+
+#[test]
+fn bpftrace_maps_are_tracks_with_the_unit_of_their_name() {
+    golden("summary-bpftrace.txt", &["summary", BPFTRACE], b"");
+    let args = ["tree", BPFTRACE, "--track", "4", "--focus", "nap"];
+    golden("tree-bpftrace-offcpu.txt", &args, b"");
+    // the same events compare with themselves, from the other form too.
+    let json = "../bpftrace/workload.json";
+    let args = ["diff", BPFTRACE, json, "--track", "1", "--json"];
+    let diff = run(&args);
+    assert_eq!((diff.status, diff.err.as_str()), (0, ""));
+    let diff: serde_json::Value = serde_json::from_str(&diff.out).unwrap();
+    assert_eq!(diff["before"]["selection"]["weight"], 1_100_000, "{diff}");
+}
+
 /// The time profile and the signposts of one real run
 /// (fixtures/instruments/README.md).
 const FRAMES: &str = "../instruments/frames.xml.gz";

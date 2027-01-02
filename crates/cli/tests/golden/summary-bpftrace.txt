@@ -1,0 +1,31 @@
+../bpftrace/workload.txt: bpftrace, 5 tracks, 86 functions
+
+     #  kind       unit   samples      weight  name
+     1  aggregate  bytes        2    1.05 MiB  @alloc_bytes
+  >  2  aggregate  count       14         269  @faults
+     3  aggregate  count       14        1074  @syscalls
+     4  aggregate  time         2   234.57 ms  @offcpu_ns
+     5  aggregate  bytes        1  256.00 KiB  @io_bytes
+
+Selection: track 2, all of it: 14 stacks, weight 269
+
+Functions by own cost (14 of 14)
+  own    own%  total  total%  function
+  256  95.17%    256  95.17%  touch
+    1   0.37%      2   0.74%  __fprintf_chk
+    1   0.37%      1   0.37%  0xfffffffff004
+    1   0.37%      1   0.37%  0xfcc87a07b708
+    1   0.37%      1   0.37%  nanosleep
+    1   0.37%      1   0.37%  0xfcc87a07c7a0
+    1   0.37%      1   0.37%  0xfcc87a08a160
+    1   0.37%      1   0.37%  0xfcc87a07c524
+    1   0.37%      1   0.37%  __libc_malloc
+    1   0.37%      1   0.37%  0xfcc87a1eb530
+    1   0.37%      1   0.37%  0xfcc87a02e6a0
+    1   0.37%      1   0.37%  0xfcc87a039e40
+    1   0.37%      1   0.37%  0xfcc87a02e788
+    1   0.37%      1   0.37%  getppid
+
+Note: Map @faults: 2 stacks have addresses and no names. bpftrace looks names up when it prints, and the process must still run then.
+Note: Map @io_size is left out: its values are not integers, and only a count or a sum is a weight.
+Note: Map @on is left out: its key holds no stack.

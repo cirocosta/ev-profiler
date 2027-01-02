@@ -10,6 +10,7 @@
     "cpuprofile",
     "firefox",
     "speedscope",
-    "instruments"
+    "instruments",
+    "bpftrace"
   ]
 }
