@@ -102,6 +102,13 @@ pub struct Symbols {
     seen: Map<u32, Map<Box<[u64]>, StackId>>,
 }
 
+/// The threads of a process, as far as it is there.
+pub fn threads(tgid: u32) -> impl Iterator<Item = u32> {
+    let entries = fs::read_dir(format!("/proc/{tgid}/task"));
+    let entries = entries.into_iter().flatten().flatten();
+    entries.filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+}
+
 /// The executable mappings in `/proc/PID/maps`. `file` gives a number to
 /// the file with a path and an inode that is mapped in a range.
 fn mappings(text: &str, mut file: impl FnMut(&str, u64, [u64; 2]) -> u32) -> Vec<Mapping> {
@@ -153,8 +160,13 @@ impl Symbols {
     }
 
     fn read_mappings(&mut self, tgid: u32) {
-        // gone already. what is known of it stays.
-        let Ok(text) = fs::read_to_string(format!("/proc/{tgid}/maps")) else {
+        let of = |id: u32| {
+            let text = fs::read_to_string(format!("/proc/{id}/maps")).ok()?;
+            (!text.is_empty()).then_some((id, text))
+        };
+        // a first thread that has ended has none, and others may go on.
+        // gone already where none has. what is known of it stays.
+        let Some((id, text)) = of(tgid).or_else(|| threads(tgid).find_map(of)) else {
             return;
         };
         let (files, numbers) = (&mut self.files, &mut self.file_numbers);
@@ -167,7 +179,7 @@ impl Symbols {
                         None
                     }
                     // the name has no zeros before the numbers.
-                    _ => File::open(format!("/proc/{tgid}/map_files/{from:x}-{to:x}")).ok(),
+                    _ => File::open(format!("/proc/{id}/map_files/{from:x}-{to:x}")).ok(),
                 };
                 *spare -= usize::from(file.is_some());
                 files.push(Mapped {

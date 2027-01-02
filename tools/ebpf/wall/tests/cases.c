@@ -13,7 +13,7 @@
 #define NOINLINE __attribute__((noinline))
 
 static char *self;
-static pthread_t other;
+static pthread_t other, self_thread;
 static volatile int sink;
 
 NOINLINE void spin(int ms)
@@ -43,6 +43,13 @@ NOINLINE int nested(int depth)
 	else
 		sink = nested(depth - 1) + 1;
 	return sink;
+}
+
+static void *on(void *first)
+{
+	pthread_join(*(pthread_t *)first, NULL);
+	spin(400);
+	exit(0);
 }
 
 static void ignore(int signal)
@@ -185,6 +192,10 @@ int main(int count, char **arguments)
 		return ask(atoi(arguments[2]));
 	} else if (!strcmp(which, "timeouts")) {
 		return timeouts();
+	} else if (!strcmp(which, "first")) {
+		self_thread = pthread_self();
+		pthread_create(&other, NULL, on, &self_thread);
+		pthread_exit(NULL);
 	} else if (!strcmp(which, "spin")) {
 		spin(400);
 	} else {
