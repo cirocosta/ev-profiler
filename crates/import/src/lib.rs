@@ -140,7 +140,7 @@ fn pprof_num_labels_stream(
 }
 
 #[cfg(feature = "pprof-weights")]
-pub use pprof::{WeightInventory, WeightRow, WeightTotals};
+pub use pprof::{WeightInventory, WeightPeriod, WeightRow, WeightTotals};
 
 /// Inventory exact raw signed pprof measurements, without resolving stack references.
 #[cfg(feature = "pprof-weights")]

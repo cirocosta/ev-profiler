@@ -52,27 +52,52 @@ pub struct WeightRow {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub struct WeightPeriod {
+    pub value: u64,
+    pub raw_type: String,
+    pub raw_unit: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub struct WeightInventory {
     pub sample_messages: usize,
     /// Producer-reported header values, not a clock or capture-mode inference.
     pub capture_time_unix_ns: Option<i64>,
     pub capture_duration_ns: Option<u64>,
+    pub recorded_period: Option<Box<WeightPeriod>>,
     pub rows: Vec<WeightRow>,
 }
 
-// A malformed or repeated advisory scalar is unknown, not a reason to
+// A malformed or repeated advisory field is unknown, not a reason to
 // discard otherwise readable measurements.
 #[derive(Default)]
-struct AdvisoryInt {
+struct Advisory<T> {
     seen: bool,
-    value: Option<i64>,
+    value: Option<T>,
 }
 
-impl AdvisoryInt {
-    fn observe(&mut self, value: Result<i64, Flaw>) {
+impl<T> Advisory<T> {
+    fn observe(&mut self, value: Result<T, Flaw>) {
         self.value = if self.seen { None } else { value.ok() };
         self.seen = true;
     }
+}
+
+// The raw inventory treats a malformed or ambiguous optional declaration as
+// unknown. Do not change the ordinary importer's ValueType handling.
+fn period_type(bytes: &[u8]) -> Result<(i64, i64), Flaw> {
+    let mut fields = Fields::new(bytes);
+    let (mut kind, mut unit) = (Advisory::default(), Advisory::default());
+    while let Some((field, value)) = fields.next()? {
+        match field {
+            1 => kind.observe(value.signed()),
+            2 => unit.observe(value.signed()),
+            _ => {}
+        }
+    }
+    kind.value
+        .zip(unit.value)
+        .ok_or_else(|| "ambiguous pprof period type".into())
 }
 
 fn string<'a>(strings: &[&'a [u8]], index: i64, label_limit: usize) -> Result<&'a str, Flaw> {
@@ -86,6 +111,31 @@ fn string<'a>(strings: &[&'a [u8]], index: i64, label_limit: usize) -> Result<&'
     std::str::from_utf8(raw).map_err(|_| "pprof measurement name or unit is not UTF-8".into())
 }
 
+#[cold]
+#[inline(never)]
+fn resolve_period(
+    period: Option<i64>,
+    period_kind: Option<(i64, i64)>,
+    strings: &[&[u8]],
+    limits: Limits,
+    text: &mut Budget,
+) -> Option<Box<WeightPeriod>> {
+    let value = u64::try_from(period?).ok().filter(|&n| n > 0)?;
+    let (kind, unit) = period_kind?;
+    let kind = string(strings, kind, limits.label_bytes).ok()?;
+    let unit = string(strings, unit, limits.label_bytes).ok()?;
+    if kind.is_empty() || unit.is_empty() {
+        return None;
+    }
+    // Optional metadata never invalidates the already-resolved rows.
+    text.take(kind.len().checked_add(unit.len())?).ok()?;
+    Some(Box::new(WeightPeriod {
+        value,
+        raw_type: kind.into(),
+        raw_unit: unit.into(),
+    }))
+}
+
 // Only declaration tables and raw sample values are retained/inspected.
 // Outer wire shape and packed encodings are checked; stack IDs and label
 // contents aren't resolved. This intentionally isn't full profile validation.
@@ -96,8 +146,10 @@ pub(crate) fn weights(bytes: &[u8], limits: Limits) -> Result<WeightInventory, F
     let mut types = Vec::new();
     let mut samples = Budget::new(limits.records, "pprof weight inventory sample messages");
     let mut string_budget = Budget::new(MAX_STRINGS, "pprof strings");
-    let mut time = AdvisoryInt::default();
-    let mut duration = AdvisoryInt::default();
+    let mut time = Advisory::default();
+    let mut duration = Advisory::default();
+    let mut period = Advisory::default();
+    let mut period_kind = Advisory::default();
     let mut fields = Fields::new(bytes);
     while let Some((field, value)) = fields.next()? {
         match field {
@@ -120,6 +172,8 @@ pub(crate) fn weights(bytes: &[u8], limits: Limits) -> Result<WeightInventory, F
             }
             9 => time.observe(value.signed()),
             10 => duration.observe(value.signed()),
+            11 => period_kind.observe(value.bytes().and_then(period_type)),
+            12 => period.observe(value.signed()),
             _ => {}
         }
     }
@@ -144,6 +198,8 @@ pub(crate) fn weights(bytes: &[u8], limits: Limits) -> Result<WeightInventory, F
             totals: WeightTotals::default(),
         });
     }
+    let recorded_period =
+        resolve_period(period.value, period_kind.value, &strings, limits, &mut text);
     let mut fields = Fields::new(bytes);
     while let Some((field, value)) = fields.next()? {
         if field != 2 {
@@ -183,6 +239,7 @@ pub(crate) fn weights(bytes: &[u8], limits: Limits) -> Result<WeightInventory, F
             .value
             .and_then(|n| u64::try_from(n).ok())
             .filter(|&n| n > 0),
+        recorded_period,
         rows,
     })
 }
@@ -333,6 +390,141 @@ mod tests {
             number(&mut invalid, 9, 0);
             number(&mut invalid, 10, raw);
             assert_eq!(weights(&invalid, Limits::default()).unwrap(), before);
+        }
+    }
+
+    fn period_fixture() -> (Vec<u8>, Vec<u8>) {
+        let mut profile = Vec::new();
+        declaration(&mut profile, 1, 2);
+        sample(&mut profile, &[-3], true);
+        for s in [
+            b"".as_slice(),
+            b"measure",
+            b"raw-unit",
+            b"cadence",
+            b"unconverted",
+            &[0xff],
+        ] {
+            bytes_field(&mut profile, 6, s);
+        }
+        let mut kind = Vec::new();
+        number(&mut kind, 1, 3);
+        number(&mut kind, 2, 4);
+        (profile, kind)
+    }
+
+    #[test]
+    fn advisory_period_is_exact_and_charges_optional_text() {
+        let (profile, kind) = period_fixture();
+        let baseline = weights(&profile, Limits::default()).unwrap();
+        assert_eq!(baseline.recorded_period, None);
+        let mut exact = Vec::new();
+        bytes_field(&mut exact, 11, &kind);
+        number(&mut exact, 12, i64::MAX.cast_unsigned());
+        // Metadata can precede the string table.
+        exact.extend_from_slice(&profile);
+        let result = weights(&exact, Limits::default()).unwrap();
+        assert_eq!(
+            result.recorded_period,
+            Some(Box::new(WeightPeriod {
+                value: i64::MAX.cast_unsigned(),
+                raw_type: "cadence".into(),
+                raw_unit: "unconverted".into(),
+            }))
+        );
+        assert_eq!(result.rows, baseline.rows);
+        assert_eq!(result.sample_messages, baseline.sample_messages);
+        for limit in [32, 33] {
+            let limits = Limits {
+                text_bytes: limit,
+                ..Limits::default()
+            };
+            let out = weights(&exact, limits).unwrap();
+            assert_eq!(out.recorded_period.is_some(), limit == 33);
+            assert_eq!(out.rows, baseline.rows);
+        }
+        let labels = Limits {
+            label_bytes: 10,
+            ..Limits::default()
+        };
+        assert_eq!(weights(&exact, labels).unwrap(), baseline);
+    }
+
+    #[test]
+    fn ambiguous_or_malformed_period_never_changes_rows() {
+        let (profile, kind) = period_fixture();
+        let baseline = weights(&profile, Limits::default()).unwrap();
+        let mut exact = profile.clone();
+        bytes_field(&mut exact, 11, &kind);
+        number(&mut exact, 12, 1);
+        let mut variants = Vec::new();
+        // Each individual invalid tuple is still a valid raw-weight input.
+        for (ty, raw) in [
+            (0, 4),
+            (3, 0),
+            (9, 4),
+            (5, 4),
+            (i64::MIN.cast_unsigned(), 4),
+        ] {
+            let mut bad = profile.clone();
+            let mut fields = Vec::new();
+            number(&mut fields, 1, ty);
+            number(&mut fields, 2, raw);
+            bytes_field(&mut bad, 11, &fields);
+            number(&mut bad, 12, 1);
+            variants.push(bad);
+        }
+        for raw in [0, i64::MIN.cast_unsigned()] {
+            let mut bad = profile.clone();
+            bytes_field(&mut bad, 11, &kind);
+            number(&mut bad, 12, raw);
+            variants.push(bad);
+        }
+        // Absent half, duplicate outer fields, duplicated nested type,
+        // wrong wire kinds and malformed nested framing.
+        let mut duplicate_type = exact.clone();
+        bytes_field(&mut duplicate_type, 11, &kind);
+        variants.push(duplicate_type);
+        let mut duplicate_value = exact.clone();
+        number(&mut duplicate_value, 12, 1);
+        variants.push(duplicate_value);
+        for malformed in [11, 12] {
+            let mut bad = profile.clone();
+            if malformed == 11 {
+                number(&mut bad, 11, 1);
+                number(&mut bad, 12, 1);
+            } else {
+                bytes_field(&mut bad, 12, b"x");
+                bytes_field(&mut bad, 11, &kind);
+            }
+            // A valid declaration later does not rescue a malformed one.
+            if malformed == 11 {
+                bytes_field(&mut bad, 11, &kind);
+            } else {
+                number(&mut bad, 12, 1);
+            }
+            variants.push(bad);
+        }
+        for nested in [
+            &[8, 3][..],
+            &[8, 3, 8, 3, 16, 4][..],
+            &[8, 3, 16, 4, 16, 4][..],
+            &[0x0a, 1, 1, 16, 4][..],
+            &[8, 0x80][..],
+        ] {
+            let mut bad = profile.clone();
+            bytes_field(&mut bad, 11, nested);
+            number(&mut bad, 12, 1);
+            variants.push(bad);
+        }
+        let mut no_type = profile.clone();
+        number(&mut no_type, 12, 1);
+        variants.push(no_type);
+        let mut no_period = profile.clone();
+        bytes_field(&mut no_period, 11, &kind);
+        variants.push(no_period);
+        for bad in variants {
+            assert_eq!(weights(&bad, Limits::default()).unwrap(), baseline);
         }
     }
 

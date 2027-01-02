@@ -31,6 +31,13 @@ struct Row<'a> {
 }
 
 #[derive(Serialize)]
+struct Period<'a> {
+    value: String,
+    raw_type: &'a str,
+    raw_unit: &'a str,
+}
+
+#[derive(Serialize)]
 struct Out<'a> {
     schema: u32,
     command: &'static str,
@@ -39,6 +46,8 @@ struct Out<'a> {
     capture_time_unix_ns: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     capture_duration_ns: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recorded_period: Option<Period<'a>>,
     rows: Vec<Row<'a>>,
     note: &'static str,
 }
@@ -68,6 +77,11 @@ fn answer(inventory: &WeightInventory, json: bool) -> String {
             sample_messages: inventory.sample_messages,
             capture_time_unix_ns: inventory.capture_time_unix_ns.map(|n| n.to_string()),
             capture_duration_ns: inventory.capture_duration_ns.map(|n| n.to_string()),
+            recorded_period: inventory.recorded_period.as_ref().map(|period| Period {
+                value: period.value.to_string(),
+                raw_type: &period.raw_type,
+                raw_unit: &period.raw_unit,
+            }),
             rows: rows.collect(),
             note: NOTE,
         })
@@ -85,7 +99,19 @@ fn answer(inventory: &WeightInventory, json: bool) -> String {
     if let Some(n) = inventory.capture_duration_ns {
         let _ = writeln!(out, "Recorded capture duration: {n} ns (advisory)");
     }
-    if inventory.capture_time_unix_ns.is_some() || inventory.capture_duration_ns.is_some() {
+    if let Some(period) = &inventory.recorded_period {
+        let _ = writeln!(
+            out,
+            "Recorded period: {} {} of {} (advisory)",
+            period.value,
+            sanitize(&period.raw_unit),
+            sanitize(&period.raw_type),
+        );
+    }
+    if inventory.capture_time_unix_ns.is_some()
+        || inventory.capture_duration_ns.is_some()
+        || inventory.recorded_period.is_some()
+    {
         out.push('\n');
     }
     for row in rows {

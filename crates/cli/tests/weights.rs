@@ -118,3 +118,76 @@ fn pprof_weights_preserves_native_signed_totals_and_empty_measurements() {
         2
     );
 }
+
+#[test]
+fn pprof_weights_reports_raw_period_without_interpreting_it() {
+    for (name, value, raw_type, raw_unit) in [
+        ("cpu.pprof", "10000000", "cpu", "nanoseconds"),
+        ("allocs.pprof", "4096", "space", "bytes"),
+        ("signed-heap-delta.pprof", "1", "space", "bytes"),
+        ("contention-idle-block.pprof", "1", "contentions", "count"),
+        (
+            "contention-disabled-block.pprof",
+            "1",
+            "contentions",
+            "count",
+        ),
+        ("contention-idle-mutex.pprof", "1", "contentions", "count"),
+        (
+            "contention-disabled-mutex.pprof",
+            "1",
+            "contentions",
+            "count",
+        ),
+    ] {
+        let ran = run(&[name, "--json"]);
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+        let parsed: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+        assert_eq!(
+            parsed["recorded_period"],
+            serde_json::json!({
+                "value": value, "raw_type": raw_type, "raw_unit": raw_unit,
+            })
+        );
+    }
+    let text = run(&["cpu.pprof"]);
+    assert_eq!(text.status, 0);
+    assert!(
+        text.out
+            .contains("Recorded period: 10000000 nanoseconds of cpu (advisory)")
+    );
+
+    // Minimal declared empty pprof: value type t/u, exact signed max period.
+    let mut bytes = vec![
+        0x0a, 4, 8, 1, 16, 2, 0x32, 0, 0x32, 1, b't', 0x32, 1, b'u', 0x5a, 4, 8, 1, 16, 2, 0x60,
+    ];
+    bytes.extend_from_slice(&[0xff; 8]);
+    bytes.push(0x7f);
+    let ran = run_with(&["-", "--json"], &bytes);
+    assert_eq!((ran.status, ran.err.as_str()), (0, ""));
+    let parsed: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!(parsed["sample_messages"], 0);
+    assert_eq!(parsed["recorded_period"]["value"], "9223372036854775807");
+    assert_eq!(parsed["rows"][0]["net_weight"], "0");
+}
+
+#[test]
+fn raw_period_text_is_inert_but_json_preserves_the_declaration() {
+    let bytes = [
+        0x0a, 4, 8, 1, 16, 2, 0x32, 0, 0x32, 1, b't', 0x32, 1, b'u', 0x32, 3, b'a', b'\n', b'b',
+        0x32, 3, b'c', 0x1b, b'd', 0x5a, 4, 8, 3, 16, 4, 0x60, 1,
+    ];
+    let json = run_with(&["-", "--json"], &bytes);
+    assert_eq!(json.status, 0);
+    let parsed: serde_json::Value = serde_json::from_str(&json.out).unwrap();
+    assert_eq!(parsed["recorded_period"]["raw_type"], "a\nb");
+    assert_eq!(parsed["recorded_period"]["raw_unit"], "c\u{1b}d");
+    let text = run_with(&["-"], &bytes);
+    assert_eq!(text.status, 0);
+    assert!(
+        text.out
+            .contains("Recorded period: 1 c�d of a�b (advisory)")
+    );
+    assert!(!text.out.contains('\u{1b}'));
+    assert!(!text.out.contains("a\nb"));
+}
