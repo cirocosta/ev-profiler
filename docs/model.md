@@ -130,7 +130,7 @@ A path that loses every frame is the single path `[skipped]`. It differs from `[
 
 ## Spans and coverage
 
-A span occurrence is a named interval not nested within another span of the same name on that track. `spans` lists names with occurrence count, total lengths, shortest and longest. `--during NAME` chooses occurrences from the selected tracks' threads when those threads have the name, otherwise all matching tracks. Number them by start time (lower track number for ties), from one. `--nth`, `--longer` (inclusive lower bound), and `--labelled` (exact label) narrow the set. `--slowest N` then keeps the longest of those remaining, earliest first for equal lengths.
+A span occurrence is a named interval not nested within another span of the same name on that track. `spans` lists names with occurrence count, total lengths, shortest and longest. `--during NAME` chooses occurrences from the selected tracks' threads when those threads have the name, otherwise all matching tracks. Where a file lists threads, as Firefox profiles do, the entry of a track is its thread. An entry without the name takes the occurrences of entries that state the same process and thread id, or the same thread id where neither states a process. That is a match of ids and no proof of one thread: an id can be used again, and some files give several threads the same. `During` names the tracks that were used. Number them by start time (lower track number for ties), from one. `--nth`, `--longer` (inclusive lower bound), and `--labelled` (exact label) narrow the set. `--slowest N` then keeps the longest of those remaining, earliest first for equal lengths.
 
 ```
 $ ev-profiler top frames.xml.gz --during paint --longer 4ms
