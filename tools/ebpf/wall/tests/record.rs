@@ -368,6 +368,10 @@ fn a_program_that_a_second_thread_runs_has_its_own_time() {
         let tracks = profile.tracks().iter();
         tracks.filter(|track| track.name().contains(" wall ["))
     };
+    // the Firefox Profiler shows no more than one main thread.
+    let file = fs::read_to_string(&out).unwrap();
+    assert!(walls().count() > 1);
+    assert_eq!(file.matches("\"isMainThread\":true").count(), 1);
     let of = |wanted: &[&str]| walls().map(|track| weight(&profile, track, wanted)).sum();
     near("asleep", of(&["usleep"]), 200_000_000);
     let running: u64 = of(&["[on cpu]"]);
@@ -569,4 +573,66 @@ fn a_thread_is_no_process() {
         "{}",
         text(&output.stderr)
     );
+}
+
+#[test]
+fn the_firefox_profiler_has_what_it_needs() {
+    let directory = directory("firefox");
+    let program = built(&directory, "known");
+    let out = directory.join("wall.json");
+    let output = wall(&["-o", out.to_str().unwrap(), "--", program.to_str().unwrap()]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let file = fs::read_to_string(&out).unwrap();
+    // it goes by the version where ev-profiler goes by the members. from
+    // 60 on the tables are shared, and it reads each of these.
+    assert!(file.contains("\"preprocessedProfileVersion\":60,"));
+    for table in ["sources", "nativeSymbols"] {
+        assert!(
+            file.contains(&format!("\"{table}\":{{\"length\":")),
+            "{table}"
+        );
+    }
+    let threads: Vec<&str> = file.split("{\"name\":\"").skip(1).collect();
+    let threads: Vec<&str> = threads
+        .into_iter()
+        .filter(|thread| thread.contains("\"samples\":"))
+        .collect();
+    assert!(threads.len() > 4, "{} tracks", threads.len());
+    for thread in &threads {
+        for member in ["registerTime", "pausedRanges", "weight"] {
+            assert!(thread.contains(&format!("\"{member}\":")), "{member}");
+        }
+    }
+    // of several main threads in a process it shows the last one only.
+    let main = threads
+        .iter()
+        .filter(|thread| thread.contains("\"isMainThread\":true"));
+    let main: Vec<&&str> = main.collect();
+    assert_eq!(main.len(), 1);
+    assert!(main[0].starts_with("known wall\""));
+    // it ends the time line here, and not where the last stretch begins.
+    let number = |text: &str| -> f64 {
+        let end = text.find([',', ']']).unwrap();
+        text[..end].parse().unwrap()
+    };
+    let (_, end) = file.split_once("\"profilingEndTime\":").unwrap();
+    let (_, from) = main[0].split_once("\"time\":[").unwrap();
+    let (_, weights) = main[0].split_once("\"weight\":[").unwrap();
+    let (weights, _) = weights.split_once(']').unwrap();
+    let lived: f64 = weights
+        .split(',')
+        .map(|weight| weight.parse::<f64>().unwrap())
+        .sum();
+    assert!(number(end) + 0.001 > number(from) + lived);
+
+    // the file of a function is in a table of its own.
+    let profile = read(&out);
+    let main = track(&profile, "known wall");
+    let files = |path| {
+        let leaf = profile.leaf(path).unwrap();
+        let callers = profile.callers(path);
+        let mut all = std::iter::once(leaf).chain(callers);
+        all.any(|id| profile.symbol(id).file.ends_with("known.c"))
+    };
+    assert!(main.samples().iter().any(|sample| files(sample.path)));
 }

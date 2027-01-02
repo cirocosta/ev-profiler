@@ -4,20 +4,22 @@ use crate::causes::{self, Causes, ChainId, Chains, Room};
 use crate::hash::Map;
 use crate::symbols::{Frame, Resolved};
 use crate::timeline::{By, Doing, Span, StackId, Thread, Timeline};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Result, Write};
 
 #[derive(Default)]
 struct Tables {
     strings: Vec<String>,
     string_numbers: HashMap<String, u32>,
-    /// name, module, file.
-    functions: Numbers<(u32, u32, u32)>,
+    /// name, module, source.
+    functions: Numbers<(u32, u32, Option<u32>)>,
     /// function, line.
     frames: Numbers<(u32, u32)>,
     /// caller, frame.
     stacks: Numbers<(Option<u32>, u32)>,
     modules: Numbers<u32>,
+    /// the files that functions are in.
+    sources: Numbers<u32>,
     done: Map<(ChainId, Option<Doing>, StackId), Option<u32>>,
 }
 
@@ -59,8 +61,11 @@ impl Tables {
         let name = self.string(&frame.name);
         let module = self.string(&frame.module);
         let module = self.modules.number(module);
-        let file = self.string(&frame.file);
-        let function = self.functions.number((name, module, file));
+        let source = (!frame.file.is_empty()).then(|| {
+            let file = self.string(&frame.file);
+            self.sources.number(file)
+        });
+        let function = self.functions.number((name, module, source));
         let frame = self.frames.number((function, frame.line));
         self.stacks.number((caller, frame))
     }
@@ -159,6 +164,7 @@ fn or_null(row: Option<u32>) -> String {
 struct Track<'a> {
     thread: &'a Thread,
     what: &'a str,
+    main: bool,
     /// where a sample is, how long it is if that was measured, and its stack.
     samples: Vec<(u64, Option<u64>, Option<u32>)>,
     spans: &'a [Span],
@@ -182,10 +188,12 @@ impl Track<'_> {
             out,
             "{comma}{{\"name\":{},\"processName\":{},\"processType\":\"default\",\
              \"isMainThread\":{},\"pid\":\"{}\",\"tid\":{},\
+             \"processStartupTime\":0,\"processShutdownTime\":null,\
+             \"registerTime\":0,\"unregisterTime\":null,\"pausedRanges\":[],\
              \"samples\":{{\"length\":{},\"weightType\":\"{}\"",
             quote(&format!("{name} {}", self.what)),
             quote(&name),
-            thread.tgid == thread.tid,
+            self.main,
             thread.tgid,
             thread.tid,
             samples.len(),
@@ -195,6 +203,8 @@ impl Track<'_> {
         column(out, "time", samples, |s| millis(s.0))?;
         if measured {
             column(out, "weight", samples, |s| millis(s.1.unwrap_or(0)))?;
+        } else {
+            write!(out, ",\"weight\":null")?;
         }
         write!(out, "}},\"markers\":{{\"length\":{}", spans.len())?;
         column(out, "name", spans, |s| {
@@ -207,6 +217,18 @@ impl Track<'_> {
         column(out, "data", spans, |_| "null".to_owned())?;
         write!(out, "}}}}")
     }
+}
+
+/// When the first thing in the recording began, and the last one ended.
+fn range(threads: &[Thread]) -> (u64, u64) {
+    let stretches = threads.iter().flat_map(|thread| &thread.stretches);
+    let samples = threads.iter().flat_map(|thread| &thread.samples);
+    let times = stretches
+        .map(|s| (s.from, s.to))
+        .chain(samples.map(|&(time, _)| (time, time)));
+    times
+        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+        .unwrap_or_default()
 }
 
 /// how many tracks ev-profiler reads from one recording.
@@ -261,16 +283,23 @@ pub fn write(
 ) -> Result<LeftOut> {
     let mut tables = Tables::default();
     let span_names: Vec<u32> = spans.iter().map(|name| tables.string(name)).collect();
+    let (from, to) = range(&timeline.threads);
+    // the tables are shared by all threads since version 60. without the
+    // range, the Firefox Profiler ends it where the last sample starts.
     write!(
         out,
-        "{{\"meta\":{{\"preprocessedProfileVersion\":58,\"version\":32,\"symbolicated\":true,\
-         \"product\":\"evp-wall\",\"interval\":{},\"startTime\":0,\"initialSelectedThreads\":[0],\
+        "{{\"meta\":{{\"preprocessedProfileVersion\":60,\"version\":32,\"symbolicated\":true,\
+         \"product\":\"evp-wall\",\"interval\":{},\"startTime\":0,\"profilingStartTime\":{},\
+         \"profilingEndTime\":{},\"initialSelectedThreads\":[0],\
          \"processType\":0,\"stackwalk\":1,\
          \"debug\":false,\"categories\":[{{\"name\":\"Other\",\"color\":\"grey\",\
          \"subcategories\":[\"Other\"]}}],\"markerSchema\":[]}},\"libs\":[],\"threads\":[",
-        millis(1_000_000_000 / frequency)
+        millis(1_000_000_000 / frequency),
+        millis(from),
+        millis(to)
     )?;
     let mut first = true;
+    let mut mains = HashSet::new();
     let mut left_out = LeftOut::default();
     let mut chains = Chains::default();
     // where there is no room for all, it is for the threads that are
@@ -299,10 +328,16 @@ pub fn write(
             threads: &timeline.threads,
             strangers: &timeline.strangers,
         };
-        let mut track = |what, samples, spans| {
+        let mut track = |what, samples: Vec<_>, spans| {
+            // the Firefox Profiler shows one main thread of a process,
+            // and has no place for others. a program that a second thread
+            // starts has the id of the first one too.
+            let main =
+                thread.tid == thread.tgid && !samples.is_empty() && mains.insert(thread.tgid);
             Track {
                 thread,
                 what,
+                main,
                 samples,
                 spans,
             }
@@ -352,9 +387,7 @@ pub fn write(
     column(out, "isJS", functions, |_| "false".to_owned())?;
     column(out, "relevantForJS", functions, |_| "false".to_owned())?;
     column(out, "resource", functions, |f| f.1.to_string())?;
-    column(out, "fileName", functions, |f| {
-        or_null(Some(f.2).filter(|&file| !tables.strings[file as usize].is_empty()))
-    })?;
+    column(out, "source", functions, |f| or_null(f.2))?;
     column(out, "lineNumber", functions, |_| "null".to_owned())?;
     column(out, "columnNumber", functions, |_| "null".to_owned())?;
     let frames = &tables.frames.rows;
@@ -374,6 +407,14 @@ pub fn write(
     write!(out, "}},\"stackTable\":{{\"length\":{}", stacks.len())?;
     column(out, "frame", stacks, |s| s.1.to_string())?;
     column(out, "prefix", stacks, |s| or_null(s.0))?;
-    writeln!(out, "}}}}}}")?;
+    let sources = &tables.sources.rows;
+    write!(out, "}},\"sources\":{{\"length\":{}", sources.len())?;
+    column(out, "uuid", sources, |_| "null".to_owned())?;
+    column(out, "filename", sources, u32::to_string)?;
+    writeln!(
+        out,
+        "}},\"nativeSymbols\":{{\"length\":0,\"libIndex\":[],\"address\":[],\
+         \"name\":[],\"functionSize\":[]}}}}}}"
+    )?;
     Ok(left_out)
 }
