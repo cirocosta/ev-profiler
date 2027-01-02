@@ -303,6 +303,32 @@ impl Builder {
         Ok(sites.intern(Site::new(symbol, file, line, recorded_inlined)))
     }
 
+    /// The frame with the symbol and the observed file of `frame`, at
+    /// another line of it. A recording can name one file for very many
+    /// lines, and this does not read its path again.
+    pub fn frame_at_line(
+        &mut self,
+        frame: FrameId,
+        line: u32,
+        recorded_inlined: bool,
+    ) -> Result<FrameId, BuildError> {
+        let known = self
+            .sites
+            .as_mut()
+            .and_then(|sites| sites.by_id(frame).map(|site| (sites, site)));
+        let Some((sites, site)) = known else {
+            return Err(BuildError::Unknown("frame"));
+        };
+        let site = Site::new(site.symbol, site.file(), line, recorded_inlined);
+        if let Some(id) = sites.get(site) {
+            return Ok(id);
+        }
+        if sites.len() >= self.limits.symbols {
+            return Err(over(Limit::Symbols, self.limits.symbols));
+        }
+        Ok(sites.intern(site))
+    }
+
     fn new_path_depth(&self, parent: PathId) -> Result<u16, BuildError> {
         let Some(above) = self.nodes.get(parent.index()) else {
             return Err(BuildError::Unknown("call path"));

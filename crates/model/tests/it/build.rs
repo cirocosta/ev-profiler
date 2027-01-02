@@ -687,6 +687,40 @@ fn sampled_sites_preserve_definition_locations() {
 }
 
 #[test]
+fn a_frame_at_another_line_has_the_same_function_and_file() {
+    let mut b = Builder::with_limits(
+        "limited",
+        Limits {
+            symbols: 4,
+            text_bytes: 20,
+            ..Limits::default()
+        },
+    );
+    let f = b.symbol(sym("f").file("f.rs", 7)).unwrap();
+    let plain = b.frame_id(f, "", 0).unwrap();
+    // no frame has an observed file so far.
+    assert!(matches!(
+        b.frame_at_line(plain, 9, false),
+        Err(BuildError::Unknown("frame"))
+    ));
+    let nine = b.frame_id(f, "sample.rs", 9).unwrap();
+    assert_eq!(b.frame_at_line(nine, 9, false), Ok(nine));
+    let ten = b.frame_at_line(nine, 10, false).unwrap();
+    assert_eq!(b.frame_id(f, "sample.rs", 10), Ok(ten));
+    let inlined = b.frame_at_line(ten, 9, true).unwrap();
+    assert_eq!(b.frame_id_with_inline(f, "sample.rs", 9, true), Ok(inlined));
+    // the same limit holds as for any other frame.
+    assert_eq!(b.frame_at_line(nine, 11, false), limit(Limit::Symbols, 4));
+    assert_eq!(b.frame_at_line(nine, 10, false), Ok(ten));
+    let path = b.push_frame(PathId::ROOT, inlined).unwrap();
+    let t = b.track(track("t", Kind::Aggregate, Unit::Count)).unwrap();
+    b.add(t, 1, path).unwrap();
+    let p = b.finish().unwrap();
+    assert_eq!(p.frame_location(path), Some(("sample.rs", 9)));
+    assert!(p.site(p.frame_site(path).unwrap()).recorded_inlined);
+}
+
+#[test]
 fn a_rejected_first_site_does_not_enable_the_table() {
     let mut b = Builder::with_limits(
         "limited",
