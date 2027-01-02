@@ -6484,6 +6484,100 @@ fn fractions_of_a_nanosecond_can_move_a_sample_out_of_a_span() {
     assert_eq!(windows["ranges_ns"], serde_json::json!([[2, 3]]));
 }
 
+/// Spans named `query` beside samples of 1 ms, as a speedscope file. The
+/// stacks are given as one letter each: p parse, r run, l lock, i idle.
+fn queries(stacks: &str, spans: &[(f64, f64)]) -> String {
+    let samples: Vec<_> = stacks
+        .bytes()
+        .map(|stack| format!("[{}]", b"prli".iter().position(|&b| b == stack).unwrap()))
+        .collect();
+    let weights = vec!["1"; samples.len()].join(",");
+    let events: Vec<_> = spans
+        .iter()
+        .flat_map(|(from, to)| {
+            [("O", from), ("C", to)]
+                .map(|(kind, at)| format!(r#"{{"type":"{kind}","frame":4,"at":{at}}}"#))
+        })
+        .collect();
+    format!(
+        r#"{{"$schema":"https://www.speedscope.app/file-format-schema.json","shared":{{"frames":[
+           {{"name":"parse"}},{{"name":"run"}},{{"name":"lock"}},{{"name":"idle"}},{{"name":"query"}}]}},
+           "profiles":[
+           {{"type":"sampled","name":"stacks","unit":"milliseconds","startValue":0,"endValue":{},
+             "samples":[{}],"weights":[{weights}]}},
+           {{"type":"evented","name":"queries","unit":"milliseconds","startValue":0,"endValue":100,
+             "events":[{}]}}]}}"#,
+        samples.len(),
+        samples.join(","),
+        events.join(",")
+    )
+}
+
+/// Three ordinary queries, one of which waits for a lock for 1 ms, and a
+/// slow one that waits for 4 ms.
+fn one_slow_query() -> String {
+    queries(
+        "priprlipriprlllli",
+        &[(0.0, 2.0), (3.0, 6.0), (7.0, 9.0), (10.0, 16.0)],
+    )
+}
+
+#[test]
+fn a_comparison_can_choose_other_occurrences_before() {
+    let file = Scratch::new("before-choice", &one_slow_query());
+    let compared = |more: &[&str]| {
+        let args = [
+            "diff",
+            file.path(),
+            file.path(),
+            "--during",
+            "query",
+            "--json",
+        ];
+        let ran = run(&[&args, more].concat());
+        assert_eq!(ran.status, 0, "{}", ran.err);
+        let diff: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+        ["before", "after"].map(|side| {
+            let selection = &diff[side]["selection"];
+            let during = &selection["during"];
+            (
+                during["chosen"].as_u64().unwrap(),
+                selection["weight"].as_u64().unwrap() / 1_000_000,
+            )
+        })
+    };
+    // what is asked of after holds for both, until before has its own.
+    assert_eq!(compared(&["--slowest", "1"]), [(1, 6), (1, 6)]);
+    for (before, chosen) in [
+        (&["--before-longer", "0"][..], (4, 13)),
+        (&["--before-nth", "1,3"], (2, 4)),
+        (&["--before-longer", "3ms"], (2, 9)),
+        (&["--before-slowest", "2"], (2, 9)),
+        // they are intersected as the others are.
+        (&["--before-nth", "1,2,3", "--before-slowest", "1"], (1, 3)),
+    ] {
+        for after in [&["--slowest", "1"][..], &["--nth", "4", "--longer", "5ms"]] {
+            let got = compared(&[before, after].concat());
+            assert_eq!(got, [chosen, (1, 6)], "{before:?} {after:?}");
+        }
+        assert_eq!(compared(before), [chosen, (4, 13)], "{before:?}");
+    }
+    let ran = run(&[
+        "report",
+        file.path(),
+        file.path(),
+        "--during",
+        "query",
+        "--slowest",
+        "1",
+        "--before-longer",
+        "0",
+    ]);
+    assert_eq!(ran.status, 0, "{}", ran.err);
+    assert!(ran.out.contains("4 of 4 occurrences"), "{}", ran.out);
+    assert!(ran.out.contains("1 of 4 occurrences"), "{}", ran.out);
+}
+
 #[test]
 fn an_anchor_can_lie_below_zero() {
     let file = |body: &str| {
