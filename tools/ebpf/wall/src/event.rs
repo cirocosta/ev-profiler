@@ -27,7 +27,7 @@ pub enum Kind {
 }
 
 #[derive(Debug)]
-pub struct Event {
+pub struct Event<'a> {
     pub kind: Kind,
     pub tgid: u32,
     pub tid: u32,
@@ -35,10 +35,10 @@ pub struct Event {
     pub time: u64,
     pub since: u64,
     pub comm: [u8; 16],
-    /// both the innermost first. the first has the name of a waker that
-    /// is not recorded.
-    pub kernel: Vec<u64>,
-    pub user: Vec<u64>,
+    /// the stack, the innermost first, and how many of it are in the
+    /// kernel. or the name of a waker that is not recorded.
+    pub stack: &'a [u64],
+    pub kernel: usize,
 }
 
 struct Bytes<'a>(&'a [u8]);
@@ -59,15 +59,17 @@ impl Bytes<'_> {
     }
 }
 
-impl Event {
+impl<'a> Event<'a> {
     /// The name of the thread that ended a wait, if it is not recorded.
     pub fn stranger(&self) -> Option<[u8; 16]> {
-        let [a, b] = *self.kernel else { return None };
+        let [a, b] = *self.stack else { return None };
         let name = (u128::from(b.to_le()) << 64 | u128::from(a.to_le())).to_le_bytes();
         matches!(self.kind, Kind::In(_)).then_some(name)
     }
 
-    pub fn read(bytes: &[u8]) -> Option<Self> {
+    /// Reads one event. `stack` is room for its addresses, which is used
+    /// again for the next one.
+    pub fn read(bytes: &[u8], stack: &'a mut Vec<u64>) -> Option<Self> {
         let mut bytes = Bytes(bytes);
         let (kind, tgid, tid, seq) = (bytes.u32()?, bytes.u32()?, bytes.u32()?, bytes.u32()?);
         let (time, since) = (bytes.u64()?, bytes.u64()?);
@@ -85,9 +87,11 @@ impl Event {
             (7, _) => Kind::Map,
             _ => return None,
         };
-        let mut addresses = |bytes_long: u32| -> Option<Vec<u64>> {
-            (0..bytes_long / 8).map(|_| bytes.u64()).collect()
-        };
+        let (addresses, _) = bytes.0.as_chunks();
+        let (kernel, user) = (kernel as usize / 8, user as usize / 8);
+        let addresses = addresses.get(..kernel + user)?;
+        stack.clear();
+        stack.extend(addresses.iter().map(|&address| u64::from_ne_bytes(address)));
         Some(Self {
             kind,
             tgid,
@@ -96,8 +100,8 @@ impl Event {
             time,
             since,
             comm,
-            kernel: addresses(kernel)?,
-            user: addresses(user)?,
+            stack,
+            kernel,
         })
     }
 }

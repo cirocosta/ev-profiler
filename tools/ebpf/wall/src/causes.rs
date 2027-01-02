@@ -4,8 +4,8 @@
 //! first thread is covered as before, and a wait has the reason for it
 //! in place of itself.
 
+use crate::hash::Map;
 use crate::timeline::{By, Doing, StackId, Thread};
-use std::collections::HashMap;
 
 /// threads from a wait to what ends it. a frame limit of the readers is
 /// behind this: the stacks of all of them are put together into one.
@@ -45,7 +45,7 @@ pub struct Causes {
 #[derive(Default)]
 pub struct Chains {
     links: Vec<Link>,
-    numbers: HashMap<Link, ChainId>,
+    numbers: Map<Link, ChainId>,
 }
 
 impl Chains {

@@ -1,7 +1,7 @@
 //! Puts the events of a thread together into what it did at every instant.
 
 use crate::event::{Event, Kind, State};
-use std::collections::HashMap;
+use crate::hash::Map;
 
 /// A stack, as the symbolizer numbers them. 0 has no frames.
 pub type StackId = u32;
@@ -83,7 +83,7 @@ pub struct Timeline {
     pub threads: Vec<Thread>,
     /// the last thread that had an id. it can have ended: a thread that
     /// it woke may not run until later.
-    latest: HashMap<u32, usize>,
+    latest: Map<u32, usize>,
     /// names of threads that are not recorded.
     pub strangers: Vec<[u8; 16]>,
     /// how many stretches have an unknown length, for events that were lost.
@@ -359,7 +359,7 @@ pub mod tests {
     use super::*;
 
     /// what one thread of a made up recording did.
-    pub fn event(kind: Kind, tid: u32, seq: u32, time: u64, since: u64) -> Event {
+    pub fn event(kind: Kind, tid: u32, seq: u32, time: u64, since: u64) -> Event<'static> {
         Event {
             kind,
             tgid: 1,
@@ -368,8 +368,8 @@ pub mod tests {
             time,
             since,
             comm: *b"thread\0\0\0\0\0\0\0\0\0\0",
-            kernel: Vec::new(),
-            user: Vec::new(),
+            stack: &[],
+            kernel: 0,
         }
     }
 

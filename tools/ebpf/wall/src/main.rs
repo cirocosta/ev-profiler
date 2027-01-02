@@ -4,12 +4,13 @@
 mod causes;
 mod event;
 mod firefox;
+mod hash;
 mod symbols;
 mod sys;
 mod timeline;
 
 use causes::Room;
-use event::{Event, Kind};
+use event::{Event, Kind, State};
 use libbpf_rs::{
     Link, MapCore as _, MapFlags, Object, ObjectBuilder, RingBufferBuilder, UprobeOpts,
 };
@@ -362,13 +363,14 @@ fn record(options: &Options, file: File, started: &Cell<bool>) -> Result<()> {
     // whether to stop only when this pauses the reading.
     let (batch, draining, last) = (Cell::new(0), Cell::new(false), Cell::new(0));
     let events = map(&object, "events")?;
+    let mut room = Vec::new();
     let mut ring = RingBufferBuilder::new();
     ring.add(&events, |bytes| {
         let (timeline, symbols) = &mut *state.borrow_mut();
         if timeline.records >= MAX_RECORDS {
             return PAUSE;
         }
-        let Some(event) = Event::read(bytes) else {
+        let Some(event) = Event::read(bytes, &mut room) else {
             return 0;
         };
         if event.seq == 1
@@ -379,7 +381,7 @@ fn record(options: &Options, file: File, started: &Cell<bool>) -> Result<()> {
             symbols.forget(event.tgid);
         }
         let stack = match event.kind {
-            Kind::Out(_) | Kind::Sample => symbols.stack(event.tgid, &event.kernel, &event.user),
+            Kind::Out(_) | Kind::Sample => symbols.stack(event.tgid, event.stack, event.kernel),
             Kind::Exec(_) => {
                 symbols.forget(event.tgid);
                 0
@@ -390,6 +392,9 @@ fn record(options: &Options, file: File, started: &Cell<bool>) -> Result<()> {
             }
             _ => 0,
         };
+        if event.kind == Kind::Out(State::Dead) && event.tid == event.tgid {
+            symbols.end(event.tgid);
+        }
         timeline.add(&event, stack);
         last.set(last.get().max(event.time));
         batch.set(batch.get() + 1);
