@@ -52,9 +52,13 @@ impl Shortened {
 impl Profile {
     /// Leave every frame of the functions that match out of every call
     /// path. The frames around one that is left out become neighbors,
-    /// and paths that are then the same are one path.
-    pub fn without_frames(&self, matches: impl Fn(&Symbol) -> bool) -> Shortened {
+    /// and paths that are then the same are one path. `None` when no
+    /// function matches: the paths are then those of the recording.
+    pub fn without_frames(&self, matches: impl Fn(&Symbol) -> bool) -> Option<Shortened> {
         let skipped: Vec<bool> = self.symbols.iter().map(matches).collect();
+        if !skipped.contains(&true) {
+            return None;
+        }
         let mut nodes = vec![Node::ROOT];
         let mut paths = Vec::with_capacity(self.nodes.len());
         paths.push(PathId::ROOT);
@@ -118,7 +122,7 @@ impl Profile {
             mark_outermost(&mut nodes, symbols.len(), |id| SymbolId(id.0));
             None
         };
-        Shortened {
+        Some(Shortened {
             table: Profile {
                 format: self.format,
                 tracks: Vec::new(),
@@ -141,6 +145,6 @@ impl Profile {
             },
             paths,
             skipped,
-        }
+        })
     }
 }

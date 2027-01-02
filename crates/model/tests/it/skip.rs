@@ -33,7 +33,7 @@ fn names(short: &Shortened, recorded: PathId) -> String {
 #[test]
 fn frames_are_left_out_wherever_they_are_on_a_path() {
     let (p, paths) = stacks(&["a;k;b;k;k", "k;a", "a;b", "a", "k", "k;k"]);
-    let short = p.without_frames(|symbol| &*symbol.name == "k");
+    let short = p.without_frames(|symbol| &*symbol.name == "k").unwrap();
     let left: Vec<_> = paths.iter().map(|&path| names(&short, path)).collect();
     assert_eq!(left, ["a;b", "a", "a;b", "a", "[skipped]", "[skipped]"]);
     // equal stacks are one path, and the depth is that of what is left.
@@ -51,7 +51,7 @@ fn frames_are_left_out_wherever_they_are_on_a_path() {
 #[test]
 fn parents_come_before_children_and_recursion_is_found_again() {
     let (p, paths) = stacks(&["k;f;g;f", "f;k;f", "g;k;f"]);
-    let short = p.without_frames(|symbol| &*symbol.name == "k");
+    let short = p.without_frames(|symbol| &*symbol.name == "k").unwrap();
     let table = short.table();
     for path in table.path_ids() {
         assert!(table.parent(path) < path);
@@ -67,16 +67,9 @@ fn parents_come_before_children_and_recursion_is_found_again() {
 }
 
 #[test]
-fn a_function_that_is_not_there_changes_nothing() {
-    let (p, paths) = stacks(&["a;b", "a;c;a"]);
-    let short = p.without_frames(|_| false);
-    assert_eq!(short.functions(), 0);
-    assert_eq!(short.table().path_count(), p.path_count());
-    assert_eq!(short.table().symbols(), p.symbols());
-    for path in paths {
-        assert_eq!(short.path(path), path);
-        assert_eq!(short.table().frame(path), p.frame(path));
-    }
+fn nothing_is_built_where_no_function_matches() {
+    let (p, _) = stacks(&["a;b", "a;c;a"]);
+    assert!(p.without_frames(|_| false).is_none());
 }
 
 #[test]
@@ -97,7 +90,7 @@ fn source_sites_stay_apart_and_their_functions_are_one_path() {
     let alone = b.push(PathId::ROOT, k).unwrap();
     b.add(t, 1, alone).unwrap();
     let p = b.finish().unwrap();
-    let short = p.without_frames(|symbol| &*symbol.name == "k");
+    let short = p.without_frames(|symbol| &*symbol.name == "k").unwrap();
     let table = short.table();
     let [three, seven] = [0, 1].map(|i| short.path(paths[i]));
     assert_ne!(three, seven);
