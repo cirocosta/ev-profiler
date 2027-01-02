@@ -65,9 +65,9 @@ done
 go -C tools/go-trace run . -blocks $flags \
   -check-log-pair-start http-phase=admitted \
   -check-log-pair-end http-phase=write-ok \
-  < "$capture" > http.json
+  < "$capture" > http.json 2> http.diagnostics
 ev-profiler marks http.json --go-task 3 --limit 0
-python3 "$fixture/verify.py" "$capture" http.json
+python3 "$fixture/verify.py" "$capture" http.json --pair-diagnostics http.diagnostics
 ```
 
 The flags contain only fixed phase names, with no user-controlled
@@ -84,7 +84,8 @@ from that recording. The verifier compares the complete sets of
 phase name, task ID, emitting goroutine and absolute integer nanosecond
 timestamp from `go tool trace -d=parsed` and EV Profiler, both for all marks
 and for each separate task selection. It also checks phase membership
-and the controlled ordering. It does not infer missing endpoints or assume
+and the controlled ordering, and checks the pair diagnostic when supplied.
+It does not infer missing endpoints or assume
 that independent task IDs identify the same operation.
 
 ## The counterexample
@@ -129,8 +130,8 @@ The third task records a successful `WroteRequest` callback **448 ns
 before** the failing underlying write. In this controlled fixture the
 connection accepts zero bytes, so neither the hook's nil error nor the
 elapsed time to it establishes that the peer received the request.
-On Go 1.27.1, [Request.write](https://github.com/golang/go/blob/go1.27.1/src/net/http/request.go#L592-L600)
-defers the callback; [the HTTP/1 write loop](https://github.com/golang/go/blob/go1.27.1/src/net/http/transport.go#L2807-L2834)
+On Go 1.27.1, [Request.write](https://github.com/golang/go/blob/go1.27.1/src/net/http/request.go)
+defers the callback; [the HTTP/1 write loop](https://github.com/golang/go/blob/go1.27.1/src/net/http/transport.go)
 then separately flushes the buffered writer.
 
 The converter's one-pair diagnostic consequently reports:

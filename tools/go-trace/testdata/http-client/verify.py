@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter, defaultdict
 import json
+from pathlib import Path
 import re
 import subprocess
 
@@ -69,10 +70,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace")
     parser.add_argument("elapsed")
+    parser.add_argument("--pair-diagnostics", type=Path)
     parser.add_argument("--go", default="go")
     parser.add_argument("--ev-profiler", default="ev-profiler")
     args = parser.parse_args()
     task_types, native = read_native(args.go, args.trace)
+    if args.pair_diagnostics:
+        lines = args.pair_diagnostics.read_text().splitlines()
+        actual, = [line for line in lines if line.startswith("go-trace: log pair check (")]
+        assert actual == (
+            "go-trace: log pair check (complete=2, start-only=1, end-only=0, "
+            "duplicate=0, reversed=0, unattributed points=0)"
+        )
+        failed_task, = [task for task in task_types if task_types[task] == "pre-write-failure"]
+        assert f"go-trace: log pair start-only example task={failed_task}" in lines
     expected = Counter((task, *mark) for task, rows in native.items() for mark in rows)
     assert read_ev(args.ev_profiler, args.elapsed) == expected
     for task, rows in native.items():
