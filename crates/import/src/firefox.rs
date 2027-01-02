@@ -6,19 +6,22 @@
 //! matter, which are set aside. The call path tables become compact
 //! vectors, because samples point into them at random. The columns of
 //! samples and markers are read side by side, a row at a time, and are
-//! never stored.
+//! never stored. What stays of them is the intervals that markers give,
+//! because spans are placed in order of their start.
 
 use crate::budget::Budget;
 use crate::demangle::demangle;
 use crate::error::Flaw;
 use crate::index::Index;
 use crate::json::{self, Json, ValueKind};
+use crate::lanes::{Lanes, MAX_LANES};
 use crate::text::count;
 use evp_model::{
     Builder, Kind, Limits, PathId, Profile, SymbolId, SymbolRef, ThreadCpu, TrackId, TrackSpec,
     Unit,
 };
 use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
@@ -466,6 +469,16 @@ enum Suffix {
     Plain,
     Start,
     End,
+}
+
+impl Suffix {
+    fn text(self) -> &'static str {
+        match self {
+            Self::Plain => "",
+            Self::Start => " (start)",
+            Self::End => " (end)",
+        }
+    }
 }
 
 /// The strings in use and what hangs off them. They are those of
@@ -1192,6 +1205,32 @@ impl<'a> SharedTables<'a> {
     }
 }
 
+/// An interval that a marker gives, or the two halves of one.
+struct Interval {
+    start: u64,
+    end: u64,
+    name: SymbolId,
+    /// the row it starts on, which orders intervals of one range.
+    row: u32,
+}
+
+/// The intervals of one thread, and what their tracks need to know of it.
+struct Timeline {
+    /// the track of the thread itself.
+    track: TrackId,
+    /// that track holds no sample and no mark so far.
+    bare: bool,
+    title: String,
+    process: String,
+    pid: Option<u64>,
+    tid: Option<u64>,
+    intervals: Vec<Interval>,
+}
+
+/// How a thread ranks when the reader names no track: whether the file
+/// selects it, its samples, and the endpoints of its markers.
+type Rank = (bool, usize, usize);
+
 /// One pass over the threads: the profile being built and what the
 /// notes will say.
 struct Decoder {
@@ -1202,6 +1241,13 @@ struct Decoder {
     lowest: i64,
     /// declared sample and marker rows of all threads.
     row_budget: Budget,
+    interval_budget: Budget,
+    /// the threads that have intervals, in file order.
+    timelines: Vec<Timeline>,
+    /// the tracks that the builder was asked for.
+    tracks: usize,
+    /// the first thread of the highest rank, by its own track.
+    shown: Option<(Rank, TrackId)>,
     /// bytes of label text that may still be worked on.
     work: usize,
     stackless: u64,
@@ -1220,11 +1266,16 @@ struct Decoder {
 impl Decoder {
     fn run(document: &Document<'_>, limits: Limits, base: i64) -> Result<(Self, Meta), Flaw> {
         let meta = Meta::read(document.meta.clone())?;
+        let interval_budget = Budget::new(limits.spans, "Firefox interval markers");
         let mut decoder = Self {
             builder: Builder::with_limits(FORMAT, limits),
             base,
             lowest: base,
             row_budget: Budget::new(MAX_ROWS, ROWS),
+            interval_budget,
+            timelines: Vec::new(),
+            tracks: 0,
+            shown: None,
             work: MAX_LABEL_WORK,
             stackless: 0,
             weightless: 0,
@@ -1242,11 +1293,16 @@ impl Decoder {
         while json.element()? {
             let thread = Thread::read(&mut json)?;
             json.about("Firefox threads");
-            let track = decoder.thread(thread, &mut shared, &meta)?;
+            let (track, samples, endpoints) = decoder.thread(thread, &mut shared, &meta)?;
             // the first thread that the file selects is the preferred
             // track.
-            if meta.preferred == Some(place) {
+            let selected = meta.preferred == Some(place);
+            if selected {
                 decoder.builder.prefer(track);
+            }
+            let rank = (selected, samples, endpoints);
+            if samples + endpoints > 0 && decoder.shown.is_none_or(|(best, _)| rank > best) {
+                decoder.shown = Some((rank, track));
             }
             place += 1;
         }
@@ -1285,13 +1341,14 @@ impl Decoder {
         }
     }
 
-    /// one thread becomes one track.
+    /// one thread becomes one track. Gives the track, its samples and
+    /// the endpoints of its markers, of which two may be an interval.
     fn thread<'a>(
         &mut self,
         thread: Thread<'a>,
         shared: &mut SharedTables<'a>,
         meta: &Meta,
-    ) -> Result<TrackId, Flaw> {
+    ) -> Result<(TrackId, usize, usize), Flaw> {
         // on the declared lengths, before a column is read.
         // each length is at most the limit, so the sum cannot wrap.
         let rows = thread.samples.as_ref().map_or(0, |table| table.length)
@@ -1307,13 +1364,14 @@ impl Decoder {
         let title = thread.title();
         // the ids are in the name as the file writes them. the track
         // has them as numbers too, when they are numbers.
+        let pid = thread.pid.as_ref().and_then(Id::number);
+        let tid = thread.tid.as_ref().and_then(Id::number);
+        let process = thread.process.as_deref().unwrap_or_default();
         let spec = TrackSpec::new(&title, kind, unit)
-            .thread(
-                thread.pid.as_ref().and_then(Id::number),
-                thread.tid.as_ref().and_then(Id::number),
-            )
-            .process(thread.process.as_deref().unwrap_or_default());
+            .thread(pid, tid)
+            .process(process);
         let track = self.builder.track(spec)?;
+        self.tracks += 1;
         let what = "Firefox thread tables";
         // the thread's own strings where none are shared.
         let mut own_strings = None;
@@ -1346,18 +1404,33 @@ impl Decoder {
             }
             (None, None) => None,
         };
+        let mut samples = 0;
         if let Some(table) = thread.samples {
             let strings = &string_table.strings;
             let names = Names { strings, libraries };
-            self.samples(table, track, weight_type, stacks, names, meta.scale)?;
+            samples = self.samples(table, track, weight_type, stacks, names, meta.scale)?;
         }
+        let mut endpoints = 0;
         if let Some(table) = thread.markers {
-            self.markers(table, track, string_table)?;
+            let intervals;
+            (endpoints, intervals) = self.markers(table, track, string_table)?;
+            if !intervals.is_empty() {
+                self.timelines.push(Timeline {
+                    track,
+                    bare: samples == 0 && endpoints == 2 * intervals.len(),
+                    process: process.to_owned(),
+                    title,
+                    pid,
+                    tid,
+                    intervals,
+                });
+            }
         }
-        Ok(track)
+        Ok((track, samples, endpoints))
     }
 
-    /// the columns side by side, a row at a time.
+    /// the columns side by side, a row at a time. Gives how many samples
+    /// the track got.
     fn samples(
         &mut self,
         table: Table<'_, 6>,
@@ -1366,7 +1439,7 @@ impl Decoder {
         mut stacks: Option<&mut Stacks>,
         names: Names<'_, '_>,
         scale: Option<u64>,
-    ) -> Result<(), Flaw> {
+    ) -> Result<usize, Flaw> {
         let length = table.length;
         let [stack, time, deltas, weight, _, cpu] = table.members;
         let mut stack = Column::open(stack.ok_or_else(|| table.at.invalid())?)?;
@@ -1390,6 +1463,7 @@ impl Decoder {
         let mut used = ThreadCpu::default();
         let rows = stacks.as_ref().map_or(0, |stacks| stacks.prefix.len());
         let mut now = 0i128;
+        let mut given = 0;
         for row in 0..length {
             // a row of the stack table in use, or `null` for a sample
             // without a stack.
@@ -1441,6 +1515,7 @@ impl Decoder {
                     self.builder.point(track, at, weight, path)?;
                 }
             }
+            given += 1;
             // the first row has no sample before it.
             if cpu.is_some() {
                 used.deltas_ns.push(delta.filter(|_| row > 0));
@@ -1463,7 +1538,7 @@ impl Decoder {
                 self.builder.thread_cpu(track, used)?;
             }
         }
-        Ok(())
+        Ok(given)
     }
 
     /// a row that gives no sample is counted
@@ -1486,15 +1561,17 @@ impl Decoder {
         }
     }
 
-    /// markers become marks, never samples: one at the start of a row,
-    /// one at its end, or both, as its phase says. An interval is two
-    /// marks, whose labels end in ` (start)` and ` (end)`.
+    /// markers become marks and intervals, never samples. An instant is
+    /// a mark, and so is a start or an end that has no other half: its
+    /// label ends in ` (start)` or ` (end)`. An interval that takes no
+    /// time is two such marks. Gives the number of all endpoints, and the
+    /// intervals, which have two each.
     fn markers(
         &mut self,
         table: Table<'_, 5>,
         track: TrackId,
         string_table: &mut StringTable<'_>,
-    ) -> Result<(), Flaw> {
+    ) -> Result<(usize, Vec<Interval>), Flaw> {
         let length = table.length;
         let [name, start, time, end, phase] = table.members;
         let start = start.or(time);
@@ -1504,7 +1581,7 @@ impl Decoder {
             for column in [name, start, end, phase].into_iter().flatten() {
                 Column::open(column)?.close()?;
             }
-            return Ok(());
+            return Ok((0, Vec::new()));
         }
         let mut name = Column::open(name.ok_or_else(|| table.at.invalid())?)?;
         let mut start = Column::open(start.ok_or("missing Firefox marker times")?)?;
@@ -1519,7 +1596,10 @@ impl Decoder {
             json.skip()?;
             Ok(None)
         };
-        for _ in 0..length {
+        let (mut endpoints, mut intervals) = (0, Vec::new());
+        // the starts of each name that wait for their end, and their rows.
+        let mut open: HashMap<u32, Vec<(u32, u64)>> = HashMap::new();
+        for row in 0..length {
             // without a phase column every row is an instant.
             let phase = match &mut phase {
                 Some(phase) => MarkerPhase::read(phase.next()?)?,
@@ -1537,25 +1617,150 @@ impl Decoder {
             {
                 return Err("reversed Firefox marker interval".into());
             }
-            let first = if phase == MarkerPhase::Instant {
-                Suffix::Plain
-            } else {
-                Suffix::Start
+            endpoints += usize::from(from.is_some()) + usize::from(to.is_some());
+            // what lies before tick 0 makes the file be read again, and
+            // nothing of this time is used then.
+            let Some(at) = from.or(to).and_then(|at| self.tick(at)) else {
+                continue;
             };
-            for (at, suffix) in [(from, first), (to, Suffix::End)] {
-                let Some(at) = at else { continue };
-                let label = self.mark_label(string_table, name, suffix)?;
-                if let Some(at) = self.tick(at) {
-                    self.builder.mark(track, at, label)?;
+            let row = u32::try_from(row).expect("MAX_ROWS fits u32");
+            let first = match phase {
+                MarkerPhase::Instant => {
+                    self.mark(string_table, track, name, Suffix::Plain, at)?;
+                    continue;
                 }
+                MarkerPhase::IntervalStart => {
+                    open.entry(name).or_default().push((row, at));
+                    continue;
+                }
+                MarkerPhase::Interval => Some((row, at)),
+                // an end closes the last open start of its name. so does
+                // the Firefox Profiler.
+                MarkerPhase::IntervalEnd => open.get_mut(&name).and_then(Vec::pop),
+            };
+            let Some(end) = to.and_then(|to| self.tick(to)) else {
+                continue;
+            };
+            if let Some((row, start)) = first {
+                if start < end {
+                    self.interval_budget.take(1)?;
+                    let name = self.mark_label(string_table, name, Suffix::Plain)?;
+                    intervals.push(Interval {
+                        start,
+                        end,
+                        name,
+                        row,
+                    });
+                    continue;
+                }
+                self.mark(string_table, track, name, Suffix::Start, start)?;
             }
+            self.mark(string_table, track, name, Suffix::End, end)?;
+        }
+        // a start without an end is no interval: when it ended is not
+        // known. in the order of the file.
+        let mut unended: Vec<_> = open
+            .into_iter()
+            .flat_map(|(name, starts)| starts.into_iter().map(move |(row, at)| (row, at, name)))
+            .collect();
+        unended.sort_unstable();
+        for (_, at, name) in unended {
+            self.mark(string_table, track, name, Suffix::Start, at)?;
         }
         name.close()?;
         start.close()?;
         for column in [end, phase].into_iter().flatten() {
             column.close()?;
         }
-        Ok(())
+        Ok((endpoints, intervals))
+    }
+
+    fn mark(
+        &mut self,
+        string_table: &mut StringTable<'_>,
+        track: TrackId,
+        name: u32,
+        suffix: Suffix,
+        at: u64,
+    ) -> Result<(), Flaw> {
+        let label = self.mark_label(string_table, name, suffix)?;
+        Ok(self.builder.mark(track, at, label)?)
+    }
+
+    /// the intervals of every thread become spans, on tracks after those
+    /// of the threads, which so keep their numbers. An interval that
+    /// finds no place stays two marks on the track of its thread. Gives
+    /// how many are spans, how many of those are not on the first track
+    /// of their thread, and how many found no place.
+    fn place_intervals(&mut self) -> Result<[u64; 3], Flaw> {
+        let (mut placed, mut crossing, mut left) = (0, 0, 0);
+        let Limits { tracks, depth, .. } = *self.builder.limits();
+        let mut shown = self.shown.map(|(_, track)| track);
+        // the labels of the two marks of a name.
+        let mut ends: HashMap<SymbolId, [SymbolId; 2]> = HashMap::new();
+        for mut thread in std::mem::take(&mut self.timelines) {
+            // the outer of two that start together first, and of two with
+            // one range the one that the file starts first.
+            thread.intervals.sort_unstable_by_key(|interval| {
+                (interval.start, Reverse(interval.end), interval.row)
+            });
+            let room = tracks.saturating_sub(self.tracks).min(MAX_LANES);
+            let mut lanes = Lanes::new(room, depth.into());
+            let mut on: Vec<TrackId> = Vec::new();
+            for interval in &thread.intervals {
+                let range = interval.start..interval.end;
+                let Some(lane) = lanes.place(&range) else {
+                    left += 1;
+                    let [start, end] = match ends.get(&interval.name) {
+                        Some(&labels) => labels,
+                        None => *ends
+                            .entry(interval.name)
+                            .or_insert(self.end_labels(interval.name)?),
+                    };
+                    self.builder.mark(thread.track, range.start, start)?;
+                    self.builder.mark(thread.track, range.end, end)?;
+                    thread.bare = false;
+                    continue;
+                };
+                if lane == on.len() {
+                    let name = match lane {
+                        0 => format!("markers \u{b7} {}", thread.title),
+                        _ => format!("markers {} \u{b7} {}", lane + 1, thread.title),
+                    };
+                    // the event keeps the spans apart from stacks that are
+                    // intervals too: both added up are no time at all.
+                    let spec = TrackSpec::new(&name, Kind::Intervals, Unit::Time)
+                        .event("markers")
+                        .thread(thread.pid, thread.tid)
+                        .process(&thread.process);
+                    on.push(self.builder.track(spec)?);
+                    self.tracks += 1;
+                }
+                placed += 1;
+                crossing += u64::from(lane != 0);
+                self.builder.span(on[lane], range, interval.name, None)?;
+            }
+            // the track of a thread that has nothing but spans goes away.
+            if thread.bare && shown == Some(thread.track) {
+                shown = on.first().copied();
+            }
+        }
+        // spans give samples too, and must not make their track the one
+        // that is shown.
+        if let Some(track) = shown
+            && placed > 0
+        {
+            self.builder.prefer(track);
+        }
+        Ok([placed, crossing, left])
+    }
+
+    /// the labels of the marks at the two ends of an interval.
+    fn end_labels(&mut self, name: SymbolId) -> Result<[SymbolId; 2], Flaw> {
+        let name = self.builder.symbol_name(name).unwrap_or_default();
+        let labels = [Suffix::Start, Suffix::End].map(|end| format!("{name}{}", end.text()));
+        let [start, end] = labels.each_ref().map(|label| SymbolRef::new(label));
+        Ok([self.builder.symbol(start)?, self.builder.symbol(end)?])
     }
 
     /// the label of a marker name, made once.
@@ -1569,11 +1774,7 @@ impl Decoder {
             return Ok(label);
         }
         let raw = &*string_table.strings[name as usize];
-        let end = match suffix {
-            Suffix::Plain => "",
-            Suffix::Start => " (start)",
-            Suffix::End => " (end)",
-        };
+        let end = suffix.text();
         self.spend_label_work(raw.len() + end.len())?;
         let mut label = self.label(raw);
         if !end.is_empty() {
@@ -1586,6 +1787,7 @@ impl Decoder {
 
     /// The notes, in a fixed order, and the finished profile.
     fn finish(mut self, meta: &Meta) -> Result<Profile, Flaw> {
+        let [placed, crossing, left] = self.place_intervals()?;
         let mut note = |when: bool, text: String| {
             if when {
                 self.builder.note(text);
@@ -1623,6 +1825,27 @@ impl Decoder {
         note(
             self.unread,
             "Counters and allocation tables are not read.".into(),
+        );
+        note(
+            placed > 0,
+            format!(
+                "Interval markers appear as spans on the tracks named markers \
+                 ({placed} intervals)."
+            ),
+        );
+        note(
+            crossing > 0,
+            format!(
+                "Interval markers that cross another on their thread are on a track of \
+                 their own ({crossing})."
+            ),
+        );
+        note(
+            left > 0,
+            format!(
+                "Interval markers for which their thread has no track left stay marks at \
+                 their start and end ({left})."
+            ),
         );
         let version = meta.version;
         note(

@@ -254,7 +254,7 @@ Each `tracks` object:
 | `number`, `name` | Integer, string | One-based track number and name |
 | `kind` | String | `points`, `intervals`, `aggregate` |
 | `unit` | String | `time`, `samples`, `bytes`, `count` |
-| `event` | String/null | Measurement type when known |
+| `event` | String/null | Measurement type when known; `markers` for spans of Firefox interval markers |
 | `process`, `pid`, `tid` | String/null, integer/null, integer/null | Recorded thread identity |
 | `samples`, `marks`, `weight` | Integer | Whole-track sample count, mark count and sum of weights |
 | `extent_ns` | `[start,end]`/null | Timed sample and mark extent, otherwise null |
