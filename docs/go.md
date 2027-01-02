@@ -18,7 +18,7 @@ private: stack names, source paths and labels can contain sensitive information.
 
 Use an explicit track, not just the filename. Heap and allocs contain
 both live and cumulative allocation measurements; their default selections
-differ. Live memory reflects the latest completed garbage collection.
+differ. Live-memory profiles reflect published GC-related accounting, not instantaneous live allocations (see the capture example below).
 Mutex delay is attributed to the holder's stack at the end of a critical
 section; block delay is attributed to the blocked stack. Both represent
 sampled cumulative waiting, not elapsed time on a wall clock. Waiting by
@@ -253,6 +253,98 @@ A retained-heap comparison identifies allocating functions whose live weight
 changed. Use `top --by line` separately on each snapshot to inspect recorded
 source sites. Neither establishes why an object is still reachable, nor
 accounts for memory outside the Go heap.
+
+### A capture can lag even before the first collection
+
+Go's memory profiles are published in GC-related accounting cycles, not
+an instantaneous heap inventory. In particular, the
+[runtime.MemProfile contract](https://pkg.go.dev/runtime#MemProfile)
+allows up to two cycles of lag. The
+[runtime implementation](https://go.dev/src/runtime/mprof.go)
+accumulates pending events when the active profile is entirely empty
+(to support runs initially without GC), but that fallback does not
+necessarily apply to every later capture before the first collection.
+
+The [owned fixture](../crates/import/tests/fixtures/pprof/heap-publication-workload/main.go)
+allocates and retains 512 KiB, captures a heap profile, retains another
+1 MiB, and captures again without GC. It then explicitly collects,
+clears both references and collects again. The disabled automatic GC
+and exact sampling rate are for this short laboratory process only;
+do not apply these settings to a long-running service just to profile it.
+
+```sh
+out=$(mktemp -d)
+go build -trimpath -o "$out/workload" \
+  crates/import/tests/fixtures/pprof/heap-publication-workload/main.go
+(cd "$out" && GOGC=off GOMEMLIMIT=off ./workload)
+for stage in first second postgc1 postgc2 released_before_gc released_gc1 released_gc2; do
+  ev-profiler top "$out/$stage.pprof" --track prefix:inuse_space --limit 0 --json
+  ev-profiler top "$out/$stage.pprof" --track prefix:alloc_space --limit 0 --json
+done
+```
+
+Here are the **own** recorded byte weights for the two allocation sites
+(not the whole runtime heap). The GC counters are read immediately before
+each capture. Ten independent runs on each of Go 1.26.4 and Go 1.27.1
+(Linux/amd64) produced the same focused weights and GC counters:
+
+| Capture | Completed GC cycles | Early in-use | Later in-use | Early cumulative | Later cumulative |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First, early retained | 0 | 524,288 | 0 | 524,288 | 0 |
+| Second, both retained | 0 | 524,288 | **0** | 524,288 | **0** |
+| Post-GC 1 | 1 | 524,288 | 1,048,576 | 524,288 | 1,048,576 |
+| Post-GC 2 | 2 | 524,288 | 1,048,576 | 524,288 | 1,048,576 |
+| References cleared, before GC | 2 | 524,288 | 1,048,576 | 524,288 | 1,048,576 |
+| Released, GC 1 | 3 | 0 | 0 | 524,288 | 1,048,576 |
+| Released, GC 2 | 4 | 0 | 0 | 524,288 | 1,048,576 |
+
+Both functions have a native one-object allocation after publication;
+zero here means zero recorded weight, not proof of no allocation. In the
+second capture, the native `go tool pprof -symbolize=none -raw` output
+actually includes a sample at the later site with values
+`[0, 0, 0, 0]` (alloc_objects, alloc_space, inuse_objects, inuse_space)
+and numeric label `bytes:[1048576]`. The ordinary importer correctly
+omits it from the positive-weight results. The raw numeric-label catalog
+can retain evidence of that zero-weight size class:
+
+```sh
+ev-profiler pprof-num-labels "$out/second.pprof" \
+  --label-key bytes --sample-type alloc_space --limit 0 --json
+# excerpt from rows: {"value":"1048576","messages":1,"weight":0}
+```
+
+A size class is not an allocation-site filter or count of allocated
+objects: the native location and sample rows establish the site in
+this fixture. A numeric label alone does not turn an unpublished
+zero measurement into one allocated megabyte.
+
+```mermaid
+flowchart LR
+    A[Allocate and keep 512 KiB] --> B[First capture: 512 KiB published]
+    B --> C[Allocate and keep another 1 MiB]
+    C --> D[Second capture: still 512 KiB recorded]
+    D --> E[GC and sweep publication]
+    E --> F[Both captured: 1.5 MiB]
+    F --> G[Clear references; capture still 1.5 MiB]
+    G --> H[GC and sweep]
+    H --> I[In-use zero; cumulative 1.5 MiB]
+```
+
+For example, the process's `runtime.ReadMemStats.HeapAlloc` increased
+from 822,624 bytes before the first capture to 2,780,600 bytes before the
+second in one of the Go 1.27.1 runs, even while the two focused pprof
+weights remained unchanged. `HeapAlloc` includes other runtime and
+profiling allocations (and objects not yet swept), so do not use its
+process-wide difference as a particular site's allocation count.
+
+To compare retained memory across versions or over time, record GC
+state and capture mode, use matched full snapshots and inspect the
+actual profile weights. Forcing GC changes application behavior; it is
+appropriate in controlled runs that explicitly measure post-GC retention,
+not an automatic prescription for production. These observations
+explain a potential misleading flat or stale series; they do not show
+that the importer lost samples or that memory was leaked.
+
 
 ## Distinguish workloads inside one CPU profile
 
