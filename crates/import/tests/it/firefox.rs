@@ -2272,6 +2272,7 @@ fn firefox_survives_truncated_and_mutated_documents() {
         EXAMPLE.to_owned(),
         OLD.to_owned(),
         shared_strings(),
+        lines(58, r#","line":[3,20,21,null,11,0],"inlineDepth":[0,1,2,0,0,0]"#),
         cpu(r#"{"threadCPUDelta":"ns"}"#),
         categorized(
             categories,
@@ -2287,7 +2288,8 @@ fn firefox_survives_truncated_and_mutated_documents() {
               "resourceTable":{"length":1,"name":[2]},
               "funcTable":{"length":2,"name":[0,1],"resource":[0,0],"source":[0,0],
                 "lineNumber":[7,0],"flags":[28,0]},
-              "frameTable":{"length":2,"func":[0,1],"lib":[1,0],"category":[1,0],"flags":[6,4]},
+              "frameTable":{"length":2,"func":[0,1],"lib":[1,0],"category":[1,0],"line":[12,13],
+                "flags":[22,21]},
               "stackTable":{"length":2,"frame":[0,1],"prefixOffset":[0,1]}},
             "threads":[{"name":"t","pid":"7","tid":8,"nativeAllocations":{"length":0},
               "samples":{"length":2,"stack":[1,0],"time":[-2,0.5],"weight":null}}]}"#
@@ -2404,6 +2406,313 @@ fn a_blank_library_name_is_not_read_again_for_every_frame() {
     // a library without a name names nothing.
     assert_eq!(&*p.symbols()[0].module, "");
     // read again for every frame it takes minutes.
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+}
+
+// ---- the lines of frames ----
+
+/// What every frame of a path says of itself, root first: the function,
+/// the file and line, whether these are observed, and inline evidence.
+fn sites(p: &Profile, path: PathId) -> Vec<(&str, &str, u32, bool, bool)> {
+    let mut sites: Vec<_> = std::iter::successors(Some(path), |&path| Some(p.parent(path)))
+        .map_while(|path| p.frame_site(path))
+        .map(|frame| {
+            let site = p.site(frame);
+            (
+                &*p.symbol(site.symbol).name,
+                site.file,
+                site.line,
+                site.source_file.is_some(),
+                site.recorded_inlined,
+            )
+        })
+        .collect();
+    sites.reverse();
+    sites
+}
+
+/// A native function `work` and a script function `tick` that is defined
+/// on line 8, with these members of the frame table for the stacks
+/// `main > work`, `main > work > work`, `main > work`, `main > tick`
+/// and `main > tick`. `main` has no file.
+fn lines(version: u32, frames: &str) -> String {
+    format!(
+        r#"{{"meta":{{"preprocessedProfileVersion":{version}}},"threads":[{{"name":"t",
+            "stringArray":["main","work","tick","work.rs","tick.js"],
+            "funcTable":{{"length":3,"name":[0,1,2],"fileName":[null,3,4],
+                          "lineNumber":[null,null,8]}},
+            "frameTable":{{"length":6,"func":[0,1,1,1,2,2]{frames}}},
+            "stackTable":{{"length":6,"frame":[0,1,2,3,4,5],"prefix":[null,0,1,0,0,0]}},
+            "samples":{{"length":5,"stack":[1,2,3,4,5],"time":[0,1,2,3,4]}}}}]}}"#
+    )
+}
+
+#[test]
+fn the_line_of_a_frame_is_an_observed_site() {
+    let doc = lines(58, r#","line":[3,20,21,20,11,null]"#);
+    // a newer file names its sources in a table.
+    let sourced = change(
+        &change(&doc, r#""fileName":[null,3,4]"#, r#""source":[null,1,0]"#),
+        r#""funcTable""#,
+        r#""sources":{"length":2,"filename":[4,3]},"funcTable""#,
+    );
+    for doc in [doc, sourced] {
+        let p = read(&doc).unwrap();
+        let t = &p.tracks()[0];
+        // a line without a file is no place, and a frame without a line
+        // is where its function is defined.
+        let main = ("main", "", 0, false, false);
+        let paths: Vec<_> = t.samples().iter().map(|s| s.path).collect();
+        assert_eq!(
+            paths
+                .iter()
+                .map(|&path| sites(&p, path))
+                .collect::<Vec<_>>(),
+            [
+                vec![main, ("work", "work.rs", 20, true, false)],
+                vec![
+                    main,
+                    ("work", "work.rs", 20, true, false),
+                    ("work", "work.rs", 21, true, false)
+                ],
+                vec![main, ("work", "work.rs", 20, true, false)],
+                vec![main, ("tick", "tick.js", 11, true, false)],
+                vec![main, ("tick", "tick.js", 8, false, false)],
+            ]
+        );
+        // two frames that say the same are one.
+        assert_eq!(paths[0], paths[2]);
+        // the functions are what they are without the lines.
+        assert_eq!(
+            symbols(&p),
+            [
+                ("main", "", "", 0),
+                ("work", "", "work.rs", 0),
+                ("tick", "", "tick.js", 8)
+            ]
+        );
+        let plain = read(&lines(58, "")).unwrap();
+        assert!(!plain.has_sampled_sites());
+        assert_eq!(rows(&p, t), rows(&plain, &plain.tracks()[0]));
+    }
+}
+
+#[test]
+fn frames_say_which_of_them_are_inlined() {
+    let inlined = |doc: &str| {
+        let p = read(doc).unwrap();
+        let path = p.tracks()[0].samples()[1].path;
+        sites(&p, path)
+            .iter()
+            .map(|&(_, _, line, _, inlined)| (line, inlined))
+            .collect::<Vec<_>>()
+    };
+    // the outermost function at an address has depth 0. evidence needs
+    // no line.
+    for (frames, expected) in [
+        (
+            r#","inlineDepth":[0,1,2,0,0,0],"line":[1,20,21,0,0,0]"#,
+            [(0, false), (20, true), (21, true)],
+        ),
+        (
+            r#","inlineDepth":[0,0,3,0,0,0]"#,
+            [(0, false), (0, false), (0, true)],
+        ),
+        (
+            r#","inlineDepth":[1,null,-1,0,0,0]"#,
+            [(0, true), (0, false), (0, false)],
+        ),
+        // newer files have a bit for it, and one for a line that is there.
+        (
+            r#","flags":[16,17,1,0,0,0],"line":[1,20,21,0,0,0]"#,
+            [(0, false), (20, true), (0, true)],
+        ),
+        (
+            r#","flags":[0,0,16,0,0,0],"line":[1,20,21,0,0,0],"inlineDepth":[1,1,1,1,1,1]"#,
+            [(0, false), (0, false), (21, false)],
+        ),
+    ] {
+        assert_eq!(inlined(&lines(71, frames)), expected, "{frames}");
+    }
+    // none of these say anything, and a profile without sites is smaller.
+    for frames in [
+        r#","line":[7,0,null,-1,0,0]"#,
+        r#","inlineDepth":[0,0,0,0,0,0]"#,
+        r#","flags":[14,14,14,14,14,14],"line":[7,7,7,7,7,7]"#,
+    ] {
+        let p = read(&lines(71, frames)).unwrap();
+        assert!(!p.has_sampled_sites(), "{frames}");
+    }
+}
+
+#[test]
+fn a_line_or_inline_column_that_does_not_fit_is_not_read() {
+    let note = "Source lines or inline evidence of frames are not read where their column does \
+                not fit the table (1).";
+    let plain = read(&lines(58, "")).unwrap();
+    for bad in [
+        r#"[1,2,3,4,5,"6"]"#,
+        "[1,2,3,4,5,2147483648]",
+        "[1,2,3,4,5,0.5]",
+        "[1,2,3,4,5,[6]]",
+        "[1]",
+        "[]",
+        "[1,2,3,4,5,6,7]",
+        "{}",
+        "7",
+    ] {
+        for (frames, lined, inlined) in [
+            (format!(r#","line":{bad}"#), false, false),
+            (format!(r#","inlineDepth":{bad}"#), false, false),
+            // the other column is still read.
+            (
+                format!(r#","line":{bad},"inlineDepth":[0,1,0,0,0,0]"#),
+                false,
+                true,
+            ),
+            (
+                format!(r#","line":[0,9,0,0,0,0],"inlineDepth":{bad}"#),
+                true,
+                false,
+            ),
+        ] {
+            let p = read(&lines(58, &frames)).unwrap();
+            let t = &p.tracks()[0];
+            assert_eq!(p.notes(), [note], "{frames}");
+            assert_eq!(rows(&p, t), rows(&plain, &plain.tracks()[0]));
+            let work = sites(&p, t.samples()[0].path)[1];
+            let line = if lined { 9 } else { 0 };
+            assert_eq!(work, ("work", "work.rs", line, lined, inlined), "{frames}");
+        }
+    }
+    // nothing is said of a column that is not there.
+    let p = read(&lines(58, r#","line":null,"inlineDepth":null"#)).unwrap();
+    assert_eq!(p.notes(), NO_NOTES);
+}
+
+#[test]
+fn many_columns_that_do_not_fit_are_passed_over_in_linear_time() {
+    // an error with a place for each thread would count the lines before.
+    let thread = format!(
+        r#""name":"t","stringArray":["f"],"funcTable":{{"length":1,"name":[0]}},
+            "frameTable":{{"length":1,"func":[0],"line":["x"]{}}},
+            "stackTable":{{"length":1,"frame":[0],"prefix":[null]}},
+            "samples":{{"length":1,"stack":[0],"time":[0]}}"#,
+        " ".repeat(2000)
+    );
+    let doc = format!(
+        r#"{{"meta":{{"preprocessedProfileVersion":49}},"threads":[{{{}}}]}}"#,
+        vec![thread; 5000].join("},{")
+    );
+    let start = Instant::now();
+    let p = read(&doc).unwrap();
+    let elapsed = start.elapsed();
+    assert!(p.notes()[0].ends_with("(5000)."), "{:?}", p.notes());
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+}
+
+#[test]
+fn lines_give_way_to_a_limit() {
+    let base = lines(58, "");
+    let lined = lines(
+        58,
+        r#","line":[0,20,21,22,11,12],"inlineDepth":[0,1,1,0,0,0]"#,
+    );
+    let markers = r#""markers":{"length":2,"name":[0,1],"phase":[1,1],"startTime":[0,1],
+        "endTime":[3,4],"data":[{"name":"a label"},null]},"samples""#;
+    let spanned = |doc: &str| change(doc, r#""samples""#, markers);
+    let note = |max: usize, limit: &str| {
+        format!(
+            "Source lines and inline evidence of frames are left out. With them the recording \
+             exceeds {max} {limit}."
+        )
+    };
+    let default = Limits::default();
+    let with = |doc: &str, limits| decode_as(Format::Firefox, doc.as_bytes(), limits);
+    let describe = |p: &Profile| {
+        p.tracks()
+            .iter()
+            .map(|t| {
+                (
+                    t.name().to_owned(),
+                    format!("{:?}", rows(p, t)),
+                    format!("{:?}", spans(p, t)),
+                    labels(p, t),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    // the least that the file needs without its lines, and what it is
+    // called when it is exceeded with them.
+    for (base, lined) in [
+        (base.clone(), lined.clone()),
+        (spanned(&base), spanned(&lined)),
+    ] {
+        for (limits, name) in [
+            (
+                &(|max| Limits {
+                    symbols: max,
+                    ..default
+                }) as &dyn Fn(usize) -> Limits,
+                "symbols",
+            ),
+            (
+                &|max| Limits {
+                    paths: max,
+                    ..default
+                },
+                "call paths",
+            ),
+            (
+                &|max| Limits {
+                    text_bytes: max,
+                    ..default
+                },
+                "bytes of names",
+            ),
+        ] {
+            // the spans of the file without lines are all there.
+            let whole = describe(&with(&base, default).unwrap());
+            let fits = |max: &usize| with(&base, limits(*max)).is_ok_and(|p| describe(&p) == whole);
+            let least = (1..200).find(fits).unwrap();
+            let p = with(&lined, limits(least)).unwrap();
+            assert!(!p.has_sampled_sites());
+            assert_eq!(describe(&p), whole, "{name}");
+            assert!(p.notes().contains(&note(least, name)), "{:?}", p.notes());
+            // with enough room the lines stay.
+            let p = with(&lined, default).unwrap();
+            assert!(p.has_sampled_sites());
+            assert!(!p.notes().iter().any(|note| note.contains("left out")));
+            // what does not fit without lines either is refused as ever.
+            let refused = |doc: &str| with(doc, limits(1)).map(|_| ()).unwrap_err().to_string();
+            assert_eq!(refused(&lined), refused(&base));
+        }
+    }
+}
+
+#[test]
+fn the_path_of_a_file_is_not_read_again_for_every_line() {
+    // 100,000 lines of one file whose path is as long as a label may be.
+    const LINES: usize = 100_000;
+    let column = |cell: &dyn Fn(usize) -> usize| {
+        let cells: Vec<_> = (0..LINES).map(|row| cell(row).to_string()).collect();
+        cells.join(",")
+    };
+    let (zeros, rows, numbers) = (column(&|_| 0), column(&|row| row), column(&|row| row + 1));
+    let doc = format!(
+        r#"{{"meta":{{"preprocessedProfileVersion":58}},"threads":[{{"name":"t",
+   "stringArray":["f","{}"],
+   "stackTable":{{"length":{LINES},"frame":[{rows}],"prefixOffset":[{zeros}]}},
+   "frameTable":{{"length":{LINES},"func":[{zeros}],"line":[{numbers}]}},
+   "funcTable":{{"length":1,"name":[0],"fileName":[1]}},
+   "samples":{{"length":{LINES},"stack":[{rows}],"time":[{rows}]}}}}]}}"#,
+        "d".repeat(65_000)
+    );
+    let start = Instant::now();
+    let p = read(&doc).unwrap();
+    let elapsed = start.elapsed();
+    assert_eq!((p.symbols().len(), p.site_count()), (1, LINES + 1));
+    // read again for every line, a debug build takes much longer.
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
