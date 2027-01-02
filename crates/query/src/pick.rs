@@ -72,13 +72,13 @@ pub struct AskedRange {
 }
 
 /// one instant that two recordings of a run both recorded, in
-/// nanoseconds as each writes its clock.
+/// nanoseconds as each writes its clock. Either can lie below zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Anchor {
     /// on the clock of the recording that has the spans.
-    pub there_ns: u64,
+    pub there_ns: i128,
     /// on the clock of the recording that is asked.
-    pub here_ns: u64,
+    pub here_ns: i128,
 }
 
 /// another recording of the same run, which has the spans.
@@ -548,7 +548,7 @@ fn narrow<'p>(
     // selection. both clocks count from their first tick.
     let shift = pick.spans.map_or(0, |source| {
         let Anchor { there_ns, here_ns } = source.anchor;
-        (span_profile.origin() - i128::from(there_ns)) + (i128::from(here_ns) - profile.origin())
+        (span_profile.origin() - there_ns) + (here_ns - profile.origin())
     });
     let moved = |tick: u64| u64::try_from((i128::from(tick) + shift).max(0)).unwrap_or(u64::MAX);
     let on_clock: Vec<PlacedOccurrence<'p>> = chosen

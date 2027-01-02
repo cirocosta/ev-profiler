@@ -241,7 +241,7 @@ In a comparison `--skip` sees the module names as recorded, before `--alias`. To
 
 ### Cross-recording spans
 
-`--spans FILE --anchor THERE=HERE` requires both options and `--during`. Use it for a sample recording and a separate span log of **the same run**. `THERE` is an instant on the span file's original clock; `HERE` is that same instant on the sample file's original clock. These are not normalized-clock offsets, and use the same time-unit syntax. For shared clocks use `--anchor 0=0`. The span format is always detected; these options are not accepted by two-file comparisons/reports. Nothing validates whether the anchor is physically correct. Inspect coverage: in the shipped frame example, `--during paint --longer 4ms --spans frames.spans.json --anchor 94977036182750ns=702864000ns` yields 99.98% coverage; moving HERE 2 ms later yields 77.77%.
+`--spans FILE --anchor THERE=HERE` requires both options and `--during`. Use it for a sample recording and a separate span log of **the same run**. `THERE` is an instant on the span file's original clock; `HERE` is that same instant on the sample file's original clock. These are not normalized-clock offsets, and use the same time-unit syntax; a time below zero is written with a leading `-`, as in `--anchor=-5ns=0`. For shared clocks use `--anchor 0=0`. The span format is always detected; these options are not accepted by two-file comparisons/reports. Nothing validates whether the anchor is physically correct. Inspect coverage: in the shipped frame example, `--during paint --longer 4ms --spans frames.spans.json --anchor 94977036182750ns=702864000ns` yields 99.98% coverage; moving HERE 2 ms later yields 77.77%.
 
 
 ### App update intervals associated with Instruments hitches

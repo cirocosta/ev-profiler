@@ -6225,6 +6225,61 @@ fn samples_of_another_thread_than_the_spans_are_told() {
 }
 
 #[test]
+fn an_anchor_can_lie_below_zero() {
+    let file = |body: &str| {
+        format!(
+            r#"{{"$schema":"https://www.speedscope.app/file-format-schema.json",
+               "shared":{{"frames":[{{"name":"main"}},{{"name":"work"}},{{"name":"pulse"}}]}},
+               "profiles":[{{"name":"one","unit":"milliseconds",{body}}}]}}"#
+        )
+    };
+    let samples = Scratch::new(
+        "anchor",
+        &file(
+            r#""type":"sampled","startValue":-1,"endValue":5,
+               "samples":[[0],[0],[0],[1],[1],[1]],"weights":[1,1,1,1,1,1]"#,
+        ),
+    );
+    // the span is open during the second and third sample.
+    let spans = file(
+        r#""type":"evented","startValue":-5,"endValue":-2,
+           "events":[{"type":"O","frame":2,"at":-4},{"type":"C","frame":2,"at":-2}]"#,
+    );
+    let asked = ["top", samples.path(), "--during", "pulse", "--spans", "-"];
+    for (anchor, there, here) in [
+        (&["--anchor=-5=-1"][..], -5_000_000, -1_000_000),
+        (&["--anchor", "-5ms=-1000us"][..], -5_000_000, -1_000_000),
+        (&["--anchor=-4000000ns=0"][..], -4_000_000, 0),
+        (&["--anchor=0=4"][..], 0, 4_000_000),
+    ] {
+        let args = [&asked, anchor].concat();
+        assert_eq!(
+            own_costs(&args, &spans),
+            [("main".into(), 2_000_000)],
+            "{anchor:?}"
+        );
+        let ran = run_with(&[&args[..], &["--json"]].concat(), spans.as_bytes());
+        let top: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+        let during = &top["selection"]["during"];
+        assert_eq!(during["anchor_ns"], serde_json::json!([there, here]));
+    }
+    // times that 64 bits with a sign cannot hold.
+    let far = "--anchor=-18446744073709551615ns=-18446744073706551615ns";
+    let ran = run_with(&[&asked, &[far, "--json"][..]].concat(), spans.as_bytes());
+    assert_eq!(ran.status, 0, "{}", ran.err);
+    assert!(ran.out.contains("-18446744073709551615"), "{}", ran.out);
+    for bad in ["--5=0", "-=0", "- 5=0", "+5=0", "0=5-"] {
+        let ran = run_with(&[&asked, &["--anchor", bad][..]].concat(), spans.as_bytes());
+        assert_eq!(ran.status, 2, "{bad}: {}", ran.out);
+        assert!(
+            ran.err.contains("--anchor takes THERE=HERE"),
+            "{bad}: {}",
+            ran.err
+        );
+    }
+}
+
+#[test]
 fn a_chrome_span_without_a_thread_id_can_be_of_any_thread() {
     let node = r#"{"id":1,"callFrame":{"functionName":"main","scriptId":"1","url":"a.js",
         "lineNumber":0,"columnNumber":0}}"#;

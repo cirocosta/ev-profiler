@@ -44,7 +44,7 @@ pub struct During<'a> {
     /// the recording that has the spans, when it is another,
     /// and the instant that lines the two up.
     pub file: Option<&'a str>,
-    pub anchor_ns: Option<[u64; 2]>,
+    pub anchor_ns: Option<[i128; 2]>,
     pub tracks: Vec<usize>,
     pub occurrences: usize,
     pub chosen: usize,

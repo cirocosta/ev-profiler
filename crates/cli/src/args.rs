@@ -575,6 +575,14 @@ fn parse_time(text: &str) -> Option<u64> {
     parse_decimal(number, digits_below)
 }
 
+/// A time on the clock of a file, which can start below zero.
+fn parse_instant(text: &str) -> Option<i128> {
+    match text.strip_prefix('-') {
+        Some(below) => parse_time(below).map(|ns| -i128::from(ns)),
+        None => parse_time(text).map(i128::from),
+    }
+}
+
 /// A decimal number as an integer of its `below`th decimal place.
 /// Digits, and at most one point with digits on both sides. A fraction
 /// finer than `below` places is refused.
@@ -897,8 +905,8 @@ impl Args {
             Opt::Anchor => {
                 let anchor = value.split_once('=').and_then(|(there, here)| {
                     Some(Anchor {
-                        there_ns: parse_time(there)?,
-                        here_ns: parse_time(here)?,
+                        there_ns: parse_instant(there)?,
+                        here_ns: parse_instant(here)?,
                     })
                 });
                 self.anchor = Some(anchor.ok_or_else(|| {
