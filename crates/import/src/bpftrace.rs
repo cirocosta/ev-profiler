@@ -4,7 +4,7 @@
 //! unit comes from the name of the map and nothing else is assumed.
 
 use crate::budget::Budget;
-use crate::demangle::demangle;
+use crate::demangle::demangle_rest;
 use crate::error::Flaw;
 use crate::json::{Json, ValueKind};
 use crate::position::Position;
@@ -748,7 +748,7 @@ fn build(
         for frame in frames {
             empty = false;
             let symbol = if frame.named() {
-                builder.symbol(SymbolRef::new(&demangle(frame.name)).module(frame.module))
+                builder.symbol(SymbolRef::new(&demangle_rest(frame.name)).module(frame.module))
             } else {
                 builder.symbol(SymbolRef {
                     origin: SymbolOrigin::Absolute,
