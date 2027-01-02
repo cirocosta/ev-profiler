@@ -51,6 +51,8 @@ def native_values(go, file):
 
 
 def main():
+    if not __debug__:
+        raise SystemExit("run the verifier without Python optimization")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capture_dir", type=Path)
     parser.add_argument("--go", default="go")
