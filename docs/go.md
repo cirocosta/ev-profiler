@@ -110,6 +110,71 @@ the same period type and sample types, so preserve the profile kind with
 the original capture. EV Profiler retains the producer's header without
 inferring a sampling rate or rescaling the recorded weights.
 
+### Continuous mutex waiting is not a mutex profile
+
+For a long-running process, the cumulative runtime metric
+[`/sync/mutex/wait/total:seconds`](https://pkg.go.dev/runtime/metrics)
+is an inexpensive signal of process-wide contention, including
+`sync.Mutex`, `sync.RWMutex`, and runtime-internal locks. It is approximate,
+not an exact event ledger. Subtract snapshots within the same process and
+divide by elapsed wall time for an approximate waiting-seconds-per-second
+rate. Several goroutines may wait simultaneously, so a rate above one is
+possible. It is not CPU utilization.
+
+The metric does not require mutex pprof to be enabled. In Go 1.27.1,
+the [scheduler samples goroutine state transitions](https://github.com/golang/go/blob/go1.27.1/src/runtime/proc.go#L1334-L1373)
+and weights measured mutex waiting by its tracking period (8).
+The [runtime also samples internal lock waiting](https://github.com/golang/go/blob/go1.27.1/src/runtime/mprof.go#L650-L665);
+the [metric adds those cumulative counters](https://github.com/golang/go/blob/go1.27.1/src/runtime/debug.go#L167-L178).
+Mutex pprof has a separate
+[sampling fraction](https://github.com/golang/go/blob/go1.27.1/src/runtime/mprof.go#L812-L838)
+and attributes waiting to the releasing stack. Its recorded totals already
+include the producer's sampling weights: do not multiply by the profile
+fraction or by eight. The metric and the profile need not match even
+when both observe the same workload.
+
+The owned [mutex metric workload](../crates/import/tests/fixtures/pprof/mutex-metric-workload/main.go)
+uses eight workers on two Go Ps. Each worker takes a shared mutex 100
+times and sleeps briefly inside the critical section. Run separate
+fresh processes at each fraction, rather than changing the profile
+fraction halfway through a cumulative profile:
+
+```sh
+fixture=crates/import/tests/fixtures/pprof/mutex-metric-workload
+out=$(mktemp -d)
+go build -trimpath -o "$out/workload" "$fixture/main.go"
+for fraction in 0 1 10; do
+  "$out/workload" "$out/mutex-$fraction.pprof" "$fraction" > "$out/mutex-$fraction.stats"
+  python3 "$fixture/verify.py" "$out/mutex-$fraction.pprof" "$out/mutex-$fraction.stats" \
+    --ev-profiler target/release/ev-profiler --weights target/release/ev-profiler-pprof-weights
+done
+```
+
+One native Go 1.27.1 Linux/amd64 run per setting:
+
+| Mutex pprof fraction | Metric delta (waiting seconds) | Elapsed (seconds) | Recorded worker count | Recorded worker delay (ns) |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 (disabled) | 6.299034024 | 0.930886975 | 0 | 0 |
+| 1 | 6.433171048 | 0.917129707 | 799 | 6,373,821,642 |
+| 10 | 6.332073024 | 0.922577315 | 760 | 6,097,218,926 |
+
+The verifier compares native raw pprof's exact count and delay to the
+raw companion and, for enabled captures, the worker's releasing stack
+in the ordinary EV Profiler. At fraction zero, the raw profile has no
+sample messages despite the nonzero continuous metric. At fraction
+10, the recorded count is a weighted profile estimate, not a count of
+individual sample messages or acquisitions. All three metric values are
+process-wide estimates. The focused profile values are not; neither is
+ground truth for the other. These independent captures are not a
+benchmark of profiling overhead.
+
+For continuous monitoring, chart the counter's interval rate, record
+process identity/start time to avoid subtracting across restarts, and
+collect a separate suitably scoped mutex profile to investigate elevated
+waiting. Keep raw captures and sampling settings. Do not make a
+monitoring threshold depend on exact agreement with pprof or infer a
+lock identity from the metric.
+
 ### A sample-free contention capture
 
 A block or mutex snapshot can contain no sample messages at all. Use the
