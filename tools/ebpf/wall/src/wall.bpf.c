@@ -144,10 +144,11 @@ struct {
 	__u64 lost;
 	// processes that found no place in the map.
 	__u64 left_out;
-	// the recorder writes these: where the function is that serves the
-	// soft interrupts which a thread raised itself.
-	__u64 own_from;
-	__u64 own_to;
+	// the recorder writes these: where the function is that serves soft
+	// interrupts in the thread that held them off, and the one that
+	// takes in the packets which this machine sent to itself.
+	__u64 own[2];
+	__u64 backlog[2];
 	__u64 last_bell;
 } state = {};
 
@@ -282,14 +283,19 @@ int BPF_PROG(on_switch, _Bool preempt, struct task_struct *prev,
 extern const int __preempt_count __ksym __weak;
 #endif
 
+static __always_inline int within(__u64 address, const __u64 *range)
+{
+	return address >= range[0] && address < range[1];
+}
+
 // the thread that wakes another here, or 0 where it is an interrupt, which
 // has nothing to do with the thread that it interrupted.
 static __always_inline __u32 waker(void *ctx, struct task_struct *current)
 {
+	int backlog = 0, i;
 	struct event *room;
 	__u32 three = 3;
 	long bytes;
-	int i;
 
 	__u32 count;
 
@@ -308,15 +314,19 @@ static __always_inline __u32 waker(void *ctx, struct task_struct *current)
 	if (!(count & 0x100))
 		return current->pid;
 	// most softirqs are served after a hardirq, but what a thread sends
-	// over the loopback device arrives in one that it serves itself.
+	// over the loopback device arrives in one that it serves itself. it
+	// serves all that is due on its CPU there, as timers and disks. only
+	// packets of this machine come through the backlog.
 	room = bpf_map_lookup_elem(&scratch, &three);
 	if (!room)
 		return 0;
-	bytes = bpf_get_stack(ctx, room->stack, 48 * sizeof(__u64), 0);
-	for (i = 0; i < 48 && i * (long)sizeof(__u64) < bytes; i++)
-		if (room->stack[i] >= state.own_from &&
-		    room->stack[i] < state.own_to)
+	bytes = bpf_get_stack(ctx, room->stack, 64 * sizeof(__u64), 0);
+	for (i = 0; i < 64 && i * (long)sizeof(__u64) < bytes; i++) {
+		if (within(room->stack[i], state.backlog))
+			backlog = 1;
+		else if (backlog && within(room->stack[i], state.own))
 			return current->pid;
+	}
 	return 0;
 }
 
@@ -339,9 +349,12 @@ int BPF_PROG(on_waking, struct task_struct *task)
 		return 0;
 	it->waker = waker(ctx, current);
 	it->stranger[0] = 0;
-	if (it->waker && it->waker != SOMETHING && !recorded(current->tgid))
+	if (it->waker && it->waker != SOMETHING && !recorded(current->tgid)) {
 		bpf_probe_read_kernel(it->stranger, sizeof(it->stranger),
 				      current->comm);
+		if (!it->stranger[0])
+			it->stranger[0] = '?';
+	}
 	wake(it);
 	return 0;
 }

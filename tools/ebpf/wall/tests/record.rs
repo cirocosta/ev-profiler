@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 const WALL: &str = env!("CARGO_BIN_EXE_evp-wall");
 
@@ -38,11 +38,19 @@ fn built_with(directory: &Path, name: &str, flags: &[&str]) -> PathBuf {
     program
 }
 
-fn wall(arguments: &[&str]) -> Output {
-    // one at a time. some of the programs take every CPU, and others
-    // measure how long they wait.
+/// held while something is recorded. some of the programs take every CPU,
+/// and others measure how long they wait.
+fn turn() -> MutexGuard<'static, ()> {
     static TURN: Mutex<()> = Mutex::new(());
-    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn wall(arguments: &[&str]) -> Output {
+    let turn = turn();
+    wall_in(&turn, arguments)
+}
+
+fn wall_in(_turn: &MutexGuard<'_, ()>, arguments: &[&str]) -> Output {
     Command::new("sudo")
         .args(["-n", WALL])
         .args(arguments)
@@ -144,7 +152,8 @@ fn the_time_of_a_program_is_what_it_says() {
         }
     }
 
-    // the time at the lock is the sleep of the thread that holds it.
+    // the time at the lock is the sleep of the thread that holds it, and
+    // then what it takes to get a CPU, which others can be on.
     let causes = track(&profile, "known causes");
     assert_eq!(causes.total(), main.total());
     let blamed = weight(
@@ -152,9 +161,15 @@ fn the_time_of_a_program_is_what_it_says() {
         causes,
         &["take", "[woken by holder]", "hold", "usleep"],
     );
+    let queued = weight(&profile, causes, &["take", "[waiting for a cpu]"])
+        - weight(
+            &profile,
+            causes,
+            &["take", "[woken by holder]", "[waiting for a cpu]"],
+        );
     assert!(
-        blamed > locked / 10 * 9 && blamed < locked + locked / 10,
-        "{blamed} ns of {locked} ns have the reason"
+        (locked / 10 * 9..locked + locked / 10).contains(&(blamed + queued)),
+        "{blamed} ns of {locked} ns have the reason, and {queued} ns were in a queue"
     );
 
     // 200 ms on a CPU are about 200 samples, nearly all in spin.
@@ -478,4 +493,80 @@ fn a_wait_for_another_process_is_what_that_one_did() {
             "{blamed} ns of 20 answers that take 5 ms, {waker:?}"
         );
     }
+}
+
+#[test]
+fn a_timer_is_not_for_the_thread_that_serves_it() {
+    let directory = directory("timeouts");
+    let out = directory.join("wall.json");
+    let program = built(&directory, "cases");
+    let program = program.to_str().unwrap();
+    let output = wall(&["-o", out.to_str().unwrap(), "--", program, "timeouts"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let profile = read(&out);
+    let waited = weight(&profile, track(&profile, "listener wall"), &["listener"]);
+    assert!(waited > 800_000_000, "{waited} ns of 300 waits of 3 ms");
+    // the others send over the loopback device meanwhile, and serve the
+    // timers that are due on their CPU as well.
+    let of_listener = |track: &&Track| track.name().contains("listener");
+    let tracks = profile.tracks().iter().filter(of_listener);
+    let blamed: u64 = tracks
+        .map(|track| weight(&profile, track, &["[woken by chatter]"]))
+        .sum();
+    assert_eq!(blamed, 0, "ns of {waited}");
+}
+
+#[test]
+fn a_process_that_has_ended_does_not_keep_others_from_it() {
+    let directory = directory("ended");
+    let program = built(&directory, "cases");
+    let mut ended = Command::new("true").spawn().unwrap();
+    ended.wait().unwrap();
+    let ended = ended.id().to_string();
+    // it must not have to wait while the program runs.
+    let turn = turn();
+    let mut runs = Command::new(&program).arg("spin").spawn().unwrap();
+    let pid = runs.id().to_string();
+    let out = directory.join("wall.json");
+    let both = wall_in(
+        &turn,
+        &["-o", out.to_str().unwrap(), "--pid", &ended, "--pid", &pid],
+    );
+    runs.wait().unwrap();
+    assert!(both.status.success(), "{}", text(&both.stderr));
+    assert!(text(&both.stderr).contains(&format!("there is no process {ended}")));
+    let profile = read(&out);
+    assert!(track(&profile, "cases wall").samples().len() > 1);
+
+    let out = directory.join("none.json");
+    let none = wall_in(&turn, &["-o", out.to_str().unwrap(), "--pid", &ended]);
+    assert!(!none.status.success());
+    assert!(!out.exists());
+}
+
+#[test]
+fn a_thread_is_no_process() {
+    let directory = directory("thread");
+    let program = built(&directory, "cases");
+    let turn = turn();
+    let mut runs = Command::new(program).arg("signal").spawn().unwrap();
+    let pid = runs.id().to_string();
+    let threads = format!("/proc/{pid}/task");
+    let thread = loop {
+        let threads = fs::read_dir(&threads).unwrap();
+        let mut names = threads.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        if let Some(thread) = names.find(|name| *name != pid) {
+            break thread;
+        }
+    };
+    let out = directory.join("wall.json");
+    let output = wall_in(&turn, &["-o", out.to_str().unwrap(), "--pid", &thread]);
+    runs.wait().unwrap();
+    assert!(!output.status.success());
+    let says = format!("{thread} is a thread. Its process is {pid}");
+    assert!(
+        text(&output.stderr).contains(&says),
+        "{}",
+        text(&output.stderr)
+    );
 }

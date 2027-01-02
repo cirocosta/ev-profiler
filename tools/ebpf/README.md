@@ -198,10 +198,11 @@ return of 64 nested calls in a thread, and deeper ones are left out.
 - With `--pid`, a thread is known from its first switch on. One that never
   ran during the recording is not in it, nor is a child process that it
   had before.
-- A wakeup that is done in an interrupt is not followed. For data that
-  another process sends over the loopback device, the kernel does that in
-  the thread that sends. Under much traffic it can leave it to a thread of
-  its own, and then the wait stays as it is.
+- A wait that an interrupt ends, as for a timer, a disk or another
+  machine, stays as it is. For data that another process on this machine
+  sends, the kernel ends the wait in the thread that sends. Under much
+  traffic it can leave that to a thread of its own, and then the wait
+  stays as it is as well.
 - A process that ends within a millisecond or so can keep bare addresses,
   as its memory map is read after it starts. A library that is there for
   less than that can have the names of the one that took its place.
