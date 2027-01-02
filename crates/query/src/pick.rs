@@ -267,8 +267,8 @@ pub struct Narrowed<'p> {
     /// recording, end before its clock begins.
     pub outside: usize,
     /// no track was named and the default one is not of a thread of the
-    /// spans, because none of those has stacks on the clock. false when
-    /// they may be one thread, as far as is known.
+    /// spans, because none of those is known to have stacks on the clock.
+    /// false when they may be one thread, as far as is known.
     pub other_thread: bool,
     /// the chosen that are on the clock of the selection, in order of
     /// start. one that ends before the clock begins is not among them.
@@ -315,18 +315,18 @@ fn same_thread(a: &Track, b: &Track, one: bool) -> bool {
     key.is_some() && key == thread_key(b, one)
 }
 
-/// Whether two tracks surely are of different threads. One id under a
-/// process that is not known can be the same thread. An id of 0 proves
-/// nothing: the events of a chrome trace have it when they state none.
+/// Whether two tracks surely are of different threads: both are numbered
+/// in `one` recording, or both state an id and it differs, of the process
+/// or of the thread. An id of 0 proves nothing: the events of a chrome
+/// trace have it when they state none.
 fn other_threads(a: &Track, b: &Track, one: bool) -> bool {
-    match (thread_key(a, one), thread_key(b, one)) {
-        (Some(ThreadKey::Number(a)), Some(ThreadKey::Number(b))) => a != b,
-        (Some(ThreadKey::Ids(p, a)), Some(ThreadKey::Ids(q, b))) => {
-            let differ = |a: u64, b: u64| a != b && a != 0 && b != 0;
-            differ(a, b) || p.zip(q).is_some_and(|(p, q)| differ(p, q))
-        }
-        _ => false,
+    let (a, b) = (a.thread(), b.thread());
+    if let Some((a, b)) = a.number.zip(b.number).filter(|_| one) {
+        return a != b;
     }
+    let differ =
+        |a: Option<u64>, b: Option<u64>| a.zip(b).is_some_and(|(a, b)| a != b && a != 0 && b != 0);
+    differ(a.pid, b.pid) || differ(a.tid, b.tid)
 }
 
 fn thread_keys(profile: &Profile, tracks: &[TrackId], one: bool) -> HashSet<ThreadKey> {

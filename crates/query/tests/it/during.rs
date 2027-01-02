@@ -1573,7 +1573,12 @@ fn a_default_track_of_another_thread_is_told() {
         (ids(7, 70), ids(8, 70), true),
         ((None, Some(70)), ids(7, 71), true),
         (ids(7, 70), ids(7, 70), false),
+        // two processes have no thread in common.
+        ((Some(7), None), ids(8, 71), true),
+        (ids(7, 70), (Some(8), None), true),
+        ((Some(7), None), (Some(8), None), true),
         // they can be one thread.
+        ((Some(7), None), (Some(7), None), false),
         ((None, Some(70)), ids(7, 70), false),
         ((Some(7), None), ids(7, 71), false),
         (ids(7, 70), (None, None), false),
@@ -1582,6 +1587,7 @@ fn a_default_track_of_another_thread_is_told() {
         (ids(7, 0), ids(7, 71), false),
         (ids(7, 70), ids(7, 0), false),
         (ids(0, 70), ids(7, 70), false),
+        ((Some(0), None), ids(7, 70), false),
     ] {
         let p = apart(spans, samples);
         assert_eq!(told(&p, &default), other, "{spans:?} {samples:?}");
