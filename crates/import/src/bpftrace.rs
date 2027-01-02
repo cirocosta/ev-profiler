@@ -400,10 +400,9 @@ impl Frame<'_> {
         address(self.name).is_none()
     }
 
-    /// The kernel has the upper half of the addresses. Without an address,
-    /// these are the functions through which it is entered: they are
-    /// at the outer end of every complete stack.
-    fn in_kernel(&self) -> bool {
+    /// Whether the kernel is entered through this function. One of them is
+    /// at the outer end of every complete stack of the kernel.
+    fn is_entry(&self) -> bool {
         const ENTRIES: [&str; 7] = [
             "el0t_",
             "el1h_",
@@ -413,10 +412,12 @@ impl Frame<'_> {
             "ret_from_fork",
             "secondary_startup_",
         ];
-        match self.address {
-            Some(address) => address >> 63 != 0,
-            None => ENTRIES.iter().any(|entry| self.name.starts_with(entry)),
-        }
+        ENTRIES.iter().any(|entry| self.name.starts_with(entry))
+    }
+
+    /// The kernel has the upper half of the addresses.
+    fn in_upper_half(&self) -> Option<bool> {
+        self.address.map(|address| address >> 63 != 0)
     }
 }
 
@@ -484,25 +485,63 @@ impl<'k> Key<'k> {
     }
 }
 
-/// What the keys of a map show about one of its stacks.
+/// What the keys of a map show about one of its stacks. Of the addresses
+/// only the innermost counts, which is where the processor was. The others
+/// come from walking the stack, and a broken frame pointer gives any number.
 #[derive(Clone, Copy, Default)]
-struct Side {
-    kernel: bool,
-    user: bool,
-    frames: bool,
+struct Evidence {
+    /// stacks that have functions.
+    stacks: usize,
+    /// of these, the stacks with a function that enters the kernel.
+    entered: usize,
+    /// of these, the stacks that start in each half of the addresses.
+    upper: usize,
+    lower: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Kernel,
+    User,
+    Unknown,
+}
+
+impl Evidence {
+    fn add(&mut self, stack: &[Frame]) {
+        let Some(innermost) = stack.first() else {
+            return;
+        };
+        self.stacks += 1;
+        self.entered += usize::from(stack.iter().any(Frame::is_entry));
+        match innermost.in_upper_half() {
+            Some(true) => self.upper += 1,
+            Some(false) => self.lower += 1,
+            None => {}
+        }
+    }
+
+    fn side(self) -> Side {
+        let most = |some: usize| some > self.stacks / 2;
+        match (self.entered > 0, most(self.lower)) {
+            (true, false) => Side::Kernel,
+            (false, true) => Side::User,
+            (false, false) if most(self.upper) => Side::Kernel,
+            // nothing shows it, or the names and the addresses contradict
+            // each other.
+            (false, false) | (true, true) => Side::Unknown,
+        }
+    }
 }
 
 /// Which stack of a key is the callee of the other, and whether the keys
 /// show it. `None` when they are on the same side.
-fn innermost(sides: [Side; 2]) -> Option<(usize, bool)> {
-    let [first, second] = sides;
-    match (first.kernel, second.kernel) {
-        (true, true) => None,
-        (true, false) => Some((0, true)),
-        (false, true) => Some((1, true)),
-        (false, false) if first.user && second.user => None,
-        // the order does not matter when one of them has no frames.
-        (false, false) => Some((0, !(first.frames && second.frames))),
+fn innermost([first, second]: [Evidence; 2]) -> Option<(usize, bool)> {
+    match (first.side(), second.side()) {
+        (Side::Kernel, Side::Kernel) | (Side::User, Side::User) => None,
+        (Side::Kernel, _) => Some((0, true)),
+        (_, Side::Kernel) => Some((1, true)),
+        // the order does not matter when one of them has no functions.
+        _ => Some((0, first.stacks == 0 || second.stacks == 0)),
     }
 }
 
@@ -593,23 +632,19 @@ fn build(
     }
     // an error is at most once in a run, and counts the lines to it.
     let line = |at| Position::of(text, at).line;
-    let mut sides = [Side::default(); 2];
+    let mut evidence = [Evidence::default(); 2];
     let mut nameless = 0;
     for entry in &map.entries {
         let key = match Key::read(&entry.key, json) {
             Ok(key) => key,
             Err(problem) => return Ok(Some(problem)),
         };
-        for (side, stack) in sides.iter_mut().zip(&key.stacks) {
-            side.frames |= !stack.is_empty();
-            side.kernel |= stack.iter().any(Frame::in_kernel);
-            side.user |= stack
-                .iter()
-                .any(|f| f.address.is_some_and(|a| a >> 63 == 0));
+        for (evidence, stack) in evidence.iter_mut().zip(&key.stacks) {
+            evidence.add(stack);
             nameless += usize::from(!stack.is_empty() && !stack.iter().any(Frame::named));
         }
     }
-    let Some((inner, known)) = innermost(sides) else {
+    let Some((inner, known)) = innermost(evidence) else {
         return Ok(Some(SAME_SIDE));
     };
     let smaller = map.smaller.filter(|_| map.negative == 0);
@@ -666,7 +701,7 @@ fn build(
     }
     if !known {
         notes.push(format!(
-            "Map {}: no key shows which stack is the kernel's. The first is read as called \
+            "Map {}: the keys do not show which stack is the kernel's. The first is read as called \
              by the second.",
             map.name
         ));
