@@ -410,9 +410,18 @@ impl CpuProfile {
     fn deltas(&mut self, mut json: Json<'_>) -> Result<usize, Flaw> {
         let before = self.deltas.len();
         json.array()?;
-        while json.element()? {
+        loop {
+            let waiting = self.deltas.len() < self.samples.len();
+            if waiting && let Some(delta) = json.few_element() {
+                // a few digits are far below the sign.
+                self.deltas.push(delta.cast_signed());
+                continue;
+            }
+            if !json.element()? {
+                break;
+            }
             // no sample can be waiting for this one.
-            if self.deltas.len() == self.samples.len() {
+            if !waiting {
                 return Err(MISMATCH.into());
             }
             json.peek()?;

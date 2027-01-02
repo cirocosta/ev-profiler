@@ -187,6 +187,18 @@ fn known_value(bytes: &[u8], at: usize) -> usize {
         if depth == 0 {
             return at;
         }
+        // a column of numbers has neither a quote nor a bracket for long.
+        // a block is tested without an early exit, which the compiler
+        // turns into a few wide instructions.
+        if bytes[at - 1] == b'[' {
+            while let Some(block) = bytes.get(at..).and_then(<[u8]>::first_chunk::<32>)
+                && block.iter().fold(0, |found, &byte| {
+                    found | u8::from(byte == b'"') | u8::from(byte | 0x26 == 0x7f)
+                }) == 0
+            {
+                at += 32;
+            }
+        }
         // outside of strings the four brackets are the only bytes that
         // these bits make 0x7f.
         at = seek(bytes, at, |word| {
@@ -544,17 +556,36 @@ impl<'a> Json<'a> {
         text.parse().map_err(|_| self.invalid_at(start))
     }
 
+    /// An integer of a few digits that is the next element of an array,
+    /// with no space before or after it. `None` consumes nothing and
+    /// says nothing of what is there.
+    #[inline]
+    pub fn few_element(&mut self) -> Option<u64> {
+        if !self.first && self.byte() != Some(b',') {
+            return None;
+        }
+        let at = self.at + usize::from(!self.first);
+        let (value, end) = few_digits(self.doc.as_bytes(), at)?;
+        self.at = end;
+        self.first = false;
+        Some(value)
+    }
+
+    /// [`Json::few_element`] for a value that stands at the reader.
+    #[inline]
+    pub fn few(&mut self) -> Option<u64> {
+        let (value, end) = few_digits(self.doc.as_bytes(), self.at)?;
+        self.at = end;
+        self.first = false;
+        Some(value)
+    }
+
     /// The next element of an array of integers that are not negative,
     /// or `None` when the array is closed: [`Json::element`] and
     /// [`Json::unsigned`] in one step where no space is between.
     #[inline]
     pub fn unsigned_element(&mut self) -> Result<Option<u64>, Flaw> {
-        if (self.first || self.byte() == Some(b','))
-            && let at = self.at + usize::from(!self.first)
-            && let Some((value, end)) = few_digits(self.doc.as_bytes(), at)
-        {
-            self.at = end;
-            self.first = false;
+        if let Some(value) = self.few_element() {
             return Ok(Some(value));
         }
         if self.element()? {
@@ -1140,6 +1171,20 @@ mod tests {
                 if !matches!(a, Ok(Some(_))) {
                     break;
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn known_arrays_end_at_their_own_bracket() {
+        // the end after every length that a block of bytes can cut.
+        for length in 0..80 {
+            let numbers = "1,".repeat(length);
+            for last in ["2", "[3]", "\"]\"", "{\"a\":[4,\"}\"]}"] {
+                let doc = format!("[{numbers}{last}]");
+                let long = format!("{doc},[{}]", "5,".repeat(40));
+                assert_eq!(value(long.as_bytes(), 0, MAX_DEPTH), Ok(doc.len()));
+                assert_eq!(known_value(long.as_bytes(), 0), doc.len(), "{doc}");
             }
         }
     }

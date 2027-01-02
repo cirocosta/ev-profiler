@@ -78,6 +78,9 @@ fn number<'a>(json: &mut Json<'a>) -> Result<Field<&'a str>, Flaw> {
 /// writers put it in quotes, and one that went through a float is
 /// written as a float: `"7"`, `7.0` and `7e0` are the id 7.
 fn integer(json: &mut Json<'_>) -> Result<Field<i64>, Flaw> {
+    if let Some(id) = json.few() {
+        return Ok(Field::Is(id.cast_signed()));
+    }
     if json.peek()? == ValueKind::String {
         return Ok(json.string()?.parse().map_or(Field::Wrong, Field::Is));
     }
