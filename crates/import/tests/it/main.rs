@@ -6,6 +6,7 @@
 //! of what a rebuild costs. Run one subject with
 //! `cargo test -p evp-import --test it chrome::`.
 
+mod bpftrace;
 mod chrome;
 mod cpuprofile;
 mod firefox;

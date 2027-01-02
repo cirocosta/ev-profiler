@@ -1,0 +1,428 @@
+//! The maps that bpftrace prints. The recordings are of a program that
+//! does a known number of things: see tests/fixtures/bpftrace/README.md.
+
+use evp_import::{Format, ImportError, Limits, Options, decode, decode_as};
+use evp_model::{BuildError, Kind, Limit, Profile, SymbolOrigin, Track, Unit};
+use std::collections::BTreeMap;
+
+const TEXT: &str = include_str!("../fixtures/bpftrace/workload.txt");
+const JSON: &str = include_str!("../fixtures/bpftrace/workload.json");
+
+fn read(text: &str) -> Result<Profile, ImportError> {
+    decode("capture", text.as_bytes(), &Options::default())
+}
+
+fn flaw(text: &str) -> String {
+    decode_as(Format::Bpftrace, text.as_bytes(), Limits::default())
+        .unwrap_err()
+        .to_string()
+}
+
+/// Every stack of a track with its weight, outermost function first.
+fn rows(p: &Profile, track: &Track) -> Vec<(String, u64)> {
+    track
+        .samples()
+        .iter()
+        .map(|s| {
+            let names = p.frames(s.path);
+            let names: Vec<_> = names.iter().map(|&f| &*p.symbol(f).name).collect();
+            (names.join(";"), s.weight)
+        })
+        .collect()
+}
+
+/// What is charged to stacks that go through `function`.
+fn through(p: &Profile, track: &str, function: &str) -> u64 {
+    let track = p.tracks().iter().find(|t| t.name() == track).unwrap();
+    rows(p, track)
+        .iter()
+        .filter(|(stack, _)| stack.split(';').any(|name| name == function))
+        .map(|(_, weight)| weight)
+        .sum()
+}
+
+// ---- recordings ----
+
+#[test]
+fn both_forms_hold_what_the_program_did() {
+    // by the clock of the program itself, in the same run.
+    for (text, nap_took) in [(TEXT, 233_407_479), (JSON, 234_169_563)] {
+        let p = read(text).unwrap();
+        assert_eq!(p.format(), "bpftrace");
+        let tracks: Vec<_> = p
+            .tracks()
+            .iter()
+            .map(|t| (t.name(), t.kind(), t.unit(), t.event()))
+            .collect();
+        let track = |name, unit| (name, Kind::Aggregate, unit, Some(name));
+        assert_eq!(
+            tracks,
+            [
+                track("@alloc_bytes", Unit::Bytes),
+                track("@faults", Unit::Count),
+                track("@syscalls", Unit::Count),
+                track("@offcpu_ns", Unit::Time),
+                track("@io_bytes", Unit::Bytes),
+            ]
+        );
+        assert_eq!(through(&p, "@alloc_bytes", "small"), 1000 * 100);
+        assert_eq!(through(&p, "@alloc_bytes", "large"), 100 * 10_000);
+        assert_eq!(through(&p, "@faults", "touch"), 256);
+        assert_eq!(through(&p, "@syscalls", "getppid"), 300);
+        // 500 and 64 writes, and an open and a close around them.
+        assert_eq!(through(&p, "@syscalls", "emit"), 500 + 2);
+        assert_eq!(through(&p, "@syscalls", "nap"), 200);
+        assert_eq!(through(&p, "@io_bytes", "workload"), 64 * 4096);
+        let asleep = through(&p, "@offcpu_ns", "nap");
+        assert!((200_000_000..nap_took).contains(&asleep), "{asleep}");
+        let notes = p.notes().join("\n");
+        for map in ["@io_size", "@on"] {
+            assert!(notes.contains(&format!("Map {map} is left out")), "{notes}");
+        }
+        assert!(!notes.contains("no key shows"), "{notes}");
+    }
+}
+
+#[test]
+fn own_weights_agree_with_an_independent_reading_of_the_text() {
+    let expected: BTreeMap<String, u64> = include_str!("../fixtures/bpftrace/workload.own.txt")
+        .lines()
+        .map(|line| {
+            let (key, weight) = line.rsplit_once(' ').unwrap();
+            (key.to_owned(), weight.parse().unwrap())
+        })
+        .collect();
+    let p = read(TEXT).unwrap();
+    let mut found = BTreeMap::new();
+    for track in p.tracks() {
+        for (stack, weight) in rows(&p, track) {
+            let leaf = stack.rsplit(';').next().unwrap();
+            *found.entry(format!("{} {leaf}", track.name())).or_default() += weight;
+        }
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn the_kernel_is_called_by_the_program_in_any_order_of_the_key() {
+    // the recording has `[ustack, kstack, comm]`.
+    let p = read(TEXT).unwrap();
+    let track = p
+        .tracks()
+        .iter()
+        .find(|t| t.name() == "@offcpu_ns")
+        .unwrap();
+    let nap = rows(&p, track)
+        .into_iter()
+        .find(|(s, _)| s.contains(";nap;"));
+    let stack = nap.unwrap().0;
+    assert!(stack.starts_with("workload;_start;"), "{stack}");
+    assert!(stack.contains(";el0t_64_sync;"), "{stack}");
+    assert!(
+        stack.ends_with(";schedule;finish_task_switch.isra.0"),
+        "{stack}"
+    );
+}
+
+// ---- keys ----
+
+#[test]
+fn text_beside_the_stacks_is_the_outermost_frame() {
+    let p = read(
+        "@[7, a b, \n        f+1\n        main+20\n, x, y]: 3\n@[7, a b, \n, x, y]: 4\n\
+         @only[\n        g+0\n]: 5\n",
+    )
+    .unwrap();
+    let [all, only] = p.tracks() else { panic!() };
+    assert_eq!(
+        rows(&p, all),
+        [
+            ("7, a b;x, y;main;f".into(), 3),
+            ("7, a b;x, y;[no stack]".into(), 4),
+        ]
+    );
+    assert_eq!(rows(&p, only), [("g".into(), 5)]);
+    let label = p.symbols().iter().find(|s| &*s.name == "x, y").unwrap();
+    assert_eq!(&*label.module, "[map key]");
+    // two maps are never one measurement.
+    assert!(!all.compatible(only));
+}
+
+#[test]
+fn functions_lose_their_offset_and_keep_everything_else() {
+    let p = read(
+        "@[\n        0xffff800080012345\n        operator+(A, int)+12\n        \
+         _ZN3foo3bar17h0123456789abcdefE+4\n        0x7f0000001000\n]: 1\n",
+    )
+    .unwrap();
+    assert_eq!(
+        rows(&p, &p.tracks()[0]),
+        [(
+            "0x7f0000001000;foo::bar;operator+(A, int);0xffff800080012345".into(),
+            1
+        )]
+    );
+    let origins: Vec<_> = p.symbols().iter().map(|s| s.origin).collect();
+    let absolute = |&&o: &&SymbolOrigin| o == SymbolOrigin::Absolute;
+    assert_eq!(origins.iter().filter(absolute).count(), 2);
+}
+
+#[test]
+fn perf_mode_names_the_module_and_shows_the_side_by_address() {
+    let p = read(
+        "@[\n\te297 0xe297 ([unknown])\n\tb49e int f(int)+28 (/opt/app dir/app)\n, \n\
+         \tffffb82a20add248 schedule+64\n, app]: 2\n",
+    )
+    .unwrap();
+    assert_eq!(
+        rows(&p, &p.tracks()[0]),
+        [("app;int f(int);0xe297;schedule".into(), 2)]
+    );
+    let f = p.symbols().iter().find(|s| &*s.name == "int f(int)");
+    assert_eq!(&*f.unwrap().module, "app");
+    assert!(p.notes().is_empty(), "{:?}", p.notes());
+}
+
+#[test]
+fn an_order_that_no_key_shows_is_said() {
+    let p = read("@[\n        a+1\n, \n        b+1\n]: 2\n").unwrap();
+    assert_eq!(rows(&p, &p.tracks()[0]), [("b;a".into(), 2)]);
+    assert!(p.notes()[0].contains("no key shows which stack is the kernel's"));
+    // one entry of the map is enough to show it for all.
+    let p = read(
+        "@[\n        a+1\n, \n        b+1\n]: 2\n\
+         @[\n        a+1\n, \n        b+1\n        ret_from_fork+16\n]: 3\n",
+    )
+    .unwrap();
+    assert_eq!(
+        rows(&p, &p.tracks()[0]),
+        [("a;b".into(), 2), ("a;ret_from_fork;b".into(), 3)]
+    );
+    assert_eq!(p.notes(), [] as [String; 0]);
+    // without frames on one side there is no order.
+    let p = read("@[\n, \n        b+1\n]: 2\n").unwrap();
+    assert_eq!(p.notes(), [] as [String; 0]);
+}
+
+// ---- values and units ----
+
+#[test]
+fn the_name_of_a_map_says_what_it_measures() {
+    for (name, unit, weight) in [
+        ("@", Unit::Count, 7),
+        ("@ns", Unit::Time, 7),
+        ("@offcpu_ns", Unit::Time, 7),
+        ("@wait_us", Unit::Time, 7_000),
+        ("@wait_ms", Unit::Time, 7_000_000),
+        ("@alloc_bytes", Unit::Bytes, 7),
+        ("@bytes", Unit::Bytes, 7),
+        // only a whole last word counts.
+        ("@columns", Unit::Count, 7),
+        ("@ns_total", Unit::Count, 7),
+    ] {
+        for text in [
+            format!("{name}[\n        f+1\n]: 7\n"),
+            format!(r#"{{"type": "map", "data": {{"{name}": {{"\nf+1\n": 7}}}}}}"#),
+        ] {
+            let p = read(&text).unwrap();
+            let [t] = p.tracks() else { panic!() };
+            assert_eq!((t.name(), t.unit(), t.total()), (name, unit, weight));
+        }
+    }
+    let huge = flaw(&format!("@a_ms[\n        f+1\n]: {}\n", u64::MAX));
+    assert!(huge.contains("line 1 is longer than 64 bits"), "{huge}");
+}
+
+#[test]
+fn what_is_no_weight_is_left_out_with_a_note() {
+    let stack = "\n        f+1\n";
+    let text = format!(
+        "Attached 2 probes\nhello\n@a[{stack}]: -4\n@a[{stack}]: 0\n@a[{stack}]: 3\n\
+         @avg[{stack}]: {{ .count = 2, .average = 7, .total = 14 }}\n\
+         @hist[{stack}]:\n[4, 8)   4 |@@@@|\n\n@last[1]: {stack}\n@n: 4\n@start[7]: 123\n"
+    );
+    let p = read(&text).unwrap();
+    let [t] = p.tracks() else { panic!() };
+    assert_eq!(rows(&p, t), [("f".into(), 3)]);
+    let integers = "its values are not integers, and only a count or a sum is a weight";
+    assert_eq!(
+        p.notes(),
+        [
+            "Map @a: 1 negative values are left out.".to_owned(),
+            format!("Map @avg is left out: {integers}."),
+            format!("Map @hist is left out: {integers}."),
+            format!("Map @last is left out: {integers}."),
+            "Map @n is left out: its key holds no stack.".to_owned(),
+            "Map @start is left out: its key holds no stack.".to_owned(),
+            "What was printed besides the maps is left out: 1 lines or events.".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn a_map_is_all_read_or_not_at_all() {
+    for (text, why) in [
+        ("@a[x]: 1\n", "its key holds no stack"),
+        (
+            "@a[\ne9c7a99ff54c\n]: 1\n",
+            "not in stack mode bpftrace or perf",
+        ),
+        ("@a[1, (x, \n        f+1\n)]: 1\n", "inside a tuple"),
+        (
+            "@a[\n        f+1\n, \n        f+1\n, \n        f+1\n]: 1\n",
+            "more than two stacks",
+        ),
+        (
+            "@a[\n        0xffff800000000000\n, \n        el0t_64_sync+1\n]: 1\n",
+            "two stacks of the kernel",
+        ),
+        (
+            "@a[\n        0x1000\n, \n        0x2000\n]: 1\n",
+            "two of the program",
+        ),
+        (
+            "@a[\n        f+1\n]: 1\n@a[\n        f\n]: 2\n",
+            "not in stack mode",
+        ),
+        (
+            r#"{"type":"map","data":{"@a":{"\n\te9c7now+1(/bin/app)\n":1}}}"#,
+            "loses its spaces in JSON",
+        ),
+        (
+            r#"{"type":"stats","data":{"@a":{"\nf+1\n":5}}}"#,
+            "not integers",
+        ),
+    ] {
+        let error = flaw(text);
+        assert!(
+            error.starts_with("bpftrace: no map can be read. @a: "),
+            "{error}"
+        );
+        assert!(error.contains(why), "{text}: {error}");
+    }
+    assert!(flaw("hello\n").contains("no map holds a weight"));
+}
+
+#[test]
+fn two_prints_of_a_map_are_refused() {
+    let entry = |value| format!("@a[\n        f+1\n]: {value}\n");
+    let again = "map @a is printed again on line";
+    for (text, line) in [
+        // after an empty line, after another map, and right away: a print
+        // starts with its smallest value.
+        (format!("{}\n\n{}", entry(2), entry(3)), 6),
+        (format!("{}@n: 1\n{}", entry(2), entry(3)), 5),
+        (format!("{}{}", entry(3), entry(2)), 4),
+    ] {
+        assert!(flaw(&text).contains(&format!("{again} {line}.")), "{text}");
+    }
+    let event = "{\"type\":\"map\",\"data\":{\"@a\":{\"\\nf+1\\n\":2}}}\n";
+    assert!(flaw(&event.repeat(2)).contains(&format!("{again} 2.")));
+    // one print has a key more than once for two processes.
+    let p = read(&(entry(2) + &entry(2) + &entry(3))).unwrap();
+    assert_eq!(p.tracks()[0].total(), 7);
+    // a map that is left out can be printed any number of times.
+    assert!(read(&format!("@s[1]: 2\n\n@s[1]: 2\n{}", entry(1))).is_ok());
+}
+
+#[test]
+fn what_bpftrace_lost_is_said() {
+    let lost = "bpftrace reported lost events or values, 2 times: the weights are too small.";
+    for text in [
+        "@a[\n        f+1\n]: 1\nLost 3 events\nstdin:1:1-2: WARNING: Map full\n\
+         Additional Info - helper: map_update_elem, retcode: -7\n",
+        "{\"type\":\"helper_error\",\"msg\":\"x\",\"helper\":\"map_update_elem\"}\n\
+         {\"type\":\"lost_events\",\"data\":{\"events\":3}}\n\
+         {\"type\":\"map\",\"data\":{\"@a\":{\"\\nf+1\\n\":1}}}\n",
+    ] {
+        let p = read(text).unwrap();
+        assert_eq!(p.notes()[0], lost);
+    }
+    let p = read("@a[\n        0x1000\n]: 1\n").unwrap();
+    assert!(p.notes()[0].contains("the process must still run"));
+}
+
+// ---- detection and damage ----
+
+#[test]
+fn no_other_format_loses_a_recording() {
+    let map = "@a[\n        f+1\n]: 1\n";
+    for (text, format) in [
+        // each of these holds a line that starts a map.
+        (format!("main;f 3\n{map}"), "folded"),
+        (
+            format!("app 1 1.0: cpu:\n 1 main (app)\n\n{map}"),
+            "perf-script",
+        ),
+    ] {
+        match read(&text) {
+            Ok(p) => assert_eq!(p.format(), format),
+            Err(error) => assert!(error.to_string().starts_with(format), "{error}"),
+        }
+    }
+    let event = r#"{"type":"map","data":{},"traceEvents":[]}"#;
+    assert!(
+        read(event)
+            .unwrap_err()
+            .to_string()
+            .starts_with("chrome-trace")
+    );
+    for other in ["@a: 1\n", "@a b[\n", "x @a[\n"] {
+        assert!(matches!(read(other), Err(ImportError::Unrecognized)));
+    }
+    for other in [r#"{"type":"map"}"#, r#"{"type":1,"data":{}}"#] {
+        assert!(read(other).unwrap_err().to_string().starts_with("json"));
+    }
+}
+
+#[test]
+fn damage_is_told_with_its_line() {
+    for (text, part) in [
+        ("@a[\n        f+1\n", "map entry on line 1 has no end"),
+        (
+            "\n@a[\n        f+1\n@b[\n        f+1\n]: 1\n",
+            "map entry on line 2 has no end",
+        ),
+        (
+            "{\"type\":\"map\",\"data\":{}}\n{\"type\":\"map\",",
+            "invalid bpftrace JSON at line 2",
+        ),
+        ("{\"data\":{}}", "invalid bpftrace JSON at line 1, column 1"),
+    ] {
+        let error = flaw(text);
+        assert!(error.contains(part), "{error}");
+    }
+    let long = format!("@{}[\n        f+1\n]: 1\n", "a".repeat(300));
+    assert!(flaw(&long).contains("longer than 256 bytes"));
+    // digits that no integer holds are no weight.
+    assert!(flaw("@a[\n        f+1\n]: 99999999999999999999\n").contains("not integers"));
+}
+
+#[test]
+fn a_large_recording_stays_within_the_limits() {
+    let limits = Limits {
+        records: 3,
+        tracks: 2,
+        depth: 4,
+        ..Limits::default()
+    };
+    let read = |text: &str| decode_as(Format::Bpftrace, text.as_bytes(), limits);
+    let entry = "@a[\n        f+1\n]: 1\n";
+    assert!(read(&entry.repeat(3)).is_ok());
+    let error = read(&entry.repeat(4)).unwrap_err().to_string();
+    assert_eq!(error, "bpftrace: more than 3 entries of bpftrace maps");
+    let error = read("@a: 1\n@b: 1\n@c: 1\n").unwrap_err().to_string();
+    assert_eq!(error, "bpftrace: more than 2 bpftrace maps");
+    let deep = format!("\n@a[\n{}]: 1\n", "        f+1\n".repeat(5));
+    assert!(matches!(
+        read(&deep),
+        Err(ImportError::Build {
+            line: Some(2),
+            error: BuildError::Limit {
+                limit: Limit::Depth,
+                ..
+            },
+            ..
+        })
+    ));
+}

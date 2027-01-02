@@ -7,3 +7,4 @@ cpuprofile
 firefox
 speedscope
 instruments
+bpftrace

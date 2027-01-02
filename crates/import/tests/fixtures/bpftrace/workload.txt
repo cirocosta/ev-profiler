@@ -1,0 +1,242 @@
+@alloc_bytes[
+        small+36
+        allocate+12
+        main+20
+        0xfcc87a002f1c
+        __libc_start_main+156
+        _start+48
+, workload]: 100000
+@alloc_bytes[
+        large+36
+        allocate+16
+        main+20
+        0xfcc87a002f1c
+        __libc_start_main+156
+        _start+48
+, workload]: 1000000
+@faults[
+        0xfffffffff004
+        __libc_start_main+156
+        _start+48
+]: 1
+@faults[
+        0xfcc87a07b708
+        0xfcc87a07c550
+        0xfcc87a07c8c4
+]: 1
+@faults[
+        nanosleep+32
+        nap+80
+        main+36
+]: 1
+@faults[
+        0xfcc87a07c7a0
+        allocate+12
+        main+20
+]: 1
+@faults[
+        0xfcc87a08a160
+        main+40
+        0xfcc87a002f1c
+]: 1
+@faults[
+        0xfcc87a07c524
+        0xfcc87a07c8c4
+        large+36
+]: 1
+@faults[
+        __libc_malloc+104
+        allocate+12
+        main+20
+]: 1
+@faults[
+        0xfcc87a1eb530
+        __clock_gettime+36
+        nap+60
+]: 1
+@faults[
+        __fprintf_chk+0
+        main+36
+        0xfcc87a002f1c
+]: 1
+@faults[
+        0xfcc87a02e6a0
+        0xfcc87a03a048
+        __fprintf_chk+136
+]: 1
+@faults[
+        0xfcc87a039e40
+        nap+160
+        main+36
+]: 1
+@faults[
+        0xfcc87a02e788
+        0xfcc87a038034
+        0xfcc87a03a048
+]: 1
+@faults[
+        getppid+0
+        main+32
+        0xfcc87a002f1c
+]: 1
+@faults[
+        touch+88
+        main+24
+        0xfcc87a002f1c
+]: 256
+@syscalls[close, 
+        0xfcc87a067fe4
+        close+44
+        store+156
+, workload]: 1
+@syscalls[openat, 
+        0xfcc87a067fe4
+        open+92
+        emit+32
+, workload]: 1
+@syscalls[mmap, 
+        __mmap+40
+        touch+60
+        main+24
+, workload]: 1
+@syscalls[close, 
+        0xfcc87a067fe4
+        close+44
+        emit+92
+, workload]: 1
+@syscalls[brk, 
+        brk+24
+        __sbrk+200
+        __default_morecore+32
+, workload]: 1
+@syscalls[write, 
+        0xfcc87a067fe4
+        _IO_file_write+68
+        0xfcc87a06173c
+, workload]: 1
+@syscalls[madvise, 
+        madvise+12
+        main+24
+        0xfcc87a002f1c
+, workload]: 1
+@syscalls[brk, 
+        brk+24
+        __sbrk+120
+        __default_morecore+32
+, workload]: 1
+@syscalls[openat, 
+        0xfcc87a067fe4
+        open+92
+        store+104
+, workload]: 1
+@syscalls[unlinkat, 
+        unlink+32
+        store+168
+        main+40
+, workload]: 1
+@syscalls[write, 
+        0xfcc87a067fe4
+        store+132
+        main+40
+, workload]: 64
+@syscalls[clock_nanosleep, 
+        0xfcc87a067fe4
+        nanosleep+32
+        nap+80
+, workload]: 200
+@syscalls[getppid, 
+        getppid+12
+        main+32
+        0xfcc87a002f1c
+, workload]: 300
+@syscalls[write, 
+        0xfcc87a067fe4
+        emit+68
+        main+28
+, workload]: 500
+@offcpu_ns[
+        0xfcc87a067fe4
+        store+132
+        main+40
+        0xfcc87a002f1c
+        __libc_start_main+156
+        _start+48
+, 
+        finish_task_switch.isra.0+8
+        schedule+64
+        schedule_timeout+140
+        io_schedule_timeout+80
+        blk_io_schedule+56
+        __iomap_dio_rw+632
+        iomap_dio_rw+28
+        ext4_dio_write_iter+476
+        ext4_file_write_iter+204
+        vfs_write+632
+        ksys_write+112
+        __arm64_sys_write+36
+        invoke_syscall.constprop.0+96
+        el0_svc_common.constprop.0+276
+        do_el0_svc+40
+        el0_svc+64
+        el0t_64_sync_handler+192
+        el0t_64_sync+440
+, workload]: 1732254
+@offcpu_ns[
+        0xfcc87a067fe4
+        nanosleep+32
+        nap+80
+        main+36
+        0xfcc87a002f1c
+        __libc_start_main+156
+        _start+48
+, 
+        finish_task_switch.isra.0+8
+        schedule+64
+        do_nanosleep+116
+        hrtimer_nanosleep+148
+        common_nsleep+84
+        __arm64_sys_clock_nanosleep+240
+        invoke_syscall.constprop.0+96
+        el0_svc_common.constprop.0+276
+        do_el0_svc+40
+        el0_svc+64
+        el0t_64_sync_handler+192
+        el0t_64_sync+440
+, workload]: 232840108
+@io_bytes[
+        perf_trace_block_rq+40
+        perf_trace_block_rq+40
+        __traceiter_block_rq_issue+72
+        blk_mq_start_request+344
+        virtblk_prep_rq.isra.0+168
+        virtio_queue_rq+80
+        blk_mq_dispatch_rq_list+288
+        __blk_mq_do_dispatch_sched+616
+        __blk_mq_sched_dispatch_requests+388
+        blk_mq_sched_dispatch_requests+60
+        blk_mq_run_hw_queue+724
+        blk_mq_dispatch_list+376
+        blk_mq_flush_plug_list+100
+        __blk_flush_plug+284
+        blk_finish_plug+76
+        __iomap_dio_rw+520
+        iomap_dio_rw+28
+        ext4_dio_write_iter+476
+        ext4_file_write_iter+204
+        vfs_write+632
+        ksys_write+112
+        __arm64_sys_write+36
+        invoke_syscall.constprop.0+96
+        el0_svc_common.constprop.0+276
+        do_el0_svc+40
+        el0_svc+64
+        el0t_64_sync_handler+192
+        el0t_64_sync+440
+, workload]: 262144
+@io_size[workload]:
+[4K, 8K)              64 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+
+
+
+
+@on: 0

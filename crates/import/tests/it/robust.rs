@@ -168,6 +168,30 @@ swapper 0 [001] 12345679.000000: instructions: 7ff5 run (/bin/Test App)
 }
 
 #[test]
+fn bpftrace_survives_damage() {
+    for name in ["bpftrace/workload.txt", "bpftrace/workload.json"] {
+        survives(Format::Bpftrace, &fixture(name), 3000);
+    }
+    // every kind of value and a stack with modules.
+    let valid = "\
+Attached 2 probes
+@[
+\tffffb82a20add248 schedule+64
+,\x20
+\tb49e int f(int)+28 (/opt/app)
+, a, 7]: 3
+@h[x]:
+[4, 8)                 4 |@@@@|
+
+@s[1]: { .count = 2, .average = 7, .total = 14 }
+@n[
+        f+1
+]: -2
+";
+    survives(Format::Bpftrace, valid.as_bytes(), 5000);
+}
+
+#[test]
 fn noise_is_refused_by_detection() {
     let mut random = Random(42);
     for round in 0..4000 {

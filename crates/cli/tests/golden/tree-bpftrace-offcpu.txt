@@ -1,0 +1,35 @@
+../bpftrace/workload.txt: bpftrace, 5 tracks, 86 functions
+
+     #  kind       unit   samples      weight  name
+     1  aggregate  bytes        2    1.05 MiB  @alloc_bytes
+     2  aggregate  count       14         269  @faults
+     3  aggregate  count       14        1074  @syscalls
+  >  4  aggregate  time         2   234.57 ms  @offcpu_ns
+     5  aggregate  bytes        1  256.00 KiB  @io_bytes
+
+Selection: track 4, all of it: 1 stack, 232.84 ms
+Filter: focus "nap": 1 of 2 stacks, 99.26% of the weight
+
+Call tree (20 of 20 paths, down to 1% of the selection)
+      total   total%        own  function
+  232.84 ms  100.00%          -  (all)
+  232.84 ms  100.00%          -    workload  [map key]
+  232.84 ms  100.00%          -    > _start
+  232.84 ms  100.00%          -    > __libc_start_main
+  232.84 ms  100.00%          -    > 0xfcc87a002f1c
+  232.84 ms  100.00%          -    > main
+  232.84 ms  100.00%          -    > nap
+  232.84 ms  100.00%          -    > nanosleep
+  232.84 ms  100.00%          -    > 0xfcc87a067fe4
+  232.84 ms  100.00%          -    > el0t_64_sync
+  232.84 ms  100.00%          -    > el0t_64_sync_handler
+  232.84 ms  100.00%          -    > el0_svc
+  232.84 ms  100.00%          -    > do_el0_svc
+  232.84 ms  100.00%          -    > el0_svc_common.constprop.0
+  232.84 ms  100.00%          -    > invoke_syscall.constprop.0
+  232.84 ms  100.00%          -    > __arm64_sys_clock_nanosleep
+  232.84 ms  100.00%          -    > common_nsleep
+  232.84 ms  100.00%          -    > hrtimer_nanosleep
+  232.84 ms  100.00%          -    > do_nanosleep
+  232.84 ms  100.00%          -    > schedule
+  232.84 ms  100.00%  232.84 ms    > finish_task_switch.isra.0
