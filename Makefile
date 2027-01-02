@@ -1,4 +1,4 @@
-.PHONY: check test scale check-go-trace
+.PHONY: check test scale check-go-trace check-ebpf
 
 check:
 	cargo fmt --all --check
@@ -18,3 +18,10 @@ check-go-trace:
 	cargo build --locked -p evp-cli --target-dir target
 	go -C tools/go-trace vet ./...
 	EV_PROFILER="$(CURDIR)/target/debug/ev-profiler" go -C tools/go-trace test -count=1 -v ./...
+
+# the optional eBPF recorder. only on Linux, and with sudo.
+WALL_TARGET ?= target/ebpf-wall
+check-ebpf:
+	cargo fmt --manifest-path tools/ebpf/wall/Cargo.toml --check
+	cargo clippy --locked --manifest-path tools/ebpf/wall/Cargo.toml --all-targets --target-dir $(WALL_TARGET) -- -D warnings
+	cargo test --locked --manifest-path tools/ebpf/wall/Cargo.toml --target-dir $(WALL_TARGET)

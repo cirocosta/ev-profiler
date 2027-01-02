@@ -261,9 +261,24 @@ const SCHEDULER: [&str; 13] = [
     "__cond_resched",
 ];
 
+/// what every system call goes through before its own function, outermost
+/// first, on arm64 and on x86-64.
+const ENTRY: [&str; 9] = [
+    "el0t_64_sync",
+    "el0t_64_sync_handler",
+    "el0_svc",
+    "do_el0_svc",
+    "el0_svc_common",
+    "invoke_syscall",
+    "entry_SYSCALL_64_after_hwframe",
+    "do_syscall_64",
+    "x64_sys_call",
+];
+
 impl Resolved {
     /// The frames of a stack, the outermost first, without the scheduler
-    /// and the probe in it at the inner end.
+    /// and the probe in it at the inner end, and without the entry to the
+    /// kernel.
     pub fn stack(&self, id: StackId) -> impl Iterator<Item = &Frame> {
         let places: &[u32] = match id {
             0 => &[],
@@ -282,9 +297,18 @@ impl Resolved {
                     .take_while(|place| kernel(place) && SCHEDULER.contains(&name(place)))
                     .count()
         });
-        places[inner..]
+        let places = &places[inner..];
+        let (inside, outside) =
+            places.split_at(places.iter().take_while(|place| kernel(place)).count());
+        // the compiler names a part of a function `function.part.0`.
+        let entry = |place: &&u32| ENTRY.contains(&name(place).split('.').next().unwrap_or(""));
+        let entries = inside.iter().rev().take_while(entry).count();
+        // the innermost stays: a stack that ends there has to say so.
+        let inside = &inside[..(inside.len() - entries).max(inside.len().min(1))];
+        outside
             .iter()
             .rev()
+            .chain(inside.iter().rev())
             .flat_map(|&place| &self.frames[place as usize])
     }
 }
@@ -328,5 +352,78 @@ pub fn function(path: &Path, wanted: &str) -> Result<usize, String> {
                 names.join(", ")
             ))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// the names that are left of a stack, the outermost first. a `*` is
+    /// before those of the kernel.
+    fn shown(stack: &[&str]) -> String {
+        let frame = |name: &&str| match name.strip_prefix('*') {
+            Some(name) => Frame {
+                module: "[kernel]".to_owned(),
+                ..Frame::named(name)
+            },
+            None => Frame::named(name),
+        };
+        let resolved = Resolved {
+            stacks: vec![(0..stack.len() as u32).collect()],
+            frames: stack.iter().map(|name| vec![frame(name)]).collect(),
+        };
+        let names: Vec<&str> = resolved.stack(1).map(|frame| &*frame.name).collect();
+        names.join(" ")
+    }
+
+    #[test]
+    fn the_scheduler_and_the_entry_are_left_out() {
+        let entry = ["*invoke_syscall.constprop.0", "*el0_svc", "*el0t_64_sync"];
+        let wait = [
+            "*probe",
+            "*__schedule",
+            "*schedule",
+            "*futex_wait",
+            "*do_futex",
+        ];
+        let stack = [&wait[..], &entry, &["lock", "main"]].concat();
+        assert_eq!(shown(&stack), "main lock do_futex futex_wait");
+        // a sample in the kernel has no `__schedule`.
+        let stack = [&["*clear_page", "*do_fault"][..], &entry, &["main"]].concat();
+        assert_eq!(shown(&stack), "main do_fault clear_page");
+        // preempted on the way out.
+        let stack = [&["*__schedule", "*schedule"][..], &entry, &["main"]].concat();
+        assert_eq!(shown(&stack), "main invoke_syscall.constprop.0");
+        // functions of the program can have any name.
+        assert_eq!(
+            shown(&["schedule", "el0_svc", "main"]),
+            "main el0_svc schedule"
+        );
+        assert_eq!(shown(&["*__schedule", "*schedule"]), "");
+    }
+
+    #[test]
+    fn executable_mappings_are_read() {
+        let maps = "\
+aaaa0000-aaaa2000 r-xp 00001000 fe:01 42                 /usr/bin/with space (deleted)
+aaaa2000-aaaa3000 rw-p 00003000 fe:01 42                 /usr/bin/with space
+ffff0000-ffff1000 r-xp 00000000 00:00 0                  [vdso]
+ffff2000-ffff3000 r-xp 00000000 00:00 0
+";
+        let mut files = Vec::new();
+        let found = mappings(maps, |path| {
+            files.push(path.to_owned());
+            files.len() as u32 - 1
+        });
+        assert_eq!(files, ["/usr/bin/with space", "[vdso]"]);
+        let found: Vec<_> = found.iter().map(|m| (m.from, m.to, m.offset)).collect();
+        assert_eq!(
+            found,
+            [
+                (0xaaaa_0000, 0xaaaa_2000, 0x1000),
+                (0xffff_0000, 0xffff_1000, 0)
+            ]
+        );
     }
 }

@@ -135,6 +135,7 @@ the options each command accepts.
 - [Profile Go applications and compare snapshots](docs/go.md)
 - [Trusting source, inline and build attribution](docs/provenance.md)
 - [Query Go regions, syscalls and wake-to-run delays](tools/go-trace/README.md)
+- [Record wall time on Linux, and what each wait was for](tools/ebpf/README.md)
 - [Architecture](docs/architecture.md), [design](docs/design.md) and [performance measurements](docs/scale.md)
 - [Contributing](CONTRIBUTING.md)
 

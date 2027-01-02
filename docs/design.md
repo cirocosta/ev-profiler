@@ -14,6 +14,6 @@ The [model](model.md) defines these rules precisely. The [architecture](architec
 
 ## Scope
 
-The tool imports existing profiles and driveable system CPU recorders. Sampling and symbolication are delegated to those recorders. There is no independent kernel sampler, remote profiling service or general recording editor. The headless query and chart libraries support future interface work; a native viewer and physical 120 Hz presentation are not promises made by a passing headless scale test.
+The tool imports existing profiles and driveable system CPU recorders. Sampling and symbolication are delegated to those recorders. The default build has no independent kernel sampler. The optional [eBPF recorder](../tools/ebpf/README.md) for Linux has a workspace of its own and writes a Firefox profile, which is read like any other. There is no remote profiling service or general recording editor. The headless query and chart libraries support future interface work; a native viewer and physical 120 Hz presentation are not promises made by a passing headless scale test.
 
 Use the [contributing workflow](../CONTRIBUTING.md) and [scale tests](scale.md) for new work. The project's own benchmark artifacts should have enough context to reproduce them: revision, machine, workload, build configuration, selection, and what was actually measured.
