@@ -801,8 +801,8 @@ impl Builder {
 
     /// Tick 0 lies at `base` on the clock of the recording, for a clock
     /// that starts below zero. The origin of the profile counts it in.
-    pub fn clock_base(&mut self, base: i64) {
-        self.base = base.into();
+    pub fn clock_base(&mut self, base: i128) {
+        self.base = base;
     }
 
     /// a tick the recording covers without a cost to attribute.
