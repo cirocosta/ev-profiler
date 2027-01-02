@@ -109,6 +109,16 @@ talk over a pipe, a Unix socket or TCP on the same machine. `--pid` can be
 given for each process that has a part in it, and together with a program
 to run. Processes that they start meanwhile are recorded as well.
 
+This records every request that those processes serve meanwhile, also those
+of other people. Use it only where all of them are yours, apart from other
+work, and treat the file as private.
+
+The recorder knows who woke whom and when. It does not know what a request
+is. Time of a server in the track of a client is what the thread that ended
+the wait did meanwhile, and no proof that it did it for this client. To
+say that about a service, send it one request at a time, or compare with
+what it logs itself.
+
 Here `curl` asks nginx, which asks a Python program, which asks PostgreSQL.
 All are the packages of the distribution, and none of them knows of this:
 
@@ -136,17 +146,16 @@ $ ev-profiler tree web.json --track 'prefix:curl / curl causes [' \
    3.96 ms   21.75%   3.96 ms    [on cpu]
 ```
 
-So 71% of this request was PostgreSQL, and a third of that was waiting
-for a CPU. The stacks below each row say where in PostgreSQL. The track
+It was the only request, so 71% of its time was PostgreSQL, and a third of
+that was waiting for a CPU. The stacks below each row say where in PostgreSQL. The track
 `curl causes cpu samples` has the functions that the request was on a CPU
 in, whichever process they belong to.
 
 Where a thread is not recorded, its name is all that is known, as in
 `[woken by postgres, not recorded]`. That says which `--pid` to add.
 
-A server that works on several requests at once is followed by what it did
-while this one waited. That can be work for another request, which is a
-reason for the wait as well.
+With several requests at once, the work of a server for another one is in
+the track too. It is a reason for the wait, but not a part of the request.
 
 ### What one request did
 
