@@ -235,7 +235,9 @@ ev-profiler top cpu.perf --skip function:memcpy --skip function:malloc
 
 The text is looked for in the module as `top` prints it after the name. `perf` calls the kernel `[kernel.kallsyms]`, which `[kernel` matches and `[kernel]` does not. Input without modules, such as folded stacks, needs `function:TEXT`.
 
-The `Skip` line says how many functions of the recording matched and the share of the weight that was their own cost. `0 functions` is most often a slip in the text; it is not an error, because one side of a comparison may have no such module. A stack that loses all of its frames is listed as `[skipped]`, which is also a group of its own in every `--by`: its module, file and line were recorded and left out, so they are not `(unknown)`. `--function TEXT` does not find it, as it is no function of the recording. Every command that selects takes the option, `folded` and both sides of a comparison included. It changes neither the filters, which see the recorded stacks, nor the rows of `spans`. See [the model](model.md#leave-frames-out) for the arithmetic.
+The `Skip` line says how many functions of the recording matched and the share of the weight that was their own cost. `0 functions` is most often a slip in the text; it is not an error, because one side of a comparison may have no such module. A stack that loses all of its frames is listed as `[skipped]`, which is also a group of its own in every `--by`: its module, file and line were recorded and left out, so they are not `(unknown)`. `--function TEXT` does not find it, as it is no function of the recording. Every command that selects takes the option, `folded` and both sides of a comparison included. It changes neither the filters, which see the recorded stacks, nor the rows of `spans`.
+
+In a comparison `--skip` sees the module names as recorded, before `--alias`. To leave out a module that was renamed, give both names: `--skip libold.so --skip libnew.so`. An `--alias` whose OLD module is skipped entirely has nothing left to rename and is an error. See [the model](model.md#leave-frames-out) for the arithmetic.
 
 ### Cross-recording spans
 
