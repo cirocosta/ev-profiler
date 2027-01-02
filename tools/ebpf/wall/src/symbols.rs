@@ -180,9 +180,11 @@ impl Symbols {
             let addresses: Vec<u64> = wanted.iter().map(|&(_, address)| address).collect();
             let (source, input, module) = match file {
                 None => {
-                    let mut kernel = Kernel::default();
-                    kernel.vmlinux = MaybeDefault::None;
-                    kernel.debug_syms = false;
+                    let kernel = Kernel {
+                        vmlinux: MaybeDefault::None,
+                        debug_syms: false,
+                        ..Kernel::default()
+                    };
                     (
                         Source::Kernel(kernel),
                         Input::AbsAddr(&addresses[..]),

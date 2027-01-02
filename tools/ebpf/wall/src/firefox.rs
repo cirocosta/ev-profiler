@@ -77,10 +77,12 @@ impl Tables {
         if let Some(&known) = self.done.get(&(chain, doing, id)) {
             return known;
         }
-        let mut row = names.chains.get(chain).and_then(|link| {
+        let mut row = names.chains.get(chain).map(|link| {
             let wait = self.stack(names, link.before, Some(Doing::Blocked), link.stack);
-            let waker = Frame::named(&format!("[woken by {}]", comm(&names.threads[link.thread])));
-            Some(self.push(wait, &waker))
+            let when = if link.retried { "later " } else { "" };
+            let by = comm(&names.threads[link.thread]);
+            let waker = Frame::named(&format!("[{when}woken by {by}]"));
+            self.push(wait, &waker)
         });
         if let Some(doing) = doing {
             let doing = Frame::named(match doing {
