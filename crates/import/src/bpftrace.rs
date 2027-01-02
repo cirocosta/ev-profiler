@@ -33,6 +33,8 @@ const SAME_SIDE: &str = "its key holds two stacks of the kernel or two of the pr
      which are not one call path";
 const OTHER_STACK: &str = "a stack in its key is not in stack mode bpftrace or perf, \
      or it is inside a tuple";
+const LINE_BREAK: &str = "a string in its key holds a line break, which JSON writes like the \
+     start of a stack. Save the text output instead, or leave the string out of the key";
 const PERF_IN_JSON: &str = "its stacks are in stack mode perf, which loses its spaces in JSON. \
      Save the text output instead";
 
@@ -205,6 +207,10 @@ fn close(text: &str, from: usize) -> Option<(usize, &str, usize)> {
     let mut at = from;
     while let Some((line, next)) = line_at(text, at) {
         let first = at == from;
+        // most lines are functions of a stack, and they end in an offset.
+        if let Some(end) = integer_at_end(line) {
+            return Some((at + end, line[end + 3..].trim(), next));
+        }
         // a function can have a name such as `operator[]`.
         let in_stack = !first && (line.starts_with(INDENT) || line.starts_with('\t'));
         if !in_stack {
@@ -224,16 +230,36 @@ fn close(text: &str, from: usize) -> Option<(usize, &str, usize)> {
     None
 }
 
+/// Where a line that ends with an integer value has the end of the key.
+fn integer_at_end(line: &str) -> Option<usize> {
+    let rest = line.trim_end();
+    let key = rest.trim_end_matches(|c: char| c.is_ascii_digit());
+    if key.len() == rest.len() {
+        return None;
+    }
+    let key = key.strip_suffix('-').unwrap_or(key);
+    key.strip_suffix("]: ").map(str::len)
+}
+
 fn read_text<'a>(text: &'a str, maps: &mut Maps<'a>) -> Result<(), Flaw> {
     let mut at = 0;
     // a histogram or a stack follows the line that names its map, up to an
     // empty line.
     let mut in_value = false;
+    let mut weights = false;
     while let Some((line, next)) = line_at(text, at) {
         let Some((name, rest)) = header(line) else {
             maps.open = None;
             if line.trim().is_empty() {
                 in_value = false;
+            } else if weights && integer_at_end(line).is_some() {
+                // the entry before it was not the whole one.
+                let line = Position::of(text, at).line;
+                return Err(format!(
+                    "line {line} ends a key that no line starts. A string in a key holds what \
+                     ends a key and a line break: leave that string out of the key"
+                )
+                .into());
             } else if line.starts_with("Lost ") || line.starts_with(FAILED_HELPER) {
                 maps.lost += 1;
             } else if !in_value && !line.starts_with("Attach") {
@@ -259,6 +285,7 @@ fn read_text<'a>(text: &'a str, maps: &mut Maps<'a>) -> Result<(), Flaw> {
             maps.open = None;
             maps.leave_out(map, NO_STACK);
         } else if let Some(value) = integer(value) {
+            weights = true;
             let to = &mut maps.all[map];
             match maps.open.replace((map, value)) {
                 Some((open, last)) if open == map => {
@@ -435,38 +462,19 @@ impl<'k> Key<'k> {
     /// comma otherwise. Text has `, ` between two parts and JSON `,`.
     fn read(text: &'k str, json: bool) -> Result<Self, &'static str> {
         let mut key = Self::default();
-        let mut lines = text.split('\n').map(|line| line.trim_end_matches('\r'));
-        let mut between = lines.next().unwrap_or_default();
-        let mut next = lines.next();
-        if next.is_none() {
-            return Err(NO_STACK);
-        }
-        let mut first = true;
-        loop {
-            // a comma stands between the text and each stack beside it.
-            if !first && let Some(rest) = between.strip_prefix(',') {
-                between = rest;
-            }
-            if next.is_some() && !between.trim().is_empty() {
-                between = between.trim_end().strip_suffix(',').ok_or(OTHER_STACK)?;
-            }
-            first = false;
-            let label = between.trim();
-            if !label.is_empty() {
-                key.labels.push(label);
-            }
-            if next.is_none() {
-                return Ok(key);
-            }
+        let mut from = 0;
+        while let Some(start) = next_stack(text, from, json)? {
             if key.stacks.len() == 2 {
                 return Err(MANY_STACKS);
             }
+            // the comma before the stack.
+            let label = text[from..start].trim_end();
+            key.label(label.strip_suffix(',').unwrap_or(label));
             let mut stack = Vec::new();
+            from = start + 1;
             loop {
-                let line = next.ok_or(OTHER_STACK)?;
-                next = lines.next();
-                if line.starts_with(',') || (line.is_empty() && next.is_none()) {
-                    between = line;
+                let (line, next) = line_at(text, from).unwrap_or(("", from));
+                if line.starts_with(',') || next == from {
                     break;
                 }
                 stack.push(if let Some(line) = line.strip_prefix('\t') {
@@ -479,9 +487,72 @@ impl<'k> Key<'k> {
                 } else {
                     return Err(OTHER_STACK);
                 });
+                from = next;
             }
             key.stacks.push(stack);
         }
+        key.label(&text[from..]);
+        if key.stacks.is_empty() {
+            return Err(NO_STACK);
+        }
+        Ok(key)
+    }
+
+    /// The text beside the stacks. After one it starts with a comma.
+    fn label(&mut self, text: &'k str) {
+        let text = match text.strip_prefix(',') {
+            Some(rest) if !self.stacks.is_empty() => rest,
+            _ => text,
+        };
+        let text = text.trim();
+        if !text.is_empty() {
+            self.labels.push(text);
+        }
+    }
+}
+
+/// The line feed from `from` on that starts a stack. Any other is in a
+/// string of the key.
+fn next_stack(text: &str, from: usize, json: bool) -> Result<Option<usize>, &'static str> {
+    for (at, _) in text[from..].match_indices('\n') {
+        let at = from + at;
+        let (before, after) = (&text[from..at], &text[at + 1..]);
+        if json {
+            return if before.is_empty() || before.ends_with(',') {
+                Ok(Some(at))
+            } else if before.ends_with('(') {
+                Err(OTHER_STACK)
+            } else {
+                Err(LINE_BREAK)
+            };
+        }
+        let line = after.lines().next().unwrap_or_default();
+        let indented = line.starts_with(INDENT) || line.starts_with('\t');
+        let function = match line.strip_prefix('\t') {
+            Some(line) => perf_frame(line.trim()).is_some(),
+            None => indented && plain_frame(line.trim()).is_some(),
+        };
+        let before = before.trim_end_matches('\r');
+        // an editor may have removed the space at the end of the line.
+        let apart =
+            before.is_empty() || before.ends_with(", ") || function && before.ends_with(',');
+        if apart && (indented || after.is_empty() || line.starts_with(',')) {
+            return Ok(Some(at));
+        }
+        // in a tuple, or in another stack mode.
+        if function || apart && is_address(line) {
+            return Err(OTHER_STACK);
+        }
+    }
+    Ok(None)
+}
+
+/// A line of a stack in mode `raw` or `build_id`, which is not read.
+fn is_address(line: &str) -> bool {
+    let hex = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_hexdigit());
+    match line.split_once(" 0x") {
+        Some((build, offset)) => hex(build) && hex(offset),
+        None => hex(line),
     }
 }
 
