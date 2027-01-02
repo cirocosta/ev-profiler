@@ -632,8 +632,9 @@ for variant in normal no-note stripped debug; do
   go version -m "$out/$variant/probe"
   go tool buildid "$out/$variant/probe"
   readelf -n "$out/$variant/probe"
+  readelf -SW "$out/$variant/probe"
   sha256sum "$out/$variant/probe"
-  go tool pprof -raw "$out/$variant/cpu.pprof"
+  go tool pprof -symbolize=none -raw "$out/$variant/cpu.pprof"
   ev-profiler summary "$out/$variant/cpu.pprof" --json
 done
 ```
