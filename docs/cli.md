@@ -222,7 +222,7 @@ Selections apply track, range, occurrence windows, stack filters, then `--skip`.
 | `--ignore TEXT` | Drop stacks containing a function name with this case-sensitive substring. Both filters can apply; nonempty text only; module/file are not matched. |
 | `--skip TEXT` | Leave the frames of every module whose name contains this case-sensitive text out of the stacks, wherever they are, and charge their cost to what called them. `--skip function:TEXT` does so for functions by name. Repeatable; nonempty text only. Samples and weights do not change. |
 
-The default track comes from the format when possible; otherwise most samples, then marks, then lowest number. Time queries restrict to timed tracks. Span windows favor a track on the same thread as the spans: the preferred track if it is one and holds stacks, then points, then intervals with recorded stacks. When that thread has none of these, the default track is used, which can be another thread. A recording of multiple threads is not necessarily selected in its entirety: always read the selection and compatible-track hint.
+The default track comes from the format when possible; otherwise most samples, then marks, then lowest number. Time queries restrict to timed tracks. Span windows favor a track on the same thread as the spans: the preferred track if it is one and holds stacks, then points, then intervals with recorded stacks. When that thread has none of these, the default track is used, which can be another thread. The answer then says so (`other_thread` in JSON), unless a missing id leaves open that it is the same thread. A recording of multiple threads is not necessarily selected in its entirety: always read the selection and compatible-track hint.
 
 ### Leave out the kernel and libc
 
