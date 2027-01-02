@@ -294,6 +294,16 @@ fn a_start_that_fails_leaves_no_directory_behind() {
         );
         assert!(!out.exists(), "{script}");
     }
+    // another status is another failure, such as a process that is not
+    // there, whatever the system says of sampling.
+    let error = stage
+        .perf("exit 244")
+        .record(&launch(&out, "/bin/sh", &[]))
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "perf record left no capture (exit status: 244)"
+    );
     // a file that cannot be run is no program, wherever it is found.
     let text = stage.dir.join("notes.txt");
     fs::write(&text, "not a program").unwrap();
