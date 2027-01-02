@@ -1506,3 +1506,52 @@ fn occurrence_join_numbering_preserves_stable_ties_and_repeated_tracks() {
     assert_eq!(occurrences(&profile, &[], "work"), []);
     assert_eq!(occurrences(&profile, &tracks, "absent"), []);
 }
+
+/// Two threads whose stacks are exact intervals, each with a track of
+/// spans. The worker has more stacks, and the spans of the main thread
+/// give more samples than its stacks do.
+fn exact_threads(points_too: bool) -> Profile {
+    let mut b = Builder::new("test");
+    let [request, a, c] = ["request", "a", "c"].map(|n| b.symbol(SymbolRef::new(n)).unwrap());
+    let [on_a, on_c] = [a, c].map(|f| b.path(&[f]).unwrap());
+    let spec = |name, kind, tid| TrackSpec::new(name, kind, Unit::Time).thread(Some(7), Some(tid));
+    let main = b.track(spec("main", Kind::Intervals, 70)).unwrap();
+    let worker = b.track(spec("worker", Kind::Intervals, 71)).unwrap();
+    let main_spans = b.track(spec("main spans", Kind::Intervals, 70)).unwrap();
+    b.interval(main, 0..10, on_a).unwrap();
+    b.interval(main, 10..40, on_c).unwrap();
+    for at in 0..9 {
+        b.interval(worker, at * 4..at * 4 + 4, on_a).unwrap();
+    }
+    for at in 0..4 {
+        b.span(main_spans, at * 10..at * 10 + 5, request, None)
+            .unwrap();
+    }
+    if points_too {
+        let points = b.track(spec("main points", Kind::Points, 70)).unwrap();
+        b.point(points, 11, 1, on_c).unwrap();
+    }
+    b.finish().unwrap()
+}
+
+#[test]
+fn a_thread_with_exact_stacks_is_asked_for_them_and_not_for_its_spans() {
+    let selected = |p: &Profile, name| {
+        let picked = pick(p, &during(name, Tracks::Default, Choice::default())).unwrap();
+        let tracks: Vec<_> = picked
+            .selection
+            .track_ids()
+            .iter()
+            .map(|t| t.number())
+            .collect();
+        (tracks, Costs::of(&picked.selection).total())
+    };
+    // without a span the worker is the default, and with one the
+    // stacks of its thread are.
+    let p = exact_threads(false);
+    assert_eq!(evp_query::default_track(&p, true), Some(id(&p, 2)));
+    assert_eq!(selected(&p, "request"), (vec![1], 20));
+    // points of the thread still come first.
+    let p = exact_threads(true);
+    assert_eq!(selected(&p, "request"), (vec![4], 1));
+}

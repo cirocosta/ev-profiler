@@ -336,25 +336,43 @@ impl<'a> ThreadProbe<'a> {
     }
 }
 
+/// the samples of the thread that the spans are on.
 fn nearest_sampled_track(
     profile: &Profile,
     span_profile: &Profile,
     span_tracks: &[TrackId],
 ) -> Option<TrackId> {
-    // the samples of the thread that the spans are on.
-    let sampled = |id: &TrackId| {
+    let points = |track: &Track| track.kind() == Kind::Points;
+    // stacks that were recorded as intervals. the samples of a track of
+    // spans are not stacks: asked what ran during a span, they name it.
+    let stacks = |track: &Track| {
+        track.kind() == Kind::Intervals && track.spans().is_empty() && !track.samples().is_empty()
+    };
+    nearest_track(profile, span_profile, span_tracks, points)
+        .or_else(|| nearest_track(profile, span_profile, span_tracks, stacks))
+}
+
+/// the track to ask among those of the threads of the spans that
+/// `wanted` holds for.
+fn nearest_track(
+    profile: &Profile,
+    span_profile: &Profile,
+    span_tracks: &[TrackId],
+    wanted: impl Fn(&Track) -> bool,
+) -> Option<TrackId> {
+    let near = |id: &TrackId| {
         let track = profile.track(*id);
-        track.kind() == Kind::Points
+        wanted(track)
             && span_tracks
                 .iter()
                 .any(|&span_track| same_thread(track, span_profile.track(span_track)))
     };
-    profile.preferred().filter(sampled).or_else(|| {
+    profile.preferred().filter(near).or_else(|| {
         if index_worthwhile(span_tracks.len(), profile.tracks().len())
             && profile
                 .tracks()
                 .iter()
-                .filter(|track| track.kind() == Kind::Points)
+                .filter(|track| wanted(track))
                 .take(span_tracks.len())
                 .count()
                 == span_tracks.len()
@@ -364,13 +382,13 @@ fn nearest_sampled_track(
                 .track_ids()
                 .filter(|&id| {
                     let track = profile.track(id);
-                    track.kind() == Kind::Points && probe.contains(track)
+                    wanted(track) && probe.contains(track)
                 })
                 .max_by_key(|&id| busiest(profile, id))
         } else {
             profile
                 .track_ids()
-                .filter(sampled)
+                .filter(near)
                 .max_by_key(|&id| busiest(profile, id))
         }
     })
