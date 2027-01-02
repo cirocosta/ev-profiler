@@ -62,7 +62,7 @@ python3 "$fixture/verify.py" "$fixture/incident.trace" \
   "$fixture/incident.pprof" elapsed.json points.perf.txt
 ```
 
-The native pair-check diagnostic reports two complete accepted/completed
+The converter pair-check diagnostic reports two complete accepted/completed
 pairs with no duplicate, reversed, missing or unattributed points.
 Check the third phase separately: the verifier requires exactly one each
 of accepted, started and completed, on the expected task. A missing
@@ -153,7 +153,9 @@ go tool pprof -symbolize=none -sample_index=samples -tags "$fixture/incident.ppr
 ```
 
 The region begins before the first retained CPU point, so the start of
-the point query is clipped to zero, not the actual region start. The end
+the point query is clipped to zero, not the actual region start. The
+point recording extent ends one nanosecond after the final decoded point;
+the verifier checks that boundary with the real CLI. The end
 comes from the recorded region endpoint minus the point origin. Selecting
 by time only overcounts worker observations in this fixture. Selecting by
 worker only mixes both requests – the worker handles both. The pprof label
