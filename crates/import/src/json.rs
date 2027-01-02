@@ -70,6 +70,37 @@ fn few_digits(bytes: &[u8], at: usize) -> Option<(u64, usize)> {
         .then(|| (together(digits << (64 - 8 * count)), end))
 }
 
+/// Pass over integers of an array, from the comma at `at` to a later
+/// one or the same: between the two there are only integers and commas,
+/// as JSON has them. Eight bytes are judged at once, and the first
+/// eight that hold anything else are left to the caller.
+fn integers(bytes: &[u8], mut at: usize) -> usize {
+    // the high bit of each byte that is zero, and of no other.
+    let zero = |word: u64| !(((word & eight(0x7f)) + eight(0x7f)) | word) & eight(0x80);
+    let mut last = at;
+    // what the last byte of the eight before was: a comma, and a zero
+    // that an integer starts with.
+    let (mut comma_before, mut zero_before) = (0, 0);
+    while let Some(next) = bytes.get(at..).and_then(<[u8]>::first_chunk) {
+        let word = u64::from_le_bytes(*next);
+        let value = word ^ eight(b'0');
+        let other = (((value & eight(0x7f)) + eight(0x80 - 10)) | value) & eight(0x80);
+        let comma = zero(word ^ eight(b','));
+        let starts = comma << 8 | comma_before;
+        let zeros = zero(value) & starts;
+        // a comma ends an integer, and after a zero nothing else may come.
+        if other != comma || comma & starts != 0 || (zeros << 8 | zero_before) & !other != 0 {
+            break;
+        }
+        if comma != 0 {
+            last = at + 7 - comma.leading_zeros() as usize / 8;
+        }
+        (comma_before, zero_before) = (comma >> 56, zeros >> 56);
+        at += 8;
+    }
+    last
+}
+
 /// The digits from `at` on, which may be none.
 #[inline]
 fn digits(bytes: &[u8], mut at: usize) -> usize {
@@ -294,14 +325,11 @@ fn value(bytes: &[u8], mut at: usize, room: u32) -> Result<usize, usize> {
                 at = number(bytes, at)?;
                 // a column of numbers is most of a large document, and
                 // the next one mostly follows its comma at once.
-                while depth > 0
-                    && objects & 1 == 0
-                    && let Some([b',', b'-' | b'0'..=b'9']) = bytes.get(at..at + 2)
-                {
-                    at = match few_digits(bytes, at + 1) {
-                        Some((_, end)) => end,
-                        None => number(bytes, at + 1)?,
-                    };
+                if depth > 0 && objects & 1 == 0 && bytes.get(at) == Some(&b',') {
+                    at = integers(bytes, at);
+                    while let Some([b',', b'-' | b'0'..=b'9']) = bytes.get(at..at + 2) {
+                        at = number(bytes, at + 1)?;
+                    }
                 }
             }
             Some(&open @ (b'{' | b'[')) if depth < room => {
@@ -1172,6 +1200,44 @@ mod tests {
                     break;
                 }
             }
+        }
+    }
+
+    #[test]
+    fn columns_of_any_digits_and_commas_are_judged_alike() {
+        // a fixed sequence, so that a failure comes again.
+        let mut state = 1u64;
+        for _ in 0..200_000 {
+            let mut body = String::new();
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            for i in 0..state >> 59 {
+                // mostly well formed: a comma is one in four.
+                body.push(match state >> (i + 20) & 7 {
+                    0 => '0',
+                    1 | 2 => ',',
+                    3 => '9',
+                    _ => '1',
+                });
+            }
+            let mut flaw = None;
+            let mut at = 1;
+            for part in body.split(',') {
+                // the place of the digit that cannot be there.
+                match part.as_bytes() {
+                    [] => flaw = flaw.or(Some(at)),
+                    [b'0', _, ..] => flaw = flaw.or(Some(at + 1)),
+                    _ => {}
+                }
+                at += part.len() + 1;
+            }
+            let doc = format!("[{body}]");
+            let expected = match flaw {
+                Some(at) if !body.is_empty() => Err(at),
+                _ => Ok(doc.len()),
+            };
+            assert_eq!(value(doc.as_bytes(), 0, MAX_DEPTH), expected, "{doc}");
         }
     }
 
