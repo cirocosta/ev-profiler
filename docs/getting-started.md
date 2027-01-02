@@ -108,6 +108,14 @@ $EVP diff before after
 $EVP report before after > comparison.md
 ```
 
+On macOS, build a dSYM before recording a program whose code is in several libraries or crates:
+
+```sh
+dsymutil ./target/release/my-app
+```
+
+Instruments finds it beside the program. Without one it can name functions but not their source lines, and `top --by line` then reports the cost as `(unknown)`. For EV Profiler itself, a dSYM lowered the unknown share from all of the own cost to 4%, and also recovered inlined calls.
+
 Replace `my-app` and its argument with your program. Keep workload, recorder settings and measurement unit consistent. A sampling profile is not itself a latency benchmark; pair it with repeated wall-clock measurements and correctness checks.
 
 The [command reference](cli.md#recording-a-program) explains recording prerequisites, time limits, process attachment and errors. The [format reference](formats.md) shows what other recorders can import.
