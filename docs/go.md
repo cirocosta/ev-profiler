@@ -507,6 +507,51 @@ It matches explicitly encoded unitless numeric labels only, not string
 labels or labels whose producer supplied a nonempty unit.
 Neither is an elapsed per-job timeline.
 
+**Recorded size is not necessarily requested size.** In the Go allocator,
+a byte slice can occupy a rounded size class. The
+[Go 1.27 allocator](https://github.com/golang/go/blob/go1.27.1/src/runtime/malloc.go)
+passes the allocated size to its heap profiler, and the
+[heap writer](https://github.com/golang/go/blob/go1.27.1/src/runtime/pprof/protomem.go)
+records the object size as the numeric label.
+
+The [owned size fixture](../crates/import/tests/fixtures/pprof/heap-size-workload/main.go)
+keeps eight dynamically sized byte slices alive, allocating them through the
+same non-inlined function and call site. The following native Go 1.26.4
+and 1.27.1 Linux/amd64 captures, with MemProfileRate=1 and two explicit GCs,
+had exactly one recorded allocation stack and five labeled size classes:
+
+| Requested slice lengths (bytes) | Recorded size label | Objects | Recorded bytes |
+| --- | ---: | ---: | ---: |
+| 33, 35, 33 | 48 | 3 | 144 |
+| 63 | 64 | 1 | 64 |
+| 65, 65 | 80 | 2 | 160 |
+| 1023 | 1024 | 1 | 1024 |
+| 1025 | 1152 | 1 | 1152 |
+| **2342 requested bytes** | | **8** | **2544** |
+
+Reproduce the example (the verifier expects the tested Linux/amd64
+allocator classes; other architectures or Go versions may differ):
+
+```sh
+fixture=crates/import/tests/fixtures/pprof/heap-size-workload
+out=$(mktemp -d)
+go build -trimpath -o "$out/workload" "$fixture/main.go"
+GOGC=off GOMEMLIMIT=off GOMAXPROCS=2 "$out/workload" "$out/heap.pprof"
+ev-profiler top "$out/heap.pprof" --track prefix:alloc_space --focus main.allocate
+ev-profiler top "$out/heap.pprof" --track prefix:alloc_space --focus main.allocate \
+  --pprof-keep-num-label bytes=48
+python3 "$fixture/verify.py" "$out/heap.pprof"
+```
+
+The unfiltered function has 2544 own allocated bytes; selecting size 48
+leaves exactly 144 own bytes (three objects, one sample message). The
+numeric-label inventory by itself is whole-file, so unrelated allocations
+can also contribute to class 48. Combine an exact label selection with
+a stack query to isolate the example. The 202-byte difference is not
+total process overhead, and the recorded class cannot tell a caller
+whether it requested 33 or 35 bytes. The verifier independently compares
+all four recorded measurements and every class with native raw pprof.
+
 When comparing heap or allocation profiles, keep the sampling rate consistent.
 Go records its memory profile rate as a `space/bytes` period and already
 scales sampled measurements to estimate unsampled allocations. A differing
