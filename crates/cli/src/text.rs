@@ -643,12 +643,27 @@ pub fn functions(out: &mut String, list: &Functions<'_>, selected: &SelectionSum
         Sort::Total => "total cost",
         Sort::Name => "name",
     };
-    let _ = writeln!(
-        out,
-        "\nFunctions by {order} ({} of {})",
-        list.rows.len(),
-        list.count
-    );
+    let _ = match list.matching {
+        None => writeln!(
+            out,
+            "\nFunctions by {order} ({} of {})",
+            list.rows.len(),
+            list.count
+        ),
+        Some(matching) => writeln!(
+            out,
+            "\nFunctions named \"{}\" by {order} ({} of {}; own cost of all {}, {})",
+            sanitize(matching.name_contains),
+            list.rows.len(),
+            list.count,
+            weight(selected.unit, matching.own),
+            share(matching.own, selected.weight)
+        ),
+    };
+    if list.matching.is_some() && list.count == 0 {
+        out.push_str("No function in the selection matches.\n");
+        return;
+    }
     let mut table = Table::new(&[true; 4], &["own", "own%", "total", "total%", "function"]);
     for (row, place) in list.rows.iter().zip(places(list)) {
         table.row(vec![
@@ -1367,6 +1382,7 @@ mod tests {
         let mut list = Functions {
             count: 5,
             sort: Sort::Own,
+            matching: None,
             rows: vec![
                 row("/checkout/a/src/mod.rs", 0),
                 row("src/mod.rs", 7),

@@ -327,9 +327,9 @@ defines the separate optional report.
 | `--by KEY` | Top, diff, two-file report | function/module/file/origin/observed-line; top additionally line/inline |
 | `--min PERCENT` | Tree, callers | 1%; 0–100 with up to four decimals, optional `%` |
 | `--depth N` | Tree, callers, stacks | 64/8/12 respectively, positive |
-| `--function TEXT` | Callers | Starting function-name substring; otherwise all with own cost |
+| `--function TEXT` | Top, callers | Case-sensitive function-name substring. Top: the functions to list, not with a `--by` group. Callers: the starting functions; otherwise all with own cost |
 
-`summary` ranks functions with own cost and lists reader notes; other ordinary text queries omit notes. `top` also includes functions with only inclusive cost. Grouped rows use physical source observations where present; unknown file or module is `(unknown)`, unknown line in a known file is `file:?`. A literal group named `(unknown)` or starting with a quote is quoted. Group totals count a stack once even if several frames match.
+`summary` ranks functions with own cost and lists reader notes; other ordinary text queries omit notes. `top` also includes functions with only inclusive cost. `top --function TEXT` chooses rows, not samples: costs and shares are still of the whole selection, whereas `--focus TEXT` drops the stacks without such a function and changes the denominator. Its heading adds up the own cost of every matching function, listed or not, which is the cost of a generic function over all of its instances; inclusive costs can overlap and are not added. Grouped rows use physical source observations where present; unknown file or module is `(unknown)`, unknown line in a known file is `file:?`. A literal group named `(unknown)` or starting with a quote is quoted. Group totals count a stack once even if several frames match.
 
 ```
 $ ev-profiler top cpu.pprof --by file --sort total --limit 2

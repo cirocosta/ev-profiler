@@ -293,7 +293,7 @@ A function row contains `name`, `module`, `file`, `line`, alongside its costs or
 
 | Member | Fields and row layout |
 | --- | --- |
-| `functions` | `sort` (`own`/`total`/`name`), `count` eligible functions (own cost in summary, any cost in top), `rows`: function fields plus `own`, `total` |
+| `functions` | `sort` (`own`/`total`/`name`), `count` eligible functions (own cost in summary, any cost in top), `rows`: function fields plus `own`, `total`; `matching` only with `top --function`: `name_contains` and `own`, the sum for all `count` functions |
 | `groups` | `by` (`module`/`file`/`line`), `sort`, `count`, `rows`: `name` (empty when unknown), distinct logical `functions`, `own`, `total`; line groups include `line` (zero if file or line unknown) |
 | `tree` | `min_weight`, `depth`, `count` paths with cost, `omitted`, `rows`: function fields plus `depth`, `own`, `total`, `omitted` |
 | `callers` | `min_weight`, `depth`, `omitted`, `rows`: function fields plus `depth`, `weight` (starting function own cost under this chain), `omitted`; `without_own_cost` only when no starting function has own cost: how many matching functions have inclusive cost |

@@ -260,7 +260,7 @@ impl Opt {
             Self::Sort | Self::By => matches!(command, Top | Diff | Report),
             Self::Min => matches!(command, Tree | Callers),
             Self::Depth => matches!(command, Tree | Callers | Stacks),
-            Self::Function => command == Callers,
+            Self::Function => matches!(command, Top | Callers),
             Self::GoTask | Self::LabelKey | Self::SampleType => false,
             Self::Cost => matches!(command, Callers | Diff | Report),
             Self::BeforePprofKeepLabel
@@ -518,7 +518,8 @@ Output:
                          top also takes line or inline; observed-line diff is own-only
   --min PERCENT          tree, callers: leave out rows below this share (1)
   --depth N              tree, callers, stacks: at most N levels (64, 8, 12)
-  --function TEXT        callers: start at functions whose name contains TEXT
+  --function TEXT        top: list only functions whose name contains TEXT;
+                         callers: start at them
 
 Comparing:
   --before-pprof-keep-label KEY=VALUE
@@ -959,34 +960,9 @@ impl Args {
         Ok(())
     }
 
-    /// What can be said only when every argument was read: how many
-    /// files the command takes, that at most one of them is standard
-    /// input, and the options that depend on the files or on each
-    /// other. `given` are the options in the order they were written.
-    fn validate(&self, given: &[Opt]) -> Result<(), UsageError> {
+    /// What `--by` cannot be combined with.
+    fn validate_grouping(&self) -> Result<(), UsageError> {
         let command = self.command;
-        let (least, most) = command.files();
-        if !(least..=most).contains(&self.files.len()) {
-            return usage(match (command, self.files.len()) {
-                (Command::Diff, _) => "diff takes two files: BEFORE AFTER".to_owned(),
-                (Command::Report, _) => "report takes one file, or two: BEFORE AFTER".to_owned(),
-                (Command::Formats, _) => "formats takes no file".to_owned(),
-                (Command::Help, _) => "help takes at most a command name".to_owned(),
-                (_, 0) => format!("{} needs a file", command.name()),
-                (_, _) => format!("{} takes one file", command.name()),
-            });
-        }
-        if command == Command::PprofNumLabels {
-            if self
-                .numeric_labels
-                .as_ref()
-                .is_none_or(|args| args.key.is_empty())
-            {
-                return usage("pprof-num-labels requires --label-key KEY");
-            }
-            return Ok(());
-        }
-        self.validate_pprof_scope()?;
         if command != Command::Top {
             match self.by {
                 Some(GroupBy::Line) => {
@@ -1001,6 +977,9 @@ impl Args {
                 _ => {}
             }
         }
+        if command == Command::Top && self.by.is_some() && self.function.is_some() {
+            return usage("--function lists functions: it cannot be used with --by");
+        }
         if !self.aliases.is_empty() {
             match self.by {
                 Some(GroupBy::File) => return usage(evp_query::DiffError::FileAlias.to_string()),
@@ -1013,6 +992,43 @@ impl Args {
                 _ => {}
             }
         }
+        Ok(())
+    }
+
+    /// What can be said only when every argument was read: how many
+    /// files the command takes, that at most one of them is standard
+    /// input, and the options that depend on the files or on each
+    /// other. `given` are the options in the order they were written.
+    fn validate(&self, given: &[Opt]) -> Result<(), UsageError> {
+        let command = self.command;
+        let (least, most) = command.files();
+        if !(least..=most).contains(&self.files.len()) {
+            return usage(match (command, self.files.len()) {
+                (Command::Diff, _) => "diff takes two files: BEFORE AFTER".to_owned(),
+                (Command::Report, _) => "report takes one file, or two: BEFORE AFTER".to_owned(),
+                (Command::Formats, _) => "formats takes no file".to_owned(),
+                (Command::Help, _) => "help takes at most a command name".to_owned(),
+                (_, 0) => format!("{} needs a file", command.name()),
+                // the other argument is most often a function to look for.
+                (Command::Top | Command::Callers, _) => format!(
+                    "{} takes one file; --function TEXT names a function",
+                    command.name()
+                ),
+                (_, _) => format!("{} takes one file", command.name()),
+            });
+        }
+        if command == Command::PprofNumLabels {
+            if self
+                .numeric_labels
+                .as_ref()
+                .is_none_or(|args| args.key.is_empty())
+            {
+                return usage("pprof-num-labels requires --label-key KEY");
+            }
+            return Ok(());
+        }
+        self.validate_pprof_scope()?;
+        self.validate_grouping()?;
         // the file of the spans is a file too.
         let stdin = |file: &&PathBuf| file.as_os_str() == "-";
         if self.files.iter().chain(&self.spans).filter(stdin).count() > 1 {
@@ -1551,6 +1567,31 @@ mod tests {
     }
 
     #[test]
+    fn a_function_is_named_by_an_option() {
+        for line in ["top x --function parse", "callers x --function parse"] {
+            assert_eq!(run(line).unwrap().function.as_deref(), Some("parse"));
+        }
+        for (line, message) in [
+            (
+                "top a b",
+                "top takes one file; --function TEXT names a function",
+            ),
+            (
+                "callers a memcmp",
+                "callers takes one file; --function TEXT names a function",
+            ),
+            ("tree a b", "tree takes one file"),
+            ("tree x --function f", "tree does not take --function"),
+            (
+                "top x --function f --by module",
+                "--function lists functions: it cannot be used with --by",
+            ),
+        ] {
+            assert_eq!(run(line), Err(message.to_owned()), "{line}");
+        }
+    }
+
+    #[test]
     fn options_stand_anywhere_in_either_spelling() {
         let args = run("tree --min=2.5 - --depth 3 --json").unwrap();
         assert_eq!(args.files, [PathBuf::from("-")]);
@@ -1640,7 +1681,6 @@ mod tests {
             ("summary x --sort own", "summary does not take --sort"),
             ("top x --alias a=b", "top does not take --alias"),
             ("top", "top needs a file"),
-            ("top a b", "top takes one file"),
             ("", "summary needs a file"),
             ("diff a", "diff takes two files: BEFORE AFTER"),
             ("report", "report takes one file, or two: BEFORE AFTER"),
@@ -1716,13 +1756,6 @@ mod tests {
         assert_eq!(
             run("report a b --cost total").unwrap().diff_cost,
             DiffCost::Total
-        );
-        assert_eq!(
-            run("callers x --function parse")
-                .unwrap()
-                .function
-                .as_deref(),
-            Some("parse")
         );
         for line in [
             "top x --format nope",

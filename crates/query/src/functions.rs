@@ -84,7 +84,18 @@ pub struct Functions<'a> {
     pub sort: Sort,
     /// how many functions qualify, shown or not.
     pub count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matching: Option<Matching<'a>>,
     pub rows: Vec<FunctionRow<'a>>,
+}
+
+/// The functions a listing was asked for by name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Matching<'a> {
+    pub name_contains: &'a str,
+    /// the own cost of all of them, shown or not. Own costs add up, and
+    /// inclusive ones do not: one of these may call another.
+    pub own: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -109,6 +120,36 @@ pub fn functions<'a>(
     } else {
         costs.functions()
     };
+    listing(profile, costs, sort, ids, None, limit)
+}
+
+/// The functions whose name contains `text`, with the costs they have in
+/// the whole selection: this chooses rows, not samples.
+pub fn functions_named<'a>(
+    profile: &'a Profile,
+    costs: &Costs,
+    sort: Sort,
+    text: &'a str,
+    limit: RowLimit,
+) -> Functions<'a> {
+    let named = |id: &&SymbolId| profile.symbol(**id).name.contains(text);
+    let ids: Vec<_> = costs.functions().iter().filter(named).copied().collect();
+    let matching = Matching {
+        name_contains: text,
+        own: ids.iter().map(|&id| costs.function(id).own).sum(),
+    };
+    listing(profile, costs, sort, &ids, Some(matching), limit)
+}
+
+/// `ids` are in the order of own cost.
+fn listing<'a>(
+    profile: &'a Profile,
+    costs: &Costs,
+    sort: Sort,
+    ids: &[SymbolId],
+    matching: Option<Matching<'a>>,
+    limit: RowLimit,
+) -> Functions<'a> {
     let count = ids.len();
     let take = limit.rows().min(count);
     let sorted;
@@ -121,6 +162,7 @@ pub fn functions<'a>(
     Functions {
         sort,
         count,
+        matching,
         rows: rows
             .iter()
             .map(|&id| {
