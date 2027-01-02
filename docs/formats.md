@@ -70,7 +70,6 @@ Default model and decoder limits are explicit. Exceeding a limit refuses the rec
 | chrome-trace: a thread or process name; an event `id` | 4,096 bytes; 256 bytes | `a thread or process name is longer than 4096 bytes`; the event is skipped |
 | cpuprofile: nodes; links between nodes; samples | 2,000,000; 2,000,000; 4,000,000 | `more than 2000000 CPU profile nodes` |
 | firefox: sample and marker rows; strings; stack and frame rows | 4,000,000; 2,000,000; 2,000,000 | `more than 4000000 Firefox samples or markers` |
-| firefox: interval markers | the limit on spans, 2,000,000 | `more than 2000000 Firefox interval markers` |
 | firefox: functions, resources and sources, libraries; text of the names it puts together | 500,000 each; 256 MiB | `more than 500000 Firefox functions`, `Firefox labels expand to more than 256 MiB of text` |
 | speedscope: frames; samples and events; a frame's `file` | 500,000; 4,000,000; 65,536 bytes | `too many speedscope frames`, `too many speedscope samples or events`, `speedscope source path exceeds 64 KiB` |
 | instruments: nested elements, attributes on one element; an attribute value, the text of one element | 32 each; 65,536 bytes each | `more than 32 nested elements`, `an attribute value of more than 65536 bytes` |
@@ -172,7 +171,9 @@ Interval markers become [spans](model.md#spans-and-coverage), so `spans` lists t
 
 An interval that finds no track also stays two marks, and a note counts these: it crosses others or is nested too deep on all eight, or the recording has all the [tracks](#limits) it may have, which earlier threads take first. Marks that stand for one end of an interval have names ending in ` (start)` or ` (end)`. The default track is the thread that it would be without the spans; for a thread that holds nothing but intervals it is its first markers track.
 
-The label of a span, which `--labelled` selects by, is the text under `name` in the payload (`data`) of its marker. For a start and an end it is that of the end, or else of the start, as in Firefox Profiler. In a payload of type `Text` a number there is the place of the text in the strings, as newer files write it; any other value gives no label. Labels over 4,096 bytes each, or 32 MiB of different ones together, are left out with a note.
+The label of a span, which `--labelled` selects by, is the text under `name` in the payload (`data`) of its marker. For a start and an end it is that of the end, or else of the start, as in Firefox Profiler. In a payload of type `Text` a number there is the place of the text in the strings, as newer files write it; any other value gives no label. Labels over 4,096 bytes each, or 32 MiB of different ones together, are left out with a note, and so are those of a thread whose `data` does not have a row for each marker.
+
+Spans do not make a file exceed a [limit](#limits). One that does with its labels, such as that on the bytes of all names, is read without them, and if it still does, every interval stays two marks. A note says which limit it was.
 
 Spans are the intervals that the file holds, and not always those that Firefox Profiler shows. It derives some from several markers: for network loads it joins the markers with the status `STATUS_START` and `STATUS_STOP` by the `id` in their payloads. Here these are two spans, so `--during NAME --slowest 1` can answer for a part of a load.
 
