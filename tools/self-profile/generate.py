@@ -170,6 +170,9 @@ def write_cpuprofile(tree, samples, out):
 
 def write_firefox(tree, samples, out):
     strings = [name(f) for f in range(FUNCTIONS)] + ["app"]
+    # the line of a frame is one of the file of its function.
+    files = {path: len(strings) + n for n, path in enumerate(sorted(map(file, range(97))))}
+    strings += files
     threads = []
     for thread in range(THREADS):
         mine = samples[thread::THREADS]
@@ -199,6 +202,7 @@ def write_firefox(tree, samples, out):
             "length": FUNCTIONS,
             "name": list(range(FUNCTIONS)),
             "resource": [0] * FUNCTIONS,
+            "fileName": [files[file(f)] for f in range(FUNCTIONS)],
         }
         thread["frameTable"] = {"length": NODES, "func": tree.function, "line": tree.line}
         thread["stackTable"] = {
