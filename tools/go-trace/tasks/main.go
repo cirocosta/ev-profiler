@@ -17,10 +17,12 @@ import (
 )
 
 const (
-	maxInput      = 256 << 20
-	maxEdges      = 200_000
-	maxTypeBytes  = 8 << 20
-	maxTypeLength = 4096
+	maxInput       = 256 << 20
+	maxEdges       = 200_000
+	maxTypeBytes   = 8 << 20
+	maxTypeLength  = 4096
+	firstEdgeBlock = 8
+	maxEdgeBlock   = 4096
 )
 
 type edge struct {
@@ -32,12 +34,12 @@ type edge struct {
 }
 
 type catalog struct {
-	edges     []edge
-	typeBytes int
+	blocks           [][]edge
+	count, typeBytes int
 }
 
 func (c *catalog) add(e edge, edgeLimit, typeLimit int) error {
-	if len(c.edges) >= edgeLimit {
+	if c.count >= edgeLimit {
 		return errors.New("too many recorded Go task edges")
 	}
 	if len(e.name) > maxTypeLength || len(e.name) > typeLimit-c.typeBytes {
@@ -46,7 +48,19 @@ func (c *catalog) add(e edge, edgeLimit, typeLimit int) error {
 	if !utf8.ValidString(e.name) {
 		return errors.New("Go task type is not valid UTF-8")
 	}
-	c.edges = append(c.edges, e)
+	// Retain immutable typed blocks until physical EOF; unlike a growing
+	// slice, adding another block never copies already validated edges.
+	last := len(c.blocks) - 1
+	if last < 0 || len(c.blocks[last]) == cap(c.blocks[last]) {
+		size := firstEdgeBlock
+		if last >= 0 {
+			size = min(cap(c.blocks[last])*2, maxEdgeBlock)
+		}
+		c.blocks = append(c.blocks, make([]edge, 0, min(size, edgeLimit-c.count)))
+		last++
+	}
+	c.blocks[last] = append(c.blocks[last], e)
+	c.count++
 	c.typeBytes += len(e.name)
 	return nil
 }
@@ -129,17 +143,19 @@ func convert(in io.Reader, out io.Writer, inputLimit int64, edgeLimit, typeLimit
 		return err
 	}
 	var buf [256]byte
-	for i, e := range c.edges {
-		row := buf[:0]
-		if i != 0 {
-			row = append(row, ',')
-		}
-		row, err := appendEdge(row, e)
-		if err != nil {
-			return err
-		}
-		if _, err := w.Write(row); err != nil {
-			return err
+	for j, block := range c.blocks {
+		for i, e := range block {
+			row := buf[:0]
+			if j != 0 || i != 0 {
+				row = append(row, ',')
+			}
+			row, err := appendEdge(row, e)
+			if err != nil {
+				return err
+			}
+			if _, err := w.Write(row); err != nil {
+				return err
+			}
 		}
 	}
 	if _, err := w.WriteString("]}\n"); err != nil {

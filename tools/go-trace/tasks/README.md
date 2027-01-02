@@ -91,8 +91,10 @@ sharing. It does not export arbitrary log message contents, open
 executables, or read a running program. The input cap is 256 MiB,
 with at most 200,000 edges, 4 KiB UTF-8 per type and 8 MiB cumulative
 type bytes. Invalid UTF-8 is rejected rather than silently replaced.
-The catalog validates the recording to physical EOF and enforces limits
-before writing JSON; these are representation limits, not hard process
+The catalog retains typed edges in geometrically growing blocks capped at
+4,096 edges per block (and the remaining total edge budget), so growing
+the catalog does not copy earlier edges. It validates the recording to
+physical EOF and enforces limits before writing JSON; these are representation limits, not hard process
 heap caps. A writer failure may leave partial output. Physical EOF is
 not evidence that every event was captured.
 
