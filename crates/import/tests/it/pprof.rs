@@ -673,6 +673,45 @@ fn paths_run_outermost_first_through_inlined_lines() {
 }
 
 #[test]
+fn a_stack_is_its_own_whatever_stack_came_before_it() {
+    // each stack shares a different part of the one before it: all of
+    // it, its callers, only its callees, or nothing. location 2 holds
+    // two frames.
+    let stacks: [(&[u64], &[&str]); 8] = [
+        (&[2, 1], &["main.main", "main.work", "main.inlined"]),
+        (&[2, 1], &["main.main", "main.work", "main.inlined"]),
+        (&[1], &["main.main"]),
+        (&[1, 1], &["main.main", "main.main"]),
+        (&[1, 2], &["main.work", "main.inlined", "main.main"]),
+        (&[], &["[no stack]"]),
+        (&[2], &["main.work", "main.inlined"]),
+        (
+            &[1, 2, 1],
+            &["main.main", "main.work", "main.inlined", "main.main"],
+        ),
+    ];
+    let m = Message::default().message(1, &value_type(1, 2));
+    let m = (1u64..).zip(&stacks).fold(m, |m, (weight, (ids, _))| {
+        m.message(2, &sample(ids, &[weight]))
+    });
+    let m = m
+        .message(4, &location(1, 0, 0x1000, &[1]))
+        .message(4, &location(2, 0, 0x2000, &[3, 2]))
+        .message(5, &function(1, 5, 8, 10))
+        .message(5, &function(2, 6, 8, 20))
+        .message(5, &function(3, 7, 8, 30));
+    let p = read(&strings(m)).unwrap();
+    let samples = p.tracks()[0].samples();
+    assert_eq!(samples.len(), stacks.len());
+    for (weight, (sample, (_, expected))) in (1u64..).zip(samples.iter().zip(&stacks)) {
+        assert_eq!(names(&p, sample.path), *expected, "{weight}");
+        assert_eq!(sample.weight, weight);
+    }
+    // equal stacks are one path.
+    assert_eq!(samples[0].path, samples[1].path);
+}
+
+#[test]
 fn recorded_inline_frames_split_physical_not_logical_paths() {
     use evp_analysis::Sort;
     use evp_query::{GroupBy, RowLimit, groups};
