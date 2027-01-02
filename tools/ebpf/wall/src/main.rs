@@ -223,9 +223,10 @@ fn caller() -> Option<(u32, u32)> {
     Some((id("SUDO_UID")?, id("SUDO_GID")?))
 }
 
-fn launch(program: &[OsString]) -> Result<Child> {
+fn launch(program: &[OsString], open_files: libc::rlimit) -> Result<Child> {
     let mut command = Command::new(&program[0]);
     command.args(&program[1..]);
+    sys::limit_open_files(&mut command, open_files);
     if let Some((user, group)) = caller() {
         sys::run_as(&mut command, user, group)?;
     }
@@ -242,22 +243,32 @@ fn map<'a>(object: &'a Object, name: &str) -> Result<libbpf_rs::Map<'a>> {
 
 /// Whether a process runs. One that ended stays until its parent asks.
 fn alive(pid: u32) -> bool {
-    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-        // the state is after the name, which can have anything in it.
-        let state = stat.rsplit(')').next().unwrap_or("").trim_start();
-        !state.starts_with(['Z', 'X'])
-    })
+    match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => {
+            // the state is after the name, which can have anything in it.
+            let state = stat.rsplit(')').next().unwrap_or("").trim_start();
+            !state.starts_with(['Z', 'X'])
+        }
+        // it is not gone because it cannot be looked at.
+        Err(_) => Path::new(&format!("/proc/{pid}")).exists(),
+    }
 }
 
 /// how many events found the ring buffer full, and how many processes
 /// found no place in the map.
-fn counters(object: &Object) -> Option<[u64; 2]> {
+fn counters(object: &Object) -> Result<[u64; 2]> {
     let globals = object
         .maps()
-        .find(|map| map.name().to_string_lossy().ends_with(".bss"))?;
-    let bytes = globals.lookup(&0u32.to_ne_bytes(), MapFlags::ANY).ok()??;
+        .find(|map| map.name().to_string_lossy().ends_with(".bss"))
+        .ok_or("the eBPF program has no counters")?;
+    let bytes = globals
+        .lookup(&0u32.to_ne_bytes(), MapFlags::ANY)?
+        .unwrap_or_default();
     let count = |at: usize| Some(u64::from_ne_bytes(*bytes.get(at..)?.first_chunk()?));
-    Some([count(0)?, count(8)?])
+    let counts = count(0)
+        .zip(count(8))
+        .map(|(lost, left_out)| [lost, left_out]);
+    Ok(counts.ok_or("the eBPF program has no counters")?)
 }
 
 /// Sets `started` once a program runs that the file may not be deleted
@@ -289,7 +300,11 @@ fn record(options: &Options, file: File, started: &Cell<bool>) -> Result<()> {
         signal_hook::flag::register(signal, Arc::clone(&stop))?;
     }
     let deadline = Cell::new(u64::MAX);
-    let state = RefCell::new((Timeline::default(), Symbols::default()));
+    let open_files = sys::raise_open_files()?;
+    let mut symbols = Symbols::default();
+    // some are left for what else is opened.
+    symbols.spare = (open_files.rlim_max as usize).saturating_sub(256);
+    let state = RefCell::new((Timeline::default(), symbols));
     // events can come as fast as they are read. the loop below looks at
     // whether to stop only when this pauses the reading.
     let (batch, draining, last) = (Cell::new(0), Cell::new(false), Cell::new(0));
@@ -303,6 +318,10 @@ fn record(options: &Options, file: File, started: &Cell<bool>) -> Result<()> {
         let Some(event) = Event::read(bytes) else {
             return 0;
         };
+        if event.seq == 1 && event.tid == event.tgid {
+            // the id can have been another process before.
+            symbols.forget(event.tgid);
+        }
         let stack = match event.kind {
             Kind::Out(_) | Kind::Sample => symbols.stack(event.tgid, &event.kernel, &event.user),
             Kind::Exec(_) => {
@@ -336,10 +355,11 @@ fn record(options: &Options, file: File, started: &Cell<bool>) -> Result<()> {
     }
     let mut child = match options.pid {
         Some(_) => None,
-        None => Some(launch(&options.program)?),
+        None => Some(launch(&options.program, open_files)?),
     };
     started.set(true);
     let mut exit = None;
+    let mut doubted = 0;
     let full = loop {
         if batch.replace(0) < BATCH {
             bell.poll(PACE).or_else(|error| {
@@ -352,6 +372,11 @@ fn record(options: &Options, file: File, started: &Cell<bool>) -> Result<()> {
         }
         // the only error is the pause.
         ring.consume_raw();
+        let [lost, _] = counters(&object)?;
+        if lost > doubted {
+            state.borrow_mut().1.doubt();
+            doubted = lost;
+        }
         let ended = match &mut child {
             Some(child) => {
                 exit = child.try_wait()?;
@@ -364,18 +389,19 @@ fn record(options: &Options, file: File, started: &Cell<bool>) -> Result<()> {
             break full;
         }
     };
-    // the rest was not read, so the recording ends with what was.
-    let end = match full {
-        true => last.get(),
-        false => sys::monotonic().min(deadline.get()),
-    };
-    let [lost, left_out] = counters(&object).unwrap_or([u64::MAX; 2]);
+    let mut end = sys::monotonic().min(deadline.get());
     drop(probes);
+    let [lost, left_out] = counters(&object)?;
     if !full {
         draining.set(true);
         ring.consume_raw();
     }
     drop(ring);
+    let full = state.borrow().0.records >= MAX_RECORDS;
+    if full {
+        // the rest was not read, so the recording ends with what was.
+        end = end.min(last.get());
+    }
     if let Some(mut child) = child
         && child.try_wait()?.is_none()
     {
@@ -395,6 +421,13 @@ fn record(options: &Options, file: File, started: &Cell<bool>) -> Result<()> {
         };
         (full && lost == 0) || counted() == Some(count)
     });
+    if symbols.not_held > 0 {
+        eprintln!(
+            "evp-wall: {} files of the program could not be held open, and have no names if \
+             something else has their path now.",
+            symbols.not_held
+        );
+    }
     let names = symbols.resolve();
     timeline.join_retries(|stack| names.at_futex(stack));
     let spans: Vec<String> = options.spans.iter().map(|span| span.name.clone()).collect();

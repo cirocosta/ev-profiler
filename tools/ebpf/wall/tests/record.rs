@@ -20,10 +20,16 @@ fn directory(test: &str) -> PathBuf {
 
 /// builds `tests/NAME.c`.
 fn built(directory: &Path, name: &str) -> PathBuf {
+    built_with(directory, name, &[])
+}
+
+fn built_with(directory: &Path, name: &str, flags: &[&str]) -> PathBuf {
     let program = directory.join(name);
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/{name}.c"));
     let status = Command::new("cc")
-        .args(["-O1", "-g", "-fno-omit-frame-pointer", "-pthread", "-o"])
+        .args(["-O1", "-g", "-fno-omit-frame-pointer", "-pthread"])
+        .args(flags)
+        .arg("-o")
         .args([&program, &source])
         .status()
         .unwrap();
@@ -395,7 +401,8 @@ fn a_sleep_is_not_for_the_thread_that_ends_the_last_one() {
 fn a_file_that_is_replaced_while_it_runs_gives_the_old_names() {
     let directory = directory("rebuilt");
     let out = directory.join("wall.json");
-    let program = built(&directory, "cases");
+    // at an address below 4 GiB, which /proc writes in two ways.
+    let program = built_with(&directory, "cases", &["-no-pie"]);
     let other = built(&directory, "known");
     let script = format!(
         "{0} spin & sleep 0.1; mv {1} {0}; wait",
@@ -404,6 +411,27 @@ fn a_file_that_is_replaced_while_it_runs_gives_the_old_names() {
     );
     let output = wall(&["-o", out.to_str().unwrap(), "--", "sh", "-c", &script]);
     assert!(output.status.success(), "{}", text(&output.stderr));
+    let profile = read(&out);
+    let samples = track(&profile, "cases cpu samples");
+    let spinning = weight(&profile, samples, &["spin", "main"]);
+    assert!(spinning > 250, "{spinning} samples in spin");
+}
+
+#[test]
+fn a_program_may_map_more_files_than_are_open_by_default() {
+    let directory = directory("files");
+    let out = directory.join("wall.json");
+    let cases = built(&directory, "cases");
+    // 1,100 programs, each a file of its own, and then the one to name.
+    let script = format!(
+        "ulimit -n; for i in $(seq 1100); do cp /bin/true t$i; ./t$i; rm t$i; done; {} spin",
+        cases.display()
+    );
+    let limit = Command::new("sh").args(["-c", "ulimit -n"]).output();
+    let run = format!("cd {}; {script}", directory.display());
+    let output = wall(&["-o", out.to_str().unwrap(), "--", "sh", "-c", &run]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), text(&limit.unwrap().stdout));
     let profile = read(&out);
     let samples = track(&profile, "cases cpu samples");
     let spinning = weight(&profile, samples, &["spin", "main"]);
