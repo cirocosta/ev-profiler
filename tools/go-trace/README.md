@@ -595,6 +595,10 @@ projection measures blocking time rather than runnable queue delay.
 Boundary handling can also differ. These examples are not a promise of
 identity for every saved trace.
 
+The [scheduler histogram example](../../docs/go.md#scheduler-latency-histogram-samples-versus-stack-attributed-events)
+compares native scheduler projections with the process-wide sampled
+runtime/metrics histogram; the two counts need not agree.
+
 Use aggregate pprof for a compact stack breakdown. Use the converter
 when you need the goroutine track, timestamps, a region overlap, or the
 individual wake/syscall occurrence. A native projection with no sample
