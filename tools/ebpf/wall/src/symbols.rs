@@ -317,7 +317,7 @@ pub struct Resolved {
 
 /// the scheduler's own frames. a thread is in some of them whenever it is
 /// not on a CPU. why it is there is what called them.
-const SCHEDULER: [&str; 13] = [
+const SCHEDULER: [&str; 14] = [
     "__schedule",
     "schedule",
     "schedule_preempt_disabled",
@@ -329,6 +329,7 @@ const SCHEDULER: [&str; 13] = [
     "schedule_idle",
     "preempt_schedule",
     "preempt_schedule_common",
+    "preempt_schedule_thunk",
     "preempt_schedule_irq",
     "__cond_resched",
 ];
@@ -480,6 +481,20 @@ mod tests {
         // preempted on the way out.
         let stack = [&["*__schedule", "*schedule"][..], &entry, &["main"]].concat();
         assert_eq!(shown(&stack), "main invoke_syscall.constprop.0");
+        // x86-64 calls the scheduler through a thunk of its own.
+        let stack = [
+            "*__schedule",
+            "*preempt_schedule_common",
+            "*preempt_schedule",
+            "*preempt_schedule_thunk",
+            "*futex_wake",
+            "*__x64_sys_futex",
+            "*x64_sys_call",
+            "*do_syscall_64",
+            "*entry_SYSCALL_64_after_hwframe",
+            "main",
+        ];
+        assert_eq!(shown(&stack), "main __x64_sys_futex futex_wake");
         // functions of the program can have any name.
         assert_eq!(
             shown(&["schedule", "el0_svc", "main"]),
