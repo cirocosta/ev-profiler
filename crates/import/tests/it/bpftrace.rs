@@ -152,6 +152,44 @@ fn text_beside_the_stacks_is_the_outermost_frame() {
 }
 
 #[test]
+fn a_string_with_a_line_break_is_not_a_stack() {
+    // a command named "two\nlines", and what a program wrote.
+    let p = read(
+        "@a[\n        f+1\n, two\nlines]: 3\n@b[one\n\ttwo, \n        f+1\n, \n]: 4\n\
+         @c[x,\n, \n        f+1\n]: 5\n@d[\n        f+1\n, a\n        b c]: 6\n",
+    )
+    .unwrap();
+    let rows: Vec<_> = p.tracks().iter().flat_map(|t| rows(&p, t)).collect();
+    assert_eq!(
+        rows,
+        [
+            ("two\nlines;f".into(), 3),
+            ("one\n\ttwo;f".into(), 4),
+            ("x,;f".into(), 5),
+            ("a\n        b c;f".into(), 6),
+        ]
+    );
+    // json does not indent a stack.
+    let event = r#"{"type":"map","data":{"@a":{"\nf+1\n,two\nlines":3}}}"#;
+    assert!(flaw(event).contains("a string in its key holds a line break"));
+}
+
+#[test]
+fn a_string_that_ends_a_key_gives_no_wrong_weight() {
+    // commands named "a]: 5\nb" and "a]: 5\n\nb".
+    for (command, line) in [("a]: 5\nb", 4), ("a]: 5\n\nb", 5)] {
+        let error = flaw(&format!("@a[\n        f+1\n, {command}]: 3\n"));
+        let part = format!("line {line} ends a key that no line starts");
+        assert!(error.contains(&part), "{error}");
+    }
+    // on one line the last end counts.
+    let p = read("@a[\n        f+1\n, a]: 5 b]: 3\n").unwrap();
+    assert_eq!(rows(&p, &p.tracks()[0]), [("a]: 5 b;f".into(), 3)]);
+    // what a program printed before its maps can look like anything.
+    assert!(read("took [x]: 3\n@a[\n        f+1\n]: 3\n").is_ok());
+}
+
+#[test]
 fn functions_lose_their_offset_and_keep_everything_else() {
     let p = read(
         "@[\n        0xffff800080012345\n        operator+(A, int)+12\n        \
