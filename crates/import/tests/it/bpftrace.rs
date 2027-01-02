@@ -322,11 +322,33 @@ fn two_prints_of_a_map_are_refused() {
     }
     let event = "{\"type\":\"map\",\"data\":{\"@a\":{\"\\nf+1\\n\":2}}}\n";
     assert!(flaw(&event.repeat(2)).contains(&format!("{again} 2.")));
-    // one print has a key more than once for two processes.
-    let p = read(&(entry(2) + &entry(2) + &entry(3))).unwrap();
-    assert_eq!(p.tracks()[0].total(), 7);
     // a map that is left out can be printed any number of times.
     assert!(read(&format!("@s[1]: 2\n\n@s[1]: 2\n{}", entry(1))).is_ok());
+}
+
+#[test]
+fn a_key_that_is_there_twice_is_never_added_up_silently() {
+    // one print of the stacks of several processes, or several prints that
+    // follow one another while the values grow: the text is the same.
+    let entry = |map, value| format!("{map}[\n        f+1\n]: {value}\n");
+    let text = entry("@a", 95) + &entry("@a", 184) + &entry("@a", 278) + &entry("@b", 1);
+    let p = read(&text).unwrap();
+    assert_eq!(p.tracks()[0].total(), 557);
+    let note = "2 entries repeat a key of their map, first of @a, and are added up. That is \
+                right for stacks of several processes. It counts events more than once if the \
+                map was printed more than once: print it once, when the recording ends.";
+    assert_eq!(p.notes(), [UNITS, note]);
+    // it is said first, whatever there is to say about other maps.
+    let noisy: Vec<_> = (0..40).map(|i| format!("@m{i}: 1\n")).collect();
+    assert_eq!(read(&(noisy.concat() + &text)).unwrap().notes()[1], note);
+    // json has an event for each print: one that repeats a key is of
+    // several processes.
+    let event = r#"{"type":"map","data":{"@a":{"\nf+1\n":2,"\nf+1\n":3}}}"#;
+    let p = read(event).unwrap();
+    assert_eq!(
+        (p.tracks()[0].total(), p.notes()),
+        (5, &[UNITS.to_owned()][..])
+    );
 }
 
 #[test]

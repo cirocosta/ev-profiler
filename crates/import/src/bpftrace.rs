@@ -11,7 +11,7 @@ use crate::position::Position;
 use crate::text::{count, file_name};
 use evp_model::{Builder, Kind, Limits, PathId, Profile, SymbolOrigin, SymbolRef, TrackSpec, Unit};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub(crate) const FORMAT: &str = "bpftrace";
 
@@ -92,6 +92,14 @@ struct Map<'a> {
 impl Map<'_> {
     fn is_empty(&self) -> bool {
         self.entries.is_empty() && self.negative == 0
+    }
+
+    /// How many entries have a key that an entry before them has. bpftrace
+    /// keeps the stacks of two processes apart that are written the same.
+    fn repeats(&self) -> usize {
+        let mut seen = HashSet::new();
+        let keys = self.entries.iter();
+        keys.filter(|entry| !seen.insert(&*entry.key)).count()
     }
 
     /// A print of the map starts at `at`.
@@ -519,16 +527,26 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
         ));
     }
     let mut left_out = Vec::new();
+    let mut notes = Vec::new();
+    // how many entries repeat a key, and the first map that has one.
+    let mut repeated: (usize, Cow<str>) = (0, "".into());
     let mut usable = false;
     for map in maps.all {
         let problem = match map.problem {
             Some(problem) => Some(problem),
-            None => build(&mut builder, &map, text, json)?,
+            None => build(&mut builder, &mut notes, &map, text, json)?,
         };
-        match problem {
-            Some(problem) => left_out.push((map.name, problem)),
-            None => usable |= !map.entries.is_empty(),
+        if let Some(problem) = problem {
+            left_out.push((map.name, problem));
+            continue;
         }
+        usable |= !map.entries.is_empty();
+        // json has an event for each print, so that a second one was refused.
+        let repeats = if json { 0 } else { map.repeats() };
+        if repeated.0 == 0 {
+            repeated.1 = map.name;
+        }
+        repeated.0 += repeats;
     }
     if !usable {
         return Err(match left_out.first() {
@@ -537,6 +555,17 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
                      as in @[kstack, ustack] = count()"
                 .into(),
         });
+    }
+    if repeated.0 > 0 {
+        builder.note(format!(
+            "{} entries repeat a key of their map, first of {}, and are added up. That is \
+             right for stacks of several processes. It counts events more than once if the \
+             map was printed more than once: print it once, when the recording ends.",
+            repeated.0, repeated.1
+        ));
+    }
+    for note in notes {
+        builder.note(note);
     }
     for (name, problem) in left_out {
         builder.note(format!("Map {name} is left out: {problem}."));
@@ -554,6 +583,7 @@ pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
 /// map of which one key cannot be read: the rest would not be all of it.
 fn build(
     builder: &mut Builder,
+    notes: &mut Vec<String>,
     map: &Map,
     text: &str,
     json: bool,
@@ -635,21 +665,21 @@ fn build(
         builder.add(track, weight, path).map_err(refused)?;
     }
     if !known {
-        builder.note(format!(
+        notes.push(format!(
             "Map {}: no key shows which stack is the kernel's. The first is read as called \
              by the second.",
             map.name
         ));
     }
     if nameless > 0 {
-        builder.note(format!(
+        notes.push(format!(
             "Map {}: {nameless} stacks have addresses and no names. bpftrace looks names up \
              when it prints, and the process must still run then.",
             map.name
         ));
     }
     if map.negative > 0 {
-        builder.note(format!(
+        notes.push(format!(
             "Map {}: {} negative values are left out.",
             map.name, map.negative
         ));
