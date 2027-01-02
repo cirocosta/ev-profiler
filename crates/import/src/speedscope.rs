@@ -406,8 +406,8 @@ impl Reader {
         samples.about("speedscope frame indices");
         let mut depth = 0;
         let mut path = PathId::ROOT;
-        while samples.element()? {
-            let index = self.index(samples.unsigned()?)?;
+        while let Some(index) = samples.unsigned_element()? {
+            let index = self.index(index)?;
             match self.stack.get(depth) {
                 Some(&(same, known)) if same == index => path = known,
                 // from the first frame that differs, nothing of the
