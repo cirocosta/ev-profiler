@@ -5,7 +5,8 @@ use crate::demangle::{candidate, demangle};
 use crate::error::{AtLine, Flaw};
 use crate::text::{count, lines};
 use evp_model::{
-    BuildError, Builder, Kind, Limits, PathId, Profile, SymbolId, SymbolRef, TrackSpec, Unit,
+    BuildError, Builder, Kind, Limits, PathId, Profile, SymbolId, SymbolRef, TrackId, TrackSpec,
+    Unit,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -34,16 +35,16 @@ pub(crate) fn starts_with_a_stack(text: &str) -> bool {
 }
 
 /// Reuse successful demangles by raw spelling, not by caller.
-/// The keys borrow the import text and never escape this reader.
+/// The keys are owned, because the text is gone after its block.
 #[derive(Default)]
-struct Names<'a> {
-    ids: HashMap<&'a str, SymbolId>,
+struct Names {
+    ids: HashMap<Box<str>, SymbolId>,
     probes: usize,
     hits: usize,
     pause: usize,
 }
 
-impl<'a> Names<'a> {
+impl Names {
     const MAX_CACHED: usize = 4096;
     const PAUSE: usize = Self::MAX_CACHED * 4;
     const MIN_HITS: usize = Self::MAX_CACHED / 8;
@@ -63,7 +64,7 @@ impl<'a> Names<'a> {
         }
     }
 
-    fn intern(&mut self, builder: &mut Builder, raw: &'a str) -> Result<SymbolId, BuildError> {
+    fn intern(&mut self, builder: &mut Builder, raw: &str) -> Result<SymbolId, BuildError> {
         if !candidate(raw) {
             return builder.symbol(SymbolRef::new(raw));
         }
@@ -79,7 +80,7 @@ impl<'a> Names<'a> {
         let id = builder.symbol(SymbolRef::new(&decoded))?;
         if matches!(decoded, Cow::Owned(_)) {
             if self.ids.len() < Self::MAX_CACHED {
-                self.ids.insert(raw, id);
+                self.ids.insert(raw.into(), id);
             }
             self.observe(false);
         }
@@ -88,67 +89,105 @@ impl<'a> Names<'a> {
 }
 
 pub(crate) fn read(text: &str, limits: Limits) -> Result<Profile, Flaw> {
-    let mut builder = Builder::with_limits(FORMAT, limits);
-    // the format does not say what the weight measures.
-    let track = builder.track(TrackSpec::new("All stacks", Kind::Aggregate, Unit::Count))?;
-    // the frames of the line before and the path down to each. lines
-    // that follow one another share their outer frames, more so in a
-    // sorted file, and a shared frame needs no lookup.
-    let mut last: Vec<(&str, PathId)> = Vec::new();
-    let mut names = Names::default();
-    for (line_number, line) in lines(text) {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        // the weight follows the last whitespace of the line. separators
-        // before it stay with the stack and are trimmed with its last frame.
-        let (stack, weight) = line
-            .rsplit_once(char::is_whitespace)
-            .and_then(|(stack, weight)| Some((stack, count(weight).filter(|&w| w > 0)?)))
-            .ok_or_else(|| {
-                format!("line {line_number} needs a stack and a positive integer weight")
-            })?;
-        let mut path = PathId::ROOT;
-        // frames run root first: the leftmost is the outermost caller.
-        let mut depth = 0;
-        let mut rest = Some(stack);
-        while let Some(text) = rest {
-            // a shared frame that is written as before is one comparison,
-            // without a search for its end. no frame holds a `;`.
-            if let Some(&(same, known)) = last.get(depth)
-                && let Some(after) = text.strip_prefix(same)
-                && let Some(after) = after.strip_prefix(';')
-            {
-                path = known;
-                depth += 1;
-                rest = Some(after);
+    let mut reader = Reader::new(limits)?;
+    reader.block(text)?;
+    reader.finish()
+}
+
+/// Reads stacks in blocks, so that a long file is never held whole.
+pub(crate) struct Reader {
+    builder: Builder,
+    track: TrackId,
+    names: Names,
+    /// the lines of the blocks before.
+    lines: usize,
+}
+
+impl Reader {
+    pub fn new(limits: Limits) -> Result<Self, Flaw> {
+        let mut builder = Builder::with_limits(FORMAT, limits);
+        // the format does not say what the weight measures.
+        let track = builder.track(TrackSpec::new("All stacks", Kind::Aggregate, Unit::Count))?;
+        Ok(Self {
+            builder,
+            track,
+            names: Names::default(),
+            lines: 0,
+        })
+    }
+
+    /// Reads the stacks in `text`, which are whole lines.
+    pub fn block(&mut self, text: &str) -> Result<(), Flaw> {
+        let Self {
+            builder,
+            track,
+            names,
+            lines: before,
+        } = self;
+        let first = *before;
+        // the frames of the line before and the path down to each. lines
+        // that follow one another share their outer frames, more so in a
+        // sorted file, and a shared frame needs no lookup.
+        let mut last: Vec<(&str, PathId)> = Vec::new();
+        for (line_number, line) in lines(text).map(|(i, line)| (first + i, line)) {
+            *before = line_number;
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            let (frame, after) = match text.split_once(';') {
-                Some((frame, after)) => (frame, Some(after)),
-                None => (text, None),
-            };
-            rest = after;
-            let frame = frame.trim();
-            if frame.is_empty() {
-                return Err(format!("empty frame on line {line_number}").into());
-            }
-            match last.get(depth) {
-                Some(&(same, known)) if same == frame => path = known,
-                _ => {
-                    last.truncate(depth);
-                    let symbol = names.intern(&mut builder, frame).at(line_number)?;
-                    path = builder.push(path, symbol).at(line_number)?;
-                    last.push((frame, path));
+            // the weight follows the last whitespace of the line. separators
+            // before it stay with the stack and are trimmed with its last frame.
+            let (stack, weight) = line
+                .rsplit_once(char::is_whitespace)
+                .and_then(|(stack, weight)| Some((stack, count(weight).filter(|&w| w > 0)?)))
+                .ok_or_else(|| {
+                    format!("line {line_number} needs a stack and a positive integer weight")
+                })?;
+            let mut path = PathId::ROOT;
+            // frames run root first: the leftmost is the outermost caller.
+            let mut depth = 0;
+            let mut rest = Some(stack);
+            while let Some(text) = rest {
+                // a shared frame that is written as before is one comparison,
+                // without a search for its end. no frame holds a `;`.
+                if let Some(&(same, known)) = last.get(depth)
+                    && let Some(after) = text.strip_prefix(same)
+                    && let Some(after) = after.strip_prefix(';')
+                {
+                    path = known;
+                    depth += 1;
+                    rest = Some(after);
+                    continue;
                 }
+                let (frame, after) = match text.split_once(';') {
+                    Some((frame, after)) => (frame, Some(after)),
+                    None => (text, None),
+                };
+                rest = after;
+                let frame = frame.trim();
+                if frame.is_empty() {
+                    return Err(format!("empty frame on line {line_number}").into());
+                }
+                match last.get(depth) {
+                    Some(&(same, known)) if same == frame => path = known,
+                    _ => {
+                        last.truncate(depth);
+                        let symbol = names.intern(builder, frame).at(line_number)?;
+                        path = builder.push(path, symbol).at(line_number)?;
+                        last.push((frame, path));
+                    }
+                }
+                depth += 1;
             }
-            depth += 1;
+            last.truncate(depth);
+            builder.add(*track, weight, path).at(line_number)?;
         }
-        last.truncate(depth);
-        builder.add(track, weight, path).at(line_number)?;
+        Ok(())
     }
-    Ok(builder.finish()?)
+
+    pub fn finish(self) -> Result<Profile, Flaw> {
+        Ok(self.builder.finish()?)
+    }
 }
 
 #[cfg(test)]
