@@ -812,9 +812,11 @@ pub fn groups(out: &mut String, list: &Groups<'_>, selected: &SelectionSummary<'
 fn moved_to(by: GroupBy) -> &'static str {
     match by {
         GroupBy::Inline => {
-            "It counts with the inline evidence of the caller, not of the innermost frame recorded."
+            "It counts with the inline evidence of the caller, if any, not with that of the innermost frame recorded."
         }
-        _ => "It counts at the line of the caller, not of the innermost frame recorded.",
+        _ => {
+            "It counts with the line evidence of the caller, if any, not with that of the innermost frame recorded."
+        }
     }
 }
 

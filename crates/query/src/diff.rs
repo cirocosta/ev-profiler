@@ -153,7 +153,8 @@ pub struct Diff<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unknown: Option<UnknownCosts>,
     /// Own weight that `--skip` moved to a caller, for observed lines:
-    /// the line is the caller's, and not of the innermost frame recorded.
+    /// the evidence, if any, is the caller's, not that of the innermost
+    /// frame recorded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub moved: Option<Moved>,
     /// Whole-recording advisory identity comparison, independent of selections.
