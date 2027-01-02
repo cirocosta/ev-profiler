@@ -5911,3 +5911,35 @@ fn spans_of_a_clock_below_zero_line_up_with_samples_of_another_file() {
         assert_eq!(own_costs(&args, &spans), [("main".into(), 2)], "{name}");
     }
 }
+
+#[test]
+fn the_markers_of_a_thread_ask_that_thread_whatever_its_id_is() {
+    let busy = r#""samples":{"length":6,"stack":[1,1,1,1,1,1],"time":[0,1,2,3,4,5]}"#;
+    let owner = r#""samples":{"length":3,"stack":[0,0,0],"time":[0,1,2]},
+        "markers":{"length":1,"name":[0],"phase":[1],"startTime":[1],"endTime":[3]}"#;
+    // an id of samply that is no integer, no id at all, an id that
+    // another thread has too, and plain ones.
+    for (a, b) in [
+        (r#""tid":"44","#, r#""tid":"44.1","#),
+        (r#""tid":"44","#, ""),
+        ("", ""),
+        (r#""tid":"44","#, r#""tid":"44","#),
+        (r#""tid":"44","#, r#""tid":"45","#),
+    ] {
+        let doc = firefox(&[
+            &format!(r#""name":"A","pid":"1",{a}{busy}"#),
+            &format!(r#""name":"B","pid":"1",{b}{owner}"#),
+        ]);
+        let costs = own_costs(&["top", "-", "--during", "pulse"], &doc);
+        assert_eq!(costs, [("main".into(), 2)], "{a} {b}");
+    }
+    // the spans of two threads with one id are not mixed either.
+    let other = r#""samples":{"length":6,"stack":[1,1,1,1,1,1],"time":[0,1,2,3,4,5]},
+        "markers":{"length":1,"name":[0],"phase":[1],"startTime":[4],"endTime":[6]}"#;
+    let doc = firefox(&[
+        &format!(r#""name":"A","tid":"44",{other}"#),
+        &format!(r#""name":"B","tid":"44",{owner}"#),
+    ]);
+    let costs = own_costs(&["top", "-", "--during", "pulse", "--track", "2"], &doc);
+    assert_eq!(costs, [("main".into(), 2)]);
+}

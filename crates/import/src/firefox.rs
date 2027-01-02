@@ -1229,6 +1229,7 @@ struct Timeline {
     bare: bool,
     title: String,
     process: String,
+    number: u32,
     pid: Option<u64>,
     tid: Option<u64>,
     intervals: Vec<Interval>,
@@ -1383,8 +1384,12 @@ impl<'a> Decoder<'a> {
         let pid = thread.pid.as_ref().and_then(Id::number);
         let tid = thread.tid.as_ref().and_then(Id::number);
         let process = thread.process.as_deref().unwrap_or_default();
+        // the ids can be missing, be shared or be no integers. the spans
+        // of the thread are still its own.
+        let number = u32::try_from(self.tracks).expect("the track limit fits u32");
         let spec = TrackSpec::new(&title, kind, unit)
             .thread(pid, tid)
+            .thread_number(number)
             .process(process);
         let track = self.builder.track(spec)?;
         self.tracks += 1;
@@ -1436,6 +1441,7 @@ impl<'a> Decoder<'a> {
                     bare: samples == 0 && endpoints == 2 * intervals.len(),
                     process: process.to_owned(),
                     title,
+                    number,
                     pid,
                     tid,
                     intervals,
@@ -1798,6 +1804,7 @@ impl<'a> Decoder<'a> {
                     let spec = TrackSpec::new(&name, Kind::Intervals, Unit::Time)
                         .event("markers")
                         .thread(thread.pid, thread.tid)
+                        .thread_number(thread.number)
                         .process(&thread.process);
                     on.push(self.builder.track(spec)?);
                     self.tracks += 1;

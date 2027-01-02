@@ -259,13 +259,13 @@ pub struct PlacedOccurrence<'p> {
     pub label: Option<&'p str>,
 }
 
-/// Whether two tracks state the same thread.
-fn same_thread(a: &Track, b: &Track) -> bool {
-    let (a, b) = (a.thread(), b.thread());
-    a.tid.is_some() && a.tid == b.tid && a.pid == b.pid
+/// what tells the threads of two tracks apart.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ThreadKey {
+    Number(u32),
+    Ids(Option<u64>, u64),
 }
 
-type ThreadKey = (Option<u64>, u64);
 const INDEX_THRESHOLD: usize = 512;
 
 // Build only on the smaller (or equal) side. Early matches make a
@@ -274,15 +274,24 @@ fn index_worthwhile(members: usize, queries: usize) -> bool {
     members >= INDEX_THRESHOLD && members <= queries
 }
 
-fn thread_key(track: &Track) -> Option<ThreadKey> {
+/// the thread of a track, as far as it is known. Its number comes before
+/// its ids, and only among tracks of `one` recording.
+fn thread_key(track: &Track, one: bool) -> Option<ThreadKey> {
     let thread = track.thread();
-    thread.tid.map(|tid| (thread.pid, tid))
+    let number = thread.number.filter(|_| one).map(ThreadKey::Number);
+    number.or_else(|| thread.tid.map(|tid| ThreadKey::Ids(thread.pid, tid)))
 }
 
-fn thread_keys(profile: &Profile, tracks: &[TrackId]) -> HashSet<ThreadKey> {
+/// Whether two tracks, of `one` recording or of two, state the same thread.
+fn same_thread(a: &Track, b: &Track, one: bool) -> bool {
+    let key = thread_key(a, one);
+    key.is_some() && key == thread_key(b, one)
+}
+
+fn thread_keys(profile: &Profile, tracks: &[TrackId], one: bool) -> HashSet<ThreadKey> {
     tracks
         .iter()
-        .filter_map(|&id| thread_key(profile.track(id)))
+        .filter_map(|&id| thread_key(profile.track(id), one))
         .collect()
 }
 
@@ -290,6 +299,8 @@ fn thread_keys(profile: &Profile, tracks: &[TrackId]) -> HashSet<ThreadKey> {
 // the index only after the actual linear comparisons justify it.
 struct ThreadProbe<'a> {
     profile: &'a Profile,
+    /// the tracks that are looked up are of this recording too.
+    one: bool,
     tracks: &'a [TrackId],
     budget: usize,
     keys: Option<HashSet<ThreadKey>>,
@@ -297,9 +308,10 @@ struct ThreadProbe<'a> {
 }
 
 impl<'a> ThreadProbe<'a> {
-    fn new(profile: &'a Profile, tracks: &'a [TrackId]) -> Self {
+    fn new(profile: &'a Profile, tracks: &'a [TrackId], one: bool) -> Self {
         Self {
             profile,
+            one,
             tracks,
             budget: tracks.len().saturating_mul(32),
             keys: None,
@@ -308,7 +320,7 @@ impl<'a> ThreadProbe<'a> {
     }
 
     fn contains(&mut self, track: &Track) -> bool {
-        let Some(key) = thread_key(track) else {
+        let Some(key) = thread_key(track, self.one) else {
             return false;
         };
         if let Some((last, matched)) = self.last
@@ -317,7 +329,7 @@ impl<'a> ThreadProbe<'a> {
             return matched;
         }
         if self.budget == 0 && self.keys.is_none() {
-            self.keys = Some(thread_keys(self.profile, self.tracks));
+            self.keys = Some(thread_keys(self.profile, self.tracks, self.one));
         }
         let matched = if let Some(keys) = &self.keys {
             keys.contains(&key)
@@ -325,7 +337,7 @@ impl<'a> ThreadProbe<'a> {
             let found = self
                 .tracks
                 .iter()
-                .position(|&id| same_thread(track, self.profile.track(id)));
+                .position(|&id| same_thread(track, self.profile.track(id), self.one));
             self.budget = self
                 .budget
                 .saturating_sub(found.map_or(self.tracks.len(), |at| at + 1));
@@ -343,6 +355,7 @@ fn nearest_sampled_track(
     span_tracks: &[TrackId],
 ) -> Option<TrackId> {
     let points = |track: &Track| track.kind() == Kind::Points;
+    let one = std::ptr::eq(profile, span_profile);
     // stacks that were recorded as intervals. the samples of a track of
     // spans are not stacks: asked what ran during a span, they name it.
     let stacks = |track: &Track| {
@@ -351,7 +364,7 @@ fn nearest_sampled_track(
     // a file that has both can say which of them it is about.
     let preferred = profile.preferred().filter(|&id| {
         let track = profile.track(id);
-        let same = |&span_track| same_thread(track, span_profile.track(span_track));
+        let same = |&span_track| same_thread(track, span_profile.track(span_track), one);
         (points(track) || stacks(track)) && span_tracks.iter().any(same)
     });
     preferred
@@ -367,12 +380,13 @@ fn nearest_track(
     span_tracks: &[TrackId],
     wanted: impl Fn(&Track) -> bool,
 ) -> Option<TrackId> {
+    let one = std::ptr::eq(profile, span_profile);
     let near = |id: &TrackId| {
         let track = profile.track(*id);
         wanted(track)
             && span_tracks
                 .iter()
-                .any(|&span_track| same_thread(track, span_profile.track(span_track)))
+                .any(|&span_track| same_thread(track, span_profile.track(span_track), one))
     };
     if index_worthwhile(span_tracks.len(), profile.tracks().len())
         && profile
@@ -383,7 +397,7 @@ fn nearest_track(
             .count()
             == span_tracks.len()
     {
-        let mut probe = ThreadProbe::new(span_profile, span_tracks);
+        let mut probe = ThreadProbe::new(span_profile, span_tracks, one);
         profile
             .track_ids()
             .filter(|&id| {
@@ -442,10 +456,11 @@ fn narrow<'p>(
 ) -> Result<(Selection<'p>, Narrowed<'p>), PickError> {
     let profile = selection.profile();
     let span_profile = pick.spans.map_or(profile, |source| source.profile);
+    let one = std::ptr::eq(profile, span_profile);
     // when a selected track is on a thread that has the span,
     // only that thread's occurrences count.
     let near: Vec<TrackId> = if index_worthwhile(selection.track_ids().len(), span_tracks.len()) {
-        let mut probe = ThreadProbe::new(profile, selection.track_ids());
+        let mut probe = ThreadProbe::new(profile, selection.track_ids(), one);
         span_tracks
             .iter()
             .copied()
@@ -459,7 +474,7 @@ fn narrow<'p>(
                 let span_track = span_profile.track(span_track);
                 selection
                     .tracks()
-                    .any(|track| same_thread(track, span_track))
+                    .any(|track| same_thread(track, span_track, one))
             })
             .collect()
     };
@@ -762,13 +777,13 @@ mod tests {
         let p = b.finish().unwrap();
         let ids: Vec<_> = p.track_ids().collect();
         let members = &ids[..3];
-        let mut probe = ThreadProbe::new(&p, members);
+        let mut probe = ThreadProbe::new(&p, members, true);
         let queries = [ids[0], ids[0], ids[3], ids[3], ids[4], ids[5], ids[1]];
         for _ in 0..64 {
             for query in queries {
                 let expected = members
                     .iter()
-                    .any(|&member| same_thread(p.track(query), p.track(member)));
+                    .any(|&member| same_thread(p.track(query), p.track(member), true));
                 assert_eq!(probe.contains(p.track(query)), expected);
             }
         }
@@ -791,7 +806,7 @@ mod tests {
         }
         let p = b.finish().unwrap();
         let ids: Vec<_> = p.track_ids().collect();
-        let mut early = ThreadProbe::new(&p, &ids[..512]);
+        let mut early = ThreadProbe::new(&p, &ids[..512], true);
         assert!(early.contains(p.track(ids[0])));
         let remaining = early.budget;
         for _ in 0..512 {
@@ -802,7 +817,7 @@ mod tests {
         assert!(!early.contains(p.track(ids[514])));
         assert_eq!(early.budget, remaining);
 
-        let mut late = ThreadProbe::new(&p, &ids[..512]);
+        let mut late = ThreadProbe::new(&p, &ids[..512], true);
         for i in 0..32 {
             assert!(!late.contains(p.track(ids[512 + i % 2])));
         }
