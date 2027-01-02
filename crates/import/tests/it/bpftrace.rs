@@ -209,6 +209,15 @@ fn functions_lose_their_offset_and_keep_everything_else() {
 }
 
 #[test]
+fn two_builds_of_a_rust_program_have_the_same_names() {
+    let stack = |hash| format!("@[\n        r::_$LT$impl$u20$r..T$GT$::go::h{hash}+4\n]: 1\n");
+    for hash in ["0123456789abcdef", "fedcba9876543210"] {
+        let p = read(&stack(hash)).unwrap();
+        assert_eq!(rows(&p, &p.tracks()[0]), [("r::<impl r::T>::go".into(), 1)]);
+    }
+}
+
+#[test]
 fn perf_mode_names_the_module_and_shows_the_side_by_address() {
     let p = read(
         "@[\n\te297 0xe297 ([unknown])\n\tb49e int f(int)+28 (/opt/app dir/app)\n, \n\
