@@ -3367,20 +3367,20 @@ fn evidence_says_what_was_moved_to_the_line_of_a_call() {
         (
             "line",
             "source_line_evidence",
-            "Moved by --skip: 8 (66.67%) of this own cost. It counts at the line of the \
-             caller, not of the innermost frame recorded.\n",
+            "Moved by --skip: 8 (66.67%) of this own cost. It counts with the line evidence of \
+             the caller, if any, not with that of the innermost frame recorded.\n",
         ),
         (
             "observed-line",
             "source_line_evidence",
-            "Moved by --skip: 8 (66.67%) of this own cost. It counts at the line of the \
-             caller, not of the innermost frame recorded.\n",
+            "Moved by --skip: 8 (66.67%) of this own cost. It counts with the line evidence of \
+             the caller, if any, not with that of the innermost frame recorded.\n",
         ),
         (
             "inline",
             "inline_evidence",
             "Moved by --skip: 8 (66.67%) of this own cost. It counts with the inline evidence \
-             of the caller, not of the innermost frame recorded.\n",
+             of the caller, if any, not with that of the innermost frame recorded.\n",
         ),
     ] {
         let skip = ["top", "-", "--by", by, "--skip", "function:work"];
@@ -3401,6 +3401,52 @@ fn evidence_says_what_was_moved_to_the_line_of_a_call() {
 }
 
 #[test]
+fn moved_cost_is_not_said_to_have_a_line_that_the_caller_lacks() {
+    let bare = "main;take;futex 5\nmain 1\n";
+    // the line of `caller` is the one of its definition.
+    let defined = r#"{"$schema":"https://www.speedscope.app/file-format-schema.json",
+        "shared":{"frames":[{"name":"caller","file":"app.js","line":1},{"name":"futex"}]},
+        "profiles":[{"type":"sampled","name":"t","unit":"none","startValue":0,"endValue":6,
+        "samples":[[0,1],[0]],"weights":[5,1]}]}"#;
+    for (input, by, line, evidence) in [
+        (
+            bare,
+            "line",
+            "(unknown)",
+            "0 observed, 0 symbol metadata, 6",
+        ),
+        (
+            bare,
+            "observed-line",
+            "(unknown)",
+            "0 observed, 0 symbol metadata, 6",
+        ),
+        (
+            defined,
+            "line",
+            "app.js:1",
+            "0 observed, 6 symbol metadata, 0",
+        ),
+        (
+            defined,
+            "observed-line",
+            "(unknown)",
+            "0 observed, 6 symbol metadata, 0",
+        ),
+    ] {
+        let args = ["top", "-", "--by", by, "--skip", "function:futex"];
+        let ran = run_with(&args, input.as_bytes());
+        assert_eq!((ran.status, ran.err.as_str()), (0, ""), "{by}");
+        let expected = format!(
+            "  {line}\nOwn source-line evidence: {evidence} unknown\n\
+             Moved by --skip: 5 (83.33%) of this own cost. It counts with the line evidence of \
+             the caller, if any, not with that of the innermost frame recorded.\n"
+        );
+        assert!(ran.out.contains(&expected), "{by}: {}", ran.out);
+    }
+}
+
+#[test]
 fn a_comparison_of_observed_lines_says_what_was_moved() {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     let (before, after) = (dir.join("call-a.txt"), dir.join("call-b.txt"));
@@ -3409,8 +3455,8 @@ fn a_comparison_of_observed_lines_says_what_was_moved() {
     let (before, after) = (before.to_str().unwrap(), after.to_str().unwrap());
     let files = [before, after, "--by", "observed-line"];
     let skip = ["--skip", "function:work"];
-    let note = "Moved by --skip: 8 (66.67%) before, 3 (25.00%) after. It counts at the line of \
-                the caller, not of the innermost frame recorded.\n";
+    let note = "Moved by --skip: 8 (66.67%) before, 3 (25.00%) after. It counts with the line \
+                evidence of the caller, if any, not with that of the innermost frame recorded.\n";
     for command in ["diff", "report"] {
         let ran = run(&[&[command][..], &files, &skip].concat());
         assert!(ran.out.contains(note), "{} {}", ran.out, ran.err);

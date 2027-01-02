@@ -226,7 +226,8 @@ pub struct SourceLineEvidence {
     #[serde(skip_serializing_if = "super::ser::zero")]
     pub skipped: u64,
     /// The part of the weights above that `--skip` moved to a caller:
-    /// the line is the caller's, and not of the innermost frame recorded.
+    /// the evidence, if any, is the caller's, not that of the innermost
+    /// frame recorded.
     #[serde(skip_serializing_if = "super::ser::zero")]
     pub moved: u64,
 }
@@ -242,7 +243,8 @@ pub struct InlineEvidence {
     #[serde(skip_serializing_if = "super::ser::zero")]
     pub skipped: u64,
     /// The part of the leaf weights that `--skip` moved to a caller: the
-    /// evidence is the caller's, and not of the innermost frame recorded.
+    /// evidence, if any, is the caller's, not that of the innermost
+    /// frame recorded.
     #[serde(skip_serializing_if = "super::ser::zero")]
     pub moved: u64,
 }
