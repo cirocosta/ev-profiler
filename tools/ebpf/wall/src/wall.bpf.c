@@ -280,6 +280,13 @@ int BPF_PROG(on_switch, _Bool preempt, struct task_struct *prev,
 }
 
 #ifdef __TARGET_ARCH_x86
+// from 6.2 to 6.14 the count is a member of `pcpu_hot`, and before and
+// after a variable of its own.
+struct pcpu_hot {
+	int preempt_count;
+} __attribute__((preserve_access_index));
+
+extern const struct pcpu_hot pcpu_hot __ksym __weak;
 extern const int __preempt_count __ksym __weak;
 #endif
 
@@ -300,10 +307,12 @@ static __always_inline __u32 waker(void *ctx, struct task_struct *current)
 	__u32 count;
 
 #ifdef __TARGET_ARCH_x86
-	// without the symbol it is not known, and no thread is blamed.
-	if (!&__preempt_count)
-		return SOMETHING;
-	count = *(int *)bpf_this_cpu_ptr(&__preempt_count);
+	if (&__preempt_count)
+		count = *(int *)bpf_this_cpu_ptr(&__preempt_count);
+	else if (&pcpu_hot)
+		count = ((struct pcpu_hot *)bpf_this_cpu_ptr(&pcpu_hot))->preempt_count;
+	else
+		return SOMETHING; // it is not known, and no thread is blamed.
 #else
 	count = BPF_CORE_READ(current, thread_info.preempt.count);
 #endif
