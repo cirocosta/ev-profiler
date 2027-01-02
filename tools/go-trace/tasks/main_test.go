@@ -163,3 +163,18 @@ func TestNativeRepeatedEndAndEmptyType(t *testing.T) {
 		t.Fatalf("native catalog %s: %s", got, out.String())
 	}
 }
+
+// Isolate storage from native decoding and JSON. Use the same edge count as
+// the dense native trace control; this benchmark does not prove end-to-end
+// performance by itself.
+func BenchmarkCatalogAdd(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		var c catalog
+		for i := range 100_000 {
+			if err := c.add(edge{id: trace.TaskID(i), name: "request"}, maxEdges, maxTypeBytes); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+}
