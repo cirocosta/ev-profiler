@@ -139,7 +139,8 @@ The owned [mutex metric workload](../crates/import/tests/fixtures/pprof/mutex-me
 uses eight workers on two Go Ps. Each worker takes a shared mutex 100
 times and sleeps briefly inside the critical section. Run separate
 fresh processes at each fraction, rather than changing the profile
-fraction halfway through a cumulative profile:
+fraction halfway through a cumulative profile. Build the [raw companion](cli.md#inspect-raw-signed-pprof-measurements)
+and ordinary CLI first:
 
 ```sh
 fixture=crates/import/tests/fixtures/pprof/mutex-metric-workload
@@ -173,12 +174,11 @@ benchmark of profiling overhead.
 For continuous monitoring, chart the counter's interval rate, record
 process identity/start time to avoid subtracting across restarts, discard
 negative/reset intervals, and collect a separate suitably scoped mutex
-profile to investigate elevated
-waiting. The metric sums multiple atomic counters, not a simultaneous
-transactional snapshot; its read cost is not measured by this fixture.
-Keep raw captures and sampling settings. Do not make a
-monitoring threshold depend on exact agreement with pprof or infer a
-lock identity from the metric.
+profile to investigate elevated waiting. The metric sums multiple atomic
+counters, not a simultaneous transactional snapshot; its read cost is
+not measured by this fixture. Keep raw captures and sampling settings.
+Do not make a monitoring threshold depend on exact agreement with pprof
+or infer a lock identity from the metric.
 
 ### A sample-free contention capture
 
