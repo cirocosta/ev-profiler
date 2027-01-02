@@ -1,10 +1,12 @@
 // Programs that are hard to record. The first argument says which.
 #define _GNU_SOURCE
+#include <arpa/inet.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -58,6 +60,44 @@ static void *sleeper(void *none)
 	return none;
 }
 
+// prints its port, and answers one connection, 5 ms for each byte.
+static int serve(void)
+{
+	struct sockaddr_in at = { .sin_family = AF_INET };
+	socklen_t size = sizeof(at);
+	int s = socket(AF_INET, SOCK_STREAM, 0), c;
+	char byte;
+
+	at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	if (bind(s, (void *)&at, size) || listen(s, 1) ||
+	    getsockname(s, (void *)&at, &size))
+		return 1;
+	printf("%d\n", ntohs(at.sin_port));
+	fflush(stdout);
+	c = accept(s, NULL, NULL);
+	while (read(c, &byte, 1) == 1) {
+		usleep(5000);
+		if (write(c, &byte, 1) != 1)
+			return 1;
+	}
+	return 0;
+}
+
+NOINLINE int ask(int port)
+{
+	struct sockaddr_in at = { .sin_family = AF_INET, .sin_port = htons(port) };
+	int s = socket(AF_INET, SOCK_STREAM, 0), i;
+	char byte = 0;
+
+	at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	if (connect(s, (void *)&at, sizeof(at)))
+		return 1;
+	for (i = 0; i < 20; i++)
+		if (write(s, &byte, 1) != 1 || read(s, &byte, 1) != 1)
+			return 1;
+	return 0;
+}
+
 int main(int count, char **arguments)
 {
 	const char *which = count > 1 ? arguments[1] : "";
@@ -78,6 +118,11 @@ int main(int count, char **arguments)
 		spin(150);
 		pthread_kill(other, SIGUSR1);
 		pthread_join(other, NULL);
+	} else if (!strcmp(which, "serve")) {
+		pthread_setname_np(pthread_self(), "server");
+		return serve();
+	} else if (!strcmp(which, "ask")) {
+		return ask(atoi(arguments[2]));
 	} else if (!strcmp(which, "spin")) {
 		spin(400);
 	} else {

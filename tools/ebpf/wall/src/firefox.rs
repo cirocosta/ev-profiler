@@ -2,7 +2,7 @@
 
 use crate::causes::{self, Causes, ChainId, Chains, Room};
 use crate::symbols::{Frame, Resolved};
-use crate::timeline::{Doing, Span, StackId, Thread, Timeline};
+use crate::timeline::{By, Doing, Span, StackId, Thread, Timeline};
 use std::collections::HashMap;
 use std::io::{Result, Write};
 
@@ -80,8 +80,11 @@ impl Tables {
         let mut row = names.chains.get(chain).map(|link| {
             let wait = self.stack(names, link.before, Some(Doing::Blocked), link.stack);
             let when = if link.retried { "later " } else { "" };
-            let by = comm(&names.threads[link.thread]);
-            let waker = Frame::named(&format!("[{when}woken by {by}]"));
+            let (by, more) = match link.by {
+                By::Thread(by) => (comm(&names.threads[by].comm), ""),
+                By::Stranger(by) => (comm(&names.strangers[by]), ", not recorded"),
+            };
+            let waker = Frame::named(&format!("[{when}woken by {by}{more}]"));
             self.push(wait, &waker)
         });
         if let Some(doing) = doing {
@@ -105,11 +108,12 @@ struct Names<'a> {
     resolved: &'a Resolved,
     chains: &'a Chains,
     threads: &'a [Thread],
+    strangers: &'a [[u8; 16]],
 }
 
 /// the name that a thread has.
-fn comm(thread: &Thread) -> String {
-    let name = thread.comm.split(|&byte| byte == 0).next().unwrap_or(&[]);
+fn comm(name: &[u8; 16]) -> String {
+    let name = name.split(|&byte| byte == 0).next().unwrap_or(&[]);
     String::from_utf8_lossy(name).into_owned()
 }
 
@@ -171,7 +175,7 @@ impl Track<'_> {
             return Ok(());
         }
         let comma = if std::mem::take(first) { "" } else { "," };
-        let name = comm(thread);
+        let name = comm(&thread.comm);
         let measured = samples[0].1.is_some();
         write!(
             out,
@@ -292,6 +296,7 @@ pub fn write(
             resolved,
             chains: &chains,
             threads: &timeline.threads,
+            strangers: &timeline.strangers,
         };
         let mut track = |what, samples, spans| {
             Track {
@@ -316,7 +321,7 @@ pub fn write(
             continue;
         };
         let samples = followed.pieces.iter().map(|p| {
-            let stack = tables.stack(&names, p.chain, Some(p.doing), p.stack);
+            let stack = tables.stack(&names, p.chain, p.doing, p.stack);
             (p.from, Some(p.to - p.from), stack)
         });
         track("causes", samples.collect(), &[])?;

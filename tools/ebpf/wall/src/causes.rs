@@ -4,7 +4,7 @@
 //! first thread is covered as before, and a wait has the reason for it
 //! in place of itself.
 
-use crate::timeline::{Doing, StackId, Thread};
+use crate::timeline::{By, Doing, StackId, Thread};
 use std::collections::HashMap;
 
 /// threads from a wait to what ends it. a frame limit of the readers is
@@ -20,7 +20,7 @@ pub type ChainId = u32;
 pub struct Link {
     pub before: ChainId,
     pub stack: StackId,
-    pub thread: usize,
+    pub by: By,
     /// the thread ended a later wait in the same place, after timeouts.
     pub retried: bool,
 }
@@ -29,7 +29,8 @@ pub struct Link {
 pub struct Piece {
     pub from: u64,
     pub to: u64,
-    pub doing: Doing,
+    /// is none for what a thread did that is not recorded.
+    pub doing: Option<Doing>,
     pub stack: StackId,
     pub chain: ChainId,
 }
@@ -87,7 +88,7 @@ impl Room {
 }
 
 /// What the time of a thread went to, or `None` where no wait of it was
-/// ended by a thread that was recorded, or where it takes more than `room`.
+/// ended by another thread, or where it takes more than `room`.
 pub fn follow(
     threads: &[Thread],
     at: usize,
@@ -150,7 +151,7 @@ impl Walk<'_> {
             let piece = Piece {
                 from,
                 to,
-                doing: stretch.doing,
+                doing: Some(stretch.doing),
                 stack: stretch.stack,
                 chain,
             };
@@ -159,11 +160,22 @@ impl Walk<'_> {
                     let link = Link {
                         before: chain,
                         stack: stretch.stack,
-                        thread: by,
+                        by,
                         retried: stretch.retried,
                     };
                     let next = self.chains.number(link);
-                    self.thread(by, from..to, next, Some(piece))?;
+                    match by {
+                        By::Thread(by) => self.thread(by, from..to, next, Some(piece))?,
+                        By::Stranger(_) => self.piece(
+                            at,
+                            Piece {
+                                doing: None,
+                                stack: 0,
+                                chain: next,
+                                ..piece
+                            },
+                        )?,
+                    }
                 }
                 None => self.piece(at, piece)?,
             }
@@ -174,26 +186,29 @@ impl Walk<'_> {
     }
 
     /// Two threads that wait with a timeout can each wait for the other.
-    fn may_follow(&self, by: usize) -> bool {
-        self.waiting.len() <= MAX_LINKS && !self.waiting.contains(&by)
+    fn may_follow(&self, by: By) -> bool {
+        match by {
+            By::Thread(by) => self.waiting.len() <= MAX_LINKS && !self.waiting.contains(&by),
+            By::Stranger(_) => true,
+        }
     }
 
     /// Covers time of which the thread that is waited for has no record.
     fn unknown(
         &mut self,
         time: std::ops::Range<u64>,
-        starter: Option<usize>,
+        starter: Option<By>,
         chain: ChainId,
         wait: Option<Piece>,
     ) -> Option<()> {
         let Some(wait) = wait.filter(|_| time.start < time.end) else {
             return Some(());
         };
-        if let Some(starter) = starter.filter(|&starter| self.may_follow(starter)) {
+        if let Some(by @ By::Thread(starter)) = starter.filter(|&by| self.may_follow(by)) {
             let link = Link {
                 before: chain,
                 stack: 0,
-                thread: starter,
+                by,
                 retried: false,
             };
             let next = self.chains.number(link);
@@ -211,7 +226,7 @@ impl Walk<'_> {
     fn piece(&mut self, at: usize, piece: Piece) -> Option<()> {
         self.room.take()?;
         self.causes.pieces.push(piece);
-        if piece.doing == Doing::Running {
+        if piece.doing == Some(Doing::Running) {
             let samples = &self.threads[at].samples;
             let first = samples.partition_point(|&(time, _)| time < piece.from);
             for &(time, stack) in &samples[first..] {
@@ -263,7 +278,7 @@ mod tests {
                 stacks.insert(0, link.stack);
                 chain = link.before;
             }
-            rows.push((piece.from, piece.to, piece.doing, stacks));
+            rows.push((piece.from, piece.to, piece.doing.unwrap(), stacks));
         }
         Some(rows)
     }

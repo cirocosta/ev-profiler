@@ -35,7 +35,8 @@ pub struct Event {
     pub time: u64,
     pub since: u64,
     pub comm: [u8; 16],
-    /// both the innermost first.
+    /// both the innermost first. the first has the name of a waker that
+    /// is not recorded.
     pub kernel: Vec<u64>,
     pub user: Vec<u64>,
 }
@@ -59,6 +60,13 @@ impl Bytes<'_> {
 }
 
 impl Event {
+    /// The name of the thread that ended a wait, if it is not recorded.
+    pub fn stranger(&self) -> Option<[u8; 16]> {
+        let [a, b] = *self.kernel else { return None };
+        let name = (u128::from(b.to_le()) << 64 | u128::from(a.to_le())).to_le_bytes();
+        matches!(self.kind, Kind::In(_)).then_some(name)
+    }
+
     pub fn read(bytes: &[u8]) -> Option<Self> {
         let mut bytes = Bytes(bytes);
         let (kind, tgid, tid, seq) = (bytes.u32()?, bytes.u32()?, bytes.u32()?, bytes.u32()?);

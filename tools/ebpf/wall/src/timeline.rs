@@ -15,14 +15,23 @@ pub enum Doing {
     Waiting,
 }
 
+/// A thread that did something to another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum By {
+    /// the place of its record.
+    Thread(usize),
+    /// the number of the name of one that is not recorded.
+    Stranger(usize),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stretch {
     pub from: u64,
     pub to: u64,
     pub doing: Doing,
     pub stack: StackId,
-    /// the place of the thread that ended this, or that started a thread.
-    pub by: Option<usize>,
+    /// what ended this, or started the thread.
+    pub by: Option<By>,
     /// no thread ended this, but an interrupt: a timeout, or a device.
     pub alone: bool,
     /// a timeout ended this, and the thread waited again in the same
@@ -75,6 +84,8 @@ pub struct Timeline {
     /// the last thread that had an id. it can have ended: a thread that
     /// it woke may not run until later.
     latest: HashMap<u32, usize>,
+    /// names of threads that are not recorded.
+    pub strangers: Vec<[u8; 16]>,
     /// how many stretches have an unknown length, for events that were lost.
     pub gaps: u64,
     /// calls of a span function that were not seen from begin to end.
@@ -106,9 +117,27 @@ impl Timeline {
         at
     }
 
+    fn stranger(&mut self, mut name: [u8; 16]) -> By {
+        // a worker of the kernel has its number and its last work after
+        // this, which would make one name into hundreds.
+        if let Some(slash) = name.iter().position(|&byte| byte == b'/')
+            && name.starts_with(b"kworker")
+        {
+            name[slash..].fill(0);
+        }
+        let known = self.strangers.iter().position(|known| *known == name);
+        By::Stranger(known.unwrap_or_else(|| {
+            self.strangers.push(name);
+            self.strangers.len() - 1
+        }))
+    }
+
     pub fn add(&mut self, event: &Event, stack: StackId) {
         let by = match event.kind {
-            Kind::In(waker) => self.latest.get(&waker).copied(),
+            Kind::In(waker) => match event.stranger() {
+                Some(name) => Some(self.stranger(name)),
+                None => self.latest.get(&waker).copied().map(By::Thread),
+            },
             _ => None,
         };
         if let Kind::Exec(old) = event.kind
@@ -294,7 +323,7 @@ impl Thread {
     }
 
     fn join_retries(&mut self, other: impl Fn(StackId) -> bool) {
-        let mut next: Option<(StackId, Option<usize>)> = None;
+        let mut next: Option<(StackId, Option<By>)> = None;
         for stretch in self.stretches.iter_mut().rev() {
             if stretch.doing != Doing::Blocked {
                 continue;
@@ -310,7 +339,7 @@ impl Thread {
         }
     }
 
-    fn stretch(&mut self, from: u64, to: u64, doing: Doing, stack: StackId, by: Option<usize>) {
+    fn stretch(&mut self, from: u64, to: u64, doing: Doing, stack: StackId, by: Option<By>) {
         if from < to {
             self.stretches.push(Stretch {
                 from,

@@ -33,7 +33,8 @@ struct vm_area_struct {
 enum kind {
 	OUT = 1,    // left the CPU. `since` is when it had entered it, or 0.
 	IN = 2,     // entered a CPU. `since` is when it became runnable, or 0,
-	            // and `waker` the thread that made it so, or 0.
+	            // and `waker` the thread that made it so, or 0. if that
+	            // one is not recorded, its name is where a stack is.
 	SAMPLE = 3, // was on a CPU.
 	EXEC = 4,   // the process runs another program from here on. `waker`
 	            // is the id that the thread had before, if it changed.
@@ -96,6 +97,8 @@ struct thread {
 	__u32 blocked;
 	__u32 waker;
 	__u32 marks;
+	// the name of the waker, if it is not recorded.
+	char stranger[16];
 };
 
 // the waker of a thread that something woke, but it is not known what.
@@ -130,7 +133,7 @@ struct {
 // the clock is a hardware counter, so each has its own.
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-	__uint(max_entries, 3);
+	__uint(max_entries, 4);
 	__type(key, __u32);
 	__type(value, struct event);
 } scratch SEC(".maps");
@@ -141,6 +144,10 @@ struct {
 	__u64 lost;
 	// processes that found no place in the map.
 	__u64 left_out;
+	// the recorder writes these: where the function is that serves the
+	// soft interrupts which a thread raised itself.
+	__u64 own_from;
+	__u64 own_to;
 	__u64 last_bell;
 } state = {};
 
@@ -259,7 +266,14 @@ int BPF_PROG(on_switch, _Bool preempt, struct task_struct *prev,
 		it->woken = 0;
 		it->blocked = 0;
 		it->waker = 0;
-		send(event, HEAD_BYTES);
+		if (event->waker && it->stranger[0]) {
+			__builtin_memcpy(event->stack, it->stranger,
+					 sizeof(it->stranger));
+			event->kernel_bytes = sizeof(it->stranger);
+			send(event, HEAD_BYTES + sizeof(it->stranger));
+		} else {
+			send(event, HEAD_BYTES);
+		}
 	}
 	return 0;
 }
@@ -270,8 +284,13 @@ extern const int __preempt_count __ksym __weak;
 
 // the thread that wakes another here, or 0 where it is an interrupt, which
 // has nothing to do with the thread that it interrupted.
-static __always_inline __u32 waker(struct task_struct *current)
+static __always_inline __u32 waker(void *ctx, struct task_struct *current)
 {
+	struct event *room;
+	__u32 three = 3;
+	long bytes;
+	int i;
+
 	__u32 count;
 
 #ifdef __TARGET_ARCH_x86
@@ -282,9 +301,23 @@ static __always_inline __u32 waker(struct task_struct *current)
 #else
 	count = BPF_CORE_READ(current, thread_info.preempt.count);
 #endif
-	// a softirq that is served, hardirqs and NMIs. 0x200 is added where
-	// softirqs are only held off.
-	return count & 0x00ff0100 ? 0 : current->pid;
+	// hardirqs and NMIs.
+	if (count & 0x00ff0000)
+		return 0;
+	// a softirq that is served. 0x200 is added where they are held off.
+	if (!(count & 0x100))
+		return current->pid;
+	// most softirqs are served after a hardirq, but what a thread sends
+	// over the loopback device arrives in one that it serves itself.
+	room = bpf_map_lookup_elem(&scratch, &three);
+	if (!room)
+		return 0;
+	bytes = bpf_get_stack(ctx, room->stack, 48 * sizeof(__u64), 0);
+	for (i = 0; i < 48 && i * (long)sizeof(__u64) < bytes; i++)
+		if (room->stack[i] >= state.own_from &&
+		    room->stack[i] < state.own_to)
+			return current->pid;
+	return 0;
 }
 
 static __always_inline void wake(struct thread *it)
@@ -304,7 +337,11 @@ int BPF_PROG(on_waking, struct task_struct *task)
 
 	if (!it)
 		return 0;
-	it->waker = waker(current);
+	it->waker = waker(ctx, current);
+	it->stranger[0] = 0;
+	if (it->waker && it->waker != SOMETHING && !recorded(current->tgid))
+		bpf_probe_read_kernel(it->stranger, sizeof(it->stranger),
+				      current->comm);
 	wake(it);
 	return 0;
 }
