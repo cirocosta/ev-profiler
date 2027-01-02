@@ -170,9 +170,11 @@ Interval markers become [spans](model.md#spans-and-coverage), so `spans` lists t
 | 1, interval | A span, or two marks when it takes no time |
 | 2, start only, and 3, end only | An end closes the last open start of the same name on the thread, in the order of the table, as Firefox Profiler does. The pair is a span, or two marks when it takes no time or ends before it starts. A start or an end without the other half stays one mark: no time is made up for it. |
 
-An interval that finds no track, because eight already hold one that it crosses or the recording has all the tracks it may have, also stays two marks, and a note counts these. Marks that stand for one end of an interval have names ending in ` (start)` or ` (end)`. The default track is the thread that it would be without the spans; for a thread that holds nothing but intervals it is its first markers track.
+An interval that finds no track also stays two marks, and a note counts these: it crosses others or is nested too deep on all eight, or the recording has all the [tracks](#limits) it may have, which earlier threads take first. Marks that stand for one end of an interval have names ending in ` (start)` or ` (end)`. The default track is the thread that it would be without the spans; for a thread that holds nothing but intervals it is its first markers track.
 
-Counters, allocation tables and marker payloads are not imported. Idle-category samples count and their share is noted. Versions above 79 are read by available members with a note. Raw Gecko profiles must be saved through Firefox Profiler first. Other time units, negative/comparison weights and unknown weight types fail.
+The label of a span, which `--labelled` selects by, is the text under `name` in the payload (`data`) of its marker. For a start and an end it is that of the start, or else of the end. In a payload of type `Text` a number there is the place of the text in the strings, as newer files write it; any other value gives no label. Labels over 4,096 bytes each, or 32 MiB together, are left out with a note.
+
+Counters, allocation tables and the rest of marker payloads are not imported. Idle-category samples count and their share is noted. Versions above 79 are read by available members with a note. Raw Gecko profiles must be saved through Firefox Profiler first. Other time units, negative/comparison weights and unknown weight types fail.
 
 ## speedscope
 

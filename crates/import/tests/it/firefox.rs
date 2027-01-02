@@ -2294,7 +2294,8 @@ fn firefox_survives_truncated_and_mutated_documents() {
               "samples":{"length":2,"stack":[1,0],"time":[-2,0.5],"weight":null}}]}"#
             .to_owned(),
         markers(
-            r#""length":3,"name":[0,1,2],"phase":[1,2,3],"startTime":[1,2,3],"endTime":[4,5,6]"#,
+            r#""length":4,"name":[0,1,2,1],"phase":[1,2,3,3],"startTime":[1,2,3,4],"endTime":[4,5,6,7],
+               "data":[{"name":"a"},null,{"name":1},{"type":"Text","name":"b"}]"#,
         ),
     ];
     let start = Instant::now();
@@ -2658,4 +2659,72 @@ fn interval_markers_keep_the_origin_of_the_clock() {
     .unwrap();
     assert_eq!(spans(&p, &p.tracks()[1]), [(0, 3_000_000, "pulse")]);
     assert_eq!(marks(&p, &p.tracks()[0]), [(3_000_000, "paint")]);
+}
+
+fn labels(p: &Profile, t: &Track) -> Vec<Option<String>> {
+    let text = |s: &evp_model::Span| s.label.map(|label| p.label(label).to_owned());
+    t.spans().iter().map(text).collect()
+}
+
+#[test]
+fn the_name_in_the_payload_of_an_interval_is_its_label() {
+    let p = read(&markers(
+        r#""length":8,"name":[0,0,0,0,0,1,0,1],"phase":[1,1,1,1,0,2,2,3],
+           "startTime":[0,10,20,30,40,50,60,0],"endTime":[1,11,21,31,0,0,0,51],
+           "data":[{"type":"Text","name":"GET /a"},null,{"name":7},"x",{"name":"instant"},
+                   {"x":{"name":"deep"},"name":"at the start"},{"name":"open"},{"name":"at the end"}]"#,
+    ))
+    .unwrap();
+    let given = labels(&p, &p.tracks()[1]);
+    let given: Vec<_> = given.iter().map(Option::as_deref).collect();
+    // of the two halves the start says it, and the end when it does not.
+    assert_eq!(
+        given,
+        [Some("GET /a"), None, None, None, Some("at the start")]
+    );
+    let p = read(&markers(
+        r#""length":2,"name":[0,0],"phase":[2,3],"startTime":[0,0],"endTime":[0,1],
+           "data":[null,{"name":"at the end"}]"#,
+    ))
+    .unwrap();
+    assert_eq!(labels(&p, &p.tracks()[0]), [Some("at the end".to_owned())]);
+    // the place of a text in the strings, which only `Text` has.
+    let p = read(&markers(
+        r#""length":4,"name":[0,0,0,0],"phase":[1,1,1,1],"startTime":[0,1,2,3],"endTime":[1,2,3,4],
+           "data":[{"name":1,"type":"Text"},{"type":"Text","name":3},{"type":"Text","name":0.5},
+                   {"type":"Other","name":1}]"#,
+    ))
+    .unwrap();
+    let given = labels(&p, &p.tracks()[0]);
+    assert_eq!(given, [Some("paint".to_owned()), None, None, None]);
+    let short =
+        r#""length":2,"name":[0,0],"phase":[1,1],"startTime":[0,0],"endTime":[1,1],"data":[null]"#;
+    assert_eq!(
+        flaw(&markers(short)),
+        "a Firefox table column does not have the length of its table"
+    );
+}
+
+#[test]
+fn labels_of_intervals_are_bounded_and_refuse_nothing() {
+    let note = |n: usize| {
+        format!(
+            "Names in the payloads of markers that are too long or too many are left out ({n})."
+        )
+    };
+    let with = |count: usize, label: &dyn Fn(usize) -> String| {
+        let rows: Vec<_> = (0..count as u64).map(|i| (i * 2, i * 2 + 1)).collect();
+        let data: Vec<_> = (0..count)
+            .map(|i| format!(r#"{{"name":"{}"}}"#, label(i)))
+            .collect();
+        let table = format!(r#"{},"data":[{}]"#, intervals(&rows), data.join(","));
+        let p = read(&markers(&table)).unwrap();
+        let kept = labels(&p, &p.tracks()[0]).iter().flatten().count();
+        (kept, p.notes().last().unwrap().clone())
+    };
+    let long = |i: usize| "n".repeat(4096 + i);
+    assert_eq!(with(2, &long), (1, note(1)));
+    // 32 MiB of names, where the model takes 64 and then refuses.
+    let many = |i: usize| format!("{i:04096}");
+    assert_eq!(with(8200, &many), (8192, note(8)));
 }
