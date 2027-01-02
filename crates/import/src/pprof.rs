@@ -602,11 +602,13 @@ impl Reader<'_> {
                 .ok_or_else(|| format!("function {} is not defined", line.function))?;
             let function = &tables.functions.rows[row];
             let mut name = tables.string(function.name)?;
-            if name.is_empty() {
+            // a blank name is no name: the model refuses one, and with it
+            // every other measurement of the recording.
+            if name.trim().is_empty() {
                 name = tables.string(function.system_name)?;
             }
             let demangled;
-            let symbol = if name.is_empty() {
+            let symbol = if name.trim().is_empty() {
                 fallback()
             } else {
                 demangled = demangle(&name);
