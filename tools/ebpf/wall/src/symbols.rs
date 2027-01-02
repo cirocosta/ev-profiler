@@ -74,6 +74,9 @@ impl Frame {
     }
 }
 
+/// how many stacks of a process are remembered as they came.
+const MAX_SEEN: usize = 50_000;
+
 #[derive(Default)]
 pub struct Symbols {
     files: Vec<Mapped>,
@@ -177,6 +180,7 @@ impl Symbols {
         });
         if !maps.is_empty() {
             self.processes.insert(tgid, maps);
+            self.seen.remove(&tgid);
         }
     }
 
@@ -217,7 +221,12 @@ impl Symbols {
         // an address that is in no file can be in one the next time, where
         // a change is not told.
         if self.told || self.nowhere == nowhere {
-            self.seen.entry(tgid).or_default().insert(stack.into(), id);
+            let seen = self.seen.entry(tgid).or_default();
+            // one that recurses deeply can have a new one at each switch.
+            if seen.len() >= MAX_SEEN {
+                seen.clear();
+            }
+            seen.insert(stack.into(), id);
         }
         id
     }
@@ -475,6 +484,32 @@ pub fn function(path: &Path, wanted: &str) -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stack_that_was_seen_is_looked_up_again_after_the_mappings_are_read() {
+        // the test is a process whose mappings can be read.
+        let tgid = std::process::id();
+        let mut symbols = Symbols::default();
+        symbols.read_mappings(tgid);
+        let here = symbols.processes[&tgid][0].from + 16;
+        let first = symbols.stack(tgid, &[here], 0);
+        // another file was there when it was seen.
+        symbols.processes.get_mut(&tgid).unwrap()[0].offset += 0x1000;
+        assert_eq!(symbols.stack(tgid, &[here], 0), first);
+        symbols.read_mappings(tgid);
+        symbols.processes.get_mut(&tgid).unwrap()[0].offset += 0x1000;
+        assert_ne!(symbols.stack(tgid, &[here], 0), first);
+    }
+
+    #[test]
+    fn stacks_that_are_all_different_are_not_remembered_for_ever() {
+        let mut symbols = Symbols::default();
+        for address in 0..3 * MAX_SEEN as u64 {
+            symbols.stack(1, &[address << 12 | 0xffff_8000_0000_0000], 1);
+        }
+        assert!(symbols.seen[&1].len() <= MAX_SEEN);
+        assert_eq!(symbols.stacks.len(), 3 * MAX_SEEN);
+    }
 
     #[test]
     fn a_stack_that_was_seen_is_looked_up_again_after_a_change() {
