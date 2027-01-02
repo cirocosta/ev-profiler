@@ -217,7 +217,8 @@ return of 64 nested calls in a thread, and deeper ones are left out.
 When events come faster than they are read, some are lost. The recorder
 says how many, and the time of a thread that they leave unknown is a hole
 in its tracks, not a guess. In a virtual machine with 4 CPUs it kept up with
-four pairs of threads that do nothing but wake each other. It stops at the 4 million records that `ev-profiler`
+four pairs of threads that do nothing but wake each other, for the second
+until the recording was full. It stops at the 4 million records that `ev-profiler`
 reads from a file, and leaves out the threads that did the least where
 there are more tracks than it reads.
 
