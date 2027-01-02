@@ -225,7 +225,7 @@ impl Timeline {
                     thread.open = Open::Running(event.time);
                 }
             }
-            Kind::Map => {}
+            Kind::Map | Kind::Follow => {}
             Kind::Begin(name) => {
                 // one that ended without returning, as in a panic or a
                 // longjmp, was where this one is now.

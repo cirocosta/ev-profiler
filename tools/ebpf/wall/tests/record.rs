@@ -463,8 +463,8 @@ fn a_wait_for_another_process_is_what_that_one_did() {
     let directory = directory("network");
     let program = built(&directory, "cases");
     let program = program.to_str().unwrap();
-    for attached in [true, false] {
-        let out = directory.join(format!("{attached}.json"));
+    for how in ["pid", "follow", "alone"] {
+        let out = directory.join(format!("{how}.json"));
         let mut server = Command::new(program)
             .arg("serve")
             .stdout(Stdio::piped())
@@ -475,8 +475,10 @@ fn a_wait_for_another_process_is_what_that_one_did() {
         says.read_line(&mut port).unwrap();
         let pid = server.id().to_string();
         let mut arguments = vec!["-o", out.to_str().unwrap()];
-        if attached {
-            arguments.extend(["--pid", &pid]);
+        match how {
+            "pid" => arguments.extend(["--pid", &pid]),
+            "follow" => arguments.push("--follow"),
+            _ => (),
         }
         arguments.extend(["--", program, "ask", port.trim()]);
         let output = wall(&arguments);
@@ -487,16 +489,91 @@ fn a_wait_for_another_process_is_what_that_one_did() {
 
         let profile = read(&out);
         let causes = track(&profile, "cases causes");
-        let waker = match attached {
-            true => vec!["ask", "[woken by server]", "serve", "do_nanosleep"],
-            false => vec!["ask", "[woken by server, not recorded]"],
+        let waker = match how {
+            "pid" | "follow" => vec!["ask", "[woken by server]", "serve", "do_nanosleep"],
+            _ => vec!["ask", "[woken by server, not recorded]"],
         };
         let blamed = weight(&profile, causes, &waker);
         assert!(
             (100_000_000..150_000_000).contains(&blamed),
-            "{blamed} ns of 20 answers that take 5 ms, {waker:?}"
+            "{how}: {blamed} ns of 20 answers that take 5 ms, {waker:?}"
         );
+        let told = format!("server ({pid})");
+        assert_eq!(text(&output.stderr).contains(&told), how == "follow");
     }
+}
+
+#[test]
+fn the_first_request_goes_through_all_threads_of_a_server() {
+    let directory = directory("pool");
+    let program = built(&directory, "cases");
+    let program = program.to_str().unwrap();
+    for how in ["pid", "follow"] {
+        let out = directory.join(format!("{how}.json"));
+        let mut server = Command::new(program)
+            .arg("pool")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut port = String::new();
+        let mut says = BufReader::new(server.stdout.take().unwrap());
+        says.read_line(&mut port).unwrap();
+        let pid = server.id().to_string();
+        let mut arguments = vec!["-o", out.to_str().unwrap()];
+        match how {
+            "pid" => arguments.extend(["--pid", &pid]),
+            _ => arguments.push("--follow"),
+        }
+        arguments.extend(["--", program, "ask", port.trim(), "1"]);
+        let output = wall(&arguments);
+        let _ = server.kill();
+        server.wait().unwrap();
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        let profile = read(&out);
+        let causes = track(&profile, "cases causes");
+        let first = ["ask", "[woken by worker]", "[woken by acceptor]"];
+        near(how, weight(&profile, causes, &first), 20_000_000);
+    }
+}
+
+#[test]
+fn a_lock_of_the_kernel_is_no_reason_to_follow() {
+    let directory = directory("share");
+    let program = built(&directory, "cases");
+    let program = program.to_str().unwrap();
+    let file = directory.join("shared");
+    let file = file.to_str().unwrap();
+    let turn = turn();
+    // more than there are CPUs, as one that runs waits without a sleep.
+    let others = [0; 8].map(|_| {
+        let mut other = Command::new(program);
+        other.args(["share", file, "1500"]).spawn().unwrap()
+    });
+    let out = directory.join("wall.json");
+    let output = wall_in(
+        &turn,
+        &[
+            "-o",
+            out.to_str().unwrap(),
+            "--follow",
+            "--",
+            program,
+            "share",
+            file,
+            "300",
+        ],
+    );
+    for mut other in others {
+        assert!(other.wait().unwrap().success());
+    }
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    // the others did end waits of this one.
+    let profile = read(&out);
+    let causes = track(&profile, "cases causes");
+    let blamed = weight(&profile, causes, &["[woken by cases, not recorded]"]);
+    assert!(blamed > 10_000_000, "{blamed} ns");
+    let says = text(&output.stderr);
+    assert!(!says.contains("followed"), "{says}");
 }
 
 #[test]

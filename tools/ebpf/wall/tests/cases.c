@@ -1,6 +1,7 @@
 // Programs that are hard to record. The first argument says which.
 #define _GNU_SOURCE
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -11,6 +12,8 @@
 #include <unistd.h>
 
 #define NOINLINE __attribute__((noinline))
+
+#define MESSAGE (256 * 1024)
 
 static char *self;
 static pthread_t other;
@@ -60,8 +63,25 @@ static void *sleeper(void *none)
 	return none;
 }
 
-// prints its port, and answers one connection, 5 ms for each byte.
-static int serve(void)
+static int answers[2];
+static volatile int client;
+
+// answers what the first thread gives it.
+static void *worker(void *none)
+{
+	char byte;
+
+	while (read(answers[0], &byte, 1) == 1) {
+		usleep(5000);
+		if (write(client, &byte, 1) != 1)
+			break;
+	}
+	return none;
+}
+
+// prints its port, and answers one connection, 5 ms for each byte. with a
+// pool, it takes 20 ms and then another thread 5 ms more.
+static int serve(int pool)
 {
 	struct sockaddr_in at = { .sin_family = AF_INET };
 	socklen_t size = sizeof(at);
@@ -74,7 +94,18 @@ static int serve(void)
 		return 1;
 	printf("%d\n", ntohs(at.sin_port));
 	fflush(stdout);
-	c = accept(s, NULL, NULL);
+	if (pool) {
+		if (pipe(answers))
+			return 1;
+		pthread_create(&other, NULL, worker, NULL);
+		pthread_setname_np(other, "worker");
+	}
+	c = client = accept(s, NULL, NULL);
+	while (pool && read(c, &byte, 1) == 1) {
+		usleep(20000);
+		if (write(answers[1], &byte, 1) != 1)
+			return 1;
+	}
 	while (read(c, &byte, 1) == 1) {
 		usleep(5000);
 		if (write(c, &byte, 1) != 1)
@@ -83,7 +114,28 @@ static int serve(void)
 	return 0;
 }
 
-NOINLINE int ask(int port)
+#define WRITTEN (16 * 1024 * 1024)
+
+// writes to a file for as long as `ms`. those that write to the same file
+// wait for a lock in the kernel, and for nothing that the others do.
+static int share(const char *path, int ms)
+{
+	char *block = calloc(1, WRITTEN);
+	int file = open(path, O_RDWR | O_CREAT, 0600);
+	struct timespec t;
+	long end;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	end = t.tv_sec * 1000 + t.tv_nsec / 1000000 + ms;
+	do {
+		if (pwrite(file, block, WRITTEN, 0) != WRITTEN)
+			return 1;
+		clock_gettime(CLOCK_MONOTONIC, &t);
+	} while (t.tv_sec * 1000 + t.tv_nsec / 1000000 < end);
+	return 0;
+}
+
+NOINLINE int ask(int port, int times)
 {
 	struct sockaddr_in at = { .sin_family = AF_INET, .sin_port = htons(port) };
 	int s = socket(AF_INET, SOCK_STREAM, 0), i;
@@ -92,13 +144,11 @@ NOINLINE int ask(int port)
 	at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 	if (connect(s, (void *)&at, sizeof(at)))
 		return 1;
-	for (i = 0; i < 20; i++)
+	for (i = 0; i < times; i++)
 		if (write(s, &byte, 1) != 1 || read(s, &byte, 1) != 1)
 			return 1;
 	return 0;
 }
-
-#define MESSAGE (256 * 1024)
 
 // passes messages to and fro over the loopback device for as long as it
 // can. they are large, as the kernel then works more for each switch.
@@ -180,9 +230,14 @@ int main(int count, char **arguments)
 		pthread_join(other, NULL);
 	} else if (!strcmp(which, "serve")) {
 		pthread_setname_np(pthread_self(), "server");
-		return serve();
+		return serve(0);
+	} else if (!strcmp(which, "pool")) {
+		pthread_setname_np(pthread_self(), "acceptor");
+		return serve(1);
 	} else if (!strcmp(which, "ask")) {
-		return ask(atoi(arguments[2]));
+		return ask(atoi(arguments[2]), count > 3 ? atoi(arguments[3]) : 20);
+	} else if (!strcmp(which, "share")) {
+		return share(arguments[2], atoi(arguments[3]));
 	} else if (!strcmp(which, "timeouts")) {
 		return timeouts();
 	} else if (!strcmp(which, "spin")) {

@@ -18,6 +18,8 @@ struct task_struct {
 	struct thread_info thread_info;
 	int pid;
 	int tgid;
+	unsigned int flags;
+	unsigned int __state;
 	char comm[16];
 } __attribute__((preserve_access_index));
 
@@ -29,6 +31,9 @@ struct vm_area_struct {
 #define STACK_BYTES (DEPTH * sizeof(__u64))
 #define TASK_DEAD 0x80
 #define VM_EXEC 0x4
+#define PF_KTHREAD 0x00200000
+#define TASK_INTERRUPTIBLE 0x1
+#define EEXIST 17
 
 enum kind {
 	OUT = 1,    // left the CPU. `since` is when it had entered it, or 0.
@@ -43,6 +48,7 @@ enum kind {
 	            // these and the next.
 	END = 6,    // returned from it.
 	MAP = 7,    // the process can run another file from here on.
+	FOLLOW = 8, // the process is recorded from here on.
 };
 
 enum state {
@@ -149,6 +155,9 @@ struct {
 	// takes in the packets which this machine sent to itself.
 	__u64 own[2];
 	__u64 backlog[2];
+	// and this: whether a process is recorded from when it wakes a
+	// recorded one, or is woken by one.
+	__u64 follow;
 	__u64 last_bell;
 } state = {};
 
@@ -345,6 +354,39 @@ static __always_inline void wake(struct thread *it)
 		it->woken = bpf_ktime_get_ns();
 }
 
+// Records the process of a thread from now on. `woken` is the thread that
+// is woken, by this one or as this one.
+static __always_inline void follow(struct task_struct *task,
+				   struct task_struct *woken)
+{
+	struct process value = { .role = RECORDED, .began = bpf_ktime_get_ns() };
+	__u32 tgid = task->tgid, three = 3;
+	struct event *event;
+	long error;
+
+	// a wait that no signal can end is for a lock or a page of the
+	// kernel. programs that have nothing to do with each other share
+	// those. the first process has a part in everything.
+	if (!state.follow || !(woken->__state & TASK_INTERRUPTIBLE) ||
+	    (task->flags & PF_KTHREAD) || tgid == 1)
+		return;
+	// the recorder is in the map, and is not to record itself.
+	if (bpf_map_lookup_elem(&processes, &tgid))
+		return;
+	error = bpf_map_update_elem(&processes, &tgid, &value, BPF_NOEXIST);
+	if (error) {
+		// else another CPU was faster.
+		if (error != -EEXIST)
+			__sync_fetch_and_add(&state.left_out, 1);
+		return;
+	}
+	event = bpf_map_lookup_elem(&scratch, &three);
+	if (event) {
+		describe(event, FOLLOW, task, bpf_ktime_get_ns());
+		send(event, HEAD_BYTES);
+	}
+}
+
 // runs in the thread that wakes the other. sched_wakeup can run on the
 // CPU that the other will be on.
 SEC("tp_btf/sched_waking")
@@ -354,8 +396,17 @@ int BPF_PROG(on_waking, struct task_struct *task)
 	__u32 tid = task->pid;
 	struct thread *it = bpf_map_lookup_elem(&threads, &tid);
 
-	if (!it)
-		return 0;
+	if (!it) {
+		// what it does now is for the thread that wakes it here.
+		if (state.follow && !recorded(task->tgid) &&
+		    recorded(current->tgid) &&
+		    waker(ctx, current) == current->pid)
+			follow(task, task);
+		// it has waited since before it was recorded.
+		if (!recorded(task->tgid) || !(it = thread(tid)))
+			return 0;
+		it->blocked = 1;
+	}
 	it->waker = waker(ctx, current);
 	it->stranger[0] = 0;
 	if (it->waker && it->waker != SOMETHING && !recorded(current->tgid)) {
@@ -363,6 +414,9 @@ int BPF_PROG(on_waking, struct task_struct *task)
 				      current->comm);
 		if (!it->stranger[0])
 			it->stranger[0] = '?';
+		// too late for this wait, but not for the next one.
+		if (recorded(task->tgid))
+			follow(current, task);
 	}
 	wake(it);
 	return 0;

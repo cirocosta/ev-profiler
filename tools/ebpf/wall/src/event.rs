@@ -24,6 +24,8 @@ pub enum Kind {
     End(u32),
     /// the address space of the process has another file in it.
     Map,
+    /// the process is recorded from here on, as another woke it.
+    Follow,
 }
 
 #[derive(Debug)]
@@ -85,6 +87,7 @@ impl<'a> Event<'a> {
             (5, span) => Kind::Begin(span),
             (6, span) => Kind::End(span),
             (7, _) => Kind::Map,
+            (8, _) => Kind::Follow,
             _ => return None,
         };
         let (addresses, _) = bytes.0.as_chunks();

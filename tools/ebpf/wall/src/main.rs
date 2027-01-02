@@ -61,6 +61,8 @@ It needs root. With sudo, the program runs as the user who called sudo.
   -o FILE                  the recording to write. It must not exist.
   --pid PID                record a running process, until Ctrl-C. Can be
                            given more than once, and with a PROGRAM.
+  --follow                 record any process from when it wakes one that
+                           is recorded, or is woken by one.
   --span [NAME=]FILE:FUNCTION
                            record each call of a function as a span.
   --time-limit DURATION    stop after a while, such as 5s or 300ms.
@@ -80,6 +82,7 @@ struct Options {
     out: PathBuf,
     pids: Vec<u32>,
     program: Vec<OsString>,
+    follow: bool,
     spans: Vec<Span>,
     limit: Option<Duration>,
     frequency: u64,
@@ -117,7 +120,7 @@ fn options() -> Result<Option<Options>> {
     let mut arguments = std::env::args_os().skip(1);
     let (mut out, mut pids, mut limit) = (None, Vec::new(), None);
     let (mut spans, mut program) = (Vec::new(), Vec::new());
-    let mut frequency = 999;
+    let (mut follow, mut frequency) = (false, 999);
     while let Some(argument) = arguments.next() {
         let name = argument.to_string_lossy().into_owned();
         if name == "--" {
@@ -126,6 +129,10 @@ fn options() -> Result<Option<Options>> {
         }
         if name == "-h" || name == "--help" {
             return Ok(None);
+        }
+        if name == "--follow" {
+            follow = true;
+            continue;
         }
         if !["-o", "--pid", "--span", "--time-limit", "-F"].contains(&&*name) {
             return Err(format!("unknown option {name}. See evp-wall --help").into());
@@ -160,6 +167,7 @@ fn options() -> Result<Option<Options>> {
         out: out.ok_or("-o FILE is missing")?,
         pids,
         program,
+        follow,
         spans,
         limit,
         frequency,
@@ -270,8 +278,8 @@ fn sent_to_itself() -> Option<[[u64; 2]; 2]> {
     Some([range(" __local_bh_enable_ip")?, range(" process_backlog")?])
 }
 
-/// Writes the ranges to `state` of the kernel side, after two counts.
-fn set_sent_to_itself(object: &Object, ranges: [[u64; 2]; 2]) -> Result<()> {
+/// Writes what the kernel side is told to `state`, after two counts.
+fn tell(object: &Object, ranges: [[u64; 2]; 2], follow: bool) -> Result<()> {
     let globals = object
         .maps()
         .find(|map| map.name().to_string_lossy().ends_with(".bss"))
@@ -280,8 +288,10 @@ fn set_sent_to_itself(object: &Object, ranges: [[u64; 2]; 2]) -> Result<()> {
     let mut state = globals
         .lookup(&key, MapFlags::ANY)?
         .ok_or("the eBPF program has no state")?;
-    let bytes = ranges.as_flattened().iter().flat_map(|at| at.to_ne_bytes());
-    for (to, from) in state[16..48].iter_mut().zip(bytes) {
+    let [own, backlog] = ranges;
+    let told = [own[0], own[1], backlog[0], backlog[1], u64::from(follow)];
+    let bytes = told.iter().flat_map(|told| told.to_ne_bytes());
+    for (to, from) in state[16..56].iter_mut().zip(bytes) {
         *to = from;
     }
     Ok(globals.update(&key, &state, MapFlags::ANY)?)
@@ -338,16 +348,15 @@ fn record(options: &Options, file: File, started: &Cell<bool>) -> Result<()> {
     if !found && options.program.is_empty() {
         return Err("there is nothing to record".into());
     }
-    if !options.program.is_empty() {
-        record(std::process::id(), PARENT)?;
-    }
-    match sent_to_itself() {
-        Some(ranges) => set_sent_to_itself(&object, ranges)?,
-        None => eprintln!(
+    record(std::process::id(), PARENT)?;
+    let ranges = sent_to_itself();
+    if ranges.is_none() {
+        eprintln!(
             "evp-wall: the kernel does not say where its functions are, so a wait for data \
              over the network of this machine is not followed"
-        ),
+        );
     }
+    tell(&object, ranges.unwrap_or_default(), options.follow)?;
 
     let stop = Arc::new(AtomicBool::new(false));
     for signal in [libc::SIGINT, libc::SIGTERM] {
@@ -364,6 +373,7 @@ fn record(options: &Options, file: File, started: &Cell<bool>) -> Result<()> {
     let (batch, draining, last) = (Cell::new(0), Cell::new(false), Cell::new(0));
     let events = map(&object, "events")?;
     let mut room = Vec::new();
+    let followed = RefCell::new(Vec::new());
     let mut ring = RingBufferBuilder::new();
     ring.add(&events, |bytes| {
         let (timeline, symbols) = &mut *state.borrow_mut();
@@ -388,6 +398,11 @@ fn record(options: &Options, file: File, started: &Cell<bool>) -> Result<()> {
             }
             Kind::Map => {
                 symbols.change(event.tgid);
+                return 0;
+            }
+            Kind::Follow => {
+                symbols.forget(event.tgid);
+                followed.borrow_mut().push((event.comm, event.tgid));
                 return 0;
             }
             _ => 0,
@@ -523,7 +538,26 @@ fn record(options: &Options, file: File, started: &Cell<bool>) -> Result<()> {
         std::os::unix::fs::fchown(file.get_ref(), Some(user), Some(group))?;
     }
     report(&timeline, [lost, left_out], full, exit, &options.out);
+    tell_followed(&followed.borrow());
     Ok(())
+}
+
+/// Names the processes that nobody asked for by name.
+fn tell_followed(followed: &[([u8; 16], u32)]) {
+    const SHOWN: usize = 20;
+    if followed.is_empty() {
+        return;
+    }
+    let named = |(comm, pid): &([u8; 16], u32)| format!("{} ({pid})", firefox::comm(comm));
+    let names: Vec<String> = followed.iter().take(SHOWN).map(named).collect();
+    let more = match followed.len().saturating_sub(SHOWN) {
+        0 => String::new(),
+        more => format!(", and {more} more"),
+    };
+    eprintln!(
+        "evp-wall: it followed waits into {}{more}",
+        names.join(", ")
+    );
 }
 
 fn report(
