@@ -24,9 +24,19 @@ use std::time::{Duration, Instant};
 /// caller whether it is to stop.
 const EXIT_POLL: Duration = Duration::from_millis(20);
 
-/// How long a recorder that was interrupted at a time limit may take to
-/// write what it has.
-const SAVE: Duration = Duration::from_secs(60);
+/// How long a recorder that is told to stop may take to end.
+#[derive(Clone, Copy, Debug)]
+struct Grace {
+    /// after an interrupt, when it writes what it has.
+    save: Duration,
+    /// after it was told to terminate, before it is killed.
+    terminate: Duration,
+}
+
+const GRACE: Grace = Grace {
+    save: Duration::from_secs(120),
+    terminate: Duration::from_secs(10),
+};
 
 /// What is recorded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,8 +123,8 @@ pub enum RecordError {
         tool: &'static str,
         status: ExitStatus,
     },
-    /// the recorder went on past its time limit, and did not stop when
-    /// it was interrupted.
+    /// the recorder did not end when it was interrupted, at a time limit
+    /// or for its caller.
     Stuck { tool: &'static str },
     /// `perf script` failed, took too long or printed too much.
     Script(RunError),
@@ -149,8 +159,8 @@ impl fmt::Display for RecordError {
             }
             Self::Stuck { tool } => write!(
                 f,
-                "{tool} did not end at its time limit or when it was interrupted, and was \
-                 terminated. Record again when no other recording or export is running"
+                "{tool} did not end when it was told to stop, and was terminated. \
+                 Record again when no other recording or export is running"
             ),
             Self::Script(error) => write!(f, "perf script {error}"),
             Self::Export(error) => write!(f, "cannot write the export ({error})"),
@@ -230,23 +240,24 @@ pub(crate) fn find(program: &OsStr, path: Option<&OsStr>) -> Option<PathBuf> {
 /// `unsafe` code.
 ///
 /// An interrupt can do nothing: a shell starts its background jobs with
-/// it ignored, and what they start inherits that. After a time limit
-/// nobody may be there to see it, so the recorder is then terminated.
+/// it ignored, and what they start inherits that. That a signal was sent
+/// does not say that it was heeded either, so each request has its own
+/// time, and a recorder that outlives them all is killed.
 pub(crate) fn run(
     tool: &'static str,
     command: &mut Command,
     time_limit: Option<Duration>,
     stop: &AtomicBool,
 ) -> Result<ExitStatus, RecordError> {
-    run_saving(tool, command, time_limit, stop, SAVE)
+    run_within(tool, command, time_limit, stop, GRACE)
 }
 
-fn run_saving(
+fn run_within(
     tool: &'static str,
     command: &mut Command,
     time_limit: Option<Duration>,
     stop: &AtomicBool,
-    save: Duration,
+    grace: Grace,
 ) -> Result<ExitStatus, RecordError> {
     // an interrupt that came while the recorder was looked for.
     if stop.load(Ordering::Relaxed) {
@@ -268,19 +279,33 @@ fn run_saving(
         thread::sleep(left.map_or(EXIT_POLL, |left| left.min(EXIT_POLL)));
     }
     signal(&mut child, "-INT");
-    if stop.load(Ordering::Relaxed) {
-        return child.wait().map_err(waited);
+    if let Some(status) = ended_within(&mut child, grace.save).map_err(waited)? {
+        return Ok(status);
     }
-    let deadline = Instant::now() + save;
-    while Instant::now() < deadline {
-        if let Some(status) = child.try_wait().map_err(waited)? {
+    // it was asked to save and did not: whatever it ends with now, the
+    // capture is not one that it finished.
+    signal(&mut child, "-TERM");
+    if ended_within(&mut child, grace.terminate)
+        .map_err(waited)?
+        .is_none()
+    {
+        // fails only when it has just ended, and the wait reaps it.
+        let _ = child.kill();
+        child.wait().map_err(waited)?;
+    }
+    Err(RecordError::Stuck { tool })
+}
+
+/// The status of `child` if it ends in this time.
+fn ended_within(child: &mut Child, time: Duration) -> io::Result<Option<ExitStatus>> {
+    let deadline = Instant::now() + time;
+    loop {
+        let status = child.try_wait()?;
+        if status.is_some() || Instant::now() >= deadline {
             return Ok(status);
         }
         thread::sleep(EXIT_POLL);
     }
-    signal(&mut child, "-TERM");
-    child.wait().map_err(waited)?;
-    Err(RecordError::Stuck { tool })
 }
 
 /// Sends a signal to a recorder. One that cannot be told to stop would
@@ -298,6 +323,11 @@ fn signal(child: &mut Child, signal: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SHORT: Grace = Grace {
+        save: Duration::from_millis(300),
+        terminate: Duration::from_millis(300),
+    };
 
     #[test]
     fn a_program_is_found_as_the_system_would() {
@@ -372,10 +402,38 @@ mod tests {
         let never = AtomicBool::new(false);
         let limit = Some(Duration::from_millis(200));
         let started = Instant::now();
-        let save = Duration::from_millis(300);
-        let error = run_saving("tool", &mut command, limit, &never, save).unwrap_err();
+        let error = run_within("tool", &mut command, limit, &never, SHORT).unwrap_err();
         assert!(matches!(error, RecordError::Stuck { tool: "tool" }));
         assert!(started.elapsed() >= Duration::from_millis(500));
         assert!(started.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn a_recorder_that_ignores_every_request_to_end_is_killed() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "trap '' INT TERM; exec sleep 5"]);
+        let never = AtomicBool::new(false);
+        let limit = Some(Duration::from_millis(200));
+        let started = Instant::now();
+        let error = run_within("tool", &mut command, limit, &never, SHORT).unwrap_err();
+        assert!(matches!(error, RecordError::Stuck { tool: "tool" }));
+        assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn a_recorder_that_ignores_the_stop_of_its_caller_is_ended() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "trap '' INT; exec sleep 5"]);
+        let stop = AtomicBool::new(false);
+        let started = Instant::now();
+        let error = thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(200));
+                stop.store(true, Ordering::Relaxed);
+            });
+            run_within("tool", &mut command, None, &stop, SHORT).unwrap_err()
+        });
+        assert!(matches!(error, RecordError::Stuck { tool: "tool" }));
+        assert!(started.elapsed() < Duration::from_secs(4));
     }
 }
