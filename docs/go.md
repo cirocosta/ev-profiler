@@ -785,6 +785,10 @@ weights. To compare known co-captures, the optional
 [Go trace clock anchor catalog](../tools/go-trace/clocks/README.md)
 reports the recorded trace, monotonic and wall-clock anchors separately;
 it does not automatically align recordings or promise wall-clock precision.
+For goroutine churn or suspected leaks, the optional [lifecycle catalog](../tools/go-trace/goroutines/README.md)
+separates first status observations from actual create/destroy endpoints.
+It complements live-goroutine gauges and pprof snapshots without treating
+a missing endpoint as a leak.
 The flight recorder is a Go runtime feature; EV Profiler does
 not maintain a continuous capture service.
 Set independent limits on capture frequency, file size and retained disk
