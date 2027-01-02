@@ -133,6 +133,9 @@ func convert(in io.Reader, out io.Writer, selected string, inputLimit int64, out
 	if selected != "" && !knownMetric(selected) {
 		return errors.New("unknown Go trace metric")
 	}
+	if pointLimit < 0 {
+		return errors.New("negative Go trace metric point limit")
+	}
 	if outputLimit < len(header)+len(footer) {
 		return errors.New("Go metric catalog exceeds output byte limit")
 	}
@@ -176,7 +179,7 @@ func convert(in io.Reader, out io.Writer, selected string, inputLimit int64, out
 			return errors.New("too many recorded Go trace metric points")
 		}
 		at, value := event.Time(), m.Value.Uint64()
-		n := pointSize(at, m.Name, value)
+		n := pointSize(at, metricNames[kind], value)
 		if points != 0 {
 			n++
 		}
@@ -187,7 +190,7 @@ func convert(in io.Reader, out io.Writer, selected string, inputLimit int64, out
 			if len(block) != 0 {
 				blocks = append(blocks, block)
 			}
-			block = make([]retainedPoint, 0, min(maxBlock, max(8, cap(block)*2)))
+			block = make([]retainedPoint, 0, min(pointLimit-points, maxBlock, max(8, cap(block)*2)))
 		}
 		block = append(block, retainedPoint{at, value, kind})
 		remaining -= n
