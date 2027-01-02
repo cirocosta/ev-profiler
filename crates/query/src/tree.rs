@@ -343,6 +343,12 @@ fn own_cost(cost: &DiffCost) -> bool {
     *cost == DiffCost::Own
 }
 
+// serde hands a reference to the field.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn none(count: &usize) -> bool {
+    *count == 0
+}
+
 /// What `callers` answers. A row of depth 0 is a starting function, and
 /// the rows under it are its callers, the nearest first.
 #[derive(Clone, Debug, Serialize)]
@@ -353,6 +359,11 @@ pub struct CallerRows<'a> {
     pub depth: usize,
     /// starting functions that are not listed.
     pub omitted: CallerOmitted,
+    /// When own cost was asked for and no wanted function has any, how
+    /// many of the wanted ones have inclusive cost. An empty answer
+    /// would otherwise read as if the functions never ran.
+    #[serde(skip_serializing_if = "none")]
+    pub without_own_cost: usize,
     pub rows: Vec<CallerRow<'a>>,
 }
 
@@ -367,7 +378,7 @@ pub struct CallerRow<'a> {
 
 /// functions with a cost of their own and, under each, the
 /// chains of callers. `starts` says which functions may start a chain,
-/// and is evaluated once per hot symbol in an unspecified order.
+/// and is evaluated in an unspecified order.
 pub fn callers<'a>(
     profile: &'a Profile,
     costs: &Costs,
@@ -390,12 +401,17 @@ pub fn callers_with_cost<'a>(
         min_weight: cut.min_weight,
         depth: cut.depth,
         omitted: CallerOmitted::default(),
+        without_own_cost: 0,
         rows: Vec::new(),
     };
     let (mut callers, roots) = match cost {
-        DiffCost::Own => Callers::matching(profile, costs, starts),
-        DiffCost::Total => Callers::matching_total(profile, costs, starts),
+        DiffCost::Own => Callers::matching(profile, costs, &starts),
+        DiffCost::Total => Callers::matching_total(profile, costs, &starts),
     };
+    if roots.is_empty() && cost == DiffCost::Own {
+        let only_call = costs.functions().iter();
+        out.without_own_cost = only_call.filter(|&&id| starts(profile.symbol(id))).count();
+    }
     // each entry: sibling rows, the row they sit under, the next one.
     let mut walk = vec![(roots, None::<usize>, 0)];
     while let Some(&mut (ref siblings, parent, ref mut next)) = walk.last_mut() {
