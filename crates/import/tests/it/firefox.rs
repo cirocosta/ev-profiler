@@ -2498,6 +2498,37 @@ fn the_line_of_a_frame_is_an_observed_site() {
 }
 
 #[test]
+fn a_thread_without_lines_beside_one_with_them_has_the_same_functions() {
+    let thread = |frames: &str| {
+        let doc = lines(58, frames);
+        let from = doc.find(r#"{"name":"t""#).unwrap();
+        doc[from..doc.len() - 2].to_owned()
+    };
+    let (plain, empty) = (thread(""), thread(r#","line":[0,0,0,0,0,0]"#));
+    let lined = thread(r#","line":[0,20,20,20,0,0]"#);
+    for order in [[&plain, &lined, &empty], [&lined, &empty, &plain]] {
+        let p = read(&format!(
+            r#"{{"meta":{{"preprocessedProfileVersion":58}},"threads":[{}]}}"#,
+            order.map(|thread| &**thread).join(",")
+        ))
+        .unwrap();
+        // no function is there twice, and a path without lines is one.
+        assert_eq!(p.symbols().len(), 3);
+        let of = |at: usize| p.tracks()[at].samples()[0].path;
+        let at = order.iter().position(|&thread| *thread == lined).unwrap();
+        for (i, _) in order.iter().enumerate() {
+            let line = if i == at { 20 } else { 0 };
+            assert_eq!(
+                sites(&p, of(i))[1],
+                ("work", "work.rs", line, i == at, false)
+            );
+            assert_eq!(rows(&p, &p.tracks()[i]), rows(&p, &p.tracks()[at]));
+        }
+        assert_eq!(of((at + 1) % 3), of((at + 2) % 3));
+    }
+}
+
+#[test]
 fn frames_say_which_of_them_are_inlined() {
     let inlined = |doc: &str| {
         let p = read(doc).unwrap();
