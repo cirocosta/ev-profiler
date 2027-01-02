@@ -26,7 +26,7 @@ STEP_NS = 1_000_000
 class Tree:
     """A call tree: each node has a parent, a function and a line."""
 
-    def __init__(self):
+    def __init__(self, shallow=False):
         rng = random.Random(7)
         self.parent, self.function, self.line = [-1], [0], [1]
         depth = [1]
@@ -34,6 +34,8 @@ class Tree:
         for node in range(1, NODES):
             # mostly grow the newest path, as deep programs do.
             above = last if rng.random() < 0.8 else rng.randrange(node)
+            if shallow:
+                above = 0
             while depth[above] >= DEPTH:
                 above = self.parent[above]
             self.parent.append(above)
@@ -357,12 +359,14 @@ WRITERS = {
 }
 
 
-def generate(kind, directory, count, compress):
+def generate(kind, directory, count, compress, shallow=False, shuffle=False):
     """Write one recording, and say where it is and how large."""
     target, write, default = WRITERS[kind]
     path = directory / target
-    tree = Tree()
+    tree = Tree(shallow)
     samples = tree.samples(count or default)
+    if shuffle:
+        random.Random(271).shuffle(samples)
     mode = {"mode": "wb"} if kind == "pprof" else {"mode": "w", "encoding": "utf-8"}
     with open(path, **mode) as out:
         write(tree, samples, out)
@@ -378,6 +382,8 @@ def main():
     parser.add_argument("formats", nargs="*", help=" ".join(WRITERS))
     parser.add_argument("--samples", type=int, help="samples in each recording")
     parser.add_argument("--gzip", action="store_true", help="also write FILE.gz")
+    parser.add_argument("--shuffle", action="store_true", help="no runs of equal stacks")
+    parser.add_argument("--shallow", action="store_true", help="stacks of at most two frames")
     parser.add_argument("--jobs", type=int, default=4, help="formats written at once")
     args = parser.parse_args()
     if unknown := set(args.formats) - set(WRITERS):
@@ -385,7 +391,7 @@ def main():
     args.dir.mkdir(parents=True, exist_ok=True)
     with ProcessPoolExecutor(args.jobs) as pool:
         jobs = [
-            pool.submit(generate, kind, args.dir, args.samples, args.gzip)
+            pool.submit(generate, kind, args.dir, args.samples, args.gzip, args.shallow, args.shuffle)
             for kind in args.formats or WRITERS
         ]
         for job in as_completed(jobs):
