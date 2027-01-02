@@ -944,6 +944,7 @@ fn record(
         target,
         time_limit,
         stop: &stop,
+        notice: |line| eprintln!("ev-profiler: {line}"),
     };
     let (format, _, export) = RECORDER;
     let recorded = recorder(&request, template, instrument, device)?;

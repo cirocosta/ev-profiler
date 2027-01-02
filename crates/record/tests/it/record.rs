@@ -105,6 +105,7 @@ fn launch<'a>(dir: &'a Path, program: &'a str, args: &'a [OsString]) -> Request<
         },
         time_limit: None,
         stop: &NEVER,
+        notice: |_| {},
     }
 }
 
@@ -190,6 +191,7 @@ fn perf_is_asked_to_attach_to_a_process() {
         target: Target::Attach(4215),
         time_limit: None,
         stop: &NEVER,
+        notice: |_| {},
     };
     stage.perf(PERF).record(&request).unwrap();
     let asked = stage.asked("record");
@@ -580,6 +582,7 @@ fn xctrace_is_asked_to_attach_to_a_process() {
         target: Target::Attach(4215),
         time_limit: None,
         stop: &NEVER,
+        notice: |_| {},
     };
     stage.xctrace(XCTRACE).record(&request).unwrap();
     let asked = stage.asked("record");
@@ -599,6 +602,7 @@ fn xctrace_rejects_bad_devices_before_starting_a_recording() {
         target: Target::Attach(42),
         time_limit: None,
         stop: &NEVER,
+        notice: |_| {},
     };
     for (request, device) in [
         (attach, ""),
@@ -629,6 +633,7 @@ fn xctrace_explicit_template_is_one_literal_argument() {
             target: Target::Attach(42),
             time_limit: Some(Duration::from_millis(750)),
             stop: &NEVER,
+            notice: |_| {},
         };
         let recorded = stage
             .xctrace(XCTRACE)
@@ -708,6 +713,7 @@ fn xctrace_additional_instrument_is_one_literal_argument() {
             target: Target::Attach(42),
             time_limit: Some(Duration::from_millis(750)),
             stop: &NEVER,
+            notice: |_| {},
         };
         let recorded = stage
             .xctrace(XCTRACE)

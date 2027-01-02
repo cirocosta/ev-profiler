@@ -479,8 +479,14 @@ impl Xctrace {
         let limit = request
             .time_limit
             .map(|limit| limit.saturating_mul(2).saturating_add(STARTING));
-        let status = record::run("xctrace record", &mut command, limit, request.stop)
-            .inspect_err(|_| record::abandon(&dir))?;
+        let status = record::run(
+            "xctrace record",
+            &mut command,
+            limit,
+            request.stop,
+            request.notice,
+        )
+        .inspect_err(|_| record::abandon(&dir))?;
         // the tool ends with a status of its own when its target fails,
         // when it is interrupted and at a time limit: the bundle that
         // it saved is the recording.
